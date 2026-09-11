@@ -53,7 +53,7 @@ EXACT_TOLERANCE = 1e-12
 floating-point noise indicates non-determinism, not imprecision."""
 
 
-def _solve_once(inp_path: Path, threads: int, trial: int) -> dict:
+def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = True) -> dict:
     """Run CalculiX once on an existing input file in an isolated directory."""
     work_dir = inp_path.parent / f"_determinism_trial_{trial}"
     if work_dir.exists():
@@ -66,6 +66,10 @@ def _solve_once(inp_path: Path, threads: int, trial: int) -> dict:
     ccx = shutil.which(cfg.CCX_PATH) or cfg.CCX_PATH
     env = dict(os.environ)
     env["OMP_NUM_THREADS"] = str(threads)
+    if pin_solver:
+        env["CCX_NPROC_EQUATION_SOLVER"] = str(cfg.CCX_EQUATION_SOLVER_THREADS)
+    else:
+        env.pop("CCX_NPROC_EQUATION_SOLVER", None)
 
     completed = subprocess.run(
         [ccx, "-i", jobname],
@@ -93,7 +97,7 @@ def _solve_once(inp_path: Path, threads: int, trial: int) -> dict:
     return result
 
 
-def check_determinism(inp_path: Path, threads: int, trials: int) -> dict:
+def check_determinism(inp_path: Path, threads: int, trials: int, pin_solver: bool = True) -> dict:
     """
     Solve the same input `trials` times at `threads` threads and compare.
 
@@ -108,7 +112,7 @@ def check_determinism(inp_path: Path, threads: int, trials: int) -> dict:
     magnitudes = []
 
     for trial in range(trials):
-        result = _solve_once(inp_path, threads, trial)
+        result = _solve_once(inp_path, threads, trial, pin_solver=pin_solver)
         magnitudes.append(result["max_magnitude"])
 
         if reference is None:
@@ -148,6 +152,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Solves per thread count. Default 6.")
     parser.add_argument("--sweep", action="store_true",
                         help="Test 1, 2, 4 and 8 threads and report the highest safe count.")
+    parser.add_argument("--unpinned", action="store_true",
+                        help="Leave the equation solver unpinned, reproducing the raw "
+                             "SPOOLES defect. Diagnostic only - this is not how the "
+                             "pipeline solves.")
     args = parser.parse_args(argv)
 
     setup_logging()
@@ -173,8 +181,17 @@ def main(argv: list[str] | None = None) -> int:
     print("between identical runs is a data race, and a race produces wrong")
     print("answers silently - CalculiX will still exit cleanly.")
 
+    pin_solver = not args.unpinned
+    if pin_solver:
+        print(f"Equation solver pinned to {cfg.CCX_EQUATION_SOLVER_THREADS} thread(s),")
+        print("matching how the pipeline actually solves.")
+    else:
+        print("Equation solver UNPINNED - reproducing the raw defect, not the")
+        print("pipeline's configuration. Results here do not describe real runs.")
+
     thread_counts = [1, 2, 4, 8] if args.sweep else [args.threads or cfg.CCX_NUM_THREADS]
-    outcomes = [check_determinism(inp_path, t, args.trials) for t in thread_counts]
+    outcomes = [check_determinism(inp_path, t, args.trials, pin_solver=pin_solver)
+                for t in thread_counts]
 
     safe = [o["threads"] for o in outcomes if o["deterministic"]]
     unsafe = [o["threads"] for o in outcomes if not o["deterministic"]]

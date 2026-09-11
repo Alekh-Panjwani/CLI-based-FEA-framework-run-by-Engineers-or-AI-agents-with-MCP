@@ -97,7 +97,15 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     env = dict(os.environ)
     env["OMP_NUM_THREADS"] = str(num_threads)
 
-    log.info("Running CalculiX with %d thread(s)...", num_threads)
+    # Set explicitly rather than inherited. The equation solver is the layer
+    # with the known race, so the pipeline controls it on every solve instead
+    # of trusting that the right value happens to be exported in this shell.
+    env["CCX_NPROC_EQUATION_SOLVER"] = str(cfg.CCX_EQUATION_SOLVER_THREADS)
+
+    log.info(
+        "Running CalculiX: %d assembly thread(s), %d equation-solver thread(s)",
+        num_threads, cfg.CCX_EQUATION_SOLVER_THREADS,
+    )
     completed = subprocess.run(
         [ccx, "-i", jobname],
         cwd=str(working_dir),
@@ -112,6 +120,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         f"cwd: {working_dir}\n"
         f"exit status: {completed.returncode}\n"
         f"OMP_NUM_THREADS: {num_threads}\n"
+        f"CCX_NPROC_EQUATION_SOLVER: {cfg.CCX_EQUATION_SOLVER_THREADS}\n"
         f"{'=' * 70}\nSTDOUT\n{'=' * 70}\n{completed.stdout}\n"
         f"{'=' * 70}\nSTDERR\n{'=' * 70}\n{completed.stderr}\n",
         encoding="utf-8",

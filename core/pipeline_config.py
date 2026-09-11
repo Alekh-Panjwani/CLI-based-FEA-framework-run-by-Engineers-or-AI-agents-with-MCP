@@ -78,6 +78,31 @@ takes seconds either way, so the speed traded away is negligible."""
 # Fingerprint resolution tolerances (see tagging/fingerprint.py)
 # --------------------------------------------------------------------------- #
 
+CCX_EQUATION_SOLVER_THREADS = int(os.environ.get("CCX_EQUATION_SOLVER_THREADS", "1"))
+"""Threads for CalculiX's equation solver, passed as CCX_NPROC_EQUATION_SOLVER.
+
+PINNED TO 1. This is the layer that was shown to be defective.
+
+Isolation testing on CalculiX 2.23 (arm64, Homebrew tap build, linked against
+both libgomp and Apple Accelerate) localised the non-determinism precisely:
+
+    CCX_NPROC_EQUATION_SOLVER=1   determinism fully restored at 4 OpenMP threads
+    VECLIB_MAXIMUM_THREADS=1      no effect
+
+So the defect is in the SPOOLES threaded factorisation, not in nested
+parallelism between OpenMP and Accelerate. Unpinned at four threads, the same
+model returned peak displacements of 0.536 mm and 4.141 mm on different runs
+against a correct 4.141 mm - an 87% error, with CalculiX exiting cleanly and
+logging nothing either time.
+
+solve_runner.py sets this on every solve, overwriting whatever is in the
+environment. That is deliberate: a fix that lives in a shell export is one
+forgotten terminal away from being absent, and its absence is silent.
+
+With this pinned, raising CCX_NUM_THREADS parallelises element assembly while
+leaving factorisation serial. Prove any higher value on your own machine with
+the determinism self-test before relying on it."""
+
 FP_CENTROID_TOL = 1.0
 """Maximum allowed distance (mm) between a stored fingerprint centroid and a
 candidate face centroid."""
