@@ -48,8 +48,31 @@ CGX_PATH = os.environ.get("CGX_PATH", "cgx")
 argument to exist, but no GUI call is ever made. CGX does not need to be
 installed."""
 
-CCX_NUM_THREADS = int(os.environ.get("CCX_NUM_THREADS", "4"))
-"""Number of threads passed to the solver via OMP_NUM_THREADS."""
+CCX_NUM_THREADS = int(os.environ.get("CCX_NUM_THREADS", "1"))
+"""Number of threads passed to the solver via OMP_NUM_THREADS.
+
+DEFAULTS TO 1 DELIBERATELY. DO NOT RAISE IT WITHOUT TESTING FIRST.
+
+Multi-threaded direct solvers can contain data races. A race in the solver
+does not crash and does not warn: CalculiX exits with status zero, writes a
+complete result file, and the numbers in it are wrong - differently wrong on
+every run. This has been observed in practice on CalculiX 2.23 built with
+multi-threaded SPOOLES, where four threads produced peak displacements
+scattered across roughly -0.02 to -4.05 mm against a correct -4.138 mm.
+
+The analytical validation gate catches this on the commissioning case. It
+cannot catch it anywhere else, because a real part has no closed-form answer
+to compare against. Every production run is therefore unprotected, which is
+why the safe value is the default rather than the fast one.
+
+Before raising this, prove the solver is deterministic at the higher count on
+your machine:
+
+    python -m tools.check_solver_determinism <project> <run> --sweep
+
+and set the highest reproducible value via the CCX_NUM_THREADS environment
+variable. On meshes of the size this pipeline currently handles the solve
+takes seconds either way, so the speed traded away is negligible."""
 
 # --------------------------------------------------------------------------- #
 # Fingerprint resolution tolerances (see tagging/fingerprint.py)
