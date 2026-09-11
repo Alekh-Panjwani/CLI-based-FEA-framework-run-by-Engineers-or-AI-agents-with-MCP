@@ -58,11 +58,16 @@ def write_geometry_geo(
         "",
         "Geometry.Surfaces = 1;",
         f"Geometry.SurfaceLabels = {1 if show_labels else 0};",
-        f"Geometry.CurveLabels = {1 if show_labels else 0};",
+        # Curve labels are deliberately NOT enabled alongside surface labels.
+        # Drawing both overprints them into unreadable clutter, and the face
+        # numbers are what the tagging workflow needs.
+        "Geometry.CurveLabels = 0;",
         "Geometry.Points = 0;",
         "Geometry.Curves = 1;",
+        "Geometry.LineWidth = 2;",
         "General.Axes = 3;",
         "General.SmallAxes = 1;",
+        "General.RotationCenterGravity = 1;",
     ]
 
     if entity_colours:

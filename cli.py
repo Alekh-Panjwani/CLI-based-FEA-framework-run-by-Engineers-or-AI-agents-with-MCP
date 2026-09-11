@@ -182,7 +182,8 @@ def project_menu(project: str) -> None:
         actions: list[tuple[str, str]] = []
         if has_geometry(project):
             actions.append(("geometry", "View geometry, with face numbers labelled"))
-            actions.append(("tag", "Identify and tag faces or edges"))
+            actions.append(("tag", "Tag faces and edges  -  click them in Gmsh"))
+            actions.append(("taglist", "Tag from a coordinate table instead"))
         if has_manifest(project):
             actions.append(("tags", "Check tagged faces - confirm the BCs are right"))
         actions.append(("run", "Run an analysis"))
@@ -202,6 +203,8 @@ def project_menu(project: str) -> None:
         elif action == "tags":
             execute("view.py", [f"projects/{project}", "--tags"])
         elif action == "tag":
+            execute_module("tagging.interactive", [f"projects/{project}"])
+        elif action == "taglist":
             print("\n  Listing every face and edge. Note the numbers you want, then")
             print("  record them all in one command - see the example printed at the end.\n")
             execute_module("tagging.pick", [f"projects/{project}"])
@@ -265,7 +268,8 @@ fea - FEA pipeline
   fea list                     show projects and runs
   fea run <project> [run]      mesh, solve, validate
   fea view <project> [run]     view geometry, mesh or results
-  fea tag <project>            list faces and edges for tagging
+  fea tag <project>            click faces and edges in Gmsh to tag them
+  fea tag <project> --list     tag from a coordinate table instead
   fea check <project> [run]    solver determinism self-test
 
 Anything after the project and run is passed straight through, so the
@@ -324,7 +328,10 @@ def main(argv: list[str]) -> int:
     remainder = rest[1:]
 
     if command == "tag":
-        return execute_module("tagging.pick", [f"projects/{project}", *remainder])
+        # Default to clicking; --list and friends fall through to the table tool.
+        if remainder:
+            return execute_module("tagging.pick", [f"projects/{project}", *remainder])
+        return execute_module("tagging.interactive", [f"projects/{project}"])
 
     # Separate a run name from pass-through options.
     run = None
