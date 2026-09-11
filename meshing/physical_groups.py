@@ -21,15 +21,22 @@ log = get_logger(__name__)
 BODY_GROUP_NAME = "BODY"
 
 
-def create_physical_groups(gmsh, face_tags: dict[str, int]) -> None:
+_DIM_NAMES = {1: "curve", 2: "surface"}
+
+
+def create_physical_groups(gmsh, entity_tags: dict[str, tuple[int, int]]) -> None:
     """
-    Create a surface physical group per named face, plus a volume group for the
-    whole body.
+    Create a physical group per named entity, plus a volume group for the whole
+    body.
+
+    Named entities may be faces (dim 2) or edges (dim 1). pygccx turns every
+    physical group into a node set regardless of dimension, so an edge group
+    yields exactly the node set needed for a line constraint.
 
     Args:
         gmsh: Gmsh module with geometry imported and synchronised.
-        face_tags: Mapping of tag name to topological face tag, as returned by
-            `tag_resolution.resolve_project_tags`.
+        entity_tags: Mapping of tag name to (dimension, topological tag), as
+            returned by `tag_resolution.resolve_project_tags`.
 
     Raises:
         PipelineError: If the model contains no volumes, or a name collides with
@@ -39,15 +46,18 @@ def create_physical_groups(gmsh, face_tags: dict[str, int]) -> None:
     if not volumes:
         raise PipelineError("No 3D volume present when creating physical groups.")
 
-    for name, face_tag in face_tags.items():
+    for name, (dim, entity_tag) in entity_tags.items():
         upper = name.upper()
         if upper == BODY_GROUP_NAME:
             raise PipelineError(
                 f"'{BODY_GROUP_NAME}' is reserved for the whole-body element set and "
-                f"cannot be used as a face tag name."
+                f"cannot be used as an entity tag name."
             )
-        group = gmsh.model.addPhysicalGroup(2, [face_tag], name=upper)
-        log.info("Physical group '%s' -> surface %d (group id %d)", upper, face_tag, group)
+        group = gmsh.model.addPhysicalGroup(dim, [entity_tag], name=upper)
+        log.info(
+            "Physical group '%s' -> %s %d (group id %d)",
+            upper, _DIM_NAMES.get(dim, f"dim{dim}"), entity_tag, group,
+        )
 
     body_group = gmsh.model.addPhysicalGroup(3, volumes, name=BODY_GROUP_NAME)
     log.info(
@@ -56,7 +66,7 @@ def create_physical_groups(gmsh, face_tags: dict[str, int]) -> None:
     )
 
 
-def verify_physical_groups(gmsh, expected_face_names: set[str]) -> None:
+def verify_physical_groups(gmsh, expected_names: set[str]) -> None:
     """
     Confirm that the expected physical groups exist in the current Gmsh model.
 
@@ -70,7 +80,7 @@ def verify_physical_groups(gmsh, expected_face_names: set[str]) -> None:
     for dim, tag in gmsh.model.getPhysicalGroups():
         present.add(gmsh.model.getPhysicalName(dim, tag))
 
-    expected = {name.upper() for name in expected_face_names} | {BODY_GROUP_NAME}
+    expected = {name.upper() for name in expected_names} | {BODY_GROUP_NAME}
     missing = expected - present
 
     if missing:

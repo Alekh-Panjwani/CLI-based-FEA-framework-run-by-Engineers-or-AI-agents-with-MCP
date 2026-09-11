@@ -51,12 +51,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Identify and fingerprint geometry faces.")
     parser.add_argument("project_dir", type=Path, help="Path to the project directory.")
     parser.add_argument("--list", action="store_true", help="List every face and exit.")
+    parser.add_argument("--list-edges", action="store_true",
+                        help="List every edge and exit.")
     parser.add_argument(
         "--tag",
         action="append",
         default=[],
         metavar="NAME=TAG",
-        help="Record a face by topological tag, e.g. --tag FIXED_END=1. Repeatable.",
+        help="Record a FACE by topological tag, e.g. --tag FIXED_END=1. Repeatable.",
+    )
+    parser.add_argument(
+        "--tag-edge",
+        action="append",
+        default=[],
+        metavar="NAME=TAG",
+        help="Record an EDGE by topological tag, e.g. --tag-edge MIDPLANE=14. "
+             "Repeatable. Use for line constraints that have no face to attach to.",
     )
     args = parser.parse_args(argv)
 
@@ -72,43 +82,69 @@ def main(argv: list[str] | None = None) -> int:
     gmsh = gmsh_import.import_step(step_path)
     try:
         faces = fingerprint.list_faces(gmsh)
+        edges = fingerprint.list_edges(gmsh)
+        recording = bool(args.tag or args.tag_edge)
 
-        if args.list or not args.tag:
+        if args.list or not recording:
             print()
-            print(f"{len(faces)} face(s) in {step_path.name}. Coordinates and areas in mm:")
+            print(f"{len(faces)} FACE(S) in {step_path.name}. Coordinates and areas in mm:")
             print()
             print(fingerprint.format_face_table(faces))
             print()
-            if not args.tag:
-                print(
-                    "Choose the faces you need and record them, for example:\n"
-                    f"  python -m tagging.pick {args.project_dir} "
-                    "--tag FIXED_END=1 --tag LOAD_FACE=2\n"
-                )
-                return 0
 
-        by_tag = {face["tag"]: face for face in faces}
-        entries: dict[str, dict] = {}
-        for item in args.tag:
-            if "=" not in item:
-                raise PipelineError(f"--tag expects NAME=TAG, got '{item}'")
-            name, raw_tag = item.split("=", 1)
-            name = name.strip().upper()
-            try:
-                face_tag = int(raw_tag)
-            except ValueError as exc:
-                raise PipelineError(f"--tag value must be an integer, got '{raw_tag}'") from exc
-            if face_tag not in by_tag:
-                raise PipelineError(
-                    f"Face tag {face_tag} does not exist. Available: {sorted(by_tag)}"
-                )
-            entry = dict(by_tag[face_tag])
-            entry.pop("tag", None)
-            entries[name] = entry
-            log.info(
-                "Tagged '%s' -> face %d, centroid %s, area %.4f",
-                name, face_tag, entry["centroid"], entry["area"],
+        if args.list_edges or not recording:
+            print(f"{len(edges)} EDGE(S). Coordinates and lengths in mm:")
+            print()
+            print(fingerprint.format_edge_table(edges))
+            print()
+
+        if not recording:
+            print(
+                "Record the entities you need, for example:\n"
+                f"  python -m tagging.pick {args.project_dir} "
+                "--tag FIXED_END=1 --tag LOAD_FACE=2\n"
+                f"  python -m tagging.pick {args.project_dir} "
+                "--tag OUTER=5 --tag-edge MIDPLANE_LINE=14\n\n"
+                "Every entity a run needs must be recorded in ONE invocation - each "
+                "run of this command rewrites the manifest in full.\n"
             )
+            return 0
+
+        faces_by_tag = {f["tag"]: f for f in faces}
+        edges_by_tag = {e["tag"]: e for e in edges}
+        entries: dict[str, dict] = {}
+
+        def record(items: list[str], by_tag: dict, option: str, kind: str) -> None:
+            for item in items:
+                if "=" not in item:
+                    raise PipelineError(f"{option} expects NAME=TAG, got '{item}'")
+                name, raw_tag = item.split("=", 1)
+                name = name.strip().upper()
+                try:
+                    entity_tag = int(raw_tag)
+                except ValueError as exc:
+                    raise PipelineError(
+                        f"{option} value must be an integer, got '{raw_tag}'"
+                    ) from exc
+                if entity_tag not in by_tag:
+                    raise PipelineError(
+                        f"{kind.capitalize()} tag {entity_tag} does not exist. "
+                        f"Available: {sorted(by_tag)}"
+                    )
+                if name in entries:
+                    raise PipelineError(
+                        f"Tag name '{name}' was given more than once. Names must be unique."
+                    )
+                entry = dict(by_tag[entity_tag])
+                entry.pop("tag", None)
+                entries[name] = entry
+                log.info(
+                    "Tagged '%s' -> %s %d, centroid %s, size %.4f",
+                    name, kind, entity_tag, entry["centroid"], entry["size"],
+                )
+
+        record(args.tag, faces_by_tag, "--tag", "face")
+        record(args.tag_edge, edges_by_tag, "--tag-edge", "edge")
 
         manifest_path = project_dir / "tagging" / "tag_manifest.json"
         fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)

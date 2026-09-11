@@ -19,7 +19,7 @@ def resolve_project_tags(
     project_dir: Path,
     required_tags: set[str],
     allow_ambiguous: bool = False,
-) -> dict[str, int]:
+) -> dict[str, tuple[int, int]]:
     """
     Load the project tag manifest and resolve it against the current geometry.
 
@@ -31,7 +31,7 @@ def resolve_project_tags(
         allow_ambiguous: Debugging flag, forwarded to the resolver.
 
     Returns:
-        Mapping of tag name to topological face tag.
+        Mapping of tag name to (dimension, topological tag).
 
     Raises:
         PipelineError: If the manifest is missing entries the run needs, or if

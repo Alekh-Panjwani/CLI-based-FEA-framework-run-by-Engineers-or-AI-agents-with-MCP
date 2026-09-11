@@ -23,7 +23,7 @@ log = get_logger(__name__)
 def write_geometry_geo(
     step_path: Path,
     geo_path: Path,
-    face_colours: dict[str, tuple[int, tuple[int, int, int]]] | None = None,
+    entity_colours: dict[str, tuple[int, int, tuple[int, int, int]]] | None = None,
     show_labels: bool = True,
 ) -> Path:
     """
@@ -32,9 +32,9 @@ def write_geometry_geo(
     Args:
         step_path: STEP file to load.
         geo_path: Where to write the script.
-        face_colours: Optional mapping of tag name to (face_tag, (r, g, b)).
-            Named faces are coloured and given a physical group so they appear
-            by name in the Gmsh tree.
+        entity_colours: Optional mapping of tag name to
+            (dim, entity_tag, (r, g, b)). Named faces and edges are coloured and
+            given a physical group so they appear by name in the Gmsh tree.
         show_labels: Draw the topological tag number on each face.
 
     Returns:
@@ -58,17 +58,25 @@ def write_geometry_geo(
         "",
         "Geometry.Surfaces = 1;",
         f"Geometry.SurfaceLabels = {1 if show_labels else 0};",
+        f"Geometry.CurveLabels = {1 if show_labels else 0};",
         "Geometry.Points = 0;",
         "Geometry.Curves = 1;",
         "General.Axes = 3;",
         "General.SmallAxes = 1;",
     ]
 
-    if face_colours:
-        lines += ["", "// Tagged faces"]
-        for name, (face_tag, (red, green, blue)) in sorted(face_colours.items()):
-            lines.append(f"Color {{{red}, {green}, {blue}}} {{ Surface{{{face_tag}}}; }}")
-            lines.append(f'Physical Surface("{name}") = {{{face_tag}}};')
+    if entity_colours:
+        lines += ["", "// Tagged entities"]
+        for name, (dim, entity_tag, (red, green, blue)) in sorted(entity_colours.items()):
+            keyword = "Surface" if dim == 2 else "Curve"
+            lines.append(
+                f"Color {{{red}, {green}, {blue}}} {{ {keyword}{{{entity_tag}}}; }}"
+            )
+            lines.append(f'Physical {keyword}("{name}") = {{{entity_tag}}};')
+        if any(dim == 1 for dim, _tag, _colour in entity_colours.values()):
+            lines.append("")
+            lines.append("// Tagged edges are drawn thicker so they stand out.")
+            lines.append("Geometry.LineWidth = 4;")
 
     geo_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     log.info("Wrote viewer script: %s", geo_path)

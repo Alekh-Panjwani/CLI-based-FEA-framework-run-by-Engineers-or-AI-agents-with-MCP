@@ -43,10 +43,10 @@ def build_mesh(
     log.info("--- Meshing stage ---")
     gmsh = gmsh_import.import_step(step_path, verbose=verbose)
     try:
-        face_tags = tag_resolution.resolve_project_tags(
+        entity_tags = tag_resolution.resolve_project_tags(
             gmsh, project_dir, required_tags, allow_ambiguous=allow_ambiguous_tags
         )
-        physical_groups.create_physical_groups(gmsh, face_tags)
+        physical_groups.create_physical_groups(gmsh, entity_tags)
 
         mesh_config.configure_mesh(
             gmsh, element_size=element_size, curvature_elements=curvature_elements
@@ -56,7 +56,7 @@ def build_mesh(
         Path(mesh_path).parent.mkdir(parents=True, exist_ok=True)
         mesh_config.write_mesh(gmsh, mesh_path)
 
-        stats["face_tags"] = face_tags
+        stats["entity_tags"] = entity_tags
         return stats
     finally:
         gmsh_import.finalize_gmsh()

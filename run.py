@@ -126,7 +126,7 @@ def run(
     from tagging import fingerprint
 
     manifest = fingerprint.load_manifest(project_dir / "tagging" / "tag_manifest.json")
-    face_centroids = {
+    entity_centroids = {
         name.upper(): entry["centroid"] for name, entry in manifest["tags"].items()
     }
 
@@ -168,7 +168,7 @@ def run(
             material=material,
             constraints=constraints,
             loads=loads,
-            face_centroids=face_centroids,
+            face_centroids=entity_centroids,
         )
 
         # Captured before the model context closes; needed for validation.

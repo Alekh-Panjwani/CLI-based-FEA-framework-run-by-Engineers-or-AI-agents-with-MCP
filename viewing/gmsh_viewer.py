@@ -92,7 +92,7 @@ def view_geometry(
 
         all_faces = [tag for _, tag in gmsh.model.getEntities(2)]
         gmsh.model.setColor([(2, t) for t in all_faces], *UNTAGGED_COLOUR)
-        face_colours: dict[str, tuple[int, tuple[int, int, int]]] = {}
+        entity_colours: dict[str, tuple[int, int, tuple[int, int, int]]] = {}
 
         if show_tags:
             if project_dir is None:
@@ -105,12 +105,13 @@ def view_geometry(
             print()
             print("TAGGED FACES")
             print("-" * 52)
-            for index, (name, face_tag) in enumerate(sorted(resolved.items())):
+            for index, (name, (dim, entity_tag)) in enumerate(sorted(resolved.items())):
                 colour = TAG_COLOURS[index % len(TAG_COLOURS)]
-                gmsh.model.setColor([(2, face_tag)], *colour)
-                gmsh.model.addPhysicalGroup(2, [face_tag], name=name)
-                face_colours[name] = (face_tag, colour)
-                print(f"  {name:<20} face {face_tag:<4} colour RGB{colour}")
+                gmsh.model.setColor([(dim, entity_tag)], *colour)
+                gmsh.model.addPhysicalGroup(dim, [entity_tag], name=name)
+                entity_colours[name] = (dim, entity_tag, colour)
+                kind = "face" if dim == 2 else "edge"
+                print(f"  {name:<20} {kind} {entity_tag:<4} colour RGB{colour}")
             print("-" * 52)
             print("Untagged faces are grey. Confirm the colours sit on the faces you")
             print("intended before solving.")
@@ -130,7 +131,7 @@ def view_geometry(
             geo_writer.write_geometry_geo(
                 step_path=step_path,
                 geo_path=geo_path,
-                face_colours=face_colours or None,
+                entity_colours=entity_colours or None,
                 show_labels=show_labels,
             )
             native_gmsh.launch(native, geo_path)

@@ -110,9 +110,13 @@ candidate face centroid."""
 FP_AREA_REL_TOL = 0.05
 """Maximum allowed relative difference in face area (5%)."""
 
+FP_LENGTH_REL_TOL = 0.05
+"""Maximum allowed relative difference in edge length (5%)."""
+
 FP_NORMAL_ANGLE_TOL_DEG = 5.0
-"""Maximum allowed angle (degrees) between stored and candidate face normals.
-Comparison is unsigned - see tagging/fingerprint.py for why."""
+"""Maximum allowed angle (degrees) between stored and candidate directions -
+face normals or edge tangents. Comparison is unsigned; see
+tagging/fingerprint.py for why."""
 
 # --------------------------------------------------------------------------- #
 # Validation
