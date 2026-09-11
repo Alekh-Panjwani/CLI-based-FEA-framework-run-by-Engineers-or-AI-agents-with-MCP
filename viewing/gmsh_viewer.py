@@ -32,6 +32,7 @@ import gmsh as _gmsh
 from core.logging_setup import PipelineError, get_logger
 from meshing import gmsh_import
 from tagging import fingerprint
+from viewing import geo_writer, native_gmsh
 
 log = get_logger(__name__)
 
@@ -77,7 +78,8 @@ def view_geometry(
         show_labels: Draw the topological tag number on each face. This is what
             makes click-and-read face identification possible.
     """
-    _require_display()
+    if native_gmsh.find_native_gmsh() is None:
+        _require_display()
 
     gmsh = gmsh_import.import_step(step_path)
     try:
@@ -90,6 +92,7 @@ def view_geometry(
 
         all_faces = [tag for _, tag in gmsh.model.getEntities(2)]
         gmsh.model.setColor([(2, t) for t in all_faces], *UNTAGGED_COLOUR)
+        face_colours: dict[str, tuple[int, tuple[int, int, int]]] = {}
 
         if show_tags:
             if project_dir is None:
@@ -106,6 +109,7 @@ def view_geometry(
                 colour = TAG_COLOURS[index % len(TAG_COLOURS)]
                 gmsh.model.setColor([(2, face_tag)], *colour)
                 gmsh.model.addPhysicalGroup(2, [face_tag], name=name)
+                face_colours[name] = (face_tag, colour)
                 print(f"  {name:<20} face {face_tag:<4} colour RGB{colour}")
             print("-" * 52)
             print("Untagged faces are grey. Confirm the colours sit on the faces you")
@@ -118,6 +122,21 @@ def view_geometry(
             print("Clicking a face reports its entity number in the status bar.")
             print()
 
+        native = native_gmsh.find_native_gmsh()
+        if native is not None:
+            geo_path = Path(step_path).parent / (
+                "_view_tags.geo" if show_tags else "_view_geometry.geo"
+            )
+            geo_writer.write_geometry_geo(
+                step_path=step_path,
+                geo_path=geo_path,
+                face_colours=face_colours or None,
+                show_labels=show_labels,
+            )
+            native_gmsh.launch(native, geo_path)
+            return
+
+        print(native_gmsh.INSTALL_HINT)
         print("Close the Gmsh window to return to the terminal.")
         gmsh.fltk.run()
     finally:
@@ -137,7 +156,8 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
         show_quality: Add an element quality field (minSICN) as a colour map.
             Values near 1 are well-shaped; values approaching 0 are degenerate.
     """
-    _require_display()
+    if native_gmsh.find_native_gmsh() is None:
+        _require_display()
 
     mesh_path = Path(mesh_path)
     if not mesh_path.is_file():
@@ -176,6 +196,14 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
         if show_quality:
             _add_quality_view(_gmsh)
 
+        native = native_gmsh.find_native_gmsh()
+        if native is not None:
+            geo_path = mesh_path.parent / "_view_mesh.geo"
+            geo_writer.write_mesh_geo(mesh_path, geo_path)
+            native_gmsh.launch(native, geo_path)
+            return
+
+        print(native_gmsh.INSTALL_HINT)
         print("Close the Gmsh window to return to the terminal.")
         print()
         _gmsh.fltk.run()

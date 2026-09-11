@@ -6,3 +6,4 @@ projects/*/runs/*/mesh.msh
 projects/*/runs/*/run_log.txt
 .DS_Store
 .claude/settings.local.json
+_view_*.geo
