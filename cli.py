@@ -1,0 +1,375 @@
+"""
+Single entry point for the pipeline.
+
+Running `fea` with no arguments opens an interactive menu: choose a project,
+choose what to do, and it runs. Nothing needs to be memorised, and the virtual
+environment is handled by the `fea` wrapper script rather than being something
+to remember to activate.
+
+Direct commands remain available for anyone who prefers them, and are what the
+menu prints as it goes, so the two are always learnable from each other:
+
+    fea list
+    fea run <project> [run]
+    fea view <project> [run]
+    fea tag <project>
+    fea check <project> [run]
+
+Project and run names may be given bare - `beam_cantilever` rather than
+`projects/beam_cantilever` - since projects always live in the same place.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).parent.resolve()
+PROJECTS_DIR = PROJECT_ROOT / "projects"
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+
+# --------------------------------------------------------------------------- #
+# Discovery
+# --------------------------------------------------------------------------- #
+
+def list_projects() -> list[str]:
+    """Every directory under projects/ that has a project_config.py."""
+    if not PROJECTS_DIR.is_dir():
+        return []
+    return sorted(
+        p.name for p in PROJECTS_DIR.iterdir()
+        if p.is_dir() and (p / "project_config.py").is_file()
+    )
+
+
+def list_runs(project: str) -> list[str]:
+    """Every run directory of a project that has a run_config.py."""
+    runs_dir = PROJECTS_DIR / project / "runs"
+    if not runs_dir.is_dir():
+        return []
+    return sorted(
+        r.name for r in runs_dir.iterdir()
+        if r.is_dir() and (r / "run_config.py").is_file()
+    )
+
+
+def has_results(project: str, run: str) -> bool:
+    results = PROJECTS_DIR / project / "runs" / run / "results"
+    return results.is_dir() and any(results.glob("*.frd"))
+
+
+def has_mesh(project: str, run: str) -> bool:
+    return (PROJECTS_DIR / project / "runs" / run / "mesh.msh").is_file()
+
+
+def has_geometry(project: str) -> bool:
+    geometry = PROJECTS_DIR / project / "geometry"
+    return geometry.is_dir() and any(
+        p.suffix.lower() in (".step", ".stp") for p in geometry.glob("*")
+    )
+
+
+def has_manifest(project: str) -> bool:
+    return (PROJECTS_DIR / project / "tagging" / "tag_manifest.json").is_file()
+
+
+def resolve_project(name: str) -> str:
+    """Accept a bare name, a path, a unique prefix, or a unique substring."""
+    projects = list_projects()
+    candidate = Path(name).name.rstrip("/")
+    if candidate in projects:
+        return candidate
+    matches = [p for p in projects if p.startswith(candidate)]
+    if not matches:
+        # Fall back to a substring match, so "le10" finds "nafems_le10".
+        matches = [p for p in projects if candidate in p]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise SystemExit(
+            f"No project named '{name}'.\nAvailable: {', '.join(projects) or 'none'}"
+        )
+    raise SystemExit(f"'{name}' matches several projects: {', '.join(matches)}")
+
+
+# --------------------------------------------------------------------------- #
+# Command execution
+# --------------------------------------------------------------------------- #
+
+def execute(script: str, arguments: list[str]) -> int:
+    """Run one of the pipeline scripts, echoing the equivalent command first."""
+    command = [sys.executable, str(PROJECT_ROOT / script), *arguments]
+    printable = " ".join(["python", script, *arguments])
+    print(f"\n  $ {printable}\n")
+    return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
+
+
+def execute_module(module: str, arguments: list[str]) -> int:
+    command = [sys.executable, "-m", module, *arguments]
+    printable = " ".join(["python", "-m", module, *arguments])
+    print(f"\n  $ {printable}\n")
+    return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
+
+
+# --------------------------------------------------------------------------- #
+# Interactive menu
+# --------------------------------------------------------------------------- #
+
+def choose(prompt: str, options: list[tuple[str, str]]) -> str | None:
+    """
+    Present a numbered menu and return the chosen key.
+
+    Args:
+        prompt: Heading shown above the options.
+        options: List of (key, label) pairs.
+
+    Returns:
+        The chosen key, or None if the user went back or quit.
+    """
+    print()
+    print(prompt)
+    print("-" * max(len(prompt), 40))
+    for index, (_, label) in enumerate(options, start=1):
+        print(f"  {index:>2}. {label}")
+    print("   b. back      q. quit")
+    print()
+
+    while True:
+        try:
+            answer = input("  > ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            raise SystemExit(0)
+
+        if answer in ("q", "quit", "exit"):
+            raise SystemExit(0)
+        if answer in ("b", "back", ""):
+            return None
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][0]
+        print(f"  Enter 1 to {len(options)}, or b to go back, or q to quit.")
+
+
+def choose_run(project: str, require_results: bool = False) -> str | None:
+    runs = list_runs(project)
+    if require_results:
+        runs = [r for r in runs if has_results(project, r)]
+        if not runs:
+            print(f"\n  No run of {project} has results yet. Run an analysis first.\n")
+            return None
+    if not runs:
+        print(f"\n  {project} has no runs. Create one under "
+              f"projects/{project}/runs/<name>/run_config.py\n")
+        return None
+    if len(runs) == 1:
+        return runs[0]
+
+    labels = []
+    for run in runs:
+        marks = []
+        if has_mesh(project, run):
+            marks.append("meshed")
+        if has_results(project, run):
+            marks.append("solved")
+        labels.append((run, f"{run}" + (f"   ({', '.join(marks)})" if marks else "")))
+    return choose(f"Which run of {project}?", labels)
+
+
+def project_menu(project: str) -> None:
+    while True:
+        actions: list[tuple[str, str]] = []
+        if has_geometry(project):
+            actions.append(("geometry", "View geometry, with face numbers labelled"))
+            actions.append(("tag", "Identify and tag faces or edges"))
+        if has_manifest(project):
+            actions.append(("tags", "Check tagged faces - confirm the BCs are right"))
+        actions.append(("run", "Run an analysis"))
+        if any(has_mesh(project, r) for r in list_runs(project)):
+            actions.append(("mesh", "View the mesh"))
+        if any(has_results(project, r) for r in list_runs(project)):
+            actions.append(("results", "View results"))
+            actions.append(("paraview", "Open results in ParaView"))
+            actions.append(("check", "Check solver determinism"))
+
+        action = choose(f"{project}  -  what would you like to do?", actions)
+        if action is None:
+            return
+
+        if action == "geometry":
+            execute("view.py", [f"projects/{project}", "--geometry"])
+        elif action == "tags":
+            execute("view.py", [f"projects/{project}", "--tags"])
+        elif action == "tag":
+            print("\n  Listing every face and edge. Note the numbers you want, then")
+            print("  record them all in one command - see the example printed at the end.\n")
+            execute_module("tagging.pick", [f"projects/{project}"])
+        elif action == "run":
+            run = choose_run(project)
+            if run:
+                execute("run.py", [f"projects/{project}", run])
+        elif action == "mesh":
+            run = choose_run(project)
+            if run:
+                execute("view.py", [f"projects/{project}", run, "--mesh"])
+        elif action == "results":
+            run = choose_run(project, require_results=True)
+            if run:
+                execute("view.py", [f"projects/{project}", run, "--results"])
+        elif action == "paraview":
+            run = choose_run(project, require_results=True)
+            if run:
+                execute("view.py", [f"projects/{project}", run, "--paraview"])
+        elif action == "check":
+            run = choose_run(project, require_results=True)
+            if run:
+                execute_module("tools.check_solver_determinism",
+                               [f"projects/{project}", run, "--sweep"])
+
+
+def interactive() -> int:
+    projects = list_projects()
+    if not projects:
+        print(f"\nNo projects found in {PROJECTS_DIR}.\n")
+        return 1
+
+    print()
+    print("=" * 52)
+    print("  FEA PIPELINE")
+    print("=" * 52)
+    print("  Every command it runs is printed as it goes, so the")
+    print("  direct form is always visible if you want it.")
+
+    while True:
+        labels = []
+        for project in projects:
+            runs = list_runs(project)
+            solved = sum(1 for r in runs if has_results(project, r))
+            detail = f"{len(runs)} run(s)" + (f", {solved} solved" if solved else "")
+            labels.append((project, f"{project:<24} {detail}"))
+        project = choose("Which project?", labels)
+        if project is None:
+            return 0
+        project_menu(project)
+
+
+# --------------------------------------------------------------------------- #
+# Direct commands
+# --------------------------------------------------------------------------- #
+
+USAGE = """
+fea - FEA pipeline
+
+  fea                          interactive menu, nothing to memorise
+  fea list                     show projects and runs
+  fea run <project> [run]      mesh, solve, validate
+  fea view <project> [run]     view geometry, mesh or results
+  fea tag <project>            list faces and edges for tagging
+  fea check <project> [run]    solver determinism self-test
+
+Anything after the project and run is passed straight through, so the
+underlying options still work:
+
+  fea run beam run_01 --reuse-mesh
+  fea view le10 run_01 --results --field U
+  fea view le10 --tags
+"""
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        return interactive()
+
+    command = argv[0].lower()
+    rest = argv[1:]
+
+    if command in ("-h", "--help", "help"):
+        print(USAGE)
+        return 0
+
+    if command == "list":
+        projects = list_projects()
+        if not projects:
+            print(f"\nNo projects in {PROJECTS_DIR}\n")
+            return 1
+        print()
+        for project in projects:
+            flags = []
+            if not has_geometry(project):
+                flags.append("no geometry")
+            if not has_manifest(project):
+                flags.append("not tagged")
+            print(f"  {project}" + (f"   [{', '.join(flags)}]" if flags else ""))
+            for run in list_runs(project):
+                marks = []
+                if has_mesh(project, run):
+                    marks.append("meshed")
+                if has_results(project, run):
+                    marks.append("solved")
+                print(f"      {run:<16} {', '.join(marks) or 'not run'}")
+        print()
+        return 0
+
+    if command not in ("run", "view", "tag", "check"):
+        print(f"Unknown command '{command}'.")
+        print(USAGE)
+        return 1
+
+    if not rest:
+        print(f"Which project? Try:  fea list\n{USAGE}")
+        return 1
+
+    project = resolve_project(rest[0])
+    remainder = rest[1:]
+
+    if command == "tag":
+        return execute_module("tagging.pick", [f"projects/{project}", *remainder])
+
+    # Separate a run name from pass-through options.
+    run = None
+    if remainder and not remainder[0].startswith("-"):
+        run = remainder[0]
+        remainder = remainder[1:]
+
+    if command == "run":
+        if run is None:
+            runs = list_runs(project)
+            if len(runs) != 1:
+                print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
+                return 1
+            run = runs[0]
+        return execute("run.py", [f"projects/{project}", run, *remainder])
+
+    if command == "view":
+        arguments = [f"projects/{project}"]
+        if run:
+            arguments.append(run)
+        if not remainder:
+            remainder = ["--results"] if run else ["--geometry"]
+        return execute("view.py", [*arguments, *remainder])
+
+    if command == "check":
+        if run is None:
+            runs = [r for r in list_runs(project) if has_results(project, r)]
+            if len(runs) != 1:
+                print(f"Which run? Solved runs: {', '.join(runs) or 'none'}")
+                return 1
+            run = runs[0]
+        return execute_module("tools.check_solver_determinism",
+                              [f"projects/{project}", run, *remainder])
+
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except KeyboardInterrupt:
+        print()
+        sys.exit(130)
+    except BrokenPipeError:
+        # Output was piped into something that closed early, such as `head`.
+        sys.exit(0)

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# fea - entry point for the FEA pipeline.
+#
+# Uses the project's virtual environment directly, so there is nothing to
+# activate and no way to accidentally run against the wrong Python.
+#
+# Install once:
+#     chmod +x fea
+#     ln -sf "$(pwd)/fea" /usr/local/bin/fea
+#
+# After that, `fea` works from any directory.
+
+set -euo pipefail
+
+# Resolve this script's real location, following symlinks, so the symlink in
+# /usr/local/bin still finds the project it points at.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+ROOT="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+VENV_PYTHON="$ROOT/.venv/bin/python"
+if [ ! -x "$VENV_PYTHON" ]; then
+    echo "No virtual environment at $ROOT/.venv" >&2
+    echo "Create it with:  python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
+    exit 1
+fi
+
+exec "$VENV_PYTHON" "$ROOT/cli.py" "$@"
