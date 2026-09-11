@@ -113,6 +113,14 @@ def run(
     if not required_tags:
         raise PipelineError("The run configuration defines neither constraints nor loads.")
 
+    # The validation block measures displacement over a named entity, which is
+    # often not the entity carrying a load or constraint - a UDL case is loaded
+    # on the upper face but measured at the free end. It still needs a physical
+    # group, or there is no node set to read.
+    validation_spec = getattr(run_config, "VALIDATION", None)
+    if validation_spec and validation_spec.get("target"):
+        required_tags.add(str(validation_spec["target"]).upper())
+
     element_size = float(
         getattr(run_config, "ELEMENT_SIZE", getattr(project_config, "DEFAULT_ELEMENT_SIZE"))
     )
@@ -169,6 +177,8 @@ def run(
             constraints=constraints,
             loads=loads,
             face_centroids=entity_centroids,
+            entity_dims={name.upper(): entry["dim"]
+                         for name, entry in manifest["tags"].items()},
         )
 
         # Captured before the model context closes; needed for validation.
@@ -192,18 +202,22 @@ def run(
     print(frd_parser.build_summary(parsed))
 
     # ------------------------------------------------------------- validation
-    spec = getattr(run_config, "VALIDATION", None)
+    spec = validation_spec
     exit_code = 0
     if spec:
         log.info("--- Validation stage ---")
         case = str(spec.get("case", "")).lower()
-        if case != "cantilever_end_load":
+        validators = {
+            "cantilever_end_load": validation.validate_cantilever,
+            "cantilever_udl": validation.validate_cantilever_udl,
+        }
+        if case not in validators:
             raise PipelineError(
-                f"Validation case '{case}' is not implemented. v1 supports "
-                f"'cantilever_end_load' only."
+                f"Validation case '{case}' is not implemented. Available cases: "
+                f"{', '.join(sorted(validators))}."
             )
         target = str(spec["target"]).upper()
-        result = validation.validate_cantilever(
+        result = validators[case](
             parsed=parsed,
             face_node_ids=node_sets[target],
             analytical_spec=spec,

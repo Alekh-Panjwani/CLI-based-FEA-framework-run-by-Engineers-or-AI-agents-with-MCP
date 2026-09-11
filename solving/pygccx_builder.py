@@ -30,6 +30,7 @@ transverse tip load on a cantilever is in-plane with the end face, so pressure
 cannot express it. Hence the coupling approach above.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,37 @@ from meshing.physical_groups import BODY_GROUP_NAME
 log = get_logger(__name__)
 
 _DOF_LABELS = {1: "x", 2: "y", 3: "z"}
+
+
+@dataclass
+class SurfacePressure:
+    """
+    A `*DLOAD` pressure applied to a named element-face surface.
+
+    pygccx's own Dload keyword requires per-element face labels (P1 to P6),
+    which means knowing which local face of each tetrahedron the pressure lands
+    on. CalculiX also accepts a surface name directly, which is what pygccx's
+    `add_surface_from_node_set` already builds - so this small keyword emits
+    that form instead of resolving face labels by hand.
+
+    pygccx writes step keywords with `str(keyword)` and needs only `name` and
+    `desc` attributes alongside, so this is a complete keyword implementation.
+
+    SIGN CONVENTION
+    ---------------
+    CalculiX pressure is positive INTO the face: a positive magnitude pushes
+    along the inward normal, which is compressive. This is stated here because
+    published input decks for the same benchmark problem disagree on the sign,
+    so it is verified by the analytical UDL validation case rather than assumed.
+    """
+
+    surface_name: str
+    magnitude: float
+    name: str = ""
+    desc: str = ""
+
+    def __str__(self) -> str:
+        return f"*DLOAD\n{self.surface_name},P,{self.magnitude:.7e}"
 
 
 def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str]) -> None:
@@ -89,6 +121,7 @@ def build_model(
     constraints: list[dict[str, Any]],
     loads: list[dict[str, Any]],
     face_centroids: dict[str, list[float]],
+    entity_dims: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """
     Populate a pygccx model with material, constraints, loads and a static step.
@@ -97,9 +130,14 @@ def build_model(
         model: A `pygccx.model.Model` with its mesh already loaded.
         material: Material definition from the material loader.
         constraints: List of `{"target": TAG, "dof": [1, 2, 3]}` dictionaries.
-        loads: List of `{"target": TAG, "type": "force", "vector": [fx, fy, fz]}`
-            dictionaries. Vector components are in newtons.
+        loads: List of load dictionaries. Two types are supported:
+            `{"target": TAG, "type": "force", "vector": [fx, fy, fz]}` applies a
+            resultant force in newtons through a distributing coupling, and
+            `{"target": TAG, "type": "pressure", "magnitude": p}` applies a
+            uniform pressure in MPa, positive into the face.
         face_centroids: Mapping of tag name to centroid, used to place pilot nodes.
+        entity_dims: Mapping of tag name to topological dimension. Used to reject
+            pressure on an edge, which has no area and therefore no meaning.
 
     Returns:
         Metadata about what was applied, for logging and post-processing.
@@ -155,14 +193,42 @@ def build_model(
     model.add_steps(step)
     step_keywords: list[Any] = [sk.Static()]
 
+    entity_dims = {k.upper(): v for k, v in (entity_dims or {}).items()}
+
     for entry in loads:
         name = str(entry["target"]).upper()
         load_type = str(entry.get("type", "force")).lower()
-        if load_type != "force":
+        if load_type not in ("force", "pressure"):
             raise PipelineError(
-                f"Load type '{load_type}' on '{name}' is not supported in v1. "
-                f"Only 'force' (a resultant force vector on a face) is implemented."
+                f"Load type '{load_type}' on '{name}' is not supported. "
+                f"Valid types are 'force' and 'pressure'."
             )
+
+        if load_type == "pressure":
+            if entity_dims.get(name) == 1:
+                raise PipelineError(
+                    f"Load on '{name}' is a pressure, but '{name}' is an edge. "
+                    f"Pressure acts over an area, so it cannot be applied to a line. "
+                    f"Use a face, or apply a resultant force instead."
+                )
+            magnitude = float(entry["magnitude"])
+            if magnitude == 0.0:
+                raise PipelineError(f"Pressure on '{name}' is zero.")
+
+            load_set = mesh.get_node_set_by_name(name)
+            surface = mesh.add_surface_from_node_set(
+                f"{name}_PSURF", load_set, enums.ESurfTypes.EL_FACE
+            )
+            step_keywords.append(SurfacePressure(surface.name, magnitude))
+
+            metadata["loads"].append(
+                {"target": name, "type": "pressure", "magnitude": magnitude}
+            )
+            log.info(
+                "Load: uniform pressure %.6g MPa on '%s' (positive acts into the face)",
+                magnitude, name,
+            )
+            continue
 
         vector = [float(v) for v in entry["vector"]]
         if len(vector) != 3:

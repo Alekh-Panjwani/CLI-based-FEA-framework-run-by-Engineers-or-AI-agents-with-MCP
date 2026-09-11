@@ -104,6 +104,52 @@ def cantilever_tip_deflection(
     return euler, timoshenko
 
 
+def cantilever_udl_tip_deflection(
+    pressure: float,
+    length: float,
+    width: float,
+    height: float,
+    youngs_modulus: float,
+    poissons_ratio: float,
+) -> tuple[float, float]:
+    """
+    Closed-form tip deflection of a cantilever under uniformly distributed load.
+
+    The UDL arrives as a pressure on the beam's upper face, so the load per unit
+    length is w = p * b, where b is the face width perpendicular to the beam
+    axis.
+
+        Euler-Bernoulli   delta = w L^4 / (8 E I)
+        shear correction  delta = w L^2 / (2 k A G)
+
+    Args:
+        pressure: Uniform pressure on the loaded face, MPa.
+        length: Beam length, mm.
+        width: Section dimension perpendicular to the load, mm. Also the width
+            of the loaded face.
+        height: Section dimension parallel to the load, mm.
+        youngs_modulus: E, MPa.
+        poissons_ratio: nu.
+
+    Returns:
+        Tuple of (Euler-Bernoulli deflection, Timoshenko deflection), both mm.
+    """
+    if min(abs(pressure), length, width, height, youngs_modulus) <= 0:
+        raise PipelineError("Cantilever UDL analytical inputs must all be non-zero.")
+
+    load_per_length = abs(pressure) * width
+    second_moment = width * height**3 / 12.0
+    euler = load_per_length * length**4 / (8.0 * youngs_modulus * second_moment)
+
+    shear_modulus = youngs_modulus / (2.0 * (1.0 + poissons_ratio))
+    area = width * height
+    shear_term = load_per_length * length**2 / (
+        2.0 * TIMOSHENKO_SHEAR_COEFF_RECTANGLE * area * shear_modulus
+    )
+
+    return euler, euler + shear_term
+
+
 def measure_face_deflection(
     parsed: dict[str, Any],
     face_node_ids: list[int],
@@ -144,6 +190,82 @@ def measure_face_deflection(
         )
 
     return float(np.mean(parsed["displacement"][indices, direction]))
+
+
+def validate_cantilever_udl(
+    parsed: dict[str, Any],
+    face_node_ids: list[int],
+    analytical_spec: dict[str, Any],
+    material: dict[str, Any],
+    tolerance: float = cfg.VALIDATION_REL_TOL,
+) -> ValidationResult:
+    """
+    Compare simulated tip deflection against the cantilever UDL closed-form
+    solution.
+
+    This case exists primarily to verify the pressure load path. A concentrated
+    force and a distributed pressure travel through completely different
+    CalculiX keywords, so proving one says nothing about the other. It also
+    catches a sign error immediately: if the pressure convention were inverted,
+    the beam would deflect the wrong way and the comparison would be nowhere
+    near.
+
+    Args:
+        parsed: Output of `frd_parser.parse_frd`.
+        face_node_ids: Node ids of the free end face, where deflection is measured.
+        analytical_spec: Dictionary with `pressure`, `length`, `width`, `height`
+            and `direction` (0/1/2).
+        material: Material definition dictionary.
+        tolerance: Relative tolerance against the Euler-Bernoulli prediction.
+
+    Returns:
+        A `ValidationResult`.
+    """
+    direction = int(analytical_spec["direction"])
+    signed = measure_face_deflection(parsed, face_node_ids, direction)
+    simulated = abs(signed)
+
+    euler, timoshenko = cantilever_udl_tip_deflection(
+        pressure=float(analytical_spec["pressure"]),
+        length=float(analytical_spec["length"]),
+        width=float(analytical_spec["width"]),
+        height=float(analytical_spec["height"]),
+        youngs_modulus=float(material["youngs_modulus"]),
+        poissons_ratio=float(material["poissons_ratio"]),
+    )
+
+    expected_sign = analytical_spec.get("expected_sign")
+    if expected_sign is not None and signed != 0.0:
+        if (signed > 0) != (float(expected_sign) > 0):
+            raise PipelineError(
+                f"The beam deflected in the wrong direction: measured "
+                f"{signed:+.6g} mm along axis {direction}, expected the opposite "
+                f"sign. A pressure load acting the wrong way is the usual cause - "
+                f"CalculiX pressure is positive INTO the face."
+            )
+
+    error_euler = (simulated - euler) / euler
+    error_timoshenko = (simulated - timoshenko) / timoshenko
+
+    result = ValidationResult(
+        case="cantilever_udl",
+        quantity="tip deflection (mean over free end face)",
+        simulated=simulated,
+        analytical_euler=euler,
+        analytical_timoshenko=timoshenko,
+        relative_error_euler=error_euler,
+        relative_error_timoshenko=error_timoshenko,
+        tolerance=tolerance,
+        passed=abs(error_euler) <= tolerance,
+    )
+
+    log.info(
+        "Validation: simulated %.6g mm (%+.6g signed) vs Euler-Bernoulli %.6g mm "
+        "(%+.3f%%) -> %s",
+        simulated, signed, euler, error_euler * 100.0,
+        "PASS" if result.passed else "FAIL",
+    )
+    return result
 
 
 def validate_cantilever(
