@@ -1,0 +1,9 @@
+{
+  "name": "le10_steel",
+  "display_name": "NAFEMS LE10 benchmark material (specified, not measured)",
+  "unit_system": "mm-N-MPa-t",
+  "youngs_modulus": 210000.0,
+  "poissons_ratio": 0.3,
+  "density": 7.8e-9,
+  "notes": "Properties specified by the NAFEMS LE10 benchmark definition, not measured from any real material. Do not use for engineering analysis of an actual part - use a material entry with a traceable source instead."
+}

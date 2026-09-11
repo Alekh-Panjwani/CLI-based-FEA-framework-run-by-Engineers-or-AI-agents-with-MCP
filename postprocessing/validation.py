@@ -66,6 +66,101 @@ class ValidationResult:
         ]) + "\n"
 
 
+@dataclass
+class BenchmarkValidationResult:
+    """
+    Outcome of comparing a simulated value against a published benchmark.
+
+    Distinct from `ValidationResult`, which compares against a closed-form
+    expression this pipeline evaluates itself. A published benchmark has a
+    citation and a fixed reference number, and carries no analytical variants
+    to report alongside it.
+    """
+
+    case: str
+    quantity: str
+    simulated: float
+    reference: float
+    source: str
+    relative_error: float
+    tolerance: float
+    passed: bool
+    location: tuple[float, float, float]
+    node_id: int
+    node_distance: float
+    notes: str = ""
+
+    def report(self) -> str:
+        status = "PASS" if self.passed else "FAIL"
+        lines = [
+            "BENCHMARK VALIDATION",
+            "=" * 60,
+            f"Case               : {self.case}",
+            f"Quantity           : {self.quantity}",
+            f"Location           : ({self.location[0]:.4g}, {self.location[1]:.4g}, "
+            f"{self.location[2]:.4g}) mm",
+            f"Nearest node       : {self.node_id}, {self.node_distance:.4g} mm away",
+            "",
+            f"Simulated          : {self.simulated:.6g} MPa",
+            f"Reference          : {self.reference:.6g} MPa   "
+            f"(error {self.relative_error:+.3%})",
+            f"Source             : {self.source}",
+            "",
+            f"Tolerance          : {self.tolerance:.1%}",
+            f"Result             : {status}",
+        ]
+        if self.notes:
+            lines += ["", self.notes]
+        return "\n".join(lines) + "\n"
+
+
+STRESS_COMPONENTS = {"xx": 0, "yy": 1, "zz": 2, "xy": 3, "yz": 4, "zx": 5}
+"""CalculiX writes the stress tensor in this component order."""
+
+
+def measure_point_stress(
+    parsed: dict[str, Any],
+    point: tuple[float, float, float],
+    component: str,
+) -> tuple[float, int, float]:
+    """
+    Read one stress component at the node nearest a given coordinate.
+
+    Args:
+        parsed: Output of `frd_parser.parse_frd`, including node coordinates.
+        point: Target coordinate in mm.
+        component: One of xx, yy, zz, xy, yz, zx.
+
+    Returns:
+        Tuple of (stress value in MPa, node id, distance from the point in mm).
+    """
+    if component not in STRESS_COMPONENTS:
+        raise PipelineError(
+            f"Unknown stress component '{component}'. Valid: "
+            f"{', '.join(sorted(STRESS_COMPONENTS))}"
+        )
+    if "stress" not in parsed:
+        raise PipelineError(
+            "The result file contains no stress data, so a stress benchmark cannot "
+            "be evaluated."
+        )
+    if "coordinates" not in parsed:
+        raise PipelineError(
+            "The parsed results carry no node coordinates, which are needed to "
+            "locate a point. Re-run the analysis."
+        )
+
+    coordinates = parsed["coordinates"]
+    distances = np.linalg.norm(coordinates - np.asarray(point, dtype=float), axis=1)
+    index = int(np.argmin(distances))
+
+    return (
+        float(parsed["stress"][index, STRESS_COMPONENTS[component]]),
+        int(parsed["node_ids"][index]),
+        float(distances[index]),
+    )
+
+
 def cantilever_tip_deflection(
     force: float,
     length: float,
@@ -192,9 +287,116 @@ def measure_face_deflection(
     return float(np.mean(parsed["displacement"][indices, direction]))
 
 
+LE10_SOURCE = (
+    "Test LE10, NAFEMS Publication TNSB Rev. 3, 'The Standard NAFEMS "
+    "Benchmarks', October 1990"
+)
+
+LE10_MESH_NOTE = (
+    "Note on mesh density. A point stress is an extrapolated nodal value, not a\n"
+    "converged field value, so it is sensitive to how elements happen to meet at\n"
+    "the point. Abaqus's own verification manual reports C3D10 giving +1.15% on\n"
+    "their coarse mesh and +7.24% on their fine one - worse with refinement -\n"
+    "because several elements meet at point D on the coarse mesh and only one\n"
+    "does on the fine one.\n"
+    "\n"
+    "That does NOT reproduce on this pipeline's Gmsh meshes, which converge\n"
+    "monotonically:\n"
+    "\n"
+    "    300 mm elements      987 elements    -5.543 MPa   -3.03%\n"
+    "    200 mm elements    2 646 elements    -5.442 MPa   -1.15%\n"
+    "    150 mm elements    5 150 elements    -5.433 MPa   -0.99%\n"
+    "    100 mm elements   17 208 elements    -5.367 MPa   +0.24%\n"
+    "\n"
+    "The element size is pinned in the run configuration for reproducibility,\n"
+    "not because refining it would hurt. The general caution stands: a point\n"
+    "stress depends on local mesh topology in a way a field quantity does not,\n"
+    "so it is not evidence of convergence on its own."
+)
+
+def validate_nafems_le10(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    analytical_spec: dict[str, Any],
+    material: dict[str, Any],
+    tolerance: float | None = None,
+) -> BenchmarkValidationResult:
+    """
+    Compare a point stress against the NAFEMS LE10 published reference.
+
+    LE10 is a thick elliptic plate with an elliptic hole under uniform
+    pressure. The target is the direct stress in the y direction at point D on
+    the upper surface, for which NAFEMS publishes -5.38 MPa.
+
+    This is the first case in the regression bed that validates STRESS rather
+    than displacement. The cantilever cases prove the pipeline computes
+    deflection correctly; they say nothing about whether the stress field is
+    right, because a displacement check is insensitive to errors that a stress
+    check is not.
+
+    Args:
+        parsed: Output of `frd_parser.parse_frd`, including coordinates.
+        node_sets: Unused; present so every validator shares one signature.
+        analytical_spec: Dictionary with `point`, `component`, `reference` and
+            optionally `tolerance`.
+        material: Material definition, used only to report what was solved.
+        tolerance: Overrides the spec's tolerance if given.
+
+    Returns:
+        A `BenchmarkValidationResult`.
+    """
+    point = tuple(float(v) for v in analytical_spec["point"])
+    component = str(analytical_spec.get("component", "yy")).lower()
+    reference = float(analytical_spec["reference"])
+    if tolerance is None:
+        tolerance = float(analytical_spec.get("tolerance", 0.10))
+
+    simulated, node_id, distance = measure_point_stress(parsed, point, component)
+
+    if distance > 1.0:
+        raise PipelineError(
+            f"The nearest node to {point} is {distance:.4g} mm away. The benchmark "
+            f"point must coincide with a node, or the stress read there is not the "
+            f"benchmark's quantity. Check the geometry and the mesh."
+        )
+
+    if reference != 0.0 and simulated != 0.0 and (simulated > 0) != (reference > 0):
+        raise PipelineError(
+            f"Stress at the benchmark point came out {simulated:+.6g} MPa, but the "
+            f"reference is {reference:+.6g} MPa - opposite in sign. The pressure is "
+            f"most likely acting the wrong way, or a constraint is on the wrong "
+            f"face. A magnitude comparison would have hidden this."
+        )
+
+    relative_error = (simulated - reference) / abs(reference)
+    passed = abs(relative_error) <= tolerance
+
+    result = BenchmarkValidationResult(
+        case="nafems_le10",
+        quantity=f"direct stress sigma_{component} at point D",
+        simulated=simulated,
+        reference=reference,
+        source=LE10_SOURCE,
+        relative_error=relative_error,
+        tolerance=tolerance,
+        passed=passed,
+        location=point,
+        node_id=node_id,
+        node_distance=distance,
+        notes=LE10_MESH_NOTE,
+    )
+
+    log.info(
+        "Validation: sigma_%s at D = %.6g MPa vs reference %.6g MPa (%+.3f%%) -> %s",
+        component, simulated, reference, relative_error * 100.0,
+        "PASS" if passed else "FAIL",
+    )
+    return result
+
+
 def validate_cantilever_udl(
     parsed: dict[str, Any],
-    face_node_ids: list[int],
+    node_sets: dict[str, list[int]],
     analytical_spec: dict[str, Any],
     material: dict[str, Any],
     tolerance: float = cfg.VALIDATION_REL_TOL,
@@ -212,7 +414,7 @@ def validate_cantilever_udl(
 
     Args:
         parsed: Output of `frd_parser.parse_frd`.
-        face_node_ids: Node ids of the free end face, where deflection is measured.
+        node_sets: Mapping of tag name to node ids, keyed by the spec's `target`.
         analytical_spec: Dictionary with `pressure`, `length`, `width`, `height`
             and `direction` (0/1/2).
         material: Material definition dictionary.
@@ -222,7 +424,8 @@ def validate_cantilever_udl(
         A `ValidationResult`.
     """
     direction = int(analytical_spec["direction"])
-    signed = measure_face_deflection(parsed, face_node_ids, direction)
+    target = str(analytical_spec["target"]).upper()
+    signed = measure_face_deflection(parsed, node_sets[target], direction)
     simulated = abs(signed)
 
     euler, timoshenko = cantilever_udl_tip_deflection(
@@ -270,7 +473,7 @@ def validate_cantilever_udl(
 
 def validate_cantilever(
     parsed: dict[str, Any],
-    face_node_ids: list[int],
+    node_sets: dict[str, list[int]],
     analytical_spec: dict[str, Any],
     material: dict[str, Any],
     tolerance: float = cfg.VALIDATION_REL_TOL,
@@ -280,7 +483,7 @@ def validate_cantilever(
 
     Args:
         parsed: Output of `frd_parser.parse_frd`.
-        face_node_ids: Node ids of the loaded end face.
+        node_sets: Mapping of tag name to node ids, keyed by the spec's `target`.
         analytical_spec: Dictionary with `force`, `length`, `width`, `height`
             and `direction` (0/1/2).
         material: Material definition dictionary.
@@ -290,7 +493,8 @@ def validate_cantilever(
         A `ValidationResult`.
     """
     direction = int(analytical_spec["direction"])
-    simulated = abs(measure_face_deflection(parsed, face_node_ids, direction))
+    target = str(analytical_spec["target"]).upper()
+    simulated = abs(measure_face_deflection(parsed, node_sets[target], direction))
 
     euler, timoshenko = cantilever_tip_deflection(
         force=float(analytical_spec["force"]),

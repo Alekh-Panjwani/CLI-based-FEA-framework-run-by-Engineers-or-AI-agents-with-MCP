@@ -23,6 +23,57 @@ from core.logging_setup import PipelineError, get_logger
 log = get_logger(__name__)
 
 
+def parse_node_coordinates(inp_path: Path) -> dict[int, tuple[float, float, float]]:
+    """
+    Read node coordinates from a CalculiX input file.
+
+    The .frd result format carries results but not, in a form pygccx exposes,
+    the node coordinates. They are taken from the .inp instead, which is the
+    same numbering the solver used - reading them back from the mesh file
+    would risk a different node ordering.
+
+    Args:
+        inp_path: Path to the CalculiX input file.
+
+    Returns:
+        Mapping of node id to (x, y, z).
+    """
+    inp_path = Path(inp_path)
+    if not inp_path.is_file():
+        raise PipelineError(f"CalculiX input file not found: {inp_path}")
+
+    coordinates: dict[int, tuple[float, float, float]] = {}
+    in_node_block = False
+
+    for line in inp_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("**"):
+            continue
+        if stripped.startswith("*"):
+            in_node_block = stripped.upper().startswith("*NODE") and \
+                not stripped.upper().startswith("*NODE FILE") and \
+                not stripped.upper().startswith("*NODE PRINT") and \
+                not stripped.upper().startswith("*NODE OUTPUT")
+            continue
+        if not in_node_block:
+            continue
+        parts = [p.strip() for p in stripped.split(",")]
+        if len(parts) < 4:
+            continue
+        try:
+            coordinates[int(parts[0])] = (
+                float(parts[1]), float(parts[2]), float(parts[3])
+            )
+        except ValueError:
+            continue
+
+    if not coordinates:
+        raise PipelineError(f"No node coordinates found in {inp_path}")
+
+    log.info("Read %d node coordinates from %s", len(coordinates), inp_path.name)
+    return coordinates
+
+
 def parse_frd(frd_path: Path) -> dict[str, Any]:
     """
     Read a CalculiX .frd file into numpy arrays.
@@ -66,6 +117,28 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
         "disp_magnitude": disp_magnitude,
         "step_time": float(disp_set.step_time),
     }
+
+    # Node coordinates come from the input file, so that a point-located result
+    # can be found. Absent only if the .inp is missing, which is not fatal for
+    # displacement-only post-processing.
+    inp_path = frd_path.with_suffix(".inp")
+    if inp_path.is_file():
+        lookup = parse_node_coordinates(inp_path)
+        missing = [int(n) for n in node_ids if int(n) not in lookup]
+        if missing:
+            log.warning(
+                "%d result node(s) have no coordinate in %s; point lookups may fail.",
+                len(missing), inp_path.name,
+            )
+        parsed["coordinates"] = np.array(
+            [lookup.get(int(n), (np.nan, np.nan, np.nan)) for n in node_ids],
+            dtype=np.float64,
+        )
+    else:
+        log.warning(
+            "No %s alongside the results, so node coordinates are unavailable and "
+            "point-located validation cannot run.", inp_path.name,
+        )
 
     stress_sets = result.get_result_sets_by(entity=enums.EFrdEntities.STRESS)
     if stress_sets:

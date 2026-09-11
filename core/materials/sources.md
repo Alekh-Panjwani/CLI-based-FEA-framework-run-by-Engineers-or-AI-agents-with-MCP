@@ -52,3 +52,28 @@ figures, the full citation, and the date of transcription.
    filename and `unit_system` must be `mm-N-MPa-t`, or the loader will refuse it.
 2. Add a section to this file recording source, date, and condition.
 3. No code changes are required — the loader discovers files automatically.
+
+---
+
+## le10_steel — NAFEMS LE10 benchmark material
+
+| Property | Value | Notes |
+|---|---|---|
+| Young's modulus | 210 000 MPa | 210 GPa, specified by the benchmark |
+| Poisson's ratio | 0.3 | Specified by the benchmark |
+| Density | 7.8 × 10⁻⁹ t/mm³ | 7 800 kg/m³, not used by a linear-static solve |
+
+**These are specified values, not measured ones.** They define the benchmark
+problem; they are not a claim about any real steel. Published in GPa and
+converted once here by a factor of 1000.
+
+**Source:** Test LE10, NAFEMS Publication TNSB Rev. 3, "The Standard NAFEMS
+Benchmarks", October 1990. Values cross-checked against the Abaqus verification
+manual entry for LE10 and the Altair OptiStruct verification problem OS-V 0060,
+which agree.
+
+**Do not use this entry for engineering analysis of a real part.** It exists so
+the benchmark is reproduced exactly as defined. A real analysis needs a material
+whose properties trace to a handbook or supplier datasheet.
+
+**Entered:** 2026-09-11, when the LE10 validation case was added.

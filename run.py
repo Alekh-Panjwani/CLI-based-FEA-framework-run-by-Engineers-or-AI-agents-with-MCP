@@ -210,16 +210,16 @@ def run(
         validators = {
             "cantilever_end_load": validation.validate_cantilever,
             "cantilever_udl": validation.validate_cantilever_udl,
+            "nafems_le10": validation.validate_nafems_le10,
         }
         if case not in validators:
             raise PipelineError(
                 f"Validation case '{case}' is not implemented. Available cases: "
                 f"{', '.join(sorted(validators))}."
             )
-        target = str(spec["target"]).upper()
         result = validators[case](
             parsed=parsed,
-            face_node_ids=node_sets[target],
+            node_sets=node_sets,
             analytical_spec=spec,
             material=material,
         )

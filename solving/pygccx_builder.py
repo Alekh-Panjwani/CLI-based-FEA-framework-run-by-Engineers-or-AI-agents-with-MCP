@@ -178,8 +178,16 @@ def build_model(
             )
 
         node_set = mesh.get_node_set_by_name(name)
+        # pygccx rejects last_dof == first_dof; a single degree of freedom is
+        # expressed by omitting last_dof entirely. Both forms are valid
+        # CalculiX, and single-DOF constraints are how symmetry planes and
+        # line supports are written.
         model.add_model_keywords(
-            mk.Boundary(node_set, first_dof=dofs[0], last_dof=dofs[-1])
+            mk.Boundary(
+                node_set,
+                first_dof=dofs[0],
+                last_dof=dofs[-1] if len(dofs) > 1 else None,
+            )
         )
         label = "".join(_DOF_LABELS[d] for d in dofs)
         metadata["constraints"].append({"target": name, "dof": dofs})
