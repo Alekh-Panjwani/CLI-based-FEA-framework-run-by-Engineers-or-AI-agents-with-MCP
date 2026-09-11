@@ -1,0 +1,183 @@
+"""
+Result conversion for ParaView.
+
+CalculiX writes its own `.frd` format, which ParaView cannot read. `ccx2paraview`
+converts it to VTU, computing von Mises and principal stresses on the way and
+carrying across the CalculiX error estimate.
+
+Fields present in the converted file:
+
+    U            displacement vector, mm
+    S            stress tensor, 6 components, MPa
+    S_Mises      von Mises equivalent stress, MPa
+    S_Principal  principal stresses, MPa
+    RF           reaction force vector, N
+    ERROR        CalculiX stress error estimate, %
+
+The `ERROR` field deserves attention. It estimates the discretisation error in
+the stress field element by element. High values mark regions where the mesh is
+too coarse for the stress result to be believed - which is exactly the
+information a contour plot alone will not give you.
+"""
+
+from pathlib import Path
+
+from core.logging_setup import PipelineError, get_logger
+
+log = get_logger(__name__)
+
+
+# --------------------------------------------------------------------------- #
+# Upstream bug workaround
+# --------------------------------------------------------------------------- #
+
+def _patch_ccx2paraview_principal_stress() -> bool:
+    """
+    Work around a crash in ccx2paraview 3.2.0 when computing principal stresses.
+
+    THE BUG
+    -------
+    `FRD.calculate_principal` computes principal stresses with
+    `sorted(np.linalg.eigvals(tensor).tolist())`. `eigvals` is the general
+    non-symmetric eigenvalue solver, so it may return a complex dtype even
+    when every imaginary part is zero - and Python cannot sort complex
+    numbers at all, so the conversion raises:
+
+        TypeError: '<' not supported between instances of 'complex' and 'complex'
+
+    Whether it triggers depends on the LAPACK backend. macOS builds of numpy
+    use Apple's Accelerate framework, which returns complex here; the OpenBLAS
+    builds common on Linux return real values and never trip it. That is why
+    this reproduces reliably on one machine and not at all on another.
+
+    THE FIX
+    -------
+    A stress tensor is symmetric by construction, so `np.linalg.eigvalsh` is
+    the correct solver: it exploits symmetry, is faster, and is guaranteed to
+    return real eigenvalues already sorted in ascending order. The patched
+    function is otherwise identical to the original, and produces identical
+    numbers where the original runs at all.
+
+    This is a third-party defect, not a pipeline one. The patch is applied at
+    the point of use and touches nothing on disk. Remove it once a fixed
+    ccx2paraview is released.
+
+    Returns:
+        True if the patch was applied, False if it was not needed.
+    """
+    import numpy as np
+
+    from ccx2paraview import common as ccx_common
+
+    frd_class = getattr(ccx_common, "FRD", None)
+    block_class = getattr(ccx_common, "NodalResultsBlock", None)
+    if frd_class is None or block_class is None:
+        log.warning(
+            "ccx2paraview internals have changed; the principal-stress patch was "
+            "not applied. If conversion crashes on complex eigenvalues, the "
+            "workaround in viewing/vtu_export.py needs updating."
+        )
+        return False
+
+    if getattr(frd_class.calculate_principal, "_pipeline_patched", False):
+        return True
+
+    def calculate_principal(self, b):
+        """Append the tensor's eigenvalues. Patched: symmetric solver."""
+        b1 = block_class()
+        b1.name = b.name + "_Principal"
+        b1.components = ("Min", "Mid", "Max", "Worst")
+        b1.ncomps = len(b1.components)
+        b1.inc = b.inc
+        b1.step = b.step
+
+        for node_num in b.node_block.get_node_numbers():
+            data = b.results[node_num]
+            t_xx, t_yy, t_zz, t_xy, t_yz, t_xz = (float(v) for v in data[:6])
+            tensor = np.array(
+                [[t_xx, t_xy, t_xz],
+                 [t_xy, t_yy, t_yz],
+                 [t_xz, t_yz, t_zz]],
+                dtype=float,
+            )
+
+            # eigvalsh: symmetric solver, real results, ascending order.
+            eigenvalues = np.linalg.eigvalsh(tensor).tolist()
+
+            if abs(eigenvalues[0]) > abs(eigenvalues[-1]):
+                eigenvalues.append(eigenvalues[0])
+            else:
+                eigenvalues.append(eigenvalues[-1])
+            b1.results[node_num] = eigenvalues
+
+        b1.get_some_log()
+        return b1
+
+    calculate_principal._pipeline_patched = True
+    frd_class.calculate_principal = calculate_principal
+    log.info(
+        "Applied workaround for ccx2paraview principal-stress complex-eigenvalue bug."
+    )
+    return True
+
+
+def frd_to_vtu(frd_path: Path) -> Path:
+    """
+    Convert a CalculiX result file to VTU.
+
+    Args:
+        frd_path: Path to the .frd file.
+
+    Returns:
+        Path to the written .vtu file.
+
+    Raises:
+        PipelineError: If ccx2paraview is not installed, the input is missing,
+            or no output was produced.
+    """
+    try:
+        from ccx2paraview import Converter
+    except ImportError as exc:
+        raise PipelineError(
+            "ccx2paraview is not installed, so results cannot be converted for "
+            "ParaView.\nInstall it with:\n    pip install ccx2paraview"
+        ) from exc
+
+    frd_path = Path(frd_path)
+    if not frd_path.is_file():
+        raise PipelineError(f"Result file not found: {frd_path}")
+
+    _patch_ccx2paraview_principal_stress()
+
+    log.info("Converting %s to VTU...", frd_path.name)
+    Converter(str(frd_path), ["vtu"]).run()
+
+    vtu_path = frd_path.with_suffix(".vtu")
+    if not vtu_path.is_file():
+        # Multi-step results are numbered; take the last increment.
+        candidates = sorted(frd_path.parent.glob(f"{frd_path.stem}*.vtu"))
+        if not candidates:
+            raise PipelineError(
+                f"ccx2paraview ran but produced no .vtu file alongside {frd_path}."
+            )
+        vtu_path = candidates[-1]
+
+    log.info("VTU written: %s (%.1f MB)", vtu_path.name, vtu_path.stat().st_size / 1e6)
+    return vtu_path
+
+
+def find_vtu(results_dir: Path) -> Path:
+    """
+    Locate the VTU file in a results directory.
+
+    Raises:
+        PipelineError: If none is present.
+    """
+    results_dir = Path(results_dir)
+    candidates = sorted(results_dir.glob("*.vtu"))
+    if not candidates:
+        raise PipelineError(
+            f"No .vtu file in {results_dir}. Re-run the analysis, or convert an "
+            f"existing result with:  python view.py <project> <run> --export-vtu"
+        )
+    return candidates[-1]

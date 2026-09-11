@@ -1,0 +1,21 @@
+# Python 3.10 or newer is required by pygccx.
+#
+# pygccx is NOT on PyPI. Install it from a release wheel:
+#   https://github.com/calculix/pygccx/releases
+#   pip install pygccx-<version>-py3-none-any.whl
+#
+# CalculiX itself is not a Python package. On macOS:
+#   brew install costerwi/calculix/calculix-ccx
+
+gmsh>=4.11
+numpy>=1.22.4
+scipy>=1.9.0
+
+# Visualisation
+ccx2paraview>=3.2.0    # converts CalculiX .frd results to VTU for ParaView
+pyvista>=0.44          # instant interactive result viewer
+
+# ParaView itself is a desktop application, not a Python package:
+#   brew install --cask paraview
+# The Gmsh GUI needs no separate install - it ships inside the gmsh package
+# above, as an executable in the virtual environment's bin directory.

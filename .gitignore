@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+projects/*/runs/*/results/
+projects/*/runs/*/mesh.msh
+projects/*/runs/*/run_log.txt
+.DS_Store

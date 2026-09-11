@@ -1,0 +1,229 @@
+"""
+Pre-processing visualisation through the Gmsh GUI.
+
+Gmsh is a preprocessor, not merely a mesh viewer. It draws the imported solid,
+labels every face with its topological tag, lets faces be selected by clicking,
+displays named physical groups as a toggleable tree, and shows the generated
+mesh with clipping planes. That covers everything needed to set up an analysis
+and to confirm afterwards that the boundary conditions landed where intended.
+
+The Gmsh application ships inside the `gmsh` Python package, so no separate
+installation is required.
+
+FACE IDENTIFICATION WORKFLOW
+----------------------------
+    python view.py <project> --geometry --labels
+
+Face tags are drawn directly on the model. Rotate to the face you want, read
+its number, and record it:
+
+    python -m tagging.pick <project> --tag FIXED_END=1 --tag LOAD_FACE=2
+
+Then confirm the choice visually before solving anything:
+
+    python view.py <project> --tags
+"""
+
+from pathlib import Path
+from typing import Any
+
+import gmsh as _gmsh
+
+from core.logging_setup import PipelineError, get_logger
+from meshing import gmsh_import
+from tagging import fingerprint
+
+log = get_logger(__name__)
+
+VIEWER_MODEL_NAME = "fea_pipeline_viewer"
+
+# Distinct, high-contrast colours assigned to tagged faces in order.
+TAG_COLOURS: list[tuple[int, int, int]] = [
+    (200, 40, 40),     # red
+    (40, 90, 200),     # blue
+    (40, 160, 70),     # green
+    (220, 140, 30),    # orange
+    (150, 60, 190),    # purple
+    (30, 170, 180),    # teal
+]
+UNTAGGED_COLOUR = (190, 190, 190)
+
+
+def _require_display() -> None:
+    """Fail clearly rather than hanging if no window system is available."""
+    import os
+    import sys
+
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        raise PipelineError(
+            "No display is available, so the Gmsh window cannot be opened. "
+            "On a headless machine, use --screenshot with the results viewer instead."
+        )
+
+
+def view_geometry(
+    step_path: Path,
+    project_dir: Path | None = None,
+    show_tags: bool = False,
+    show_labels: bool = True,
+) -> None:
+    """
+    Open the geometry in the Gmsh GUI.
+
+    Args:
+        step_path: STEP file to display.
+        project_dir: Project root. Required when `show_tags` is True.
+        show_tags: Colour and name the faces recorded in the tag manifest.
+        show_labels: Draw the topological tag number on each face. This is what
+            makes click-and-read face identification possible.
+    """
+    _require_display()
+
+    gmsh = gmsh_import.import_step(step_path)
+    try:
+        gmsh.option.setNumber("Geometry.Surfaces", 1)
+        gmsh.option.setNumber("Geometry.SurfaceLabels", 1 if show_labels else 0)
+        gmsh.option.setNumber("Geometry.Points", 0)
+        gmsh.option.setNumber("Geometry.Curves", 1)
+        gmsh.option.setNumber("General.Axes", 3)
+        gmsh.option.setNumber("General.SmallAxes", 1)
+
+        all_faces = [tag for _, tag in gmsh.model.getEntities(2)]
+        gmsh.model.setColor([(2, t) for t in all_faces], *UNTAGGED_COLOUR)
+
+        if show_tags:
+            if project_dir is None:
+                raise PipelineError("project_dir is required when show_tags is True.")
+            manifest = fingerprint.load_manifest(
+                Path(project_dir) / "tagging" / "tag_manifest.json"
+            )
+            resolved = fingerprint.resolve_tags(gmsh, manifest)
+
+            print()
+            print("TAGGED FACES")
+            print("-" * 52)
+            for index, (name, face_tag) in enumerate(sorted(resolved.items())):
+                colour = TAG_COLOURS[index % len(TAG_COLOURS)]
+                gmsh.model.setColor([(2, face_tag)], *colour)
+                gmsh.model.addPhysicalGroup(2, [face_tag], name=name)
+                print(f"  {name:<20} face {face_tag:<4} colour RGB{colour}")
+            print("-" * 52)
+            print("Untagged faces are grey. Confirm the colours sit on the faces you")
+            print("intended before solving.")
+            print()
+        else:
+            print()
+            print(f"{len(all_faces)} face(s). Tag numbers are drawn on the model.")
+            print("Rotate with left-drag, zoom with scroll, pan with middle-drag.")
+            print("Clicking a face reports its entity number in the status bar.")
+            print()
+
+        print("Close the Gmsh window to return to the terminal.")
+        gmsh.fltk.run()
+    finally:
+        gmsh_import.finalize_gmsh()
+
+
+def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
+    """
+    Open a generated mesh in the Gmsh GUI.
+
+    Physical groups appear in the left-hand tree and can be toggled
+    individually, which is the quickest way to confirm that a named face
+    covers the region intended.
+
+    Args:
+        mesh_path: Path to the .msh file.
+        show_quality: Add an element quality field (minSICN) as a colour map.
+            Values near 1 are well-shaped; values approaching 0 are degenerate.
+    """
+    _require_display()
+
+    mesh_path = Path(mesh_path)
+    if not mesh_path.is_file():
+        raise PipelineError(
+            f"No mesh at {mesh_path}. Run the analysis once to generate it."
+        )
+
+    if not _gmsh.isInitialized():
+        _gmsh.initialize()
+
+    if VIEWER_MODEL_NAME in _gmsh.model.list():
+        _gmsh.model.setCurrent(VIEWER_MODEL_NAME)
+        _gmsh.model.remove()
+    _gmsh.model.add(VIEWER_MODEL_NAME)
+    _gmsh.model.setCurrent(VIEWER_MODEL_NAME)
+
+    try:
+        _gmsh.merge(str(mesh_path))
+
+        _gmsh.option.setNumber("Mesh.SurfaceFaces", 1)
+        _gmsh.option.setNumber("Mesh.SurfaceEdges", 1)
+        _gmsh.option.setNumber("Mesh.VolumeEdges", 0)
+        _gmsh.option.setNumber("General.Axes", 3)
+
+        groups = _gmsh.model.getPhysicalGroups()
+        print()
+        print(f"MESH: {mesh_path.name}")
+        print("-" * 52)
+        for dim, tag in groups:
+            name = _gmsh.model.getPhysicalName(dim, tag)
+            kind = {0: "point", 1: "curve", 2: "surface", 3: "volume"}.get(dim, str(dim))
+            print(f"  {name:<20} {kind}")
+        print("-" * 52)
+        print("Toggle groups individually in the tree at Tools > Visibility.")
+
+        if show_quality:
+            _add_quality_view(_gmsh)
+
+        print("Close the Gmsh window to return to the terminal.")
+        print()
+        _gmsh.fltk.run()
+    finally:
+        if _gmsh.isInitialized() and VIEWER_MODEL_NAME in _gmsh.model.list():
+            _gmsh.model.setCurrent(VIEWER_MODEL_NAME)
+            _gmsh.model.remove()
+
+
+def _add_quality_view(gmsh) -> dict[str, Any]:
+    """
+    Attach an element quality colour map to the current mesh.
+
+    minSICN is the signed inverse condition number: 1.0 is a perfectly shaped
+    element, values near 0 are nearly degenerate, and negative values indicate
+    an inverted element, which will produce nonsense results.
+    """
+    element_types, element_tags, _ = gmsh.model.mesh.getElements(3)
+    if not element_types:
+        log.warning("No volume elements present; skipping quality view.")
+        return {}
+
+    all_tags: list[int] = []
+    for tags in element_tags:
+        all_tags.extend(int(t) for t in tags)
+
+    qualities = gmsh.model.mesh.getElementQualities(all_tags, "minSICN")
+
+    view = gmsh.view.add("Element quality (minSICN)")
+    gmsh.view.addHomogeneousModelData(
+        view, 0, gmsh.model.getCurrent(), "ElementData", all_tags, list(qualities)
+    )
+    gmsh.option.setNumber(f"View[{gmsh.view.getIndex(view)}].Visible", 1)
+
+    worst = min(qualities)
+    mean = sum(qualities) / len(qualities)
+    poor = sum(1 for q in qualities if q < 0.1)
+
+    print()
+    print("ELEMENT QUALITY (minSICN, 1.0 is ideal)")
+    print("-" * 52)
+    print(f"  worst        : {worst:.4f}")
+    print(f"  mean         : {mean:.4f}")
+    print(f"  below 0.1    : {poor} element(s)")
+    if worst <= 0.0:
+        print("  WARNING: inverted or degenerate elements present. Results from this")
+        print("           mesh are not trustworthy. Reduce the element size or check")
+        print("           the geometry for slivers.")
+    print("-" * 52)
+
+    return {"worst": worst, "mean": mean, "below_0.1": poor}

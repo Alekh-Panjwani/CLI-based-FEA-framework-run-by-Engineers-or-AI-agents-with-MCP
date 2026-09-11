@@ -1,0 +1,11 @@
+{
+  "name": "ss304",
+  "display_name": "Stainless Steel AISI 304, annealed",
+  "unit_system": "mm-N-MPa-t",
+  "youngs_modulus": 193000.0,
+  "poissons_ratio": 0.29,
+  "density": 7.9e-9,
+  "yield_strength": 215.0,
+  "ultimate_tensile_strength": 505.0,
+  "notes": "Room temperature properties for annealed condition. Yield and ultimate strength are recorded for post-processing margin checks only; they are not used by a linear-static solve."
+}

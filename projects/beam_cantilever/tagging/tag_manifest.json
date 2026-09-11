@@ -1,0 +1,33 @@
+{
+  "manifest_version": 1,
+  "unit_system": "mm-N-MPa-t",
+  "geometry_file": "beam_400x20x20.step",
+  "tags": {
+    "FIXED_END": {
+      "centroid": [
+        0.0,
+        10.0,
+        10.0
+      ],
+      "area": 399.99999999999994,
+      "normal": [
+        -1.0,
+        0.0,
+        0.0
+      ]
+    },
+    "LOAD_FACE": {
+      "centroid": [
+        400.0,
+        10.0,
+        10.0
+      ],
+      "area": 399.99999999999994,
+      "normal": [
+        1.0,
+        -0.0,
+        -0.0
+      ]
+    }
+  }
+}
