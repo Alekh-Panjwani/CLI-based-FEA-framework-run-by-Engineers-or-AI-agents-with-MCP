@@ -43,7 +43,13 @@ from viewing import native_gmsh
 log = get_logger(__name__)
 
 PHYSICAL_GROUP_PATTERN = re.compile(
-    r'Physical\s+(Surface|Curve)\s*\(\s*"([^"]+)"\s*\)\s*=\s*\{([^}]*)\}',
+    # Gmsh's GUI writes the group's own id after the name -
+    #     Physical Surface("BOTTOM_FACE", 13) = {6};
+    # while a hand-written declaration usually omits it. The id is
+    # optional here so both forms are read. Without this the parser
+    # silently skips exactly the groups the user creates by clicking,
+    # which is the entire point of the feature.
+    r'Physical\s+(Surface|Curve)\s*\(\s*"([^"]+)"\s*(?:,\s*\d+\s*)?\)\s*=\s*\{([^}]*)\}',
     re.IGNORECASE,
 )
 
