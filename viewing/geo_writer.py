@@ -57,6 +57,7 @@ def write_geometry_geo(
         f'Merge "{step_path}";',
         "",
         "Geometry.Surfaces = 1;",
+        "Geometry.SurfaceType = 2;",
         f"Geometry.SurfaceLabels = {1 if show_labels else 0};",
         # Curve labels are deliberately NOT enabled alongside surface labels.
         # Drawing both overprints them into unreadable clutter, and the face
