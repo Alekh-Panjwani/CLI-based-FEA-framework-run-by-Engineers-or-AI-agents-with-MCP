@@ -186,6 +186,7 @@ def project_menu(project: str) -> None:
             actions.append(("taglist", "Tag from a coordinate table instead"))
         if has_manifest(project):
             actions.append(("tags", "Check tagged faces - confirm the BCs are right"))
+            actions.append(("untag", "Remove a tag"))
         actions.append(("run", "Run an analysis"))
         if any(has_mesh(project, r) for r in list_runs(project)):
             actions.append(("mesh", "View the mesh"))
@@ -204,6 +205,14 @@ def project_menu(project: str) -> None:
             execute("view.py", [f"projects/{project}", "--tags"])
         elif action == "tag":
             execute_module("tagging.interactive", [f"projects/{project}"])
+        elif action == "untag":
+            untag(project, [])
+            try:
+                answer = input("  Name to remove (blank to cancel) > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+            if answer:
+                untag(project, [answer])
         elif action == "taglist":
             print("\n  Listing every face and edge. Note the numbers you want, then")
             print("  record them all in one command - see the example printed at the end.\n")
@@ -261,6 +270,72 @@ def interactive() -> int:
 # Direct commands
 # --------------------------------------------------------------------------- #
 
+def untag(project: str, names: list[str]) -> int:
+    """
+    Remove tags from a project's manifest by name.
+
+    Deleting a physical group in the Gmsh GUI does not work: Gmsh records
+    additions in the .geo file but not removals, so a deleted group reappears
+    on the next read. Removing a tag therefore happens here instead.
+
+    Clicking is the right tool for SELECTING a face, because you need to see
+    the part to know which one you want. Removing a name you can already read
+    in a list needs no 3D view at all.
+    """
+    from core.logging_setup import PipelineError
+    from tagging import fingerprint
+
+    manifest_path = PROJECTS_DIR / project / "tagging" / "tag_manifest.json"
+    try:
+        manifest = fingerprint.load_manifest(manifest_path)
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return 1
+
+    entries = dict(manifest["tags"])
+
+    if not names:
+        print(f"\n  Tags in {project}:")
+        print("  " + "-" * 56)
+        for name, entry in sorted(entries.items()):
+            kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
+            centroid = ", ".join(f"{v:.1f}" for v in entry["centroid"])
+            print(f"  {name:<20} {kind:<5} at ({centroid})")
+        print("  " + "-" * 56)
+        print(f"\n  Remove one with:  fea untag {project} <NAME>\n")
+        return 0
+
+    wanted = [n.strip().upper() for n in names]
+    missing = [n for n in wanted if n not in entries]
+    if missing:
+        print(f"\n  No tag named {', '.join(missing)} in {project}.")
+        print(f"  Present: {', '.join(sorted(entries))}\n")
+        return 1
+
+    if len(wanted) >= len(entries):
+        print(f"\n  That would remove every tag from {project}, leaving a manifest")
+        print("  the pipeline cannot read. Re-tag the part instead:")
+        print(f"      fea tag {project}\n")
+        return 1
+
+    for name in wanted:
+        entry = entries.pop(name)
+        kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
+        print(f"  Removed {name} ({kind})")
+
+    fingerprint.save_manifest(
+        manifest_path, entries, geometry_file=manifest.get("geometry_file", "")
+    )
+
+    # The tagging session file is stale now; it is regenerated on demand.
+    stale = PROJECTS_DIR / project / "tagging" / "_tagging.geo"
+    stale.unlink(missing_ok=True)
+
+    print(f"\n  {len(entries)} tag(s) remain: {', '.join(sorted(entries))}")
+    print(f"\n  Check them:  fea view {project} --tags\n")
+    return 0
+
+
 USAGE = """
 fea - FEA pipeline
 
@@ -270,6 +345,7 @@ fea - FEA pipeline
   fea view <project> [run]     view geometry, mesh or results
   fea tag <project>            click faces and edges in Gmsh to tag them
   fea tag <project> --list     tag from a coordinate table instead
+  fea untag <project> [NAME]   remove a tag, or list them if no name given
   fea check <project> [run]    solver determinism self-test
 
 Anything after the project and run is passed straight through, so the
@@ -315,7 +391,7 @@ def main(argv: list[str]) -> int:
         print()
         return 0
 
-    if command not in ("run", "view", "tag", "check"):
+    if command not in ("run", "view", "tag", "untag", "check"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -326,6 +402,9 @@ def main(argv: list[str]) -> int:
 
     project = resolve_project(rest[0])
     remainder = rest[1:]
+
+    if command == "untag":
+        return untag(project, remainder)
 
     if command == "tag":
         # Default to clicking; --list and friends fall through to the table tool.
