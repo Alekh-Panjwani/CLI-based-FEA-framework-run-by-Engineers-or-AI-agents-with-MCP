@@ -187,6 +187,8 @@ def project_menu(project: str) -> None:
         if has_manifest(project):
             actions.append(("tags", "Check tagged faces - confirm the BCs are right"))
             actions.append(("untag", "Remove a tag"))
+        if has_manifest(project):
+            actions.append(("setup", "Set up a new run  -  answer a few questions"))
         actions.append(("run", "Run an analysis"))
         if any(has_mesh(project, r) for r in list_runs(project)):
             actions.append(("mesh", "View the mesh"))
@@ -217,6 +219,8 @@ def project_menu(project: str) -> None:
             print("\n  Listing every face and edge. Note the numbers you want, then")
             print("  record them all in one command - see the example printed at the end.\n")
             execute_module("tagging.pick", [f"projects/{project}"])
+        elif action == "setup":
+            execute_module("tagging.setup_run", [f"projects/{project}"])
         elif action == "run":
             run = choose_run(project)
             if run:
@@ -346,6 +350,7 @@ fea - FEA pipeline
   fea tag <project>            click faces and edges in Gmsh to tag them
   fea tag <project> --list     tag from a coordinate table instead
   fea untag <project> [NAME]   remove a tag, or list them if no name given
+  fea setup <project> [run]    build a run configuration by answering questions
   fea check <project> [run]    solver determinism self-test
 
 Anything after the project and run is passed straight through, so the
@@ -391,7 +396,7 @@ def main(argv: list[str]) -> int:
         print()
         return 0
 
-    if command not in ("run", "view", "tag", "untag", "check"):
+    if command not in ("run", "view", "tag", "untag", "setup", "check"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -405,6 +410,9 @@ def main(argv: list[str]) -> int:
 
     if command == "untag":
         return untag(project, remainder)
+
+    if command == "setup":
+        return execute_module("tagging.setup_run", [f"projects/{project}", *remainder])
 
     if command == "tag":
         # Default to clicking; --list and friends fall through to the table tool.
