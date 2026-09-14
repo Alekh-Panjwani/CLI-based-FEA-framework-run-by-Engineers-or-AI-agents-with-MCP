@@ -158,7 +158,8 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
     return parsed
 
 
-def save_results(parsed: dict[str, Any], results_dir: Path) -> tuple[Path, Path]:
+def save_results(parsed: dict[str, Any], results_dir: Path,
+                 material: dict[str, Any] | None = None) -> tuple[Path, Path]:
     """
     Persist parsed results as a compressed numpy archive and a text summary.
 
@@ -173,13 +174,109 @@ def save_results(parsed: dict[str, Any], results_dir: Path) -> tuple[Path, Path]
     np.savez_compressed(npz_path, **arrays)
 
     summary_path = results_dir / "summary.txt"
-    summary_path.write_text(build_summary(parsed), encoding="utf-8")
+    summary_path.write_text(build_summary(parsed, material), encoding="utf-8")
 
     log.info("Results saved: %s, %s", npz_path.name, summary_path.name)
     return npz_path, summary_path
 
 
-def build_summary(parsed: dict[str, Any]) -> str:
+def _wrap(text: str, width: int = 72, indent: str = "  ") -> str:
+    """Wrap a warning to the summary's width, preserving blank lines."""
+    import textwrap
+
+    blocks = []
+    for paragraph in text.split("\n\n"):
+        wrapped = []
+        for line in paragraph.split("\n"):
+            wrapped.extend(
+                textwrap.wrap(line, width=width - len(indent)) or [""]
+            )
+        blocks.append("\n".join(indent + line for line in wrapped))
+    return "\n" + "\n\n".join(blocks) + "\n"
+
+
+YIELD_WARNING_FRACTION = 0.8
+"""Peak stress above this fraction of yield is flagged as approaching it.
+
+A part at 87% of yield is fine today and not fine if the load estimate was 15%
+light, so the margin is worth stating rather than leaving the reader to divide
+two numbers themselves."""
+
+
+def check_yield(parsed: dict[str, Any], material: dict[str, Any]) -> str:
+    """
+    Compare peak von Mises stress against the material's yield strength.
+
+    WHY THIS MATTERS
+    ----------------
+    Linear-elastic analysis assumes the material never yields. Past the yield
+    point that assumption is false, the stiffness the solver used is wrong, and
+    every displacement and stress in the result is wrong with it.
+
+    Nothing about the solve fails when this happens. CalculiX has no idea what
+    the material's yield strength is - it was given a modulus and a Poisson's
+    ratio and nothing else - so it computes a perfectly self-consistent answer
+    to a question that does not describe reality.
+
+    The result is REPORTED rather than refused. Seeing how far past yield a
+    design is can be exactly what you wanted to know before changing it.
+
+    Args:
+        parsed: Output of `parse_frd`, containing von Mises stress.
+        material: Material definition, which may or may not record a yield
+            strength.
+
+    Returns:
+        A block of text for the summary. Empty if there is nothing to say.
+    """
+    if "mises" not in parsed:
+        return ""
+
+    peak = float(np.max(parsed["mises"]))
+    yield_strength = material.get("yield_strength")
+    name = material.get("display_name", material.get("name", "the material"))
+
+    if yield_strength is None:
+        return _wrap(
+            "Yield strength is not recorded for this material, so no check was made "
+            "on whether the part has yielded. Linear-elastic analysis is only valid "
+            "below yield."
+        )
+
+    yield_strength = float(yield_strength)
+    ratio = peak / yield_strength
+
+    if ratio >= 1.0:
+        return _wrap(
+            f"*** EXCEEDS YIELD ***\n"
+            f"{name} yields at {yield_strength:g} MPa. Peak stress is {ratio:.2f}x "
+            f"that.\n"
+            f"\n"
+            f"Linear-elastic analysis assumes the material never yields. Past that "
+            f"point the assumption is false and THIS RESULT IS NOT VALID - not the "
+            f"stresses, and not the displacements either, since the part is no longer "
+            f"as stiff as the solver assumed.\n"
+            f"\n"
+            f"Reduce the load, change the material or the section, or use an analysis "
+            f"that models plasticity."
+        )
+
+    if ratio >= YIELD_WARNING_FRACTION:
+        return _wrap(
+            f"APPROACHING YIELD\n"
+            f"{name} yields at {yield_strength:g} MPa. Peak stress is {ratio:.2f}x "
+            f"that, leaving {(1 - ratio) * 100:.0f}% margin. The result is valid, but "
+            f"a load estimate low by more than that margin would put the part past "
+            f"yield."
+        )
+
+    return _wrap(
+        f"Peak stress is {ratio:.2f}x the {yield_strength:g} MPa yield strength of "
+        f"{name}, so the part is comfortably elastic and the linear assumption holds."
+    )
+
+
+def build_summary(parsed: dict[str, Any], material: dict[str, Any] | None = None) -> str:
     """Produce a plain-text summary of maxima and their locations."""
     node_ids = parsed["node_ids"]
     displacement = parsed["displacement"]
@@ -212,6 +309,10 @@ def build_summary(parsed: dict[str, Any]) -> str:
             "STRESS",
             "-" * 60,
             f"Max von Mises      : {mises[idx_stress]:.6g} MPa at node {node_ids[idx_stress]}",
+        ]
+        if material is not None:
+            lines.append(check_yield(parsed, material).rstrip("\n"))
+        lines += [
             "",
             "Note: stress within roughly one characteristic dimension of a loaded or",
             "constrained face is a local artefact of how the boundary condition is",

@@ -192,14 +192,14 @@ def run(
     # ---------------------------------------------------------- postprocessing
     log.info("--- Post-processing stage ---")
     parsed = frd_parser.parse_frd(frd_path)
-    frd_parser.save_results(parsed, results_dir)
+    frd_parser.save_results(parsed, results_dir, material=material)
 
     if export_vtu:
         from viewing import vtu_export
         vtu_export.frd_to_vtu(frd_path)
 
     print()
-    print(frd_parser.build_summary(parsed))
+    print(frd_parser.build_summary(parsed, material))
 
     # ------------------------------------------------------------- validation
     spec = validation_spec
