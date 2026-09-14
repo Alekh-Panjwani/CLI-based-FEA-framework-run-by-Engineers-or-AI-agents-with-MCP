@@ -276,6 +276,52 @@ def check_yield(parsed: dict[str, Any], material: dict[str, Any]) -> str:
     )
 
 
+def yield_banner(parsed: dict[str, Any], material: dict[str, Any] | None) -> str:
+    """
+    A short, unmissable headline about yield, for printing LAST.
+
+    The full explanation belongs beside the stress figure in the summary. But a
+    summary is followed by validation output, log lines and next-step hints, and
+    a warning that matters is no use several screens up. This is the one-line
+    version, printed as the final thing on screen.
+
+    Returns an empty string when the part is comfortably elastic - a banner
+    every single run would train the reader to ignore it, which is exactly what
+    a warning must not do.
+    """
+    if material is None or "mises" not in parsed:
+        return ""
+
+    yield_strength = material.get("yield_strength")
+    if yield_strength is None:
+        return ""
+
+    peak = float(np.max(parsed["mises"]))
+    ratio = peak / float(yield_strength)
+    if ratio < YIELD_WARNING_FRACTION:
+        return ""
+
+    name = material.get("display_name", material.get("name", "the material"))
+    rule = "=" * 70
+
+    if ratio >= 1.0:
+        return (
+            f"{rule}\n"
+            f"  *** EXCEEDS YIELD ***   THIS RESULT IS NOT VALID\n"
+            f"  Peak {peak:.6g} MPa is {ratio:.2f}x the {float(yield_strength):g} MPa "
+            f"yield of\n  {name}.\n"
+            f"{rule}"
+        )
+
+    return (
+        f"{rule}\n"
+        f"  APPROACHING YIELD\n"
+        f"  Peak {peak:.6g} MPa is {ratio:.2f}x the {float(yield_strength):g} MPa "
+        f"yield of\n  {name}. {(1 - ratio) * 100:.0f}% margin remains.\n"
+        f"{rule}"
+    )
+
+
 def build_summary(parsed: dict[str, Any], material: dict[str, Any] | None = None) -> str:
     """Produce a plain-text summary of maxima and their locations."""
     node_ids = parsed["node_ids"]

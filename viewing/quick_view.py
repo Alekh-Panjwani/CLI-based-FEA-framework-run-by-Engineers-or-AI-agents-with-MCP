@@ -46,6 +46,7 @@ def quick_view(
     scale: float | None = None,
     show_undeformed: bool = True,
     screenshot: Path | None = None,
+    material: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Open an interactive window showing the deformed, contoured result.
@@ -57,6 +58,10 @@ def quick_view(
         show_undeformed: Draw the undeformed outline as a wireframe for reference.
         screenshot: If given, render off-screen to this image instead of opening
             a window. Useful on headless machines.
+        material: Material definition, so the peak stress can be reported against
+            its yield strength. Looking at a result is exactly the moment that
+            matters, so the check is repeated here rather than left in the run
+            output alone.
 
     Returns:
         Dictionary of the values reported on screen.
@@ -130,6 +135,15 @@ def quick_view(
     print(f"  deformation scale: {scale:.4g}x  "
           f"({'true scale' if abs(scale - 1.0) < 1e-9 else 'exaggerated'})")
     print("-" * 52)
+
+    if material is not None and "S_Mises" in mesh.point_data:
+        from postprocessing import frd_parser
+        banner = frd_parser.yield_banner(
+            {"mises": np.asarray(mesh.point_data["S_Mises"])}, material
+        )
+        if banner:
+            print()
+            print(banner)
     print()
 
     warped = mesh.warp_by_vector("U", factor=scale)

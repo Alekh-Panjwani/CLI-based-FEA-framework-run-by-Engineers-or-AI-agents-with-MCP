@@ -243,6 +243,13 @@ def run(
           f"# open in ParaView for detailed interrogation")
     print()
 
+    # Last thing on screen, deliberately. A warning several screens up is a
+    # warning nobody reads.
+    banner = frd_parser.yield_banner(parsed, material)
+    if banner:
+        print(banner)
+        print()
+
     return exit_code
 
 

@@ -66,6 +66,30 @@ def find_step_file(project_dir: Path) -> Path:
     return step_files[0]
 
 
+def load_run_material(run_dir: Path) -> dict | None:
+    """
+    Find which material a run used, so results can be checked against its yield.
+
+    Best effort: a missing or unreadable configuration means the yield check is
+    skipped, not that viewing fails. Looking at a picture should never be
+    blocked by a configuration problem.
+    """
+    config_path = Path(run_dir) / "run_config.py"
+    if not config_path.is_file():
+        return None
+    try:
+        import importlib.util
+
+        from core.materials import material_loader
+
+        spec = importlib.util.spec_from_file_location("_run_config", config_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return material_loader.load_material(str(module.MATERIAL))
+    except Exception:  # noqa: BLE001 - never block a view over this
+        return None
+
+
 def find_frd(results_dir: Path) -> Path:
     candidates = sorted(results_dir.glob("*.frd"))
     if not candidates:
@@ -183,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         scale=args.scale,
         show_undeformed=not args.no_undeformed,
         screenshot=args.screenshot,
+        material=load_run_material(run_dir),
     )
     return 0
 
