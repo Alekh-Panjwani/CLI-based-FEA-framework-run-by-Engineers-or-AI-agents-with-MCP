@@ -129,6 +129,20 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     combined = f"{completed.stdout}\n{completed.stderr}"
 
+    if completed.returncode < 0:
+        # A negative status means the operating system killed the process. On a
+        # large model that is almost always memory exhaustion, and reporting it
+        # as a solver error sends people looking in the wrong place.
+        raise PipelineError(
+            f"CalculiX was killed by the operating system (signal "
+            f"{-completed.returncode}), rather than failing on its own.\n"
+            f"On a large model this is almost always running out of memory.\n"
+            f"\n"
+            f"Reduce the mesh density - a larger element size in the run "
+            f"configuration - or solve on a machine with more memory. The model "
+            f"that was attempted is described at the top of {solver_log}."
+        )
+
     if completed.returncode != 0:
         raise PipelineError(
             f"CalculiX exited with status {completed.returncode}. "

@@ -196,6 +196,7 @@ def project_menu(project: str) -> None:
         if any(has_results(project, r) for r in list_runs(project)):
             actions.append(("results", "View results"))
             actions.append(("paraview", "Open results in ParaView"))
+            actions.append(("converge", "Check mesh convergence  -  is the mesh fine enough?"))
             actions.append(("check", "Check solver determinism"))
 
         action = choose(f"{project}  -  what would you like to do?", actions)
@@ -236,6 +237,10 @@ def project_menu(project: str) -> None:
             run = choose_run(project, require_results=True)
             if run:
                 execute("view.py", [f"projects/{project}", run, "--paraview"])
+        elif action == "converge":
+            run = choose_run(project)
+            if run:
+                execute_module("tools.convergence", [f"projects/{project}", run])
         elif action == "check":
             run = choose_run(project, require_results=True)
             if run:
@@ -461,6 +466,7 @@ fea - FEA pipeline
   fea tag <project> --list     tag from a coordinate table instead
   fea untag <project> [NAME]   remove a tag, or list them if no name given
   fea setup <project> [run]    build a run configuration by answering questions
+  fea converge <project> [run] solve at finer meshes, report convergence
   fea check <project> [run]    solver determinism self-test
 
 Anything after the project and run is passed straight through, so the
@@ -512,7 +518,8 @@ def main(argv: list[str]) -> int:
         print()
         return 0
 
-    if command not in ("run", "mesh", "view", "tag", "untag", "setup", "check"):
+    if command not in ("run", "mesh", "view", "tag", "untag", "setup",
+                       "converge", "check"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -560,6 +567,16 @@ def main(argv: list[str]) -> int:
         if not remainder:
             remainder = ["--results"] if run else ["--geometry"]
         return execute("view.py", [*arguments, *remainder])
+
+    if command == "converge":
+        if run is None:
+            runs = list_runs(project)
+            if len(runs) != 1:
+                print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
+                return 1
+            run = runs[0]
+        return execute_module("tools.convergence",
+                              [f"projects/{project}", run, *remainder])
 
     if command == "check":
         if run is None:

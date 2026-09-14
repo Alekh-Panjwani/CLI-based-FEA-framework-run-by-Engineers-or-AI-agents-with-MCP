@@ -95,13 +95,16 @@ def run(
     export_vtu: bool = True,
     mesh_only: bool = False,
     verbose: bool = False,
+    quiet: bool = False,
 ) -> int:
     project_dir = Path(project_dir).resolve()
     run_dir = project_dir / "runs" / run_name
     results_dir = run_dir / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    setup_logging(run_dir / "run_log.txt")
+    import logging as _logging
+    setup_logging(run_dir / "run_log.txt",
+                  level=_logging.ERROR if quiet else _logging.INFO)
 
     log.info("=" * 70)
     log.info("FEA PIPELINE - %s / %s", project_dir.name, run_name)
