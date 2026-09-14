@@ -87,6 +87,7 @@ def run(
     reuse_mesh: bool = False,
     allow_ambiguous_tags: bool = False,
     export_vtu: bool = True,
+    mesh_only: bool = False,
     verbose: bool = False,
 ) -> int:
     project_dir = Path(project_dir).resolve()
@@ -157,8 +158,20 @@ def run(
             verbose=verbose,
         )
 
+    if mesh_only:
+        log.info("Mesh only was requested, so the solver was not run.")
+        print()
+        print("  Mesh built. Look at it before committing to a solve:")
+        print(f"      fea view {project_dir.name} {run_name} --mesh")
+        print(f"      fea view {project_dir.name} {run_name} --mesh --quality")
+        print()
+        print("  Then solve it with:")
+        print(f"      fea run {project_dir.name} {run_name} --reuse-mesh")
+        print()
+        return 0
+
     # ---------------------------------------------------------------- solving
-    from postprocessing import frd_parser, validation
+    from postprocessing import equilibrium, frd_parser, validation
     from solving import pygccx_builder, solve_runner
 
     log.info("--- Solving stage ---")
@@ -198,8 +211,22 @@ def run(
         from viewing import vtu_export
         vtu_export.frd_to_vtu(frd_path)
 
+    equilibrium_report = equilibrium.check_equilibrium(
+        parsed=parsed,
+        node_sets=node_sets,
+        constraints=constraints,
+        loads=loads,
+        manifest_tags={k.upper(): v for k, v in manifest["tags"].items()},
+    )
+
     print()
     print(frd_parser.build_summary(parsed, material))
+    if equilibrium_report:
+        print(equilibrium_report)
+        print()
+        (results_dir / "equilibrium.txt").write_text(
+            equilibrium_report.lstrip("\n") + "\n", encoding="utf-8"
+        )
 
     # ------------------------------------------------------------- validation
     spec = validation_spec
@@ -245,10 +272,11 @@ def run(
 
     # Last thing on screen, deliberately. A warning several screens up is a
     # warning nobody reads.
-    banner = frd_parser.yield_banner(parsed, material)
-    if banner:
-        print(banner)
-        print()
+    for banner in (equilibrium.equilibrium_banner(equilibrium_report),
+                   frd_parser.yield_banner(parsed, material)):
+        if banner:
+            print(banner)
+            print()
 
     return exit_code
 
@@ -263,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Debugging only. Permit ambiguous fingerprint matches.")
     parser.add_argument("--no-vtu", action="store_true",
                         help="Skip the ParaView VTU export.")
+    parser.add_argument("--mesh-only", action="store_true",
+                        help="Build the mesh and stop, without solving.")
     parser.add_argument("--verbose", action="store_true",
                         help="Let Gmsh write progress to the terminal.")
     args = parser.parse_args(argv)
@@ -273,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         reuse_mesh=args.reuse_mesh,
         allow_ambiguous_tags=args.allow_ambiguous_tags,
         export_vtu=not args.no_vtu,
+        mesh_only=args.mesh_only,
         verbose=args.verbose,
     )
 

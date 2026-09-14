@@ -86,6 +86,11 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
             node_ids       (n,)   int array
             displacement   (n, 3) float array, mm
             disp_magnitude (n,)   float array, mm
+            nodal_force    (n, 3) float array, N - internal nodal forces. At a
+                                  constrained node this is the reaction; at a
+                                  free node it is an internal force that cancels
+                                  against its neighbours, so summing over the
+                                  whole model gives zero and means nothing.
             stress         (n, 6) float array, MPa, ordered xx yy zz xy yz zx
             mises          (n,)   float array, MPa
         Stress keys are absent if stress output was not requested.
@@ -139,6 +144,12 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
             "No %s alongside the results, so node coordinates are unavailable and "
             "point-located validation cannot run.", inp_path.name,
         )
+
+    force_sets = result.get_result_sets_by(entity=enums.EFrdEntities.FORC)
+    if force_sets:
+        parsed["nodal_force"] = force_sets[-1].get_values_by_ids(
+            node_ids.tolist()
+        ).astype(np.float64)
 
     stress_sets = result.get_result_sets_by(entity=enums.EFrdEntities.STRESS)
     if stress_sets:

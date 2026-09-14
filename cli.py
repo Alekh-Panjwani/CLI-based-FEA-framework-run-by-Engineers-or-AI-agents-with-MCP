@@ -189,6 +189,7 @@ def project_menu(project: str) -> None:
             actions.append(("untag", "Remove a tag"))
         if has_manifest(project):
             actions.append(("setup", "Set up a new run  -  answer a few questions"))
+        actions.append(("meshonly", "Build the mesh only  -  inspect before solving"))
         actions.append(("run", "Run an analysis"))
         if any(has_mesh(project, r) for r in list_runs(project)):
             actions.append(("mesh", "View the mesh"))
@@ -215,6 +216,10 @@ def project_menu(project: str) -> None:
             execute_module("tagging.pick", [f"projects/{project}"])
         elif action == "setup":
             execute_module("tagging.setup_run", [f"projects/{project}"])
+        elif action == "meshonly":
+            run = choose_run(project)
+            if run:
+                execute("run.py", [f"projects/{project}", run, "--mesh-only"])
         elif action == "run":
             run = choose_run(project)
             if run:
@@ -378,6 +383,7 @@ fea - FEA pipeline
   fea                          interactive menu, nothing to memorise
   fea list                     show projects and runs
   fea run <project> [run]      mesh, solve, validate
+  fea mesh <project> [run]     build the mesh only, without solving
   fea view <project> [run]     view geometry, mesh or results
   fea tag <project>            click faces and edges in Gmsh to tag them
   fea tag <project> --list     tag from a coordinate table instead
@@ -428,7 +434,7 @@ def main(argv: list[str]) -> int:
         print()
         return 0
 
-    if command not in ("run", "view", "tag", "untag", "setup", "check"):
+    if command not in ("run", "mesh", "view", "tag", "untag", "setup", "check"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -458,13 +464,15 @@ def main(argv: list[str]) -> int:
         run = remainder[0]
         remainder = remainder[1:]
 
-    if command == "run":
+    if command in ("run", "mesh"):
         if run is None:
             runs = list_runs(project)
             if len(runs) != 1:
                 print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
                 return 1
             run = runs[0]
+        if command == "mesh":
+            remainder = ["--mesh-only", *remainder]
         return execute("run.py", [f"projects/{project}", run, *remainder])
 
     if command == "view":
