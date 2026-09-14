@@ -4,6 +4,9 @@ For running the pipeline on macOS. Written to be followed line by line; no
 programming knowledge is assumed. Everything in a grey box is typed into
 Terminal and followed by Enter.
 
+> This covers installing the pipeline, which you do once. For
+> day-to-day use afterwards, see `USING.md`.
+
 If you would rather have the Claude VS Code extension do the installation for
 you, hand it `SETUP_AGENT.md` instead and skip to
 [Running the commissioning case](#4-running-the-commissioning-case).
@@ -185,6 +188,46 @@ gmsh -version
 You want `All packages OK`, a CalculiX version, and a Gmsh version. If all three
 appear, the installation is complete.
 
+**3h. Install the Gmsh application**
+
+The `gmsh` Python package does not include a native macOS application, and the
+`gmsh` that appears on PATH inside the virtual environment is a Python script.
+On macOS that runs without an application bundle and may never present a
+window.
+
+Download the current macOS build from <https://gmsh.info>, open the disk
+image, and drag Gmsh.app into /Applications. Open it once from Finder so macOS
+records your approval, then close it.
+
+Verify it is a real application and not a script:
+
+```
+file /Applications/Gmsh.app/Contents/MacOS/gmsh
+```
+
+It must report a Mach-O executable.
+
+**3i. Install the fea command**
+
+From the project root:
+
+```
+chmod +x fea
+ln -sf "$PWD/fea" /opt/homebrew/bin/fea
+```
+
+On an Intel Mac the Homebrew prefix is /usr/local rather than /opt/homebrew.
+
+Verify:
+
+```
+which fea
+fea list
+```
+
+`fea` works from any directory once linked, and uses the project's own Python,
+so there is nothing to activate.
+
 ---
 
 ## 4. Running the commissioning case
@@ -205,7 +248,7 @@ your own STEP file; this exists so the example needs no CAD package.
 **4b. Run it**
 
 ```
-python run.py projects/beam_cantilever run_01
+fea run beam run_01
 ```
 
 Roughly 30 seconds. The final block should read:
@@ -259,177 +302,11 @@ configuration that produced it.
 
 ## 5. Seeing what is happening
 
-Every visual is reached through one command, `view.py`, so there is one thing to
-remember rather than four.
-
-### Geometry, and identifying faces
-
-```
-python view.py projects/beam_cantilever --geometry
-```
-
-Opens the solid in Gmsh with **every face labelled by its number, drawn on the
-face itself**. Rotate with left-drag, zoom with scroll, pan with middle-drag.
-Clicking a face reports its number in the status bar at the bottom.
-
-This replaces reading a coordinate table and working out in your head which
-face is which. Look at the part, find the face you want, read its number.
-
-### Confirming the boundary conditions landed correctly
-
-```
-python view.py projects/beam_cantilever --tags
-```
-
-Shows the same solid with the faces from your tag manifest **coloured and
-named** — `FIXED_END` red, `LOAD_FACE` blue, everything else grey.
-
-Run this before solving. It is the difference between believing the constraint
-is on the right face and having seen that it is. A pipeline that solves the
-wrong problem correctly is the failure mode this whole project is built to
-avoid, and thirty seconds here closes that gap.
-
-### The mesh
-
-```
-python view.py projects/beam_cantilever run_01 --mesh
-python view.py projects/beam_cantilever run_01 --mesh --quality
-```
-
-The generated mesh, with named groups listed in the tree at **Tools →
-Visibility** so you can toggle each one and see exactly which elements a
-boundary condition covers.
-
-`--quality` adds an element quality colour map and prints the statistics.
-The measure is minSICN: 1.0 is a perfectly shaped element, values near 0 are
-nearly degenerate, negative means inverted and the result cannot be trusted.
-The bundled cantilever gives a worst of 0.30 and a mean of 0.81, with nothing
-below 0.1 — that is a healthy mesh.
-
-### Results, the quick look
-
-```
-python view.py projects/beam_cantilever run_01 --results
-```
-
-Opens in about two seconds: the deformed shape coloured by von Mises stress,
-with the undeformed silhouette underneath for reference. This is the view for
-the question you will ask twenty times a day — did it deform the way I
-expected, and where is the peak.
-
-**Deformation is exaggerated by default.** Real elastic deflection is usually
-invisible at true scale, so the scale factor is chosen automatically to make
-the largest displacement 5% of the part's diagonal. The factor is printed and
-shown on screen, because a deformed-shape picture without a stated scale factor
-is misleading. For the bundled beam it comes out around 4.8×.
-
-Useful variations:
-
-```
-python view.py projects/beam_cantilever run_01 --results --scale 1
-python view.py projects/beam_cantilever run_01 --results --field U
-python view.py projects/beam_cantilever run_01 --results --field ERROR
-python view.py projects/beam_cantilever run_01 --results --no-undeformed
-```
-
-Available fields: `S_Mises` (default), `U` displacement, `S` stress tensor,
-`S_Principal`, `RF` reaction forces, and `ERROR`.
-
-**`ERROR` is worth knowing about.** It is CalculiX's own estimate of the
-discretisation error in the stress field, as a percentage. High values mark
-regions where the mesh is too coarse for the stress result to be believed —
-information a stress contour on its own will not give you.
-
-### Results, properly
-
-```
-python view.py projects/beam_cantilever run_01 --paraview
-```
-
-Prints the file path to open in ParaView, along with a short crib sheet for
-getting a deformed contour plot up.
-
-Use ParaView when you need to clip through the part, take a section, probe a
-specific node's value, animate through load steps, or compare two runs side by
-side. The quick viewer deliberately does none of that — it trades capability
-for opening instantly.
-
-Results are converted to ParaView format automatically at the end of every run.
-Add `--no-vtu` to the run command to skip it.
-
-### A note on what this is not
-
-This is not Abaqus/CAE. There is no single window where you build the model,
-apply loads by clicking, and read results. What you have instead is Gmsh for
-everything before the solve, and PyVista or ParaView for everything after —
-which is the standard open-source FEA workflow and, for post-processing
-specifically, genuinely competitive with the commercial tools.
-
-What you gain in exchange is that every step is a text file under version
-control. A run is reproducible from its `run_config.py` alone, and the
-difference between two analyses is a diff rather than a memory of which
-buttons were pressed.
+See `USING.md`, which covers this in full.
 
 ## 6. Everyday use
 
-### Changing the load, constraints, or material
-
-Copy an existing run folder, edit its `run_config.py`, and run it with
-`--reuse-mesh`:
-
-```
-cp -r projects/beam_cantilever/runs/run_01 projects/beam_cantilever/runs/run_02
-rm -rf projects/beam_cantilever/runs/run_02/results
-```
-
-Edit `projects/beam_cantilever/runs/run_02/run_config.py`, then:
-
-```
-python run.py projects/beam_cantilever run_02 --reuse-mesh
-```
-
-`--reuse-mesh` matters. Re-meshing produces slightly different node positions
-each time, so two runs meshed separately are not cleanly comparable. Reusing
-the mesh means the only thing that changed is the thing you changed.
-
-Drop the flag whenever the geometry or the element size changes.
-
-### Changing the mesh density
-
-Edit `ELEMENT_SIZE` in the run config and run **without** `--reuse-mesh`.
-Smaller number, finer mesh, longer solve.
-
-If a result moves meaningfully when you refine the mesh, it is not converged
-and the coarse answer should not be used. For reference, the bundled cantilever
-gives 4.1364 mm at 8 mm elements, 4.1384 mm at 4 mm, and 4.1392 mm at 2.5 mm —
-a 0.07% spread across a twenty-sevenfold increase in element count. That is
-what converged looks like.
-
-### Setting up a new part
-
-1. Make a project folder:
-   ```
-   mkdir -p projects/my_part/geometry projects/my_part/tagging projects/my_part/runs/run_01
-   ```
-2. Put exactly one STEP file in `projects/my_part/geometry/`.
-3. Copy `project_config.py` and a `run_config.py` from the beam project and
-   edit them.
-4. List the faces:
-   ```
-   python -m tagging.pick projects/my_part --list
-   ```
-   A table of every face appears, with its number, centre point, area and
-   normal direction. Work out which face is which from the coordinates.
-5. Record your choices — the names are yours, use whatever is descriptive:
-   ```
-   python -m tagging.pick projects/my_part --tag FIXED_END=1 --tag LOAD_FACE=7
-   ```
-6. Reference those same names in `run_config.py`, and run it.
-
-Step 4 and 5 happen **once per part**, not once per run. Afterwards the
-pipeline re-finds those faces automatically by matching their centre point,
-area and orientation — so it keeps working if you re-export the STEP or make
-small changes elsewhere on the model.
+See `USING.md`, which covers this in full.
 
 ---
 
@@ -450,7 +327,7 @@ confident and incorrect number. Stopping is the feature.
 | `declares unit system '...' but the pipeline is configured for '...'` | A material file is in the wrong units. | Convert the values. Everything in this pipeline is mm, N, MPa, tonne. |
 | `Validation FAILED` | The pipeline ran but the answer disagrees with beam theory by more than 5%. | The result is not trustworthy. Check the load direction, the geometry dimensions in the `VALIDATION` block, and the mesh density. |
 | `ccx2paraview is not installed` | Viewer packages missing. | `pip install ccx2paraview pyvista` with the venv active. |
-| `No .vtu file in ...` | The run predates the export, or used `--no-vtu`. | `python view.py <project> <run> --export-vtu` |
+| `No .vtu file in ...` | The run predates the export, or used `--no-vtu`. | `fea view <project> <run> --export-vtu` |
 | `Field 'X' is not in ...` | Misspelled field name. | The error lists the available fields. |
 | Gmsh window opens blank or does not appear | Rare macOS windowing issue. | Check `gmsh -version` works, then try opening the file directly: `gmsh projects/<project>/geometry/<file>.step` |
 
