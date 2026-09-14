@@ -317,8 +317,11 @@ def untag(project: str, names: list[str]) -> int:
         print("  " + "-" * 56)
         for name, entry in sorted(entries.items()):
             kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
-            centroid = ", ".join(f"{v:.1f}" for v in entry["centroid"])
-            print(f"  {name:<20} {kind:<5} at ({centroid})")
+            members = fingerprint.as_members(entry)
+            if len(members) > 1:
+                kind = f"{kind}s x{len(members)}"
+            centroid = ", ".join(f"{v:.1f}" for v in fingerprint.entry_centroid(entry))
+            print(f"  {name:<20} {kind:<10} at ({centroid})")
         print("  " + "-" * 56)
         print(f"\n  Remove one with:  fea untag {project} <NAME>\n")
         return 0
@@ -339,7 +342,8 @@ def untag(project: str, names: list[str]) -> int:
     for name in wanted:
         entry = entries.pop(name)
         kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
-        print(f"  Removed {name} ({kind})")
+        count = len(fingerprint.as_members(entry))
+        print(f"  Removed {name} ({count} {kind}{'s' if count > 1 else ''})")
 
     fingerprint.save_manifest(
         manifest_path, entries, geometry_file=manifest.get("geometry_file", "")
@@ -380,8 +384,11 @@ def untag_menu(project: str) -> None:
     options = []
     for name, entry in sorted(entries.items()):
         kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
-        centroid = ", ".join(f"{v:.1f}" for v in entry["centroid"])
-        options.append((name, f"{name:<20} {kind:<5} at ({centroid})"))
+        members = fingerprint.as_members(entry)
+        if len(members) > 1:
+            kind = f"{kind}s x{len(members)}"
+        centroid = ", ".join(f"{v:.1f}" for v in fingerprint.entry_centroid(entry))
+        options.append((name, f"{name:<20} {kind:<10} at ({centroid})"))
 
     chosen = choose("Which tag should be removed?", options)
     if chosen is None:

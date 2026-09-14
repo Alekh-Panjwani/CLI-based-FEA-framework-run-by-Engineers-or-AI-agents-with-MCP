@@ -24,7 +24,7 @@ BODY_GROUP_NAME = "BODY"
 _DIM_NAMES = {1: "curve", 2: "surface"}
 
 
-def create_physical_groups(gmsh, entity_tags: dict[str, tuple[int, int]]) -> None:
+def create_physical_groups(gmsh, entity_tags: dict[str, tuple[int, list[int]]]) -> None:
     """
     Create a physical group per named entity, plus a volume group for the whole
     body.
@@ -35,8 +35,11 @@ def create_physical_groups(gmsh, entity_tags: dict[str, tuple[int, int]]) -> Non
 
     Args:
         gmsh: Gmsh module with geometry imported and synchronised.
-        entity_tags: Mapping of tag name to (dimension, topological tag), as
-            returned by `tag_resolution.resolve_project_tags`.
+        entity_tags: Mapping of tag name to (dimension, list of topological
+            tags), as returned by `tag_resolution.resolve_project_tags`. A tag
+            covering several entities becomes one physical group containing
+            them all, so a face split by the CAD kernel behaves as the single
+            region the user meant.
 
     Raises:
         PipelineError: If the model contains no volumes, or a name collides with
@@ -46,17 +49,17 @@ def create_physical_groups(gmsh, entity_tags: dict[str, tuple[int, int]]) -> Non
     if not volumes:
         raise PipelineError("No 3D volume present when creating physical groups.")
 
-    for name, (dim, entity_tag) in entity_tags.items():
+    for name, (dim, tags) in entity_tags.items():
         upper = name.upper()
         if upper == BODY_GROUP_NAME:
             raise PipelineError(
                 f"'{BODY_GROUP_NAME}' is reserved for the whole-body element set and "
                 f"cannot be used as an entity tag name."
             )
-        group = gmsh.model.addPhysicalGroup(dim, [entity_tag], name=upper)
+        group = gmsh.model.addPhysicalGroup(dim, list(tags), name=upper)
         log.info(
-            "Physical group '%s' -> %s %d (group id %d)",
-            upper, _DIM_NAMES.get(dim, f"dim{dim}"), entity_tag, group,
+            "Physical group '%s' -> %s %s (group id %d)",
+            upper, _DIM_NAMES.get(dim, f"dim{dim}"), list(tags), group,
         )
 
     body_group = gmsh.model.addPhysicalGroup(3, volumes, name=BODY_GROUP_NAME)

@@ -80,12 +80,17 @@ def applied_resultant(
             tag = manifest_tags.get(name)
             if tag is None:
                 return None, "a pressure load's face is not in the manifest"
-            area = float(tag["size"])
-            normal = np.asarray(tag["direction"], dtype=float)
-            magnitude = np.linalg.norm(normal)
-            if magnitude == 0:
-                return None, "a pressure load's face has no usable normal"
-            total += -float(entry["magnitude"]) * area * (normal / magnitude)
+            # A pressure acts on every member of the tag, and the members may
+            # have different normals, so each contributes its own vector area.
+            from tagging import fingerprint
+
+            for member in fingerprint.as_members(tag):
+                area = float(member["size"])
+                normal = np.asarray(member["direction"], dtype=float)
+                magnitude = np.linalg.norm(normal)
+                if magnitude == 0:
+                    return None, "a pressure load's face has no usable normal"
+                total += -float(entry["magnitude"]) * area * (normal / magnitude)
 
     if has_pressure:
         return total, "magnitude only, since a pressure resultant depends on face orientation"

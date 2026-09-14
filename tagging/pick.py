@@ -58,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="NAME=TAG",
-        help="Record a FACE by topological tag, e.g. --tag FIXED_END=1. Repeatable.",
+        help="Record a FACE by topological tag, e.g. --tag FIXED_END=1. Several "
+             "entities may share a name: --tag OUTER=3,7. Repeatable.",
     )
     parser.add_argument(
         "--tag-edge",
@@ -120,27 +121,40 @@ def main(argv: list[str] | None = None) -> int:
                     raise PipelineError(f"{option} expects NAME=TAG, got '{item}'")
                 name, raw_tag = item.split("=", 1)
                 name = fingerprint.normalise_name(name)
-                try:
-                    entity_tag = int(raw_tag)
-                except ValueError as exc:
-                    raise PipelineError(
-                        f"{option} value must be an integer, got '{raw_tag}'"
-                    ) from exc
-                if entity_tag not in by_tag:
-                    raise PipelineError(
-                        f"{kind.capitalize()} tag {entity_tag} does not exist. "
-                        f"Available: {sorted(by_tag)}"
-                    )
                 if name in entries:
                     raise PipelineError(
-                        f"Tag name '{name}' was given more than once. Names must be unique."
+                        f"Tag name '{name}' was given more than once. To cover several "
+                        f"entities with one name, list them together: {option} "
+                        f"{name}=3,7"
                     )
-                entry = dict(by_tag[entity_tag])
-                entry.pop("tag", None)
-                entries[name] = entry
+
+                members = []
+                chosen: list[int] = []
+                for piece in raw_tag.split(","):
+                    piece = piece.strip()
+                    try:
+                        entity_tag = int(piece)
+                    except ValueError as exc:
+                        raise PipelineError(
+                            f"{option} values must be integers, got '{piece}'"
+                        ) from exc
+                    if entity_tag not in by_tag:
+                        raise PipelineError(
+                            f"{kind.capitalize()} tag {entity_tag} does not exist. "
+                            f"Available: {sorted(by_tag)}"
+                        )
+                    member = dict(by_tag[entity_tag])
+                    member.pop("tag", None)
+                    members.append(member)
+                    chosen.append(entity_tag)
+
+                dim = fingerprint.DIM_FACE if kind == "face" else fingerprint.DIM_EDGE
+                entries[name] = fingerprint.make_entry(dim, members)
                 log.info(
-                    "Tagged '%s' -> %s %d, centroid %s, size %.4f",
-                    name, kind, entity_tag, entry["centroid"], entry["size"],
+                    "Tagged '%s' -> %s %s, centroid %s, total size %.4f",
+                    name, kind, chosen,
+                    [round(v, 3) for v in fingerprint.entry_centroid(entries[name])],
+                    fingerprint.entry_size(entries[name]),
                 )
 
         record(args.tag, faces_by_tag, "--tag", "face")

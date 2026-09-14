@@ -53,7 +53,7 @@ from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
 
-MANIFEST_VERSION = 2
+MANIFEST_VERSION = 3
 
 
 def normalise_name(raw: str) -> str:
@@ -212,6 +212,65 @@ def format_edge_table(edges: list[dict[str, Any]]) -> str:
 # Manifest persistence
 # --------------------------------------------------------------------------- #
 
+def as_members(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Return a tag's members as a list, whatever schema it was written in.
+
+    Version 3 stores a list, because real geometry splits surfaces constantly -
+    a fillet turns one conceptual face into three, and a cylindrical face is
+    often two halves. Requiring one name per topological entity forced the user
+    to invent names for accidents of how the CAD kernel divided the model.
+
+    Versions 1 and 2 stored a single entity inline. Both are still read.
+    """
+    if "members" in entry:
+        return list(entry["members"])
+    return [{
+        "centroid": entry["centroid"],
+        "size": entry["size"],
+        "direction": entry["direction"],
+    }]
+
+
+def make_entry(dim: int, members: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build a manifest entry from one or more fingerprinted entities."""
+    return {
+        "dim": int(dim),
+        "members": [
+            {
+                "centroid": [float(v) for v in m["centroid"]],
+                "size": float(m["size"]),
+                "direction": [float(v) for v in m["direction"]],
+            }
+            for m in members
+        ],
+    }
+
+
+def entry_centroid(entry: dict[str, Any]) -> list[float]:
+    """
+    Size-weighted centroid of a tag's members.
+
+    A pilot node for a distributing coupling has to sit at the centroid of the
+    whole tagged region, not of whichever member happened to be listed first.
+    Weighting by area means two halves of a split face give the same answer the
+    unsplit face would have.
+    """
+    members = as_members(entry)
+    total = sum(float(m["size"]) for m in members)
+    if total <= 0:
+        return [float(v) for v in members[0]["centroid"]]
+    return [
+        sum(float(m["centroid"][axis]) * float(m["size"]) for m in members) / total
+        for axis in range(3)
+    ]
+
+
+def entry_size(entry: dict[str, Any]) -> float:
+    """Total area or length across a tag's members."""
+    return sum(float(m["size"]) for m in as_members(entry))
+
+
 def save_manifest(path: Path, entries: dict[str, dict[str, Any]], geometry_file: str) -> None:
     """
     Write a tag manifest to disk.
@@ -235,7 +294,7 @@ def save_manifest(path: Path, entries: dict[str, dict[str, Any]], geometry_file:
     counts: dict[str, int] = {}
     for entry in entries.values():
         name = _DIM_NAMES.get(entry.get("dim", DIM_FACE), "?")
-        counts[name] = counts.get(name, 0) + 1
+        counts[name] = counts.get(name, 0) + len(as_members(entry))
     summary = ", ".join(f"{count} {name}(s)" for name, count in sorted(counts.items()))
     log.info("Wrote tag manifest (%s) to %s", summary, path)
 
@@ -278,10 +337,10 @@ def load_manifest(path: Path) -> dict[str, Any]:
         raise PipelineError(f"Tag manifest {path} is not valid JSON: {exc}") from exc
 
     version = payload.get("manifest_version")
-    if version not in (1, MANIFEST_VERSION):
+    if version not in (1, 2, MANIFEST_VERSION):
         raise PipelineError(
             f"Tag manifest {path} has version {version}; this pipeline reads "
-            f"versions 1 and {MANIFEST_VERSION}."
+            f"versions 1 to {MANIFEST_VERSION}."
         )
 
     if payload.get("unit_system") != cfg.UNIT_SYSTEM:
@@ -304,15 +363,21 @@ def load_manifest(path: Path) -> dict[str, Any]:
         }
 
     for name, entry in payload["tags"].items():
-        missing = [k for k in ("dim", "centroid", "size", "direction") if k not in entry]
-        if missing:
-            raise PipelineError(
-                f"Tag '{name}' in {path} is missing field(s): {', '.join(missing)}"
-            )
+        if "dim" not in entry:
+            raise PipelineError(f"Tag '{name}' in {path} is missing its dimension.")
         if entry["dim"] not in (DIM_EDGE, DIM_FACE):
             raise PipelineError(
                 f"Tag '{name}' in {path} has dim {entry['dim']}; only 1 and 2 are valid."
             )
+        members = as_members(entry) if ("members" in entry or "centroid" in entry) else []
+        if not members:
+            raise PipelineError(f"Tag '{name}' in {path} identifies no entity.")
+        for member in members:
+            missing = [k for k in ("centroid", "size", "direction") if k not in member]
+            if missing:
+                raise PipelineError(
+                    f"Tag '{name}' in {path} is missing field(s): {', '.join(missing)}"
+                )
 
     return payload
 
@@ -362,7 +427,7 @@ def _candidate_report(name: str, stored: dict[str, Any], candidates: list[dict[s
 
 def resolve_tags(
     gmsh, manifest: dict[str, Any], allow_ambiguous: bool = False
-) -> dict[str, tuple[int, int]]:
+) -> dict[str, tuple[int, list[int]]]:
     """
     Re-match every fingerprint in the manifest against the current topology.
 
@@ -374,16 +439,19 @@ def resolve_tags(
             raising. A zero-candidate match always raises regardless.
 
     Returns:
-        Mapping of tag name to (dimension, topological tag).
+        Mapping of tag name to (dimension, list of topological tags). A tag may
+        cover several entities, since real geometry splits surfaces and the
+        divisions are an accident of the CAD kernel rather than anything the
+        user chose.
 
     Raises:
-        PipelineError: If any fingerprint fails to resolve to exactly one entity.
+        PipelineError: If any member fails to resolve to exactly one entity.
     """
     by_dim: dict[int, list[dict[str, Any]]] = {}
-    resolved: dict[str, tuple[int, int]] = {}
+    resolved: dict[str, tuple[int, list[int]]] = {}
 
-    for name, stored in manifest["tags"].items():
-        dim = int(stored["dim"])
+    for name, entry in manifest["tags"].items():
+        dim = int(entry["dim"])
         if dim not in by_dim:
             by_dim[dim] = list_entities(gmsh, dim)
             if not by_dim[dim]:
@@ -392,54 +460,64 @@ def resolve_tags(
                     f"but tag '{name}' requires one."
                 )
 
+        members = as_members(entry)
+        chosen_tags: list[int] = []
         size_tol = _size_tolerance(dim)
-        candidates = []
-        for entity in by_dim[dim]:
-            dist = _distance(stored["centroid"], entity["centroid"])
-            if dist > cfg.FP_CENTROID_TOL:
-                continue
-            size_diff = abs(entity["size"] - stored["size"]) / max(stored["size"], 1e-12)
-            if size_diff > size_tol:
-                continue
-            angle = _unsigned_angle_deg(stored["direction"], entity["direction"])
-            if angle > cfg.FP_NORMAL_ANGLE_TOL_DEG:
-                continue
-            candidates.append((dist, entity))
 
-        if not candidates:
-            raise PipelineError(
-                f"Fingerprint '{name}' matched no {_DIM_NAMES[dim]} in the current "
-                f"geometry.\nTolerances: centroid {cfg.FP_CENTROID_TOL} mm, "
-                f"size {size_tol:.1%}, direction {cfg.FP_NORMAL_ANGLE_TOL_DEG} deg.\n"
-                + _candidate_report(name, stored, by_dim[dim])
-                + "\n\nThe geometry has changed, or the manifest belongs to a different "
-                  "part. Re-run the tagging step rather than loosening tolerances."
-            )
+        for member_index, stored in enumerate(members):
+            label = name if len(members) == 1 else f"{name}[{member_index + 1}]"
+            candidates = []
+            for entity in by_dim[dim]:
+                if entity["tag"] in chosen_tags:
+                    continue
+                dist = _distance(stored["centroid"], entity["centroid"])
+                if dist > cfg.FP_CENTROID_TOL:
+                    continue
+                size_diff = abs(entity["size"] - stored["size"]) / max(stored["size"], 1e-12)
+                if size_diff > size_tol:
+                    continue
+                angle = _unsigned_angle_deg(stored["direction"], entity["direction"])
+                if angle > cfg.FP_NORMAL_ANGLE_TOL_DEG:
+                    continue
+                candidates.append((dist, entity))
 
-        if len(candidates) > 1:
-            tags = [entity["tag"] for _, entity in candidates]
-            if not allow_ambiguous:
+            if not candidates:
                 raise PipelineError(
-                    f"Fingerprint '{name}' matched {len(candidates)} "
-                    f"{_DIM_NAMES[dim]}s: {tags}.\nThe pipeline will not guess which "
-                    f"one carries the boundary condition. Tighten the tolerances in "
-                    f"core/pipeline_config.py, or re-tag this geometry with a more "
-                    f"distinctive entity.\n"
-                    + _candidate_report(name, stored, by_dim[dim])
+                    f"Fingerprint '{label}' matched no {_DIM_NAMES[dim]} in the current "
+                    f"geometry.\nTolerances: centroid {cfg.FP_CENTROID_TOL} mm, "
+                    f"size {size_tol:.1%}, direction {cfg.FP_NORMAL_ANGLE_TOL_DEG} deg.\n"
+                    + _candidate_report(label, stored, by_dim[dim])
+                    + "\n\nThe geometry has changed, or the manifest belongs to a different "
+                      "part. Re-run the tagging step rather than loosening tolerances."
                 )
-            log.warning(
-                "Fingerprint '%s' is ambiguous (%d candidates: %s). allow_ambiguous is "
-                "set, so the closest candidate is being used. THIS RESULT IS NOT "
-                "TRUSTWORTHY - use for debugging only.",
-                name, len(candidates), tags,
-            )
 
-        candidates.sort(key=lambda item: item[0])
-        chosen = candidates[0][1]
-        resolved[name] = (dim, chosen["tag"])
+            if len(candidates) > 1:
+                tags = [entity["tag"] for _, entity in candidates]
+                if not allow_ambiguous:
+                    raise PipelineError(
+                        f"Fingerprint '{label}' matched {len(candidates)} "
+                        f"{_DIM_NAMES[dim]}s: {tags}.\nThe pipeline will not guess which "
+                        f"one carries the boundary condition. Tighten the tolerances in "
+                        f"core/pipeline_config.py, or re-tag this geometry with a more "
+                        f"distinctive entity.\n"
+                        + _candidate_report(label, stored, by_dim[dim])
+                    )
+                log.warning(
+                    "Fingerprint '%s' is ambiguous (%d candidates: %s). allow_ambiguous "
+                    "is set, so the closest candidate is being used. THIS RESULT IS NOT "
+                    "TRUSTWORTHY - use for debugging only.",
+                    label, len(candidates), tags,
+                )
+
+            candidates.sort(key=lambda item: item[0])
+            chosen_tags.append(candidates[0][1]["tag"])
+
+        resolved[name] = (dim, chosen_tags)
+        total = entry_size(entry)
         log.info(
-            "Resolved tag '%s' -> %s %d (centroid offset %.6f mm, size %.4f)",
-            name, _DIM_NAMES[dim], chosen["tag"], candidates[0][0], chosen["size"],
+            "Resolved tag '%s' -> %s %s (%d %s, total size %.4f)",
+            name, _DIM_NAMES[dim], chosen_tags, len(chosen_tags),
+            _DIM_NAMES[dim] + ("s" if len(chosen_tags) != 1 else ""), total,
         )
 
     return resolved

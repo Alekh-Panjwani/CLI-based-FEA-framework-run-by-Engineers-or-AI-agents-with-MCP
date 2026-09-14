@@ -110,13 +110,17 @@ def ask_entity_role(name: str, entry: dict[str, Any]) -> dict[str, Any] | None:
     Returns:
         A dictionary describing the role, or None if it has none.
     """
+    members = fingerprint.as_members(entry)
     kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
-    centroid = ", ".join(f"{v:.1f}" for v in entry["centroid"])
+    if len(members) > 1:
+        kind = f"{len(members)} {kind}s"
+    centroid = ", ".join(f"{v:.1f}" for v in fingerprint.entry_centroid(entry))
     size_label = "area" if entry["dim"] == fingerprint.DIM_FACE else "length"
 
     print()
     print("  " + "-" * 62)
-    print(f"  {name}   ({kind} at {centroid}, {size_label} {entry['size']:.1f})")
+    print(f"  {name}   ({kind} at {centroid}, {size_label} "
+          f"{fingerprint.entry_size(entry):.1f})")
     print("  " + "-" * 62)
 
     options = [

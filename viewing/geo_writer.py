@@ -33,8 +33,9 @@ def write_geometry_geo(
         step_path: STEP file to load.
         geo_path: Where to write the script.
         entity_colours: Optional mapping of tag name to
-            (dim, entity_tag, (r, g, b)). Named faces and edges are coloured and
-            given a physical group so they appear by name in the Gmsh tree.
+            (dim, list of entity tags, (r, g, b)). Named faces and edges are
+            coloured and given a physical group so they appear by name in the
+            Gmsh tree. A tag may cover several entities.
         show_labels: Draw the topological tag number on each face.
 
     Returns:
@@ -73,13 +74,14 @@ def write_geometry_geo(
 
     if entity_colours:
         lines += ["", "// Tagged entities"]
-        for name, (dim, entity_tag, (red, green, blue)) in sorted(entity_colours.items()):
+        for name, (dim, tags, (red, green, blue)) in sorted(entity_colours.items()):
             keyword = "Surface" if dim == 2 else "Curve"
+            listed = ", ".join(str(t) for t in (tags if isinstance(tags, list) else [tags]))
             lines.append(
-                f"Color {{{red}, {green}, {blue}}} {{ {keyword}{{{entity_tag}}}; }}"
+                f"Color {{{red}, {green}, {blue}}} {{ {keyword}{{{listed}}}; }}"
             )
-            lines.append(f'Physical {keyword}("{name}") = {{{entity_tag}}};')
-        if any(dim == 1 for dim, _tag, _colour in entity_colours.values()):
+            lines.append(f'Physical {keyword}("{name}") = {{{listed}}};')
+        if any(dim == 1 for dim, _tags, _colour in entity_colours.values()):
             lines.append("")
             lines.append("// Tagged edges are drawn thicker so they stand out.")
             lines.append("Geometry.LineWidth = 4;")

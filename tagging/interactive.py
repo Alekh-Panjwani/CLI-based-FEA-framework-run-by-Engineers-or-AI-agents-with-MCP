@@ -22,13 +22,16 @@ that process gets no window - the same limitation that made the viewer hand
 with the native application instead of fighting it, and has the side benefit
 that the .geo is a readable record of what was tagged.
 
-ONE ENTITY PER NAME
--------------------
-A physical group may contain several entities, but a tag maps to exactly one,
-because a fingerprint identifies one entity. Selecting several faces into one
-group is refused with an explanation rather than silently keeping the first.
-Two faces needing the same treatment get two names, both listed in the run
-configuration.
+SEVERAL ENTITIES PER NAME
+-------------------------
+A tag may cover any number of faces or edges. Real geometry splits surfaces
+constantly - a fillet turns one conceptual face into three, a cylinder arrives
+as two halves - and those divisions are an accident of how the CAD kernel
+divided the model, not anything the user chose. Forcing one name per
+topological entity would make them invent names for those accidents.
+
+Every member is fingerprinted and every member must resolve on a later run, so
+a tag covering three faces is exactly as strict as one covering a single face.
 """
 
 import re
@@ -46,6 +49,11 @@ PHYSICAL_GROUP_PATTERN = re.compile(
     r'Physical\s+(Surface|Curve)\s*\(\s*"([^"]+)"\s*(?:,\s*\d+\s*)?\)\s*=\s*\{([^}]*)\}',
     re.IGNORECASE,
 )
+"""
+The optional trailing `, <id>` accepts physical groups the Gmsh GUI itself
+writes (e.g. `Physical Surface("NAME", 13) = {6};`), not only the bare form
+this module writes when re-expressing the existing manifest.
+"""
 
 _KEYWORD_DIMS = {"surface": fingerprint.DIM_FACE, "curve": fingerprint.DIM_EDGE}
 
@@ -76,8 +84,8 @@ INSTRUCTIONS = """
   space in it cannot be written into a CalculiX input file. "bottom face"
   becomes BOTTOM_FACE.
 
-  Select ONE entity per name. If two faces need the same treatment, give them
-  two names and list both in the run configuration.
+  Click as MANY faces as belong together before naming the group. A face split
+  in two by a fillet is still one region - select both, name it once.
 
   Tags you already recorded are loaded and will be kept. Delete one from the
   tree to drop it.
@@ -120,9 +128,10 @@ def _existing_group_lines(project_dir: Path, step_path: Path) -> list[str]:
 
     lines = ["// Tags already recorded. Edit or add to them, or delete a line to",
              "// drop that tag."]
-    for name, (dim, tag) in sorted(resolved.items()):
+    for name, (dim, tags) in sorted(resolved.items()):
         keyword = "Surface" if dim == fingerprint.DIM_FACE else "Curve"
-        lines.append(f'Physical {keyword}("{name}") = {{{tag}}};')
+        listed = ", ".join(str(t) for t in tags)
+        lines.append(f'Physical {keyword}("{name}") = {{{listed}}};')
     lines.append("")
     log.info("Carried %d existing tag(s) into the session.", len(resolved))
     return lines
@@ -192,6 +201,66 @@ def parse_physical_groups(geo_path: Path) -> dict[str, tuple[int, list[int]]]:
     return groups
 
 
+def _describe(name: str, entry: dict[str, Any]) -> str:
+    """One line describing a tag, with enough detail to spot a misclick."""
+    members = fingerprint.as_members(entry)
+    kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
+    if len(members) > 1:
+        kind = f"{kind}s x{len(members)}"
+    centroid = ", ".join(f"{v:.1f}" for v in fingerprint.entry_centroid(entry))
+    measure = "area" if entry["dim"] == fingerprint.DIM_FACE else "length"
+    return (
+        f"{name:<20} {kind:<10} at ({centroid})   "
+        f"{measure} {fingerprint.entry_size(entry):.1f}"
+    )
+
+
+def review(entries: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """
+    Show what was captured and let the user drop any of it before saving.
+
+    The centroid is the only thing that reveals a misclick, and it is worth
+    putting in front of the user at the moment they can still do something
+    about it - rather than after the manifest is written, when correcting it
+    means another round trip.
+
+    Returns:
+        The entries to save, which may be fewer than were captured.
+    """
+    remaining = dict(entries)
+
+    while True:
+        print()
+        print("  TAGGED IN THIS SESSION")
+        print("  " + "-" * 66)
+        ordered = sorted(remaining)
+        for index, name in enumerate(ordered, start=1):
+            print(f"  {index:>2}. {_describe(name, remaining[name])}")
+        print("  " + "-" * 66)
+        print("  Check the coordinates - they show which entity you actually")
+        print("  selected, which is not always the one you meant.")
+        print()
+
+        try:
+            answer = input(
+                "  Enter to save all, or a number to drop that one > "
+            ).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return remaining
+
+        if not answer:
+            return remaining
+        if answer.isdigit() and 1 <= int(answer) <= len(ordered):
+            dropped = ordered[int(answer) - 1]
+            del remaining[dropped]
+            print(f"  Dropped {dropped}.")
+            if not remaining:
+                return remaining
+            continue
+        print(f"  Enter a number from 1 to {len(ordered)}, or press Enter to save.")
+
+
 def tag_interactively(project_dir: Path) -> dict[str, Any]:
     """
     Run a click-to-tag session and write the resulting manifest.
@@ -242,51 +311,40 @@ def tag_interactively(project_dir: Path) -> dict[str, Any]:
             "The manifest has not been changed."
         )
 
-    multiple = {name: tags for name, (_, tags) in groups.items() if len(tags) != 1}
-    if multiple:
-        detail = "\n".join(f"    {name}: {tags}" for name, tags in multiple.items())
+    empty = [name for name, (_, tags) in groups.items() if not tags]
+    if empty:
         raise PipelineError(
-            f"These groups hold more than one entity, and a tag names exactly one:\n"
-            f"{detail}\n\n"
-            f"Give each entity its own name and list them all in the run "
-            f"configuration. Re-run tagging to try again - the manifest has not "
-            f"been changed."
+            f"Group(s) {', '.join(empty)} contain no entities. Re-run tagging - "
+            f"the manifest has not been changed."
         )
 
-    # Fingerprint each selected entity against the geometry.
+    # Fingerprint every selected entity against the geometry.
     gmsh = gmsh_import.import_step(step_path)
     try:
         entries: dict[str, dict[str, Any]] = {}
         for name, (dim, tags) in sorted(groups.items()):
-            entity_tag = tags[0]
-            available = [t for _, t in gmsh.model.getEntities(dim)]
-            if entity_tag not in available:
-                raise PipelineError(
-                    f"Group '{name}' refers to entity {entity_tag} of dimension "
-                    f"{dim}, which is not in the geometry. Re-run tagging."
-                )
-            entries[name] = fingerprint.compute_fingerprint(gmsh, dim, entity_tag)
-            kind = "face" if dim == fingerprint.DIM_FACE else "edge"
-            log.info(
-                "Tagged '%s' -> %s %d, centroid %s, size %.4f",
-                name, kind, entity_tag,
-                [round(v, 3) for v in entries[name]["centroid"]],
-                entries[name]["size"],
-            )
-
-        manifest_path = project_dir / "tagging" / "tag_manifest.json"
-        fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)
+            available = {t for _, t in gmsh.model.getEntities(dim)}
+            members = []
+            for entity_tag in tags:
+                if entity_tag not in available:
+                    raise PipelineError(
+                        f"Group '{name}' refers to entity {entity_tag} of dimension "
+                        f"{dim}, which is not in the geometry. Re-run tagging."
+                    )
+                members.append(fingerprint.compute_fingerprint(gmsh, dim, entity_tag))
+            entries[name] = fingerprint.make_entry(dim, members)
     finally:
         gmsh_import.finalize_gmsh()
 
-    print()
-    print("  TAGGED")
-    print("  " + "-" * 60)
-    for name, entry in sorted(entries.items()):
-        kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
-        centroid = ", ".join(f"{v:.1f}" for v in entry["centroid"])
-        print(f"  {name:<20} {kind:<5} at ({centroid})")
-    print("  " + "-" * 60)
+    entries = review(entries)
+    if not entries:
+        raise PipelineError(
+            "Every tag was dropped, so nothing was written. The manifest is "
+            "unchanged."
+        )
+
+    manifest_path = project_dir / "tagging" / "tag_manifest.json"
+    fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)
     print(f"  Written to {manifest_path}")
     print()
     print("  Check them visually before solving:")

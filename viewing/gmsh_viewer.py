@@ -105,13 +105,14 @@ def view_geometry(
             print()
             print("TAGGED FACES")
             print("-" * 52)
-            for index, (name, (dim, entity_tag)) in enumerate(sorted(resolved.items())):
+            for index, (name, (dim, tags)) in enumerate(sorted(resolved.items())):
                 colour = TAG_COLOURS[index % len(TAG_COLOURS)]
-                gmsh.model.setColor([(dim, entity_tag)], *colour)
-                gmsh.model.addPhysicalGroup(dim, [entity_tag], name=name)
-                entity_colours[name] = (dim, entity_tag, colour)
+                gmsh.model.setColor([(dim, t) for t in tags], *colour)
+                gmsh.model.addPhysicalGroup(dim, list(tags), name=name)
+                entity_colours[name] = (dim, list(tags), colour)
                 kind = "face" if dim == 2 else "edge"
-                print(f"  {name:<20} {kind} {entity_tag:<4} colour RGB{colour}")
+                plural = f"{kind}s" if len(tags) > 1 else kind
+                print(f"  {name:<20} {plural} {str(tags):<12} colour RGB{colour}")
             print("-" * 52)
             print("Untagged faces are grey. Confirm the colours sit on the faces you")
             print("intended before solving.")

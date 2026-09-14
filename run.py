@@ -145,7 +145,8 @@ def run(
 
     manifest = fingerprint.load_manifest(project_dir / "tagging" / "tag_manifest.json")
     entity_centroids = {
-        name.upper(): entry["centroid"] for name, entry in manifest["tags"].items()
+        name.upper(): fingerprint.entry_centroid(entry)
+        for name, entry in manifest["tags"].items()
     }
 
     from meshing import mesh_state
