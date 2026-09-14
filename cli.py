@@ -263,9 +263,19 @@ def interactive() -> int:
             solved = sum(1 for r in runs if has_results(project, r))
             detail = f"{len(runs)} run(s)" + (f", {solved} solved" if solved else "")
             labels.append((project, f"{project:<24} {detail}"))
+        labels.append(("__new__", "Create a new project"))
         project = choose("Which project?", labels)
         if project is None:
             return 0
+        if project == "__new__":
+            try:
+                name = input("\n  Name for the new project > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                continue
+            if name:
+                new_project(name)
+                projects = list_projects()
+            continue
         project_menu(project)
 
 
@@ -377,11 +387,73 @@ def untag_menu(project: str) -> None:
         untag(project, [chosen])
 
 
+
+def new_project(name: str) -> int:
+    """
+    Create an empty project, ready for a STEP file.
+
+    Three directories and a configuration file. Doing it by hand is not hard,
+    but it is three commands to remember at exactly the point someone is least
+    likely to remember them - starting a new part, having not done it for weeks.
+    """
+    from core import pipeline_config as cfg
+    from tagging import fingerprint
+
+    try:
+        slug = fingerprint.normalise_name(name).lower()
+    except Exception:  # noqa: BLE001
+        print(f"\n  '{name}' cannot be used as a project name.\n")
+        return 1
+
+    project_dir = PROJECTS_DIR / slug
+    if project_dir.exists():
+        print(f"\n  A project called {slug} already exists.\n")
+        return 1
+
+    for sub in ("geometry", "tagging", "runs"):
+        (project_dir / sub).mkdir(parents=True)
+
+    (project_dir / "project_config.py").write_text(
+        f'"""\n'
+        f"{slug}\n"
+        f"\n"
+        f"Settings shared by every run of this part. Anything that changes\n"
+        f"between runs belongs in that run's own run_config.py instead.\n"
+        f"\n"
+        f"Units are {cfg.UNIT_SYSTEM}: lengths in mm, forces in N, stresses and\n"
+        f"pressures in MPa.\n"
+        f'"""\n'
+        f"\n"
+        f'PROJECT_NAME = "{slug}"\n'
+        f"\n"
+        f"DEFAULT_ELEMENT_SIZE = 5.0\n"
+        f'"""Fallback element size in mm. Setting up a run suggests one from the\n'
+        f'geometry and overrides this, so it rarely matters."""\n'
+        f"\n"
+        f"CURVATURE_ELEMENTS = 12\n"
+        f'"""Elements placed around a full turn of curvature. Higher values\n'
+        f'resolve fillets and holes more finely."""\n',
+        encoding="utf-8",
+    )
+
+    print()
+    print(f"  Created projects/{slug}")
+    print()
+    print("  Next: put ONE STEP file in the geometry folder.")
+    print(f"      open projects/{slug}/geometry")
+    print()
+    print("  Then, from the menu: View geometry, and check the bounding box")
+    print("  printed in the terminal matches your part's real size in mm.")
+    print()
+    return 0
+
+
 USAGE = """
 fea - FEA pipeline
 
   fea                          interactive menu, nothing to memorise
   fea list                     show projects and runs
+  fea new <name>               create an empty project, ready for a STEP file
   fea run <project> [run]      mesh, solve, validate
   fea mesh <project> [run]     build the mesh only, without solving
   fea view <project> [run]     view geometry, mesh or results
@@ -410,6 +482,12 @@ def main(argv: list[str]) -> int:
     if command in ("-h", "--help", "help"):
         print(USAGE)
         return 0
+
+    if command == "new":
+        if not rest:
+            print("What should the project be called?  fea new <name>")
+            return 1
+        return new_project(rest[0])
 
     if command == "list":
         projects = list_projects()

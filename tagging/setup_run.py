@@ -32,7 +32,13 @@ AXES = {1: ("x", 0), 2: ("y", 1), 3: ("z", 2)}
 # --------------------------------------------------------------------------- #
 
 def ask_choice(question: str, options: list[tuple[str, str]], default: int = 1) -> str:
-    """Ask a numbered multiple-choice question and return the chosen key."""
+    """
+    Ask a numbered multiple-choice question and return the chosen key.
+
+    The label is accepted as well as the number. Asked which axis a force acts
+    along, typing "x" is the obvious thing to do, and being told to use a number
+    instead is a small insult from a tool that clearly understood.
+    """
     print()
     print(f"  {question}")
     for index, (_, label) in enumerate(options, start=1):
@@ -45,7 +51,19 @@ def ask_choice(question: str, options: list[tuple[str, str]], default: int = 1) 
             return options[default - 1][0]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
             return options[int(answer) - 1][0]
-        print(f"      Enter 1 to {len(options)}.")
+
+        lowered = answer.lower()
+        matches = [
+            key for key, label in options
+            if label.lower() == lowered or label.lower().startswith(lowered)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            print(f"      '{answer}' matches more than one option - use its number.")
+            continue
+
+        print(f"      Enter 1 to {len(options)}, or the name of an option.")
 
 
 def ask_number(question: str, default: float | None = None,
