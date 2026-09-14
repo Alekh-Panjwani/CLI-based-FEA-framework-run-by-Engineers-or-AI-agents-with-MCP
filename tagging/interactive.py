@@ -43,12 +43,6 @@ from viewing import native_gmsh
 log = get_logger(__name__)
 
 PHYSICAL_GROUP_PATTERN = re.compile(
-    # Gmsh's GUI writes the group's own id after the name -
-    #     Physical Surface("BOTTOM_FACE", 13) = {6};
-    # while a hand-written declaration usually omits it. The id is
-    # optional here so both forms are read. Without this the parser
-    # silently skips exactly the groups the user creates by clicking,
-    # which is the entire point of the feature.
     r'Physical\s+(Surface|Curve)\s*\(\s*"([^"]+)"\s*(?:,\s*\d+\s*)?\)\s*=\s*\{([^}]*)\}',
     re.IGNORECASE,
 )
@@ -77,6 +71,10 @@ INSTRUCTIONS = """
 
   NAMES ARE YOURS TO CHOOSE. They are what you will write in the run
   configuration, so make them descriptive - FIXED_END, LOAD_FACE, TOP.
+
+  Spaces become underscores and names are upper-cased, because a name with a
+  space in it cannot be written into a CalculiX input file. "bottom face"
+  becomes BOTTOM_FACE.
 
   Select ONE entity per name. If two faces need the same treatment, give them
   two names and list both in the run configuration.
@@ -189,7 +187,7 @@ def parse_physical_groups(geo_path: Path) -> dict[str, tuple[int, list[int]]]:
                     f"'{piece}', which is not an entity number. Tagging by "
                     f"expression is not supported - select entities by clicking."
                 ) from None
-        groups[name.strip().upper()] = (dim, tags)
+        groups[fingerprint.normalise_name(name)] = (dim, tags)
 
     return groups
 

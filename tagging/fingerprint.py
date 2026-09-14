@@ -55,6 +55,44 @@ log = get_logger(__name__)
 
 MANIFEST_VERSION = 2
 
+
+def normalise_name(raw: str) -> str:
+    """
+    Convert a name typed by a person into one safe to use everywhere.
+
+    A tag name becomes a Gmsh physical group name, then a CalculiX node set
+    name written into a keyword line. CalculiX set names cannot contain spaces
+    or punctuation, so "BOTTOM FACE" would produce an input file the solver
+    misreads - quietly, because it parses the line as something else rather
+    than failing.
+
+    Spaces and hyphens become underscores, anything else that is not
+    alphanumeric is dropped, and the result is upper-cased. Names are also
+    awkward to type at a shell prompt when they contain spaces, which is how
+    this was noticed.
+
+    Raises:
+        PipelineError: If nothing usable survives.
+    """
+    cleaned = []
+    for character in raw.strip():
+        if character.isalnum():
+            cleaned.append(character)
+        elif character in " -_.":
+            cleaned.append("_")
+    name = "".join(cleaned).strip("_").upper()
+    while "__" in name:
+        name = name.replace("__", "_")
+
+    if not name:
+        raise PipelineError(
+            f"The name '{raw}' contains no letters or digits, so it cannot be used "
+            f"as a tag name."
+        )
+    if name[0].isdigit():
+        name = f"T_{name}"
+    return name
+
 DIM_FACE = 2
 DIM_EDGE = 1
 

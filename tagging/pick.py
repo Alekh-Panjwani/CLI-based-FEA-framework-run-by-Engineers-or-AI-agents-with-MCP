@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
                 if "=" not in item:
                     raise PipelineError(f"{option} expects NAME=TAG, got '{item}'")
                 name, raw_tag = item.split("=", 1)
-                name = name.strip().upper()
+                name = fingerprint.normalise_name(name)
                 try:
                     entity_tag = int(raw_tag)
                 except ValueError as exc:

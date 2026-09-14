@@ -113,6 +113,10 @@ def write_mesh_geo(mesh_path: Path, geo_path: Path) -> Path:
         "Mesh.SurfaceFaces = 1;",
         "Mesh.SurfaceEdges = 1;",
         "Mesh.VolumeEdges = 0;",
+        # Without this, only the tagged faces carry 2D elements and the rest of
+        # the part renders as bare wireframe - the solid tetrahedra have no
+        # faces drawn at all, so most of the mesh looks missing.
+        "Mesh.VolumeFaces = 1;",
         "General.Axes = 3;",
         "",
         "// Named physical groups are listed under Tools > Visibility,",

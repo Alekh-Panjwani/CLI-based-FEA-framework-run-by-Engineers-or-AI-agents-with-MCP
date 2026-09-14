@@ -208,13 +208,7 @@ def project_menu(project: str) -> None:
         elif action == "tag":
             execute_module("tagging.interactive", [f"projects/{project}"])
         elif action == "untag":
-            untag(project, [])
-            try:
-                answer = input("  Name to remove (blank to cancel) > ").strip()
-            except (EOFError, KeyboardInterrupt):
-                answer = ""
-            if answer:
-                untag(project, [answer])
+            untag_menu(project)
         elif action == "taglist":
             print("\n  Listing every face and edge. Note the numbers you want, then")
             print("  record them all in one command - see the example printed at the end.\n")
@@ -338,6 +332,44 @@ def untag(project: str, names: list[str]) -> int:
     print(f"\n  {len(entries)} tag(s) remain: {', '.join(sorted(entries))}")
     print(f"\n  Check them:  fea view {project} --tags\n")
     return 0
+
+
+def untag_menu(project: str) -> None:
+    """
+    Remove a tag by picking it from a list.
+
+    Typing a name works, but a name is easy to mistype and awkward to quote if
+    it contains anything unusual. Choosing a number cannot go wrong.
+    """
+    from core.logging_setup import PipelineError
+    from tagging import fingerprint
+
+    manifest_path = PROJECTS_DIR / project / "tagging" / "tag_manifest.json"
+    try:
+        manifest = fingerprint.load_manifest(manifest_path)
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return
+
+    entries = manifest["tags"]
+    if len(entries) <= 1:
+        print(f"\n  {project} has only {len(entries)} tag. Removing it would leave a")
+        print("  manifest the pipeline cannot read. Re-tag the part instead.\n")
+        return
+
+    options = []
+    for name, entry in sorted(entries.items()):
+        kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
+        centroid = ", ".join(f"{v:.1f}" for v in entry["centroid"])
+        options.append((name, f"{name:<20} {kind:<5} at ({centroid})"))
+
+    chosen = choose("Which tag should be removed?", options)
+    if chosen is None:
+        return
+
+    confirm = choose(f"Remove {chosen}?", [("no", "No"), ("yes", "Yes, remove it")])
+    if confirm == "yes":
+        untag(project, [chosen])
 
 
 USAGE = """

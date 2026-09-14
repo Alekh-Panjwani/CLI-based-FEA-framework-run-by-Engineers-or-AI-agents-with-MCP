@@ -234,13 +234,12 @@ def run(
 
     log.info("Run complete. Outputs in %s", results_dir)
 
-    project_arg = project_dir.relative_to(Path.cwd()) if project_dir.is_relative_to(Path.cwd()) else project_dir
     print("View the results:")
-    print(f"  python view.py {project_arg} {run_name} --results     "
-          f"# interactive deformed shape and contours")
-    print(f"  python view.py {project_arg} {run_name} --mesh        "
-          f"# the mesh, with named boundary-condition groups")
-    print(f"  python view.py {project_arg} {run_name} --paraview    "
+    print(f"  fea view {project_dir.name} {run_name} --results     "
+          f"# deformed shape and stress contours")
+    print(f"  fea view {project_dir.name} {run_name} --mesh        "
+          f"# the mesh, with the boundary-condition groups")
+    print(f"  fea view {project_dir.name} {run_name} --paraview    "
           f"# open in ParaView for detailed interrogation")
     print()
 
