@@ -8,3 +8,4 @@ projects/*/runs/*/run_log.txt
 .claude/settings.local.json
 _view_*.geo
 _tagging.geo
+*.mesh_inputs.json

@@ -14,9 +14,15 @@ Usage
 Options
 -------
 --reuse-mesh
-    Skip meshing and use the mesh already present in the run directory. Use
-    this when only loads, constraints or material have changed. Reusing the
-    mesh keeps node numbering identical, so two runs are directly comparable.
+    Force reuse of the existing mesh even when it is out of date.
+
+    This is not normally needed. A mesh is rebuilt automatically whenever the
+    geometry, the tags, the element size or the curvature setting have changed,
+    and skipped when they have not - so repeat runs do not re-mesh, and a
+    changed configuration cannot silently solve on the old mesh.
+
+    The flag exists for the case where you deliberately want the previous mesh
+    despite a change. It warns when it is doing so.
 
 --allow-ambiguous-tags
     Debugging escape hatch. Lets fingerprint resolution pick the closest of
@@ -139,14 +145,36 @@ def run(
         name.upper(): entry["centroid"] for name, entry in manifest["tags"].items()
     }
 
+    from meshing import mesh_state
+
+    fingerprint_now = mesh_state.compute_fingerprint(
+        step_path=step_path,
+        manifest_path=project_dir / "tagging" / "tag_manifest.json",
+        element_size=element_size,
+        curvature_elements=curvature_elements,
+        required_tags=required_tags,
+    )
+    rebuild, reason = mesh_state.mesh_needs_rebuilding(mesh_path, fingerprint_now)
+
     if reuse_mesh:
+        # An override for debugging, not part of normal use. Staleness is
+        # detected automatically, so forcing reuse means deliberately solving
+        # on a mesh that may not match the configuration - which is worth
+        # saying out loud.
         if not mesh_path.is_file():
             raise PipelineError(
                 f"--reuse-mesh was given but no mesh exists at {mesh_path}. "
                 f"Run once without the flag first."
             )
-        log.info("--- Meshing stage skipped, reusing %s ---", mesh_path.name)
-    else:
+        if rebuild:
+            log.warning(
+                "--reuse-mesh was given, but %s. Solving on a mesh that does NOT "
+                "match this configuration. Remove the flag to rebuild it.", reason,
+            )
+        else:
+            log.info("Reusing the existing mesh: %s.", reason)
+    elif rebuild:
+        log.info("--- Meshing stage: %s ---", reason)
         mesher.build_mesh(
             step_path=step_path,
             project_dir=project_dir,
@@ -157,6 +185,9 @@ def run(
             allow_ambiguous_tags=allow_ambiguous_tags,
             verbose=verbose,
         )
+        mesh_state.save_fingerprint(mesh_path, fingerprint_now)
+    else:
+        log.info("--- Meshing stage skipped: %s ---", reason)
 
     if mesh_only:
         log.info("Mesh only was requested, so the solver was not run.")
@@ -286,7 +317,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("project_dir", type=Path, help="Path to the project directory.")
     parser.add_argument("run_name", type=str, help="Run subdirectory name, e.g. run_01.")
     parser.add_argument("--reuse-mesh", action="store_true",
-                        help="Reuse the existing mesh instead of re-meshing.")
+                        help="Force reuse of the existing mesh even if it is out of "
+                             "date. Staleness is detected automatically, so this is "
+                             "a debugging override rather than something normally "
+                             "needed.")
     parser.add_argument("--allow-ambiguous-tags", action="store_true",
                         help="Debugging only. Permit ambiguous fingerprint matches.")
     parser.add_argument("--no-vtu", action="store_true",

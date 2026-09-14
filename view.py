@@ -90,6 +90,14 @@ def load_run_material(run_dir: Path) -> dict | None:
         return None
 
 
+def load_equilibrium_report(results_dir: Path) -> str | None:
+    """Read the equilibrium check saved when this run was solved."""
+    path = Path(results_dir) / "equilibrium.txt"
+    if not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8")
+
+
 def find_frd(results_dir: Path) -> Path:
     candidates = sorted(results_dir.glob("*.frd"))
     if not candidates:
@@ -208,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         show_undeformed=not args.no_undeformed,
         screenshot=args.screenshot,
         material=load_run_material(run_dir),
+        equilibrium_report=load_equilibrium_report(results_dir),
     )
     return 0
 

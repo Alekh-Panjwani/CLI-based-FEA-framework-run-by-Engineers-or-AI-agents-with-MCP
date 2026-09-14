@@ -47,6 +47,7 @@ def quick_view(
     show_undeformed: bool = True,
     screenshot: Path | None = None,
     material: dict[str, Any] | None = None,
+    equilibrium_report: str | None = None,
 ) -> dict[str, Any]:
     """
     Open an interactive window showing the deformed, contoured result.
@@ -62,6 +63,9 @@ def quick_view(
             its yield strength. Looking at a result is exactly the moment that
             matters, so the check is repeated here rather than left in the run
             output alone.
+        equilibrium_report: The equilibrium check saved when the run was solved.
+            Replayed rather than recomputed, because it describes the run that
+            produced these results - the configuration may have changed since.
 
     Returns:
         Dictionary of the values reported on screen.
@@ -136,6 +140,10 @@ def quick_view(
           f"({'true scale' if abs(scale - 1.0) < 1e-9 else 'exaggerated'})")
     print("-" * 52)
 
+    if equilibrium_report:
+        print()
+        print(equilibrium_report.rstrip())
+
     if material is not None and "S_Mises" in mesh.point_data:
         from postprocessing import frd_parser
         banner = frd_parser.yield_banner(
@@ -144,6 +152,11 @@ def quick_view(
         if banner:
             print()
             print(banner)
+
+    if equilibrium_report and "DOES NOT BALANCE" in equilibrium_report:
+        from postprocessing import equilibrium as equilibrium_module
+        print()
+        print(equilibrium_module.equilibrium_banner(equilibrium_report))
     print()
 
     warped = mesh.warp_by_vector("U", factor=scale)
