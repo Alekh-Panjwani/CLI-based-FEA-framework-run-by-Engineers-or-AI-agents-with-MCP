@@ -1,34 +1,42 @@
 {
-  "manifest_version": 2,
+  "manifest_version": 3,
   "unit_system": "mm-N-MPa-t",
   "geometry_file": "lock_key.lock_key.step",
   "tags": {
-    "FIXED_FACE": {
-      "dim": 2,
-      "centroid": [
-        6.144493985558132e-16,
-        -3.285059242543636e-17,
-        8.15
-      ],
-      "size": 26.01876019763093,
-      "direction": [
-        0.0,
-        -0.0,
-        1.0
+    "FIXED_EDGE": {
+      "dim": 1,
+      "members": [
+        {
+          "centroid": [
+            0.0,
+            1.8,
+            8.15
+          ],
+          "size": 4.400000000000001,
+          "direction": [
+            -1.0,
+            0.0,
+            0.0
+          ]
+        }
       ]
     },
-    "LOAD_FACE": {
-      "dim": 2,
-      "centroid": [
-        -3.345915590261647,
-        3.745316171397149e-16,
-        -6.65
-      ],
-      "size": 16.96460032938488,
-      "direction": [
-        -1.0,
-        1.83697019872103e-16,
-        0.0
+    "LOAD_EDGE": {
+      "dim": 1,
+      "members": [
+        {
+          "centroid": [
+            0.0,
+            1.8,
+            -8.15
+          ],
+          "size": 4.400000000000001,
+          "direction": [
+            1.0,
+            0.0,
+            0.0
+          ]
+        }
       ]
     }
   }
