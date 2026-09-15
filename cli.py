@@ -161,7 +161,7 @@ def choose_run(project: str, require_results: bool = False) -> str | None:
             return None
     if not runs:
         print(f"\n  {project} has no runs. Create one under "
-              f"projects/{project}/runs/<name>/run_config.py\n")
+              f"projects/{project}/runs/<n>/run_config.py\n")
         return None
     if len(runs) == 1:
         return runs[0]
@@ -323,7 +323,7 @@ def untag(project: str, names: list[str]) -> int:
             centroid = ", ".join(f"{v:.1f}" for v in fingerprint.entry_centroid(entry))
             print(f"  {name:<20} {kind:<10} at ({centroid})")
         print("  " + "-" * 56)
-        print(f"\n  Remove one with:  fea untag {project} <NAME>\n")
+        print(f"\n  Remove one with:  fea untag {project} <n>\n")
         return 0
 
     wanted = [n.strip().upper() for n in names]
@@ -400,6 +400,91 @@ def untag_menu(project: str) -> None:
 
 
 
+def _ask_for_step_file() -> str | None:
+    """
+    Ask macOS for a STEP file via its native file-choosing dialog, and
+    return the chosen path - or None if the user cancelled or the dialog
+    could not be shown.
+
+    This is a normal OS-level request for the user's own input, not a
+    synthetic input event: the dialog is native, macOS shows it, and only
+    the user clicks inside it. Nothing here simulates a click or keystroke
+    on the user's behalf - see the standing constraint in the accompanying
+    prompt for why that distinction matters.
+
+    Isolated into its own function so the one line that actually shells out
+    to `osascript` is the only thing that cannot be exercised off the real
+    machine.
+    """
+    script = (
+        'POSIX path of (choose file '
+        'with prompt "Choose a STEP file for this project" '
+        'of type {"public.data"})'
+    )
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True, text=True, check=False,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if result.returncode != 0:
+        # Non-zero covers the user clicking Cancel as well as any other
+        # failure - osascript does not distinguish them in a way worth
+        # acting on differently. Either way there is nothing to copy.
+        return None
+    path = result.stdout.strip()
+    return path or None
+
+
+def pick_and_copy_step_file(geometry_dir: Path) -> None:
+    """
+    Ask the user to choose a STEP file anywhere on disk, via a native picker,
+    and copy it into geometry_dir.
+
+    Deliberately best-effort, the same philosophy this project already
+    applies to every convenience layered on top of a step that has already
+    succeeded: project creation is complete (folders made, config written)
+    before this is ever called, and nothing here - cancelling, picking the
+    wrong file type, a folder that already has a STEP file, or a copy
+    failure - can undo that or leave the project in a worse state than an
+    empty geometry folder. The original fallback (drag or paste a file in
+    by hand) remains available in every one of these cases; each one prints
+    a short explanation of what happened and why nothing was copied.
+    """
+    import shutil
+
+    chosen = _ask_for_step_file()
+    if chosen is None:
+        return
+
+    source = Path(chosen)
+    if source.suffix.lower() not in (".step", ".stp"):
+        print(f"\n  '{source.name}' is not a .step or .stp file - skipped.")
+        print(f"  Copy the correct file into {geometry_dir} yourself.\n")
+        return
+
+    existing = [
+        p for p in geometry_dir.glob("*")
+        if p.suffix.lower() in (".step", ".stp")
+    ]
+    if existing:
+        print(f"\n  {geometry_dir} already has a STEP file "
+              f"({existing[0].name}). The pipeline expects exactly one.")
+        print(f"  '{source.name}' was NOT copied - remove the existing file "
+              f"first if you want to replace it.\n")
+        return
+
+    try:
+        shutil.copy2(source, geometry_dir / source.name)
+    except Exception as exc:  # noqa: BLE001
+        print(f"\n  Could not copy '{source.name}' into {geometry_dir}: {exc}")
+        print(f"  Copy it yourself instead.\n")
+        return
+
+    print(f"\n  Copied {source.name} into {geometry_dir}\n")
+
+
 def new_project(name: str) -> int:
     """
     Create an empty project, ready for a STEP file.
@@ -454,6 +539,9 @@ def new_project(name: str) -> int:
     print("  Next: put ONE STEP file in the geometry folder.")
     print(f"      open projects/{slug}/geometry")
     print()
+
+    pick_and_copy_step_file(project_dir / "geometry")
+
     print("  Then, from the menu: View geometry, and check the bounding box")
     print("  printed in the terminal matches your part's real size in mm.")
     print()
@@ -465,7 +553,7 @@ fea - FEA pipeline
 
   fea                          interactive menu, nothing to memorise
   fea list                     show projects and runs
-  fea new <name>               create an empty project, ready for a STEP file
+  fea new <n>               create an empty project, ready for a STEP file
   fea run <project> [run]      mesh, solve, validate
   fea mesh <project> [run]     build the mesh only, without solving
   fea view <project> [run]     view geometry, mesh or results
@@ -498,7 +586,7 @@ def main(argv: list[str]) -> int:
 
     if command == "new":
         if not rest:
-            print("What should the project be called?  fea new <name>")
+            print("What should the project be called?  fea new <n>")
             return 1
         return new_project(rest[0])
 
