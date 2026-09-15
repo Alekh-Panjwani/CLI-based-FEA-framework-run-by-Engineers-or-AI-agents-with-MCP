@@ -137,7 +137,8 @@ def build_model(
             uniform pressure in MPa, positive into the face.
         face_centroids: Mapping of tag name to centroid, used to place pilot nodes.
         entity_dims: Mapping of tag name to topological dimension. Used to reject
-            pressure on an edge, which has no area and therefore no meaning.
+            pressure on an edge, and a resultant force on an edge, both of which
+            are not supported - see the force-load branch below for why.
 
     Returns:
         Metadata about what was applied, for logging and post-processing.
@@ -243,6 +244,25 @@ def build_model(
             raise PipelineError(f"Load on '{name}' must have a 3-component vector.")
         if all(abs(v) == 0.0 for v in vector):
             raise PipelineError(f"Load on '{name}' is a zero vector.")
+
+        if entity_dims.get(name) == 1:
+            raise PipelineError(
+                f"Load on '{name}' is a resultant force, but '{name}' is an edge. "
+                f"This is not supported: a distributing coupling needs an element-face "
+                f"surface to distribute the load across, and an edge's nodes do not "
+                f"bound any element face - pygccx silently builds an empty surface in "
+                f"this case, which crashes CalculiX rather than solving or erroring.\n"
+                f"\n"
+                f"A genuine concentrated line load is also rare in solid FEA in "
+                f"practice: real forces come from something with physical contact "
+                f"area (a bolt head, a bracket foot, a bearing surface), and a true "
+                f"line load on solid elements creates a stress singularity - "
+                f"theoretically infinite stress at a zero-width load area - which is "
+                f"a modelling artefact, not a physical result.\n"
+                f"\n"
+                f"Apply the force to a small face instead, sized to the real contact "
+                f"area if one is known, or a reasonable estimate of it otherwise."
+            )
 
         if name not in face_centroids:
             raise PipelineError(
