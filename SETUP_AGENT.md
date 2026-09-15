@@ -48,9 +48,14 @@ believe one is wrong, say so and stop; do not act unilaterally.
 6. **Do not change the unit system.** Everything is mm, N, MPa, tonne.
 7. **Do not `pip install pygccx`.** It is not on PyPI. That command installs
    nothing, or something unrelated. Follow step 4 below.
-8. **Do not build a bespoke 3D viewer.** Visualisation is Gmsh for
-   pre-processing and PyVista or ParaView for post. If a viewer appears not to
-   work, diagnose it - do not replace it with something hand-rolled.
+8. **Never send synthetic input events - mouse clicks, keystrokes, or
+   keyboard shortcuts - to any GUI application.** That includes clicking at
+   coordinates, Cmd+Z, Cmd+S, and anything similar. You cannot verify which
+   window holds focus, so those events may land in an unrelated application
+   and modify the user's documents. Interactive menus and GUI windows (the
+   `fea` menu, Gmsh, ParaView) are the user's to drive - launch them, report
+   that they launched, and hand the visual check to them. Piped input to a
+   terminal program is fine; the constraint is about windows.
 
 ---
 
@@ -165,32 +170,6 @@ Do not remove either safeguard.
 
 ---
 
-## Step 4b — Install visualisation tooling
-
-`ccx2paraview` and `pyvista` arrive with `requirements.txt` in step 3. ParaView
-is a desktop application and installs separately:
-
-```bash
-brew install --cask paraview
-```
-
-Roughly 1 GB. Warn the user before starting it.
-
-The Gmsh GUI needs no installation — the `gmsh` wheel ships the full
-application as an executable in the virtual environment's `bin`.
-
-**Verification gate:**
-
-```bash
-python -c "import pyvista, ccx2paraview; print('viewers OK')"
-gmsh -version
-```
-
-Both must succeed. `gmsh -version` printing a version confirms the GUI binary is
-present and executable.
-
----
-
 ## Step 5 — Generate the test geometry
 
 ```bash
@@ -218,7 +197,9 @@ commissioning case needs no CAD package installed.
 | `FIXED_END` | (0, 10, 10) | 400 mm² | (−1, 0, 0) |
 | `LOAD_FACE` | (400, 10, 10) | 400 mm² | (+1, 0, 0) |
 
-If it is missing or fails to resolve, regenerate it:
+If it is missing or fails to resolve, regenerate it from a coordinate table -
+this bundled commissioning geometry has known, simple face numbers, so the
+table-based tool is the right one here rather than clicking:
 
 ```bash
 python -m tagging.pick projects/beam_cantilever --list
@@ -228,6 +209,18 @@ python -m tagging.pick projects/beam_cantilever --tag FIXED_END=1 --tag LOAD_FAC
 Confirm from the `--list` output that face 1 is the one at x = 0 and face 2 the
 one at x = 400 before recording them. Gmsh entity numbering is not guaranteed
 stable across versions — that instability is precisely why fingerprints exist.
+
+**On a real, unfamiliar part (not this commissioning case):** the user's
+everyday tool is `fea tag <project>` (or the `fea` menu's "Tag faces and edges
+- click them in Gmsh"), which opens the part in Gmsh for the user to click
+faces and edges directly and name them interactively - this is
+`tagging/interactive.py`, not `tagging.pick`. `tagging.pick`'s coordinate-table
+approach remains available (`fea tag <project> --list` /
+`--tag NAME=number`) for cases like this fixture, where the face numbers are
+already known and simple, but do not default to it for a real part with
+geometry the user has not already identified - that is exactly the click-to-
+tag workflow's purpose, and it is the user's window to drive per the standing
+constraint above.
 
 ---
 
@@ -270,38 +263,15 @@ the support. Roughly −0.2% is correct. A result *above* Euler-Bernoulli by mor
 than the Timoshenko shear term suggests an over-soft mesh; well below −0.5%
 suggests over-constraint.
 
----
-
-## Step 7b — Verify the visual layer
-
-Confirm each view opens. These require a window server, so run them
-interactively rather than capturing output.
-
-```bash
-python view.py projects/beam_cantilever --geometry
-python view.py projects/beam_cantilever --tags
-python view.py projects/beam_cantilever run_01 --mesh --quality
-python view.py projects/beam_cantilever run_01 --results
-python view.py projects/beam_cantilever run_01 --paraview
-```
-
-**Expected:**
-
-| View | Expected |
-|---|---|
-| `--geometry` | Gmsh window, six faces, tag numbers drawn on each |
-| `--tags` | `FIXED_END` red at x = 0, `LOAD_FACE` blue at x = 400, rest grey |
-| `--mesh --quality` | Mesh with `FIXED_END`, `LOAD_FACE`, `BODY` in the tree; worst minSICN ≈ 0.30, mean ≈ 0.81, none below 0.1 |
-| `--results` | Deformed beam, von Mises contour peaking ≈ 154 MPa at the fixed end, auto scale ≈ 4.8× |
-| `--paraview` | Prints the .vtu path and a ParaView crib sheet |
-
-On a headless machine, substitute
-`--results --screenshot /tmp/check.png` and confirm the image renders.
-
-**Physical sanity check on the contour:** von Mises must peak at the *fixed*
-end and fall roughly linearly to about an eighth of that value near the tip.
-That is the bending moment diagram M = P(L − x). A contour peaking at the
-loaded end instead means the constraint and load faces are swapped.
+**Note on `python run.py` versus `fea run`:** this document uses the direct
+`python run.py projects/<project> <run>` form throughout, since it is
+unambiguous for an agent to script and verify. The user's own everyday
+interface is the `fea` command (`fea run <project> <run>`, or the interactive
+menu), which wraps the same underlying scripts - the two are equivalent, and
+either is fine to use here. Prefer the direct form for anything you are
+scripting or verifying yourself, since it makes exactly what ran explicit in
+the command itself; mention the `fea` equivalent to the user when reporting
+back, since that is the form they will actually type day to day.
 
 ---
 
@@ -330,33 +300,59 @@ the 100 mm centroid offset.
 `"unit_system": "m-N-Pa-kg"` and reference it. Expected: `PipelineError`
 refusing to solve. Delete the file afterwards.
 
+**8d. A resultant force load on a tagged edge must be refused, not crash the
+solver.** Tag any edge (rather than a face) and reference it as a `force`
+load's target in a run configuration, then run it. Expected: exit code 1 and a
+`PipelineError` containing "is an edge" and "small face instead" - NOT a
+CalculiX crash (a negative exit status such as -11/SIGSEGV). This guards a
+real defect confirmed once already: pygccx silently builds an empty
+element-face surface when asked to build one from an edge's node set (an
+edge's nodes do not bound any element face), and a `*COUPLING, DISTRIBUTING`
+referencing that empty surface crashes CalculiX rather than failing cleanly.
+`solving/pygccx_builder.py`'s `build_model()` now checks `entity_dims` before
+reaching that code, mirroring the equivalent existing check for a pressure
+load on an edge. Do not attempt to "fix" this by routing the load through a
+node-based surface instead - pygccx's own `Coupling` keyword class hard-requires
+an `EL_FACE` surface type and raises its own `ValueError` for anything else, so
+that path does not work either; genuine support for an edge-targeted force
+load would mean writing the `*COUPLING` keyword by hand, which is a separate,
+deliberately deferred piece of feature work, not something to attempt inside
+a regression check.
+
 ---
 
 ## Module map
 
 ```
 run.py                              entry point; orchestrates all stages
+cli.py                              interactive menu; also the `fea` command's dispatcher
+view.py                             visualisation entry point (geometry, tags, mesh, results)
 core/pipeline_config.py             unit system, solver paths, tolerances
 core/logging_setup.py               logging; defines PipelineError
 core/materials/material_loader.py   name -> validated properties
 core/materials/library/*.json       one file per material
 core/materials/sources.md           provenance record; update when adding
-tagging/fingerprint.py              compute, store, re-match face fingerprints
-tagging/pick.py                     CLI for first-time face identification
+tagging/fingerprint.py              compute, store, re-match face/edge fingerprints
+tagging/pick.py                     CLI for coordinate-table-based tagging
+tagging/interactive.py              click-to-tag via the Gmsh GUI - the user's everyday tool
+tagging/setup_run.py                guided run-configuration builder (`fea setup`)
 meshing/gmsh_import.py              Gmsh session + unit-forced STEP import
-meshing/tag_resolution.py           manifest -> live face tags; hard-fail gate
-meshing/physical_groups.py          named faces + mandatory whole-body group
+meshing/tag_resolution.py           manifest -> live face/edge tags; hard-fail gate
+meshing/physical_groups.py          named faces/edges + mandatory whole-body group
 meshing/mesh_config.py              C3D10 settings; post-generation assertions
 meshing/mesher.py                   meshing stage orchestrator
 solving/pygccx_builder.py           mesh + material + BCs -> CalculiX model
 solving/solve_runner.py             invokes ccx, captures log, detects failure
 postprocessing/frd_parser.py        .frd -> numpy arrays + text summary
+postprocessing/equilibrium.py       reaction versus applied load, on every run
+postprocessing/clean_stress.py      peak von Mises excluding nodes near a constraint
 postprocessing/validation.py        analytical comparison; regression bed
+viewing/gmsh_viewer.py              geometry/tag/mesh views via native Gmsh
+viewing/native_gmsh.py              finds and launches the native Gmsh application
+viewing/quick_view.py               instant PyVista results window
+tools/convergence.py                automated mesh convergence study (`fea converge`)
+tools/check_solver_determinism.py   repeat-solve comparison (`fea check`)
 fixtures/make_test_beam.py          test geometry generator (not a dependency)
-view.py                             visualisation entry point
-viewing/gmsh_viewer.py              geometry, tagged faces, mesh, element quality
-viewing/vtu_export.py               .frd -> .vtu via ccx2paraview
-viewing/quick_view.py               instant PyVista deformed-shape viewer
 ```
 
 ---
@@ -369,12 +365,24 @@ created at the loaded face centroid, tied to the face with
 between nodes is wrong for quadratic elements — the consistent load vector
 weights corner and midside nodes differently — and produces a spurious local
 stress pattern. Do not "simplify" this to a direct `*CLOAD` on the face node
-set.
+set. The pilot node is always placed at the loaded face's centroid - there is
+currently no way to apply a resultant force off-centre (an eccentric or
+torsional load); that is a deliberately deferred feature, not an oversight.
 
 **`*DLOAD` cannot express a transverse face load.** CalculiX distributed loads
 are pressures, acting normal to the face. A cantilever tip load is in-plane
 with the end face. This is why the coupling approach is used rather than a
 pressure.
+
+**A resultant force load cannot currently target an edge.** See Step 8d above
+for the full reasoning; the short version is that pygccx's element-face
+surface builder silently produces an empty surface from an edge's node set,
+which crashes CalculiX, and pygccx's own Coupling class blocks the obvious
+node-based-surface alternative. `entity_dims` is checked before either force
+or pressure loads reach that code, and both cases raise a clear
+`PipelineError` instead. A constraint (fixed or single-DOF) on an edge works
+correctly with no special handling, since `Boundary()` only needs a node set
+and does not care where its nodes came from topologically.
 
 **pygccx discards anything not in a physical group.**
 `Model.update_mesh_from_gmsh()` converts only nodes and elements belonging to at
@@ -393,15 +401,29 @@ then invokes `ccx` itself with output capture and explicit failure detection.
 Keep it that way — the substitution is not a portability workaround, it is the
 failure-detection layer.
 
-**The quick viewer exaggerates deformation by default**, scaling the largest
-displacement to 5% of the model diagonal. The factor is always printed and
-drawn on screen. Do not remove that annotation - an unlabelled deformed-shape
-plot misrepresents the result.
+**A negative solver exit status means the OS killed the process** - almost
+always memory exhaustion on a large model, but confirmed at least once to also
+occur from a genuine CalculiX segfault (SIGSEGV, exit status -11) triggered by
+malformed input the solver should never have been given in the first place
+(see Step 8d). Do not assume every negative exit status is memory pressure
+without checking what was actually being solved.
 
 **Validation measures the mean displacement over the loaded face**, not the
 single largest nodal value. A distributing coupling introduces slight local
 variation across the face; averaging recovers the rigid-body-equivalent
 deflection beam theory predicts.
+
+**The peak-stress-away-from-constraints check
+(`postprocessing/clean_stress.py`) reports a SECOND stress figure alongside
+the existing whole-model peak, never replacing it.** The whole-model peak
+routinely sits at a constraint and is a documented mesh-dependent artefact
+there; clean-stress excludes nodes near a constraint using a per-node local
+exclusion radius (not a per-constrained-set bounding-box radius - an earlier
+version used the latter and failed on a ring-shaped constraint whose own
+bounding box was nearly the whole model's). Only constrained node sets are
+excluded, not loaded faces - a stress concentration under a load may be a
+real design feature, and folding it into the same exclusion risks hiding a
+genuine result.
 
 ---
 
@@ -412,3 +434,10 @@ not reach `PASS`, report the actual numbers alongside the expected ones and the
 contents of `results/*_solver.log` — do not adjust tolerances, swap components,
 or relax an assertion to reach a green result. A failing gate here is
 information, and it is the only information this pipeline exists to protect.
+
+When reporting a Gmsh-window step (tagging, viewing geometry, viewing the
+mesh) to the user, report that the window launched and hand the visual check
+to them - do not attempt to verify what the window shows by any means other
+than what the pipeline itself already prints to the terminal (face counts,
+tag names, colours assigned). See the standing constraint at the top of this
+document.
