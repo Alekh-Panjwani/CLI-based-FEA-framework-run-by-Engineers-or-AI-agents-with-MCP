@@ -170,7 +170,8 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
 
 
 def save_results(parsed: dict[str, Any], results_dir: Path,
-                 material: dict[str, Any] | None = None) -> tuple[Path, Path]:
+                 material: dict[str, Any] | None = None,
+                 clean_stress_text: str = "") -> tuple[Path, Path]:
     """
     Persist parsed results as a compressed numpy archive and a text summary.
 
@@ -185,7 +186,10 @@ def save_results(parsed: dict[str, Any], results_dir: Path,
     np.savez_compressed(npz_path, **arrays)
 
     summary_path = results_dir / "summary.txt"
-    summary_path.write_text(build_summary(parsed, material), encoding="utf-8")
+    summary_path.write_text(
+        build_summary(parsed, material, clean_stress_text=clean_stress_text),
+        encoding="utf-8",
+    )
 
     log.info("Results saved: %s, %s", npz_path.name, summary_path.name)
     return npz_path, summary_path
@@ -333,7 +337,8 @@ def yield_banner(parsed: dict[str, Any], material: dict[str, Any] | None) -> str
     )
 
 
-def build_summary(parsed: dict[str, Any], material: dict[str, Any] | None = None) -> str:
+def build_summary(parsed: dict[str, Any], material: dict[str, Any] | None = None,
+                   clean_stress_text: str = "") -> str:
     """Produce a plain-text summary of maxima and their locations."""
     node_ids = parsed["node_ids"]
     displacement = parsed["displacement"]
@@ -367,6 +372,8 @@ def build_summary(parsed: dict[str, Any], material: dict[str, Any] | None = None
             "-" * 60,
             f"Max von Mises      : {mises[idx_stress]:.6g} MPa at node {node_ids[idx_stress]}",
         ]
+        if clean_stress_text:
+            lines.append(clean_stress_text)
         if material is not None:
             lines.append(check_yield(parsed, material).rstrip("\n"))
         lines += [

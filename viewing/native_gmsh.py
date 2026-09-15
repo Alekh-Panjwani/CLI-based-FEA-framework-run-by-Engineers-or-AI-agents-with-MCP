@@ -101,18 +101,147 @@ def launch(executable: Path, geo_path: Path) -> int:
     Returns:
         The application's exit status.
     """
+    import sys
+    import time
+
     log.info("Opening %s in %s", Path(geo_path).name, Path(executable).name)
     print("\nClose the Gmsh window to return to the terminal.\n")
 
-    completed = subprocess.run([str(executable), str(geo_path)])
+    # Started via Popen rather than subprocess.run() so the application can
+    # be raised to the front (below) while it is still open, rather than
+    # only after it has already closed - by which point raising it would do
+    # nothing. Waiting for it to finish afterwards makes this behave exactly
+    # like subprocess.run() did before from the caller's point of view: this
+    # function still blocks until the window is closed.
+    process = subprocess.Popen([str(executable), str(geo_path)])
 
-    if completed.returncode != 0:
+    # Give the application a moment to register as a running process before
+    # asking the OS to raise it. `open -a` targets an application that is
+    # already starting or running; asking before that registration has
+    # happened can silently miss.
+    time.sleep(0.5)
+
+    if sys.platform == "darwin":
+        # `open -a <name>` is a normal, OS-level request to bring an
+        # application's own windows to the front - the same effect as
+        # clicking its Dock icon. It does not send a synthetic click or
+        # keystroke and does not guess at window coordinates.
+        #
+        # This addresses the same reported behaviour as launch_background()'s
+        # equivalent step: the native Gmsh app opens correctly but stays
+        # behind other windows rather than coming to the front the way the
+        # PyVista results window does. Originally fixed only for the
+        # non-blocking setup path; applied here too so every Gmsh view -
+        # geometry, tags, mesh - comes to the front the same way.
+        app_name = _macos_app_name(executable)
+        if app_name:
+            subprocess.run(
+                ["open", "-a", app_name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            log.debug(
+                "Could not derive a macOS application name from %s; "
+                "skipping the focus-raise step.", executable,
+            )
+
+    returncode = process.wait()
+
+    if returncode != 0:
         log.warning(
             "Gmsh exited with status %d. If no window appeared, check that the "
             "application opens on its own by double-clicking it in Applications.",
-            completed.returncode,
+            returncode,
         )
-    return completed.returncode
+    return returncode
+
+
+def launch_background(executable: Path, geo_path: Path) -> subprocess.Popen:
+    """
+    Open a .geo script in the native Gmsh application WITHOUT waiting for it
+    to close, and bring it to the front.
+
+    Unlike launch(), which blocks the calling process until the window is
+    closed, this returns as soon as the application has started, so the
+    caller can carry on with something else - a terminal Q&A session, for
+    instance - while the viewer stays open alongside it as a passive visual
+    reference.
+
+    The launched process is deliberately not tracked or terminated by this
+    pipeline. Closing it is left entirely to the person, exactly as it
+    already is for the blocking viewer - the only difference here is that
+    nothing waits for that to happen before continuing.
+
+    Args:
+        executable: Path returned by `find_native_gmsh`.
+        geo_path: Script to open.
+
+    Returns:
+        The Popen handle for the launched process. The caller is not
+        expected to do anything with it.
+    """
+    import sys
+    import time
+
+    log.info("Opening %s in %s (background)", Path(geo_path).name, Path(executable).name)
+
+    process = subprocess.Popen(
+        [str(executable), str(geo_path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    # Give the application a moment to register as a running process before
+    # asking the OS to raise it. `open -a` targets an application that is
+    # already starting or running; asking before that registration has
+    # happened can silently miss.
+    time.sleep(0.5)
+
+    if sys.platform == "darwin":
+        # `open -a <name>` is a normal, OS-level request to bring an
+        # application's own windows to the front - the same effect as
+        # clicking its Dock icon. It does not send a synthetic click or
+        # keystroke and does not guess at window coordinates, so it does
+        # not fall under the standing constraint against synthetic input
+        # events: it asks macOS to raise a named application, not any
+        # particular window whose focus cannot be verified.
+        #
+        # This addresses a specific reported behaviour: the native Gmsh
+        # app opens correctly but stays behind other windows rather than
+        # coming to the front the way the PyVista results window does.
+        app_name = _macos_app_name(executable)
+        if app_name:
+            subprocess.run(
+                ["open", "-a", app_name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            log.debug(
+                "Could not derive a macOS application name from %s; "
+                "skipping the focus-raise step.", executable,
+            )
+
+    return process
+
+
+def _macos_app_name(executable: Path) -> str | None:
+    """
+    Derive the .app bundle name from an executable path inside it.
+
+    A native Gmsh install's executable lives at
+    .../Gmsh.app/Contents/MacOS/gmsh, so walking up the path to the
+    enclosing *.app directory recovers "Gmsh" - the name `open -a` needs.
+    Returns None for a path that is not inside a bundle (e.g. a bare
+    `gmsh` resolved from PATH rather than the standard macOS install
+    locations), since `open -a` needs an application name, not an
+    arbitrary binary path.
+    """
+    for parent in Path(executable).parents:
+        if parent.suffix == ".app":
+            return parent.stem
+    return None
 
 
 INSTALL_HINT = """

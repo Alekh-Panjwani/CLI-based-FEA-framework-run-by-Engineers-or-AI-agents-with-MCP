@@ -67,6 +67,7 @@ def view_geometry(
     project_dir: Path | None = None,
     show_tags: bool = False,
     show_labels: bool = True,
+    background: bool = False,
 ) -> None:
     """
     Open the geometry in the Gmsh GUI.
@@ -77,8 +78,23 @@ def view_geometry(
         show_tags: Colour and name the faces recorded in the tag manifest.
         show_labels: Draw the topological tag number on each face. This is what
             makes click-and-read face identification possible.
+        background: Launch without waiting for the window to close, so the
+            caller can carry on with something else - the guided run setup,
+            for instance - while this stays open as a passive visual
+            reference alongside it. Requires the native Gmsh application;
+            there is no non-blocking fallback for the in-process GUI, so if
+            no native install is found, this prints a note and returns
+            without opening anything rather than blocking unexpectedly.
     """
     if native_gmsh.find_native_gmsh() is None:
+        if background:
+            print(
+                "\n  No native Gmsh application found, so the tagged-geometry "
+                "view could not be\n  opened alongside setup. Continuing with "
+                "text only. See:\n"
+                f"{native_gmsh.INSTALL_HINT}"
+            )
+            return
         _require_display()
 
     gmsh = gmsh_import.import_step(step_path)
@@ -135,7 +151,26 @@ def view_geometry(
                 entity_colours=entity_colours or None,
                 show_labels=show_labels,
             )
-            native_gmsh.launch(native, geo_path)
+            if background:
+                native_gmsh.launch_background(native, geo_path)
+                print("  Opened alongside this session for reference. It is not")
+                print("  wired to anything here - rotate and zoom freely, and")
+                print("  close it whenever you like.")
+                print()
+            else:
+                native_gmsh.launch(native, geo_path)
+            return
+
+        if background:
+            # No non-blocking path exists for the in-process GUI - it always
+            # blocks on gmsh.fltk.run(). Rather than silently blocking a
+            # caller that explicitly asked not to be blocked, skip the
+            # visual and say so.
+            print(
+                "\n  Native Gmsh is required for the geometry view to open "
+                "alongside setup;\n  the fallback in-process viewer cannot "
+                "run without blocking. Continuing\n  with text only.\n"
+            )
             return
 
         print(native_gmsh.INSTALL_HINT)

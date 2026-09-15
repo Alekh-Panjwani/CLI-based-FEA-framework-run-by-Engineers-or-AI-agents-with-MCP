@@ -206,7 +206,7 @@ def run(
         return 0
 
     # ---------------------------------------------------------------- solving
-    from postprocessing import equilibrium, frd_parser, validation
+    from postprocessing import clean_stress, equilibrium, frd_parser, validation
     from solving import pygccx_builder, solve_runner
 
     log.info("--- Solving stage ---")
@@ -240,7 +240,14 @@ def run(
     # ---------------------------------------------------------- postprocessing
     log.info("--- Post-processing stage ---")
     parsed = frd_parser.parse_frd(frd_path)
-    frd_parser.save_results(parsed, results_dir, material=material)
+
+    clean_result = clean_stress.compute_clean_stress(
+        parsed, node_sets, constraints, element_size
+    )
+    clean_stress_text = clean_stress.clean_stress_report(clean_result)
+
+    frd_parser.save_results(parsed, results_dir, material=material,
+                             clean_stress_text=clean_stress_text)
 
     if export_vtu:
         from viewing import vtu_export
@@ -255,7 +262,7 @@ def run(
     )
 
     print()
-    print(frd_parser.build_summary(parsed, material))
+    print(frd_parser.build_summary(parsed, material, clean_stress_text=clean_stress_text))
     if equilibrium_report:
         print(equilibrium_report)
         print()

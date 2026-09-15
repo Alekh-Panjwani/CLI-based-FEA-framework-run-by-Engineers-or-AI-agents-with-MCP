@@ -66,6 +66,57 @@ def ask_choice(question: str, options: list[tuple[str, str]], default: int = 1) 
         print(f"      Enter 1 to {len(options)}, or the name of an option.")
 
 
+def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) -> str:
+    """
+    Ask which axis a direction is along, accepting an optional leading sign.
+
+    Identical to ask_choice(), except a leading "-" or "+" on a typed axis
+    letter ("-x", "+y") is accepted and discarded before matching. Typing the
+    signed form a person naturally reaches for - the same one used elsewhere
+    in engineering notation - should not be rejected just because the axis
+    itself has no sign.
+
+    The sign carries no meaning here deliberately: which way the axis points
+    is decided by the magnitude entered afterwards (for a force) or has no
+    meaning at all (for a symmetry direction, which has no magnitude to
+    flip). Acting on the sign in two different places risks them disagreeing
+    about which way "the other way" points, so it is accepted only to avoid
+    a needless rejection, then dropped.
+
+    This wrapper is deliberately separate from ask_choice() rather than a
+    change to it: ask_choice() also serves role selection, material choice
+    and yes/no confirms, none of which should treat a leading "-" as
+    anything but wrong input.
+    """
+    print()
+    print(f"  {question}")
+    for index, (_, label) in enumerate(options, start=1):
+        marker = " (default)" if index == default else ""
+        print(f"      {index}. {label}{marker}")
+
+    while True:
+        answer = _input(f"  > [{default}] ").strip()
+        if not answer:
+            return options[default - 1][0]
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][0]
+
+        body = answer[1:] if answer[0] in "+-" else answer
+        lowered = body.lower()
+        matches = [
+            key for key, label in options
+            if lowered and (label.lower() == lowered or label.lower().startswith(lowered))
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            print(f"      '{answer}' matches more than one option - use its number.")
+            continue
+
+        print(f"      Enter 1 to {len(options)}, the name of an option, or a signed "
+              f"axis such as -x.")
+
+
 def ask_number(question: str, default: float | None = None,
                allow_negative: bool = True) -> float:
     """Ask for a number, with an optional default."""
@@ -141,7 +192,7 @@ def ask_entity_role(name: str, entry: dict[str, Any]) -> dict[str, Any] | None:
         return {"kind": "constraint", "dof": [1, 2, 3]}
 
     if role == "symmetry":
-        axis = ask_choice(
+        axis = ask_axis(
             "Held in which direction?",
             [("1", "x"), ("2", "y"), ("3", "z")],
             default=1,
@@ -149,7 +200,7 @@ def ask_entity_role(name: str, entry: dict[str, Any]) -> dict[str, Any] | None:
         return {"kind": "constraint", "dof": [int(axis)]}
 
     if role == "force":
-        axis = ask_choice(
+        axis = ask_axis(
             "Which direction does the force act along?",
             [("1", "x"), ("2", "y"), ("3", "z")],
             default=2,
@@ -303,6 +354,32 @@ def setup_run(project_dir: Path, run_name: str | None = None) -> Path:
     print("=" * 66)
     print(f"  {len(entries)} tagged entities. For each one, say what it does.")
     print("  Press Enter to take the default shown in brackets.")
+
+    # A visual reference alongside the text questions below, showing every
+    # tagged face and edge already named and coloured - the same view
+    # `fea view <project> --tags` shows on its own. This is read-only: it is
+    # never clicked or driven from here, only rotated and looked at while
+    # answering. If it cannot be opened for any reason, setup carries on
+    # with text only - a missing visual aid should never block writing a
+    # run configuration, which is the part that actually matters.
+    step_files = sorted(
+        p for p in (project_dir / "geometry").glob("*")
+        if p.suffix.lower() in (".step", ".stp")
+    )
+    if step_files:
+        try:
+            from viewing import gmsh_viewer
+            gmsh_viewer.view_geometry(
+                step_path=step_files[0],
+                project_dir=project_dir,
+                show_tags=True,
+                show_labels=False,
+                background=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - a visual aid is never load-bearing
+            log.warning("Could not open the tagged-geometry view: %s", exc)
+            print(f"\n  (Continuing with text only - could not open the geometry "
+                  f"view: {exc})\n")
 
     constraints: list[dict] = []
     loads: list[dict] = []
