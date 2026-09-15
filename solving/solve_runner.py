@@ -13,8 +13,11 @@ failure signature is checked before any result is read.
 """
 
 import os
+import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from core import pipeline_config as cfg
@@ -65,6 +68,211 @@ def check_solver_available(ccx_path: str = cfg.CCX_PATH) -> str:
     return resolved
 
 
+_ELAPSED_LOG_PATTERN = re.compile(r"^elapsed seconds:\s*([\d.]+)\s*$", re.MULTILINE)
+
+
+def _read_previous_elapsed(solver_log_path: Path) -> float | None:
+    """
+    Read this same run's own previous solve time from its existing solver
+    log, if one exists and has it recorded.
+
+    Returns None - meaning "no reference available, fall back to plain
+    elapsed-time display" - for every case that is not a clean, positive,
+    parseable value: no log file yet (first-ever solve of this run), a log
+    written before this feature existed (no matching line), or a corrupted
+    or non-positive value. This is a display enhancement layered on a
+    successful pipeline; nothing about parsing a cosmetic log line should
+    ever be able to raise or affect whether a solve can proceed.
+    """
+    if not solver_log_path.is_file():
+        return None
+    text = solver_log_path.read_text(encoding="utf-8")
+    match = _ELAPSED_LOG_PATTERN.search(text)
+    if not match:
+        return None
+    try:
+        value = float(match.group(1))
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _estimate_from_other_runs(working_dir: Path, mesh_path: Path) -> tuple[float, str] | None:
+    """
+    Rough fallback for a run's first-ever solve: estimate solve time from
+    another already-solved run that has both a recorded elapsed time and
+    its mesh.msh still on disk.
+
+    Uses mesh.msh's file size as a proxy for problem size - known before the
+    solve starts, unlike node/element counts, which only appear inside
+    CalculiX's own stdout partway through a solve already in progress.
+    Combines every usable (elapsed_seconds / mesh_bytes) rate via the
+    MEDIAN, not the first found and not a mean, so one atypical reference
+    cannot dominate the estimate.
+
+    Another run of the SAME project is preferred over any other project in
+    the tree, and used exclusively when at least one exists: two runs of the
+    same part share mesh density character and boundary-condition style far
+    more than an arbitrary other project does. Confirmed as a real problem,
+    not a hypothetical one - torsion_test's first solve initially borrowed
+    beam_cantilever's rate as its only available reference and the estimate
+    was badly wrong (stuck at the 99% cap for roughly ten seconds while
+    still genuinely solving), because the two parts' relationship between
+    mesh size and solve time differs substantially (different boundary
+    condition style: edge-targeted versus face-targeted). Only when the same
+    project has no other usable run at all does the search widen to any
+    project in the tree, which remains a materially weaker basis for a
+    number than a same-project comparison and is still labelled identically
+    ("rough est.") either way, since both are cross-run rather than same-run
+    comparisons.
+
+    Returns (estimated_seconds, "project/runs/run" description) for the
+    reference run whose rate was used, or None if no usable reference
+    exists anywhere (including: this mesh is missing or empty, or nothing
+    in the tree has both a recorded elapsed time and a surviving mesh.msh).
+    """
+    if not mesh_path.is_file():
+        return None
+    this_size = mesh_path.stat().st_size
+    if this_size <= 0:
+        return None
+
+    # working_dir is always <projects_root>/<project>/runs/<run>/results,
+    # so four parents up is the shared projects/ directory every project
+    # lives under - confirmed directly against the real on-disk layout,
+    # not assumed, since getting this one level wrong would make every
+    # cross-project search silently find nothing, forever, with no error.
+    projects_root = working_dir.parent.parent.parent.parent
+    this_run_dir = working_dir.parent
+    this_project_dir = this_run_dir.parent.parent
+
+    same_project_rates: list[tuple[float, Path]] = []
+    any_project_rates: list[tuple[float, Path]] = []
+    for log_path in projects_root.glob("*/runs/*/results/*_solver.log"):
+        run_dir = log_path.parent.parent
+        if run_dir == this_run_dir:
+            continue
+        elapsed = _read_previous_elapsed(log_path)
+        if elapsed is None:
+            continue
+        other_mesh = run_dir / "mesh.msh"
+        if not other_mesh.is_file():
+            continue
+        other_size = other_mesh.stat().st_size
+        if other_size <= 0:
+            continue
+        entry = (elapsed / other_size, run_dir)
+        any_project_rates.append(entry)
+        if run_dir.parent.parent == this_project_dir:
+            same_project_rates.append(entry)
+
+    rates = same_project_rates if same_project_rates else any_project_rates
+    if not rates:
+        return None
+
+    rates.sort(key=lambda pair: pair[0])
+    rate, source_dir = rates[len(rates) // 2]
+    try:
+        description = str(source_dir.relative_to(projects_root))
+    except ValueError:
+        description = str(source_dir)
+    return this_size * rate, description
+
+
+def _run_with_elapsed_indicator(
+    command: list[str], cwd: str, env: dict,
+    reference_seconds: float | None = None,
+    working_dir: Path | None = None,
+    mesh_path: Path | None = None,
+) -> subprocess.CompletedProcess:
+    """
+    Run a subprocess, printing a live progress line while it runs.
+
+    Three display states, tried in this order:
+      1. reference_seconds given (this same run's own previous solve time):
+         a percentage labelled "(est., based on Ns last time)" - the
+         tightest possible comparison, same mesh and same boundary
+         conditions solved before.
+      2. No same-run reference, but working_dir and mesh_path are given and
+         another run anywhere in the tree has usable data: a percentage
+         labelled "(rough est., based on <project>/<run>)" - a genuinely
+         different part's solve behaviour, scaled by mesh.msh size. Weaker
+         evidence than case 1, and labelled differently for that reason.
+      3. Neither is available: the plain elapsed-time-only display,
+         unchanged from before either estimate feature existed.
+
+    In every case, CalculiX's own real per-increment progress output was
+    checked directly (not assumed) and confirmed to give no usable signal
+    for this pipeline's current linear static, single-increment analyses -
+    see the accompanying prompt for what was actually found in a real
+    solver log and .sta file.
+
+    A percentage in cases 1 and 2 is capped at 99% while the process is
+    still running, regardless of how far elapsed time exceeds the
+    reference - a solve legitimately taking longer than expected must never
+    visually claim 100% before it has actually finished.
+
+    Returns an object exposing the same .returncode, .stdout and .stderr
+    attributes subprocess.run(capture_output=True) would have returned, plus
+    a .total_elapsed float (seconds) so the caller can record it for next
+    time's reference. Every existing check downstream of this call still
+    reads only .returncode/.stdout/.stderr and needs no changes.
+    """
+    process = subprocess.Popen(
+        command, cwd=cwd, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+
+    stop_ticking = threading.Event()
+    start_time = time.monotonic()
+
+    rough_reference_seconds: float | None = None
+    rough_source: str | None = None
+    if reference_seconds is None and working_dir is not None and mesh_path is not None:
+        rough = _estimate_from_other_runs(working_dir, mesh_path)
+        if rough is not None:
+            rough_reference_seconds, rough_source = rough
+
+    def progress_line(elapsed: float) -> str:
+        if reference_seconds is not None:
+            pct = min(99, int((elapsed / reference_seconds) * 100))
+            return (
+                f"  Solving...  {pct:2d}% (est., based on {reference_seconds:.1f}s "
+                f"last time) - {elapsed:.0f}s elapsed"
+            )
+        if rough_reference_seconds is not None:
+            pct = min(99, int((elapsed / rough_reference_seconds) * 100))
+            return (
+                f"  Solving...  {pct:2d}% (rough est., based on {rough_source}) "
+                f"- {elapsed:.0f}s elapsed"
+            )
+        return f"  Solving... {elapsed:5.0f}s elapsed"
+
+    def tick() -> None:
+        while not stop_ticking.is_set():
+            elapsed = time.monotonic() - start_time
+            print(f"\r{progress_line(elapsed)}", end="", flush=True)
+            stop_ticking.wait(1.0)
+
+    ticker = threading.Thread(target=tick, daemon=True)
+    ticker.start()
+
+    stdout, stderr = process.communicate()
+
+    stop_ticking.set()
+    ticker.join(timeout=2.0)
+    total = time.monotonic() - start_time
+    # Trailing spaces overwrite the last ticked line completely, since it
+    # may be longer than either estimate form.
+    print(f"\r  Solved in {total:.1f}s" + " " * 40)
+
+    result = subprocess.CompletedProcess(
+        args=command, returncode=process.returncode, stdout=stdout, stderr=stderr
+    )
+    result.total_elapsed = total
+    return result
+
+
 def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM_THREADS) -> Path:
     """
     Write the CalculiX input file and run the solver.
@@ -102,23 +310,30 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     # of trusting that the right value happens to be exported in this shell.
     env["CCX_NPROC_EQUATION_SOLVER"] = str(cfg.CCX_EQUATION_SOLVER_THREADS)
 
+    solver_log = working_dir / f"{jobname}_solver.log"
+    # Read this same run's own previous solve time BEFORE the write below
+    # overwrites the same log path - reading after would read back the
+    # current solve's own not-yet-known duration instead of the previous one.
+    reference_seconds = _read_previous_elapsed(solver_log)
+
     log.info(
         "Running CalculiX: %d assembly thread(s), %d equation-solver thread(s)",
         num_threads, cfg.CCX_EQUATION_SOLVER_THREADS,
     )
-    completed = subprocess.run(
+    completed = _run_with_elapsed_indicator(
         [ccx, "-i", jobname],
         cwd=str(working_dir),
         env=env,
-        capture_output=True,
-        text=True,
+        reference_seconds=reference_seconds,
+        working_dir=working_dir,
+        mesh_path=working_dir.parent / "mesh.msh",
     )
 
-    solver_log = working_dir / f"{jobname}_solver.log"
     solver_log.write_text(
         f"command: {ccx} -i {jobname}\n"
         f"cwd: {working_dir}\n"
         f"exit status: {completed.returncode}\n"
+        f"elapsed seconds: {completed.total_elapsed:.3f}\n"
         f"OMP_NUM_THREADS: {num_threads}\n"
         f"CCX_NPROC_EQUATION_SOLVER: {cfg.CCX_EQUATION_SOLVER_THREADS}\n"
         f"{'=' * 70}\nSTDOUT\n{'=' * 70}\n{completed.stdout}\n"
