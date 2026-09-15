@@ -175,8 +175,26 @@ def parse_physical_groups(geo_path: Path) -> dict[str, tuple[int, list[int]]]:
     """
     Read physical group declarations out of a .geo file.
 
+    Two or more separate Physical Surface/Curve lines can legitimately share
+    the same name - the user selecting and naming each hole face separately
+    under one tag, for instance, rather than selecting both faces together
+    in a single Gmsh operation before naming them once. Both are valid ways
+    to build the same kind of multi-entity tag this project already
+    supports, so their entity tags are merged rather than the later line
+    silently overwriting the earlier one.
+
+    A name reused across a Surface line and a Curve line is rejected rather
+    than merged: a tag must be entirely faces or entirely edges, matching
+    this project's DIM_FACE/DIM_EDGE distinction everywhere else in the
+    tagging system.
+
     Returns:
         Mapping of group name to (dimension, list of entity tags).
+
+    Raises:
+        PipelineError: If a group body contains something other than an
+            entity number, or if the same name is used for both a Surface
+            and a Curve selection.
     """
     text = Path(geo_path).read_text(encoding="utf-8")
     groups: dict[str, tuple[int, list[int]]] = {}
@@ -196,7 +214,21 @@ def parse_physical_groups(geo_path: Path) -> dict[str, tuple[int, list[int]]]:
                     f"'{piece}', which is not an entity number. Tagging by "
                     f"expression is not supported - select entities by clicking."
                 ) from None
-        groups[fingerprint.normalise_name(name)] = (dim, tags)
+
+        key = fingerprint.normalise_name(name)
+        if key in groups:
+            existing_dim, existing_tags = groups[key]
+            if existing_dim != dim:
+                raise PipelineError(
+                    f"'{name}' is used for both a Surface and a Curve selection "
+                    f"in {geo_path.name}. A single tag must be entirely faces or "
+                    f"entirely edges - use two different names."
+                )
+            # Merge, keeping order and dropping an entity tag accidentally
+            # repeated under the same name rather than fingerprinting it twice.
+            groups[key] = (dim, existing_tags + [t for t in tags if t not in existing_tags])
+        else:
+            groups[key] = (dim, tags)
 
     return groups
 
