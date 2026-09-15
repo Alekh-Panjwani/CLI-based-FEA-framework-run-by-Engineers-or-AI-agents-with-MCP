@@ -4,9 +4,6 @@ For running the pipeline on macOS. Written to be followed line by line; no
 programming knowledge is assumed. Everything in a grey box is typed into
 Terminal and followed by Enter.
 
-> This covers installing the pipeline, which you do once. For
-> day-to-day use afterwards, see `USING.md`.
-
 If you would rather have the Claude VS Code extension do the installation for
 you, hand it `SETUP_AGENT.md` instead and skip to
 [Running the commissioning case](#4-running-the-commissioning-case).
@@ -23,14 +20,6 @@ you, hand it `SETUP_AGENT.md` instead and skip to
 | **Python 3.12** | The pipeline is written in Python. | Homebrew |
 | **Gmsh** | Meshing. Imports the STEP file and divides it into elements. | `pip` |
 | **pygccx** | Builds CalculiX input files from Python objects instead of hand-written text. | Manual download — **not on PyPI** |
-| **ccx2paraview** | Converts CalculiX results into a format ParaView can open. | `pip` |
-| **PyVista** | The instant result viewer — deformed shape and stress contours in a couple of seconds. | `pip` |
-| **ParaView** | Full post-processor: clipping, slicing, node probing, comparing runs. The open-source equivalent of Abaqus/Viewer. | Homebrew cask |
-
-You also get a **3D preprocessor for free**. The `gmsh` package installs the
-complete Gmsh application, not just the Python library — geometry display,
-face labelling, click-to-identify, mesh viewing, section clipping. Nothing extra
-to install.
 
 Two things commonly catch people out and are worth knowing before you start:
 
@@ -158,75 +147,15 @@ This one is manual, because pygccx is not published to PyPI.
 pip install ~/Downloads/pygccx-0.3.0-py3-none-any.whl
 ```
 
-**3e. Install the visualisation packages**
+**3e. Verify everything**
 
 ```
-pip install ccx2paraview pyvista
-```
-
-Both are already listed in `requirements.txt`, so if step 3c succeeded these
-are present. This is here for completeness.
-
-**3f. Install ParaView**
-
-```
-brew install --cask paraview
-```
-
-Around 1 GB, so give it a few minutes. ParaView is the detailed post-processor;
-the quick viewer covers day-to-day use, but for clipping through a stress field
-or comparing two runs side by side this is the tool.
-
-**3g. Verify everything**
-
-```
-python -c "import gmsh, pygccx, numpy, scipy, pyvista, ccx2paraview; print('All packages OK')"
+python -c "import gmsh, pygccx, numpy, scipy; print('All packages OK')"
 ccx -v
-gmsh -version
 ```
 
-You want `All packages OK`, a CalculiX version, and a Gmsh version. If all three
-appear, the installation is complete.
-
-**3h. Install the Gmsh application**
-
-The `gmsh` Python package does not include a native macOS application, and the
-`gmsh` that appears on PATH inside the virtual environment is a Python script.
-On macOS that runs without an application bundle and may never present a
-window.
-
-Download the current macOS build from <https://gmsh.info>, open the disk
-image, and drag Gmsh.app into /Applications. Open it once from Finder so macOS
-records your approval, then close it.
-
-Verify it is a real application and not a script:
-
-```
-file /Applications/Gmsh.app/Contents/MacOS/gmsh
-```
-
-It must report a Mach-O executable.
-
-**3i. Install the fea command**
-
-From the project root:
-
-```
-chmod +x fea
-ln -sf "$PWD/fea" /opt/homebrew/bin/fea
-```
-
-On an Intel Mac the Homebrew prefix is /usr/local rather than /opt/homebrew.
-
-Verify:
-
-```
-which fea
-fea list
-```
-
-`fea` works from any directory once linked, and uses the project's own Python,
-so there is nothing to activate.
+You want `All packages OK` followed by a CalculiX version. If both appear, the
+installation is complete.
 
 ---
 
@@ -247,9 +176,18 @@ your own STEP file; this exists so the example needs no CAD package.
 
 **4b. Run it**
 
+The everyday way to run anything in this pipeline is the `fea` command, which
+opens an interactive menu — nothing to memorise, and it prints the equivalent
+direct command as it goes, so the two are always learnable from each other.
+
 ```
-fea run beam run_01
+fea
 ```
+
+Pick `beam_cantilever` from the list, then `Run an analysis`, then the run
+(`run_01`). This is equivalent to typing `python run.py projects/beam_cantilever
+run_01` directly, which still works if you prefer typing commands — the menu
+is a front end to the same thing, not a different thing.
 
 Roughly 30 seconds. The final block should read:
 
@@ -300,17 +238,170 @@ configuration that produced it.
 
 ---
 
-## 5. Seeing what is happening
+## 5. Everyday use
 
-See `USING.md`, which covers this in full.
+Everything below can be done two ways: through the `fea` menu (type `fea` with
+no arguments, and pick options by number), or with the direct commands the
+menu itself prints as it runs. Neither is more "correct" than the other — the
+menu exists so nothing needs to be memorised, and the direct commands remain
+available for anyone who prefers typing them, or for scripting. This guide
+shows the menu path first in each case, with the equivalent direct command
+alongside it.
 
-## 6. Everyday use
+### Setting up a new part
 
-See `USING.md`, which covers this in full.
+**1. Create the project.**
+
+From the menu: `fea` → `Create a new project` → type a name.
+
+Direct equivalent: `fea new my_part`
+
+This creates `projects/my_part/geometry/`, `projects/my_part/tagging/`, and
+`projects/my_part/runs/`, along with a `project_config.py` you can edit
+afterwards if the defaults do not suit the part.
+
+**2. Add the geometry.**
+
+Put exactly one STEP file in `projects/my_part/geometry/`. There is no menu
+step for this — it is a file you place yourself, in Finder or Terminal.
+
+**3. Look at it, and check the size is right.**
+
+From the menu: pick `my_part` → `View geometry, with face numbers labelled`.
+
+Direct equivalent: `fea view my_part --geometry`
+
+This opens the part in Gmsh with every face's topological number drawn on it.
+Confirm the bounding box printed in the terminal matches your part's real
+size in millimetres — if it is off by a factor of 1000, the STEP file's units
+were not read as expected, and this needs fixing before doing anything else.
+
+**4. Tag the faces and edges you need.**
+
+Boundary conditions attach to named faces and edges, not raw numbers, because
+Gmsh's own numbering is not guaranteed stable — re-export the same part and
+face 3 might become face 5. Tagging assigns a durable name to each entity by
+recording its geometric fingerprint (its centre point, size, and orientation),
+which is re-matched automatically every time the part is used afterwards.
+
+The everyday way to tag is by clicking, directly in the Gmsh window:
+
+From the menu: pick `my_part` → `Tag faces and edges - click them in Gmsh`.
+
+Direct equivalent: `fea tag my_part`
+
+This opens the part in Gmsh. Click a face (or an edge, for a line-shaped
+boundary condition such as a knife-edge support), give it a name when
+prompted, and repeat for every face or edge a constraint or load will attach
+to. Close the Gmsh window when done — the names you gave are saved
+automatically.
+
+If you already know the topological face numbers from an earlier `--geometry`
+view and would rather type them than click, a table-based alternative exists:
+
+From the menu: pick `my_part` → `Tag from a coordinate table instead`.
+
+Direct equivalent: `fea tag my_part --list`, followed by
+`fea tag my_part --tag FIXED_END=1 --tag LOAD_FACE=7` once you have read the
+numbers off the printed table.
+
+Either way, tagging happens **once per part**, not once per run. The pipeline
+re-finds each named face or edge automatically afterwards by matching its
+fingerprint — so it keeps working if you re-export the STEP file or make
+small changes elsewhere on the model. A tag can be removed later from the
+menu (`Remove a tag`) or with `fea untag my_part <name>` if a mistake needs
+correcting.
+
+**5. Check the tags landed where you expect.**
+
+From the menu: pick `my_part` → `Check tagged faces - confirm the BCs are
+right`.
+
+Direct equivalent: `fea view my_part --tags`
+
+Each named face or edge is shown coloured and labelled. Untagged geometry is
+grey. Confirm every colour sits where you intended before setting up a run —
+this is the point to catch a face tagged in the wrong place, not after
+solving.
+
+**6. Build the run configuration by answering questions.**
+
+Once tagging is done, the guided setup reads the tags already recorded, asks
+what each one is for (fully fixed, held in one direction only, carries a
+force, carries a pressure, or nothing), asks for the material and a mesh
+density, and writes an ordinary `run_config.py` from the answers.
+
+From the menu: pick `my_part` → `Set up a new run - answer a few questions`.
+
+Direct equivalent: `fea setup my_part`
+
+While this runs, a view of the part with every tagged entity shown - the
+same picture `--tags` shows on its own - opens alongside it automatically as
+a passive visual reference, so the question "What is FIXED_END for?" can be
+answered while actually looking at where FIXED_END is, rather than only from
+its name and a coordinate. This window is not clickable or wired to
+anything; rotate and look at it freely, and close it whenever suits.
+
+The file this writes is still an ordinary, readable, git-trackable Python
+file. Answering questions is an easier way to produce one than typing it by
+hand, but it is not a different kind of thing — the file itself remains the
+system of record, and can be opened and edited directly at any time
+afterwards, whether or not it was originally written by the guided setup.
+
+**7. Run it.**
+
+From the menu: pick `my_part` → `Run an analysis` → pick the run.
+
+Direct equivalent: `fea run my_part run_01`
 
 ---
 
-## 7. When something goes wrong
+### Changing the load, constraints, or material on an existing part
+
+The run configuration is a plain Python file — open
+`projects/my_part/runs/run_01/run_config.py` directly and edit `CONSTRAINTS`,
+`LOADS`, or `MATERIAL`, then run it again. `run.py` checks on its own whether
+the geometry, tags, element size or curvature setting have changed since the
+mesh was last built, and only re-meshes when one of those actually has -
+editing a load or constraint does not require or trigger a re-mesh, so a
+repeat run after a boundary-condition change reuses the existing mesh
+automatically, with no flag needed. `--reuse-mesh` exists as a manual
+override for the rarer case of deliberately keeping an old mesh despite a
+change that would otherwise trigger a rebuild - it warns when used this way.
+
+To try a genuinely different set of boundary conditions on the same tagged
+geometry rather than editing in place, set up a fresh run instead:
+
+From the menu: pick `my_part` → `Set up a new run` again, and give it a new
+run name when asked.
+
+This re-asks the same questions against the same tags, without disturbing
+`run_01`. Nothing is ever overwritten between runs — every configuration and
+its results stay traceable to each other.
+
+### Changing the mesh density
+
+Edit `ELEMENT_SIZE` in the run config (or answer the guided setup's element
+size question differently when creating a new run) and run **without**
+`--reuse-mesh`, so the mesh is actually rebuilt at the new density. Smaller
+number, finer mesh, longer solve.
+
+If a result moves meaningfully when you refine the mesh, it is not converged
+and the coarse answer should not be used. For reference, the bundled
+cantilever gives 4.1364 mm at 8 mm elements, 4.1384 mm at 4 mm, and 4.1392 mm
+at 2.5 mm — a 0.07% spread across a twenty-sevenfold increase in element
+count. That is what converged looks like.
+
+A convergence study across three densities can also be run automatically:
+
+From the menu: pick `my_part` → `Check mesh convergence - is the mesh fine
+enough?`.
+
+Direct equivalent: `fea converge my_part run_01`
+
+---
+
+## 6. When something goes wrong
 
 Every failure prints a block headed `PIPELINE ERROR` explaining what could not
 be established. The pipeline is deliberately built to stop rather than guess: a
@@ -319,17 +410,15 @@ confident and incorrect number. Stopping is the feature.
 
 | Message | Cause | Fix |
 |---|---|---|
-| `Fingerprint 'X' matched no face` | The geometry changed, or the manifest belongs to a different part. | Re-run the tagging step. Do not widen the tolerances — that trades a loud failure for a silent wrong answer. |
+| `Fingerprint 'X' matched no face` | The geometry changed, or the manifest belongs to a different part. | Re-tag the part (step 4 above). Do not widen the tolerances — that trades a loud failure for a silent wrong answer. |
 | `Fingerprint 'X' matched N faces` | Two faces are geometrically indistinguishable. | Pick a more distinctive face, or tighten `FP_CENTROID_TOL` in `core/pipeline_config.py`. |
 | `CalculiX executable 'ccx' was not found` | The solver is not installed or not on PATH. | Re-run step 2. Check `ccx -v` works in a fresh Terminal window. |
 | `pygccx converted zero elements` | The mesh has no whole-body physical group. | Re-mesh without `--reuse-mesh`. |
 | `The mesh contains N linear tetrahedra` | Element order was not applied. | Report it — this should be impossible and indicates a real bug. |
 | `declares unit system '...' but the pipeline is configured for '...'` | A material file is in the wrong units. | Convert the values. Everything in this pipeline is mm, N, MPa, tonne. |
+| `Load on 'X' is a resultant force, but 'X' is an edge` | A force load was set up on a tagged edge rather than a face. | Not supported - a real contact patch (a bolt head, a bracket foot) almost always has some finite area anyway. Tag a small face instead of the edge. |
+| `Load on 'X' is a pressure, but 'X' is an edge` | Same underlying reason as above - pressure needs an area to act over. | Use a face, or apply a resultant force instead. |
 | `Validation FAILED` | The pipeline ran but the answer disagrees with beam theory by more than 5%. | The result is not trustworthy. Check the load direction, the geometry dimensions in the `VALIDATION` block, and the mesh density. |
-| `ccx2paraview is not installed` | Viewer packages missing. | `pip install ccx2paraview pyvista` with the venv active. |
-| `No .vtu file in ...` | The run predates the export, or used `--no-vtu`. | `fea view <project> <run> --export-vtu` |
-| `Field 'X' is not in ...` | Misspelled field name. | The error lists the available fields. |
-| Gmsh window opens blank or does not appear | Rare macOS windowing issue. | Check `gmsh -version` works, then try opening the file directly: `gmsh projects/<project>/geometry/<file>.step` |
 
 If a run fails, `run_log.txt` and `results/*_solver.log` between them contain
 everything that happened. Those two files are the right thing to attach when
@@ -337,32 +426,41 @@ asking for help.
 
 ---
 
-## 8. Scope of this version
+## 7. Scope of this version
 
 Built and working:
 
 - Arbitrary STEP input, any source
-- Automatic face identification by geometric fingerprint
+- Automatic face and edge identification by geometric fingerprint, either by
+  clicking in Gmsh or from a coordinate table
+- A guided run-configuration builder that asks what each tagged entity is
+  for, with the tagged geometry shown alongside it as a visual reference
 - Quadratic tetrahedral meshing with curvature refinement
 - Linear-static structural analysis in CalculiX
+- Constraints and resultant forces on either a face or an edge; pressure and
+  distributed loads on a face
+- Equilibrium, yield, and peak-stress-away-from-constraints checks on every
+  run
 - Results as numpy arrays plus a text summary
-- Analytical validation against the cantilever closed-form solution
-- Geometry, tagged-face and mesh visualisation in the Gmsh GUI
-- Element quality inspection
-- Instant deformed-shape and contour viewer
-- ParaView export with error-estimate field
+- Analytical validation against closed-form and published benchmark cases
+- Automated mesh convergence studies
+- Interactive geometry, mesh, and results viewers, opened from the same `fea`
+  command
 
 Deliberately not built yet, and parked on purpose:
 
 - Any physics beyond linear static — modal, thermal, nonlinear, buckling
 - Hexahedral meshing
 - Local mesh refinement near loads and constraints
-- Report generation
-- Automated mesh convergence studies
-- Stress-field validation against a closed-form solution (displacement is
-  validated; stress is not yet)
+- A resultant force applied off-centre on a face (an eccentric or torsional
+  load) — the pilot node used to apply a force is currently always placed at
+  the loaded face's centroid
+- Constraining an arbitrary group of mesh nodes directly, independent of any
+  tagged CAD face or edge
 - Any AI or agent layer
 
-Materials: SS304 only. Adding another is a matter of dropping a JSON file into
-`core/materials/library/` and recording its source in `sources.md`. No code
-changes are needed.
+Materials: SS304 only, currently with provisional (nominal, not yet
+traced-to-source) properties — see `core/materials/sources.md`. Adding
+another material is a matter of dropping a JSON file into
+`core/materials/library/` and recording its source there. No code changes
+are needed.
