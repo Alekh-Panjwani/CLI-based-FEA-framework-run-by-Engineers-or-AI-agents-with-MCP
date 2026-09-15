@@ -19,6 +19,7 @@ Project and run names may be given bare - `beam_cantilever` rather than
 `projects/beam_cantilever` - since projects always live in the same place.
 """
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -198,6 +199,9 @@ def project_menu(project: str) -> None:
             actions.append(("paraview", "Open results in ParaView"))
             actions.append(("converge", "Check mesh convergence  -  is the mesh fine enough?"))
             actions.append(("check", "Check solver determinism"))
+        if list_runs(project):
+            actions.append(("delete_run", "Delete a run"))
+        actions.append(("delete_project", "Delete this project"))
 
         action = choose(f"{project}  -  what would you like to do?", actions)
         if action is None:
@@ -246,6 +250,11 @@ def project_menu(project: str) -> None:
             if run:
                 execute_module("tools.check_solver_determinism",
                                [f"projects/{project}", run, "--sweep"])
+        elif action == "delete_run":
+            delete_run_menu(project)
+        elif action == "delete_project":
+            if delete_project_menu(project):
+                return
 
 
 def interactive() -> int:
@@ -398,6 +407,87 @@ def untag_menu(project: str) -> None:
     if confirm == "yes":
         untag(project, [chosen])
 
+
+def delete_run_menu(project: str) -> None:
+    """
+    Delete a run by picking it from a list, then confirming.
+
+    Deletes the run's folder entirely - mesh, results, run_config.py,
+    everything under it. No partial "clear results but keep the config"
+    mode: that would need its own separate confirmation flow for a case
+    that is easy enough to redo via `fea setup` anyway, and this project
+    favours the simplest option that covers the real need.
+
+    A plain y/N confirmation is enough here, unlike delete_project_menu()
+    below - a run is real but recoverable work, typically minutes to
+    redo, not the hours a whole project can represent.
+    """
+    runs = list_runs(project)
+    if not runs:
+        print(f"\n  {project} has no runs to delete.\n")
+        return
+
+    options = []
+    for run in runs:
+        marks = []
+        if has_mesh(project, run):
+            marks.append("meshed")
+        if has_results(project, run):
+            marks.append("solved")
+        options.append((run, f"{run}" + (f"   ({', '.join(marks)})" if marks else "")))
+
+    chosen = choose("Which run should be deleted?", options)
+    if chosen is None:
+        return
+
+    run_dir = PROJECTS_DIR / project / "runs" / chosen
+    try:
+        confirm = input(
+            f"\n  Delete {project}/runs/{chosen} entirely? This cannot be undone. "
+            f"[y/N] > "
+        ).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+
+    if confirm != "y":
+        print("  Not deleted.\n")
+        return
+
+    shutil.rmtree(run_dir)
+    print(f"\n  Deleted {project}/runs/{chosen}\n")
+
+
+def delete_project_menu(project: str) -> bool:
+    """
+    Delete an entire project, after typing its own name back to confirm.
+
+    Removes geometry, tags, and every run under it - potentially hours of
+    work, with no undo. A plain y/N is not enough here the way it is for a
+    single run: typing the full project name back is a deliberately higher
+    bar, decided with Alekh directly, so a single mis-typed keystroke on a
+    quick y/N cannot cause an unrecoverable loss.
+
+    Returns:
+        True if the project was actually deleted, so the caller
+        (project_menu) knows to return immediately rather than looping
+        again to redraw a menu for a project that no longer exists.
+    """
+    print(f"\n  This will permanently delete {project} - its geometry, tags,")
+    print(f"  and every run. This cannot be undone.")
+    try:
+        typed = input(f"\n  Type '{project}' to confirm > ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+
+    if typed != project:
+        print("  Names did not match. Not deleted.\n")
+        return False
+
+    shutil.rmtree(PROJECTS_DIR / project)
+    print(f"\n  Deleted {project}\n")
+    return True
 
 
 def _ask_for_step_file() -> str | None:
