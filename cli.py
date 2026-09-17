@@ -190,6 +190,8 @@ def project_menu(project: str) -> None:
             actions.append(("untag", "Remove a tag"))
         if has_manifest(project):
             actions.append(("setup", "Set up a new run  -  answer a few questions"))
+        if list_runs(project):
+            actions.append(("edit_run", "Edit an existing run's values"))
         actions.append(("meshonly", "Build the mesh only  -  inspect before solving"))
         actions.append(("run", "Run an analysis"))
         if any(has_mesh(project, r) for r in list_runs(project)):
@@ -221,6 +223,10 @@ def project_menu(project: str) -> None:
             execute_module("tagging.pick", [f"projects/{project}"])
         elif action == "setup":
             execute_module("tagging.setup_run", [f"projects/{project}"])
+        elif action == "edit_run":
+            run = choose_run(project)
+            if run:
+                execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
         elif action == "meshonly":
             run = choose_run(project)
             if run:

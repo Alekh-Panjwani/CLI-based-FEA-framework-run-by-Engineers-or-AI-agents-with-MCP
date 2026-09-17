@@ -154,7 +154,8 @@ def _input(prompt: str) -> str:
 # Per-entity questions
 # --------------------------------------------------------------------------- #
 
-def ask_entity_role(name: str, entry: dict[str, Any]) -> dict[str, Any] | None:
+def ask_entity_role(name: str, entry: dict[str, Any],
+                    existing: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """
     Ask what one tagged entity is for.
 
@@ -183,7 +184,12 @@ def ask_entity_role(name: str, entry: dict[str, Any]) -> dict[str, Any] | None:
         options.append(("pressure", "Carries a pressure"))
     options.append(("none", "Nothing - only used for measuring results"))
 
-    role = ask_choice(f"What is {name} for?", options, default=len(options))
+    role_keys = [key for key, _ in options]
+    default_index = len(options)
+    if existing and existing.get("role") in role_keys:
+        default_index = role_keys.index(existing["role"]) + 1
+
+    role = ask_choice(f"What is {name} for?", options, default=default_index)
 
     if role == "none":
         return None
@@ -192,34 +198,124 @@ def ask_entity_role(name: str, entry: dict[str, Any]) -> dict[str, Any] | None:
         return {"kind": "constraint", "dof": [1, 2, 3]}
 
     if role == "symmetry":
+        default_axis = str(existing["dof"][0]) if existing and existing.get("role") == "symmetry" else "1"
         axis = ask_axis(
             "Held in which direction?",
             [("1", "x"), ("2", "y"), ("3", "z")],
-            default=1,
+            default=int(default_axis),
         )
         return {"kind": "constraint", "dof": [int(axis)]}
 
     if role == "force":
+        default_axis = (existing["axis_index"] + 1) if existing and existing.get("role") == "force" and existing.get("axis_index") is not None else 2
+        default_magnitude = existing["magnitude"] if existing and existing.get("role") == "force" else -500.0
         axis = ask_axis(
             "Which direction does the force act along?",
             [("1", "x"), ("2", "y"), ("3", "z")],
-            default=2,
+            default=default_axis,
         )
         magnitude = ask_number(
-            "Total force in newtons (negative acts the other way)", default=-500.0
+            "Total force in newtons (negative acts the other way)",
+            default=default_magnitude,
         )
         vector = [0.0, 0.0, 0.0]
         vector[AXES[int(axis)][1]] = magnitude
         return {"kind": "load", "type": "force", "vector": vector}
 
     if role == "pressure":
+        default_magnitude = existing["magnitude"] if existing and existing.get("role") == "pressure" else 0.1
         print()
         print("      Pressure is positive INTO the face, so a positive value")
         print("      pushes on the surface rather than pulling.")
-        magnitude = ask_number("Pressure in MPa", default=0.1)
+        magnitude = ask_number("Pressure in MPa", default=default_magnitude)
         return {"kind": "load", "type": "pressure", "magnitude": magnitude}
 
     return None
+
+
+def _existing_defaults_for_tag(run_config, tag_name: str) -> dict[str, Any] | None:
+    """
+    Look up a tag's currently-configured role and value from an
+    already-loaded run_config module, in the shape ask_entity_role() needs
+    to pre-fill its own questions during an edit.
+
+    Uses the exact same module-loading mechanism run.py already relies on
+    (a plain attribute read off an imported .py file) rather than parsing
+    the file as text - by the time this runs, run_config is already a
+    working Python module, exactly as run.py itself would load it.
+
+    Returns None if the tag has no constraint or load recorded at all,
+    which correctly maps to today's own "none" role default for an entity
+    nobody has assigned a role to.
+    """
+    tag_name = tag_name.upper()
+
+    for entry in getattr(run_config, "CONSTRAINTS", []):
+        if str(entry["target"]).upper() == tag_name:
+            dof = entry["dof"]
+            if dof == [1, 2, 3]:
+                return {"role": "fixed"}
+            return {"role": "symmetry", "dof": dof}
+
+    for entry in getattr(run_config, "LOADS", []):
+        if str(entry["target"]).upper() == tag_name:
+            if entry["type"] == "force":
+                vector = entry["vector"]
+                axis_index = next((i for i, v in enumerate(vector) if v), None)
+                magnitude = vector[axis_index] if axis_index is not None else 0.0
+                return {"role": "force", "axis_index": axis_index, "magnitude": magnitude}
+            return {"role": "pressure", "magnitude": entry["magnitude"]}
+
+    return None
+
+
+def _build_change_summary(
+    old_material: str, old_element_size: float,
+    old_constraints: list[dict], old_loads: list[dict],
+    new_material: str, new_element_size: float,
+    new_constraints: list[dict], new_loads: list[dict],
+) -> list[str]:
+    """
+    Compare an edit's old and new values, returning only the lines that
+    actually changed.
+
+    An entity whose description is identical before and after produces no
+    line at all, so this highlights exactly what an edit session touched -
+    printed before the final overwrite confirmation, so the effect of the
+    edit is visible before committing to it, not only inferable from a full
+    new summary block.
+    """
+    lines = []
+
+    if old_material != new_material:
+        lines.append(f"  material              {old_material} -> {new_material}")
+    if old_element_size != new_element_size:
+        lines.append(f"  element size          {old_element_size:g} -> {new_element_size:g} mm")
+
+    def describe(entry):
+        if "dof" in entry:
+            dof = entry["dof"]
+            labels = "".join(AXES[d][0] for d in dof)
+            return "fully fixed" if len(dof) == 3 else f"held in {labels} only"
+        if entry["type"] == "force":
+            vector = entry["vector"]
+            axis = next((AXES[i + 1][0] for i, v in enumerate(vector) if v), "?")
+            magnitude = next((v for v in vector if v), 0.0)
+            return f"{abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
+        return f"{entry['magnitude']:g} MPa pressure"
+
+    old_by_target = {e["target"]: e for e in old_constraints + old_loads}
+    new_by_target = {e["target"]: e for e in new_constraints + new_loads}
+
+    for target in sorted(set(old_by_target) | set(new_by_target)):
+        old_entry = old_by_target.get(target)
+        new_entry = new_by_target.get(target)
+        old_desc = describe(old_entry) if old_entry else "(none)"
+        new_desc = describe(new_entry) if new_entry else "(none)"
+        if old_desc != new_desc:
+            lines.append(f"  {target:<20} {old_desc} -> {new_desc}")
+
+    return lines
 
 
 # --------------------------------------------------------------------------- #
@@ -335,9 +431,17 @@ def render_config(material: str, element_size: float,
 # Entry point
 # --------------------------------------------------------------------------- #
 
-def setup_run(project_dir: Path, run_name: str | None = None) -> Path:
+def setup_run(project_dir: Path, run_name: str | None = None,
+              edit: bool = False) -> Path:
     """
     Ask what each tagged entity does and write a run configuration.
+
+    Args:
+        edit: When True and run_name names an existing run, every question
+            defaults to that run's OWN CURRENT value instead of a generic
+            default - pressing Enter on every question reproduces the run
+            unchanged. Requires run_name to be given; editing "the next new
+            run" has no existing configuration to read defaults from.
 
     Returns:
         Path to the written run_config.py.
@@ -348,12 +452,35 @@ def setup_run(project_dir: Path, run_name: str | None = None) -> Path:
     manifest = fingerprint.load_manifest(project_dir / "tagging" / "tag_manifest.json")
     entries = manifest["tags"]
 
+    existing_config = None
+    if edit:
+        if not run_name:
+            raise PipelineError(
+                "Editing requires an existing run name - there is nothing to "
+                "load defaults from otherwise."
+            )
+        existing_path = project_dir / "runs" / run_name / "run_config.py"
+        if not existing_path.is_file():
+            raise PipelineError(
+                f"No run_config.py at {existing_path} - nothing to edit. Use "
+                f"the plain setup flow to create it first."
+            )
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("existing_run_config", existing_path)
+        existing_config = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(existing_config)
+
     print()
     print("=" * 66)
-    print(f"  SET UP A RUN  -  {project}")
+    print(f"  {'EDIT RUN' if edit else 'SET UP A RUN'}  -  {project}"
+          + (f" / {run_name}" if edit else ""))
     print("=" * 66)
-    print(f"  {len(entries)} tagged entities. For each one, say what it does.")
-    print("  Press Enter to take the default shown in brackets.")
+    if edit:
+        print(f"  {len(entries)} tagged entities. Current values are shown as")
+        print("  defaults - press Enter to keep them, or type a new value.")
+    else:
+        print(f"  {len(entries)} tagged entities. For each one, say what it does.")
+        print("  Press Enter to take the default shown in brackets.")
 
     # A visual reference alongside the text questions below, showing every
     # tagged face and edge already named and coloured - the same view
@@ -385,7 +512,8 @@ def setup_run(project_dir: Path, run_name: str | None = None) -> Path:
     loads: list[dict] = []
 
     for name, entry in sorted(entries.items()):
-        role = ask_entity_role(name, entry)
+        tag_defaults = _existing_defaults_for_tag(existing_config, name) if existing_config else None
+        role = ask_entity_role(name, entry, existing=tag_defaults)
         if role is None:
             continue
         if role["kind"] == "constraint":
@@ -407,10 +535,13 @@ def setup_run(project_dir: Path, run_name: str | None = None) -> Path:
 
     # --------------------------------------------------------------- material
     available = material_loader.available_materials()
+    material_default = 1
+    if existing_config and getattr(existing_config, "MATERIAL", None) in available:
+        material_default = available.index(existing_config.MATERIAL) + 1
     material = ask_choice(
         "Which material?",
         [(m, m) for m in available],
-        default=1,
+        default=material_default,
     )
 
     # ----------------------------------------------------------- element size
@@ -419,19 +550,23 @@ def setup_run(project_dir: Path, run_name: str | None = None) -> Path:
         if p.suffix.lower() in (".step", ".stp")
     )
     suggestion = suggest_element_size(step_files[0]) if step_files else None
+    element_size_default = (
+        existing_config.ELEMENT_SIZE if existing_config is not None
+        else (suggestion or 5.0)
+    )
     print()
-    if suggestion:
+    if existing_config is None and suggestion:
         print(f"  Suggested element size: {suggestion:g} mm")
         print("  (about five elements across the thinnest part of the geometry)")
-    element_size = ask_number("Element size in mm", default=suggestion or 5.0,
+    element_size = ask_number("Element size in mm", default=element_size_default,
                               allow_negative=False)
 
     # --------------------------------------------------------------- run name
     runs_dir = project_dir / "runs"
     if run_name is None:
-        existing = {p.name for p in runs_dir.glob("*")} if runs_dir.is_dir() else set()
+        existing_names = {p.name for p in runs_dir.glob("*")} if runs_dir.is_dir() else set()
         index = 1
-        while f"run_{index:02d}" in existing:
+        while f"run_{index:02d}" in existing_names:
             index += 1
         run_name = ask_text("Name for this run", default=f"run_{index:02d}")
 
@@ -459,6 +594,27 @@ def setup_run(project_dir: Path, run_name: str | None = None) -> Path:
     print(f"  {'element size':<20} {element_size:g} mm")
     print(f"  {'writing to':<20} {config_path}")
     print("=" * 66)
+
+    if existing_config is not None:
+        change_lines = _build_change_summary(
+            old_material=existing_config.MATERIAL,
+            old_element_size=existing_config.ELEMENT_SIZE,
+            old_constraints=list(getattr(existing_config, "CONSTRAINTS", [])),
+            old_loads=list(getattr(existing_config, "LOADS", [])),
+            new_material=material,
+            new_element_size=element_size,
+            new_constraints=constraints,
+            new_loads=loads,
+        )
+        print()
+        if change_lines:
+            print("  CHANGES")
+            print("  " + "-" * 62)
+            for line in change_lines:
+                print(line)
+            print("  " + "-" * 62)
+        else:
+            print("  No values were actually changed from the current run.")
 
     if config_path.is_file():
         print()
@@ -501,13 +657,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build a run configuration by answering questions.")
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("run_name", nargs="?", default=None)
+    parser.add_argument("--edit", action="store_true",
+                        help="Pre-fill every question with the named run's "
+                             "current values instead of a generic default.")
     args = parser.parse_args(argv)
 
     setup_logging()
     import logging
     logging.disable(logging.INFO)
 
-    setup_run(args.project_dir, args.run_name)
+    setup_run(args.project_dir, args.run_name, edit=args.edit)
     return 0
 
 
