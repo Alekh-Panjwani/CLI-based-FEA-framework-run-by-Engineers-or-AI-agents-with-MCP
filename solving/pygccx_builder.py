@@ -270,7 +270,19 @@ def build_model(
                 f"be placed."
             )
 
-        pilot_id = mesh.add_node(tuple(face_centroids[name]))
+        offset = entry.get("offset")
+        if offset is not None:
+            offset = [float(v) for v in offset]
+            if len(offset) != 3:
+                raise PipelineError(
+                    f"Load on '{name}' has an offset that is not a 3-component vector."
+                )
+        pilot_position = (
+            [c + o for c, o in zip(face_centroids[name], offset)]
+            if offset is not None else list(face_centroids[name])
+        )
+
+        pilot_id = mesh.add_node(tuple(pilot_position))
         load_set = mesh.get_node_set_by_name(name)
         surface = mesh.add_surface_from_node_set(
             f"{name}_SURF", load_set, enums.ESurfTypes.EL_FACE
@@ -291,11 +303,34 @@ def build_model(
                 step_keywords.append(sk.Cload(pilot_id, dof, magnitude))
 
         metadata["pilot_nodes"][name] = pilot_id
-        metadata["loads"].append({"target": name, "vector": vector, "pilot_node": pilot_id})
-        log.info(
-            "Load: resultant %s N on '%s' via distributing coupling to pilot node %d",
-            vector, name, pilot_id,
-        )
+        load_metadata = {
+            "target": name, "vector": vector, "pilot_node": pilot_id,
+            "pilot_position": pilot_position,
+        }
+        if offset is not None and any(v != 0.0 for v in offset):
+            import numpy as _np
+            applied_moment = list(_np.cross(offset, vector))
+            load_metadata["offset"] = offset
+            load_metadata["applied_moment"] = applied_moment
+            log.info(
+                "Load: resultant %s N on '%s' via distributing coupling to pilot node "
+                "%d, OFFSET %s mm from centroid - applied moment %s N*mm",
+                vector, name, pilot_id, offset, applied_moment,
+            )
+            print(
+                f"  Eccentric load on {name}: pilot node offset {offset} mm from "
+                f"centroid.\n"
+                f"  This introduces an applied moment of {applied_moment} N*mm "
+                f"about the pilot node's own\n"
+                f"  location - see the EQUILIBRIUM section after solving for "
+                f"whether it is fully reacted."
+            )
+        else:
+            log.info(
+                "Load: resultant %s N on '%s' via distributing coupling to pilot node %d",
+                vector, name, pilot_id,
+            )
+        metadata["loads"].append(load_metadata)
 
     # ------------------------------------------------------------ result output
     step_keywords.extend([

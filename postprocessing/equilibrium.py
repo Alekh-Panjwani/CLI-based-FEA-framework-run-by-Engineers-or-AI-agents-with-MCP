@@ -50,6 +50,12 @@ RELATIVE_TOLERANCE = 0.005
 ABSOLUTE_FLOOR = 1e-3
 """Residuals below this many newtons are numerical noise, not an imbalance."""
 
+MOMENT_ABSOLUTE_FLOOR = 1.0
+"""Residuals below this many newton-millimetres are numerical noise, not an
+imbalance. Force and moment are different units (N versus N*mm), so this
+needs its own floor rather than reusing ABSOLUTE_FLOOR - a force-scale
+floor would be meaningless applied to a moment."""
+
 
 def applied_resultant(
     loads: list[dict[str, Any]],
@@ -95,6 +101,84 @@ def applied_resultant(
     if has_pressure:
         return total, "magnitude only, since a pressure resultant depends on face orientation"
     return total, "exact"
+
+
+def applied_moment_about_origin(loads: list[dict[str, Any]]) -> tuple[np.ndarray, bool]:
+    """
+    Sum the moment every ECCENTRIC force load introduces, about the global
+    origin.
+
+    The origin is used as the reference point for every run, regardless of
+    how many eccentric loads exist - not because it is special, but because
+    moment equilibrium genuinely holds about ANY consistent reference point,
+    and a reference that depended on which single load happened to be
+    eccentric would silently change meaning the moment a second eccentric
+    load was added to the same run. A load with no offset (or an
+    all-zero offset) contributes nothing, matching build_model()'s own
+    "no offset -> no moment" behaviour exactly.
+
+    Returns:
+        Tuple of (moment vector in N*mm, whether ANY load was eccentric).
+        The second value lets the caller skip the entire moment-balance
+        report when it is False, so a run with no eccentric load is
+        completely unaffected by this feature.
+    """
+    total = np.zeros(3)
+    any_eccentric = False
+    for entry in loads:
+        offset = entry.get("offset")
+        if not offset or all(float(v) == 0.0 for v in offset):
+            continue
+        vector = np.asarray(entry["vector"], dtype=float)
+        pilot_position = np.asarray(entry["pilot_position"], dtype=float)
+        total += np.cross(pilot_position, vector)
+        any_eccentric = True
+    return total, any_eccentric
+
+
+def reaction_moment_about_origin(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    constraints: list[dict[str, Any]],
+) -> np.ndarray:
+    """
+    Sum r x F over every constrained node, about the global origin - the
+    moment counterpart to the existing per-node force summation in
+    check_equilibrium() below.
+
+    Reuses the exact same per-node, per-constrained-DOF masking logic as
+    the force sum: only the DOF components a node is ACTUALLY held in
+    contribute, since an unconstrained (or partially constrained)
+    component is an internal force that cancels against neighbouring
+    elements and must not leak into either the force or the moment check.
+
+    Returns a zero vector (not an error) if node coordinates are
+    unavailable or there is nothing to sum - the caller only uses this
+    when applied_moment_about_origin() has already confirmed an eccentric
+    load exists, and a genuine data gap is reported the same way the
+    existing force-balance check already reports one, rather than raising.
+    """
+    if "coordinates" not in parsed or "nodal_force" not in parsed:
+        return np.zeros(3)
+
+    node_ids = parsed["node_ids"]
+    coordinates = parsed["coordinates"]
+    forces = parsed["nodal_force"]
+    index_of = {int(n): i for i, n in enumerate(node_ids)}
+
+    total = np.zeros(3)
+    for entry in constraints:
+        name = str(entry["target"]).upper()
+        dofs = [int(d) - 1 for d in entry["dof"]]
+        rows = [index_of[int(n)] for n in node_sets.get(name, [])
+                if int(n) in index_of]
+        for row in rows:
+            masked_force = np.zeros(3)
+            for dof in dofs:
+                masked_force[dof] = forces[row, dof]
+            total += np.cross(coordinates[row], masked_force)
+
+    return total
 
 
 def check_equilibrium(
@@ -231,6 +315,58 @@ def check_equilibrium(
         np.round(reaction, 4), np.round(applied, 4), residual_magnitude,
         fraction * 100.0, "balanced" if balanced else "IMBALANCED",
     )
+
+    applied_moment, any_eccentric = applied_moment_about_origin(loads)
+    if any_eccentric:
+        reaction_moment = reaction_moment_about_origin(parsed, node_sets, constraints)
+        moment_total = applied_moment + reaction_moment
+        moment_residual = float(np.linalg.norm(moment_total))
+        applied_moment_magnitude = float(np.linalg.norm(applied_moment))
+        moment_tolerance = max(
+            RELATIVE_TOLERANCE * applied_moment_magnitude, MOMENT_ABSOLUTE_FLOOR
+        )
+        moment_balanced = moment_residual <= moment_tolerance
+        moment_fraction = (
+            moment_residual / applied_moment_magnitude if applied_moment_magnitude else 0.0
+        )
+
+        lines += [
+            "",
+            "At least one load has an off-centroid pilot node, which introduces",
+            "a moment as well as a force. Checked the same way as force above,",
+            "about the global origin.",
+            "",
+            f"{'Applied moment (about origin)':<30} "
+            f"({applied_moment[0]:>12.4g}, {applied_moment[1]:>12.4g}, "
+            f"{applied_moment[2]:>12.4g}) N*mm",
+            f"{'Reaction moment':<30} "
+            f"({reaction_moment[0]:>12.4g}, {reaction_moment[1]:>12.4g}, "
+            f"{reaction_moment[2]:>12.4g}) N*mm",
+            f"{'Moment residual':<30} "
+            f"({moment_total[0]:>12.4g}, {moment_total[1]:>12.4g}, "
+            f"{moment_total[2]:>12.4g}) N*mm",
+            "",
+        ]
+        if moment_balanced:
+            lines.append(
+                f"  MOMENT BALANCED - residual is {moment_fraction:.2%} of the applied moment."
+            )
+        else:
+            lines.append(f"  *** MOMENT DOES NOT BALANCE ***")
+            lines.append(
+                f"  Residual is {moment_fraction:.2%} of the applied moment, above the "
+                f"{RELATIVE_TOLERANCE:.1%} threshold."
+            )
+            lines.append("")
+            lines.append("  An eccentric load's moment is not being fully reacted. Usual")
+            lines.append("  causes are the same as for a force imbalance: check the tagged")
+            lines.append("  constraint faces before trusting this result.")
+
+        log.info(
+            "Moment equilibrium: reaction %s vs applied %s N*mm, residual %.4g (%.3f%%) -> %s",
+            np.round(reaction_moment, 4), np.round(applied_moment, 4), moment_residual,
+            moment_fraction * 100.0, "balanced" if moment_balanced else "IMBALANCED",
+        )
 
     return "\n".join(lines)
 
