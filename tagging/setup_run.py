@@ -150,6 +150,48 @@ def _input(prompt: str) -> str:
         raise PipelineError("Cancelled. Nothing was written.") from None
 
 
+OFFSET_WARNING_MULTIPLIER = 2.0
+"""Trigger a warning when an offset's magnitude exceeds this many times the
+loaded face's own characteristic size (the square root of its recorded
+area). The same kind of geometry-relative scaling clean_stress.py already
+uses for its own exclusion-radius floor, for the same reason: a fixed
+millimetre threshold is either meaningless on a small part or useless on a
+large one. This is a WARNING, not a block - an unusually large offset can
+be entirely genuine (a real long lever arm), and this project does not
+refuse an unusual case just because it looks odd; it flags what it cannot
+fully vouch for and lets the person decide, the same posture the yield
+check already takes for a result approaching yield rather than failing it
+outright."""
+
+
+def _offset_sanity_warning(offset: list[float], face_area: float) -> str | None:
+    """
+    Returns a warning string if an offset looks large relative to the
+    loaded face's own size, or None if it looks reasonable.
+
+    Uses sqrt(face_area) as the face's characteristic dimension - the same
+    idea as treating a face's area as if it were a square of that side
+    length, a rough but serviceable stand-in for "how big is this face"
+    without needing its actual, possibly irregular, shape.
+    """
+    import math
+
+    if face_area <= 0:
+        return None
+    magnitude = math.sqrt(sum(float(v) ** 2 for v in offset))
+    characteristic = math.sqrt(face_area)
+    if magnitude <= OFFSET_WARNING_MULTIPLIER * characteristic:
+        return None
+    return (
+        f"this offset ({magnitude:.1f} mm) is more than "
+        f"{OFFSET_WARNING_MULTIPLIER:g}x the loaded face's own characteristic "
+        f"size ({characteristic:.1f} mm, from its {face_area:.1f} mm^2 area). "
+        f"Not blocked - a large offset can be genuine - but double-check this "
+        f"is what you intended, since the pilot node now sits well away from "
+        f"the face itself."
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Per-entity questions
 # --------------------------------------------------------------------------- #
@@ -220,7 +262,40 @@ def ask_entity_role(name: str, entry: dict[str, Any],
         )
         vector = [0.0, 0.0, 0.0]
         vector[AXES[int(axis)][1]] = magnitude
-        return {"kind": "load", "type": "force", "vector": vector}
+        result = {"kind": "load", "type": "force", "vector": vector}
+
+        has_existing_offset = existing and existing.get("role") == "force" and "offset_axis_index" in existing
+        centroid_default = "2" if has_existing_offset else "1"
+        print()
+        print("      A force can act through the face's centroid, or through an")
+        print("      offset point - an off-centroid load creates a moment (bending")
+        print("      and twisting together), not just a straight force.")
+        choice = ask_choice(
+            "Through the centroid, or offset?",
+            [("1", "Through the centroid"), ("2", "Offset from the centroid")],
+            default=int(centroid_default),
+        )
+        if choice == "2":
+            default_offset_axis = str(existing["offset_axis_index"] + 1) if has_existing_offset else "1"
+            default_offset_distance = existing["offset_distance"] if has_existing_offset else 0.0
+            offset_axis = ask_axis(
+                "Which direction is the offset along?",
+                [("1", "x"), ("2", "y"), ("3", "z")],
+                default=int(default_offset_axis),
+            )
+            offset_distance = ask_number(
+                "Offset distance in mm (negative goes the other way)",
+                default=default_offset_distance,
+            )
+            offset = [0.0, 0.0, 0.0]
+            offset[AXES[int(offset_axis)][1]] = offset_distance
+            result["offset"] = offset
+
+            warning = _offset_sanity_warning(offset, fingerprint.entry_size(entry))
+            if warning:
+                print()
+                print(f"      NOTE: {warning}")
+        return result
 
     if role == "pressure":
         default_magnitude = existing["magnitude"] if existing and existing.get("role") == "pressure" else 0.1
@@ -263,7 +338,13 @@ def _existing_defaults_for_tag(run_config, tag_name: str) -> dict[str, Any] | No
                 vector = entry["vector"]
                 axis_index = next((i for i, v in enumerate(vector) if v), None)
                 magnitude = vector[axis_index] if axis_index is not None else 0.0
-                return {"role": "force", "axis_index": axis_index, "magnitude": magnitude}
+                result = {"role": "force", "axis_index": axis_index, "magnitude": magnitude}
+                offset = entry.get("offset")
+                if offset and any(float(v) != 0.0 for v in offset):
+                    offset_axis_index = next((i for i, v in enumerate(offset) if v), None)
+                    result["offset_axis_index"] = offset_axis_index
+                    result["offset_distance"] = offset[offset_axis_index]
+                return result
             return {"role": "pressure", "magnitude": entry["magnitude"]}
 
     return None
@@ -404,11 +485,21 @@ def render_config(material: str, element_size: float,
             vector = entry["vector"]
             axis = next((AXES[i + 1][0] for i, v in enumerate(vector) if v), "?")
             magnitude = next((v for v in vector if v), 0.0)
-            lines.append(
-                f'    {{"target": "{entry["target"]}", "type": "force", '
-                f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}]}},'
-                f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
-            )
+            offset = entry.get("offset")
+            if offset and any(float(v) != 0.0 for v in offset):
+                lines.append(
+                    f'    {{"target": "{entry["target"]}", "type": "force", '
+                    f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}], '
+                    f'"offset": [{offset[0]:g}, {offset[1]:g}, {offset[2]:g}]}},'
+                    f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}, "
+                    f"offset {[round(v, 4) for v in offset]} mm from centroid"
+                )
+            else:
+                lines.append(
+                    f'    {{"target": "{entry["target"]}", "type": "force", '
+                    f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}]}},'
+                    f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
+                )
         else:
             lines.append(
                 f'    {{"target": "{entry["target"]}", "type": "pressure", '
