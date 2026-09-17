@@ -208,7 +208,37 @@ def main(argv: list[str] | None = None) -> int:
         print()
         return 0
 
+    run_name = args.run_name
+    report_render_path = run_dir / f"render_{run_name}.png"
+
+    # Report generation (including its own off-screen render) happens
+    # BEFORE the interactive PyVista window below, which blocks until
+    # closed. This way the report is already open in the browser the
+    # moment the window appears, instead of only appearing after the
+    # window is closed - raised directly by Alekh, who wants both visible
+    # together without having to close one to see the other.
     from viewing import quick_view
+    try:
+        quick_view.render_isometric_png(
+            vtu_path=vtu_path,
+            png_path=report_render_path,
+            field=args.field,
+            scale=args.scale,
+            show_undeformed=not args.no_undeformed,
+        )
+    except Exception as exc:  # noqa: BLE001 - a report render must never block the view
+        from core.logging_setup import get_logger
+        get_logger(__name__).info("Could not render the report's isometric PNG: %s", exc)
+
+    from viewing import report_writer
+    report_writer.write_report(
+        project=project_dir.name,
+        run_name=run_name,
+        run_dir=run_dir,
+        results_dir=results_dir,
+        material=load_run_material(run_dir),
+    )
+
     quick_view.quick_view(
         vtu_path=vtu_path,
         field=args.field,

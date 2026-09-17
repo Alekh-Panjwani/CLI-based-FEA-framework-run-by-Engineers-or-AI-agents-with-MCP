@@ -40,44 +40,78 @@ DEFAULT_TARGET_FRACTION = 0.05
 """Largest displacement is scaled to this fraction of the model diagonal."""
 
 
-def quick_view(
-    vtu_path: Path,
-    field: str = "S_Mises",
-    scale: float | None = None,
-    show_undeformed: bool = True,
-    screenshot: Path | None = None,
-    material: dict[str, Any] | None = None,
-    equilibrium_report: str | None = None,
-) -> dict[str, Any]:
+def _build_scene(pv, mesh, warped, scalar_name: str, field: str, unit: str,
+                 title: str, max_displacement: float, peak_value: float,
+                 scale: float, show_undeformed: bool, off_screen: bool):
     """
-    Open an interactive window showing the deformed, contoured result.
-
-    Args:
-        vtu_path: Path to the converted VTU file.
-        field: Point-data array to colour by. `S_Mises` by default.
-        scale: Deformation scale factor. None selects one automatically.
-        show_undeformed: Draw the undeformed outline as a wireframe for reference.
-        screenshot: If given, render off-screen to this image instead of opening
-            a window. Useful on headless machines.
-        material: Material definition, so the peak stress can be reported against
-            its yield strength. Looking at a result is exactly the moment that
-            matters, so the check is repeated here rather than left in the run
-            output alone.
-        equilibrium_report: The equilibrium check saved when the run was solved.
-            Replayed rather than recomputed, because it describes the run that
-            produced these results - the configuration may have changed since.
-
-    Returns:
-        Dictionary of the values reported on screen.
+    Build the plotter scene (mesh, undeformed silhouette, colour map, text,
+    camera) - factored out so the interactive window and the off-screen
+    isometric render used by the results report are built from the exact
+    same setup, rather than duplicating camera/lighting/colour logic in a
+    second place.
     """
-    try:
-        import numpy as np
-        import pyvista as pv
-    except ImportError as exc:
-        raise PipelineError(
-            "pyvista is not installed, so the quick viewer is unavailable.\n"
-            "Install it with:\n    pip install pyvista"
-        ) from exc
+    plotter = pv.Plotter(off_screen=off_screen, window_size=(1280, 800))
+    plotter.set_background("white")
+
+    if show_undeformed:
+        # Feature edges only, not the full surface wireframe: the undeformed
+        # shape is a reference silhouette, and drawing every element edge over
+        # the result obscures the thing being looked at.
+        with warnings.catch_warnings():
+            # pyvista is mid-way through changing a default here; the current
+            # behaviour is the one wanted either way.
+            warnings.simplefilter("ignore")
+            surface = mesh.extract_surface()
+        try:
+            silhouette = surface.extract_feature_edges(
+                feature_angle=30,
+                boundary_edges=True,
+                feature_edges=True,
+                manifold_edges=False,
+                non_manifold_edges=False,
+            )
+        except Exception:  # noqa: BLE001 - fall back on any pyvista API change
+            silhouette = surface
+        plotter.add_mesh(silhouette, color="dimgrey", line_width=2, opacity=0.55)
+
+    plotter.add_mesh(
+        warped,
+        scalars=scalar_name,
+        cmap="turbo",
+        show_edges=False,
+        scalar_bar_args={
+            "title": f"{field} [{unit}]" if unit else field,
+            "color": "black",
+            "n_labels": 6,
+            "fmt": "%.4g",
+        },
+    )
+
+    plotter.add_text(
+        f"{title}\n"
+        f"max displacement  {max_displacement:.4g} mm\n"
+        f"peak {field}  {peak_value:.4g} {unit}\n"
+        f"deformation scale  x{scale:.4g}",
+        position="upper_left",
+        font_size=10,
+        color="black",
+    )
+    plotter.add_axes(color="black")
+    plotter.view_isometric()
+    return plotter
+
+
+def _load_and_prepare(vtu_path: Path, field: str, scale: float | None,
+                      show_undeformed: bool):
+    """
+    Shared setup: load the VTU, compute the deformation scale and peak
+    values, and warp by the displacement field. Used by both quick_view()
+    (the interactive window) and render_isometric_png() (the report's
+    standalone off-screen render), so the two never compute these numbers
+    independently or risk drifting apart.
+    """
+    import numpy as np
+    import pyvista as pv
 
     vtu_path = Path(vtu_path)
     if not vtu_path.is_file():
@@ -120,6 +154,83 @@ def quick_view(
     peak_index = int(np.argmax(np.abs(values)))
     peak_value = float(values[peak_index])
 
+    warped = mesh.warp_by_vector("U", factor=scale)
+
+    return pv, mesh, warped, scalar_name, unit, max_displacement, peak_value, scale
+
+
+def render_isometric_png(vtu_path: Path, png_path: Path, field: str = "S_Mises",
+                         scale: float | None = None,
+                         show_undeformed: bool = True) -> Path:
+    """
+    Save a standalone, off-screen isometric render to png_path, using the
+    exact same scene setup (_build_scene) the interactive window uses -
+    for the results report, which needs the PNG to exist BEFORE the
+    (blocking) interactive window is ever opened, so the report can open
+    in the browser first. Independent of quick_view() entirely: calling
+    this does not open, and is not affected by, the interactive window.
+    """
+    try:
+        (pv, mesh, warped, scalar_name, unit, max_displacement, peak_value,
+         scale) = _load_and_prepare(vtu_path, field, scale, show_undeformed)
+    except ImportError as exc:
+        raise PipelineError(
+            "pyvista is not installed, so the report render is unavailable.\n"
+            "Install it with:\n    pip install pyvista"
+        ) from exc
+
+    plotter = _build_scene(
+        pv, mesh, warped, scalar_name, field, unit, Path(vtu_path).stem,
+        max_displacement, peak_value, scale, show_undeformed, off_screen=True,
+    )
+    png_path = Path(png_path)
+    png_path.parent.mkdir(parents=True, exist_ok=True)
+    plotter.screenshot(str(png_path))
+    plotter.close()
+    log.info("Report render written: %s", png_path)
+    return png_path
+
+
+def quick_view(
+    vtu_path: Path,
+    field: str = "S_Mises",
+    scale: float | None = None,
+    show_undeformed: bool = True,
+    screenshot: Path | None = None,
+    material: dict[str, Any] | None = None,
+    equilibrium_report: str | None = None,
+) -> dict[str, Any]:
+    """
+    Open an interactive window showing the deformed, contoured result.
+
+    Args:
+        vtu_path: Path to the converted VTU file.
+        field: Point-data array to colour by. `S_Mises` by default.
+        scale: Deformation scale factor. None selects one automatically.
+        show_undeformed: Draw the undeformed outline as a wireframe for reference.
+        screenshot: If given, render off-screen to this image instead of opening
+            a window. Useful on headless machines.
+        material: Material definition, so the peak stress can be reported against
+            its yield strength. Looking at a result is exactly the moment that
+            matters, so the check is repeated here rather than left in the run
+            output alone.
+        equilibrium_report: The equilibrium check saved when the run was solved.
+            Replayed rather than recomputed, because it describes the run that
+            produced these results - the configuration may have changed since.
+
+    Returns:
+        Dictionary of the values reported on screen.
+    """
+    try:
+        (pv, mesh, warped, scalar_name, unit, max_displacement, peak_value,
+         scale) = _load_and_prepare(vtu_path, field, scale, show_undeformed)
+    except ImportError as exc:
+        raise PipelineError(
+            "pyvista is not installed, so the quick viewer is unavailable.\n"
+            "Install it with:\n    pip install pyvista"
+        ) from exc
+
+    vtu_path = Path(vtu_path)
     summary = {
         "max_displacement_mm": max_displacement,
         "field": field,
@@ -130,85 +241,33 @@ def quick_view(
         "cells": int(mesh.n_cells),
     }
 
-    print()
-    print(f"QUICK VIEW: {vtu_path.name}")
-    print("-" * 52)
-    print(f"  nodes / elements : {mesh.n_points} / {mesh.n_cells}")
-    print(f"  max displacement : {max_displacement:.6g} mm")
-    print(f"  peak {field:<12}: {peak_value:.6g} {unit}")
-    print(f"  deformation scale: {scale:.4g}x  "
-          f"({'true scale' if abs(scale - 1.0) < 1e-9 else 'exaggerated'})")
-    print("-" * 52)
-
+    # The full QUICK VIEW / equilibrium / yield banner text used to print
+    # here in full. Now that the results report (viewing/report_writer.py)
+    # is the actual, better-formatted home for this content, only a short
+    # confirmation goes to the console - full detail still goes to the
+    # run's own log file exactly like everything else post-cleanup.
+    log.info(
+        "Quick view: %s, %d nodes / %d cells, max displacement %.6g mm, "
+        "peak %s %.6g %s, deformation scale x%.4g",
+        vtu_path.name, mesh.n_points, mesh.n_cells, max_displacement,
+        field, peak_value, unit, scale,
+    )
     if equilibrium_report:
-        print()
-        print(equilibrium_report.rstrip())
-
+        log.info("Equilibrium report:\n%s", equilibrium_report.rstrip())
     if material is not None and "S_Mises" in mesh.point_data:
+        import numpy as np
         from postprocessing import frd_parser
         banner = frd_parser.yield_banner(
             {"mises": np.asarray(mesh.point_data["S_Mises"])}, material
         )
         if banner:
-            print()
-            print(banner)
+            log.info("Yield banner:\n%s", banner)
 
-    if equilibrium_report and "DOES NOT BALANCE" in equilibrium_report:
-        from postprocessing import equilibrium as equilibrium_module
-        print()
-        print(equilibrium_module.equilibrium_banner(equilibrium_report))
-    print()
-
-    warped = mesh.warp_by_vector("U", factor=scale)
-
-    plotter = pv.Plotter(off_screen=screenshot is not None, window_size=(1280, 800))
-    plotter.set_background("white")
-
-    if show_undeformed:
-        # Feature edges only, not the full surface wireframe: the undeformed
-        # shape is a reference silhouette, and drawing every element edge over
-        # the result obscures the thing being looked at.
-        with warnings.catch_warnings():
-            # pyvista is mid-way through changing a default here; the current
-            # behaviour is the one wanted either way.
-            warnings.simplefilter("ignore")
-            surface = mesh.extract_surface()
-        try:
-            silhouette = surface.extract_feature_edges(
-                feature_angle=30,
-                boundary_edges=True,
-                feature_edges=True,
-                manifold_edges=False,
-                non_manifold_edges=False,
-            )
-        except Exception:  # noqa: BLE001 - fall back on any pyvista API change
-            silhouette = surface
-        plotter.add_mesh(silhouette, color="dimgrey", line_width=2, opacity=0.55)
-
-    plotter.add_mesh(
-        warped,
-        scalars=scalar_name,
-        cmap="turbo",
-        show_edges=False,
-        scalar_bar_args={
-            "title": f"{field} [{unit}]" if unit else field,
-            "color": "black",
-            "n_labels": 6,
-            "fmt": "%.4g",
-        },
+    plotter = _build_scene(
+        pv, mesh, warped, scalar_name, field, unit, vtu_path.stem,
+        max_displacement, peak_value, scale, show_undeformed,
+        off_screen=screenshot is not None,
     )
-
-    plotter.add_text(
-        f"{vtu_path.stem}\n"
-        f"max displacement  {max_displacement:.4g} mm\n"
-        f"peak {field}  {peak_value:.4g} {unit}\n"
-        f"deformation scale  x{scale:.4g}",
-        position="upper_left",
-        font_size=10,
-        color="black",
-    )
-    plotter.add_axes(color="black")
-    plotter.view_isometric()
 
     if screenshot is not None:
         screenshot = Path(screenshot)
@@ -218,7 +277,7 @@ def quick_view(
         log.info("Screenshot written: %s", screenshot)
         summary["screenshot"] = str(screenshot)
     else:
-        print("Close the window to return to the terminal.")
+        print("  Opening results...")
         plotter.show()
 
     return summary

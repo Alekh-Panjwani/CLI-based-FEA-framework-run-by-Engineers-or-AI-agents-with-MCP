@@ -1,0 +1,642 @@
+"""
+Results report generation.
+
+Builds a standalone HTML report and a mirrored JSON data file from a run's
+already-computed results - triggered by the existing "View results" action
+(the same point the interactive PyVista window already opens from), not by
+`fea run` itself.
+
+Nothing here computes a new result. Every number comes from files the
+pipeline already wrote when the run was solved (summary.txt, equilibrium.txt,
+validation.txt, run_config.py) or from re-reading the same .frd file
+frd_parser.parse_frd() already knows how to read - the same deterministic
+function `run.py` itself calls, so the numbers are guaranteed to match.
+
+DATA / NARRATIVE SEPARATION
+----------------------------
+Every section that carries explanatory text splits its section data into two
+sub-objects, never merged:
+
+    "data":      pure numbers/booleans, directly read or computed - ground
+                 truth, trustworthy regardless of the prose next to it.
+    "narrative": a headline sentence plus a longer detail paragraph -
+                 human-readable text ASSEMBLED from that data by this
+                 module. If this module's prose-generation logic ever has a
+                 bug, that must never contaminate or be indistinguishable
+                 from "data".
+
+SECTION STRUCTURE
+------------------
+The report is built as an ordered list of section objects, each responsible
+for its own title and its own HTML fragment. A future prompt adds a new
+section by writing one more pair of (data_fn, html_fn) functions and
+appending an entry to SECTION_BUILDERS below - no existing section's code
+needs to change. The JSON file mirrors the same underlying data (not the
+rendered HTML) under one key per section, built by the same functions the
+HTML sections use.
+"""
+
+import html
+import json
+import re
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+from core.logging_setup import get_logger
+
+log = get_logger(__name__)
+
+
+# --------------------------------------------------------------------------- #
+# Reading back what the run already produced
+# --------------------------------------------------------------------------- #
+
+def _load_run_config(run_dir: Path) -> Any:
+    """Load run_config.py as a module, the same way run.py itself does."""
+    import importlib.util
+
+    config_path = Path(run_dir) / "run_config.py"
+    if not config_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_report_run_config", config_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _read_text(path: Path) -> str | None:
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+_NUMBER = r"[-+]?\d[\d.eE+-]*"
+
+
+def _find_float(pattern: str, text: str) -> float | None:
+    match = re.search(pattern, text)
+    return float(match.group(1)) if match else None
+
+
+def _find_vector(label: str, text: str) -> list[float] | None:
+    """Parse a '<label>    (   1.23,   -4.5,   6.7e-02) UNIT' line."""
+    match = re.search(
+        rf"{re.escape(label)}\s*\(\s*({_NUMBER})\s*,\s*({_NUMBER})\s*,\s*({_NUMBER})\s*\)",
+        text,
+    )
+    if not match:
+        return None
+    return [float(match.group(i)) for i in (1, 2, 3)]
+
+
+AXES = {1: "x", 2: "y", 3: "z"}
+
+
+def _describe_constraint(entry: dict) -> str:
+    dof = entry["dof"]
+    if len(dof) == 3:
+        return "fully fixed"
+    labels = "".join(AXES[d] for d in dof)
+    return f"held in {labels} only"
+
+
+def _describe_load(entry: dict) -> str:
+    if entry["type"] == "force":
+        vector = entry["vector"]
+        axis = next((AXES[i + 1] for i, v in enumerate(vector) if v), "?")
+        magnitude = next((v for v in vector if v), 0.0)
+        return f"{abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
+    return f"{entry['magnitude']:g} MPa pressure"
+
+
+# --------------------------------------------------------------------------- #
+# RUN SUMMARY
+# --------------------------------------------------------------------------- #
+
+def _data_run_summary(project: str, run_name: str, run_dir: Path,
+                      material: dict[str, Any] | None) -> dict[str, Any]:
+    import datetime
+
+    run_config = _load_run_config(run_dir)
+    constraints = list(getattr(run_config, "CONSTRAINTS", [])) if run_config else []
+    loads = list(getattr(run_config, "LOADS", [])) if run_config else []
+
+    load_entries = []
+    eccentric_entries = []
+    for entry in loads:
+        load_entries.append({
+            "target": entry["target"],
+            "type": entry["type"],
+            "description": _describe_load(entry),
+        })
+        offset = entry.get("offset")
+        if offset and any(float(v) != 0.0 for v in offset):
+            import numpy as np
+            vector = entry.get("vector", [0.0, 0.0, 0.0])
+            moment = [float(v) for v in np.cross(offset, vector)]
+            eccentric_entries.append({
+                "target": entry["target"],
+                "offset_mm": [float(v) for v in offset],
+                "applied_moment_Nmm": moment,
+            })
+
+    return {
+        "data": {
+            "project": project,
+            "run_name": run_name,
+            "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "material": material.get("display_name", material.get("name")) if material else None,
+            "element_size_mm": float(getattr(run_config, "ELEMENT_SIZE", 0.0)) if run_config else None,
+            "constraints": [
+                {"target": e["target"], "dof": e["dof"], "description": _describe_constraint(e)}
+                for e in constraints
+            ],
+            "loads": load_entries,
+            "eccentric_loads": eccentric_entries,
+        },
+        "narrative": {
+            "headline": f"{run_name} - {len(constraints)} constraint(s), {len(loads)} load(s)"
+                       + (f", {len(eccentric_entries)} eccentric" if eccentric_entries else ""),
+            "detail": "The configuration actually used for this run, read back from its own "
+                     "run_config.py rather than re-typed, so it always matches what was solved.",
+        },
+    }
+
+
+def _html_run_summary(section: dict[str, Any]) -> str:
+    data = section["data"]
+    rows = [
+        f"<tr><th>Project</th><td>{html.escape(str(data['project']))}</td></tr>",
+        f"<tr><th>Run</th><td>{html.escape(str(data['run_name']))}</td></tr>",
+        f"<tr><th>Generated</th><td>{html.escape(data['generated_at'])}</td></tr>",
+    ]
+    if data.get("material"):
+        rows.append(f"<tr><th>Material</th><td>{html.escape(str(data['material']))}</td></tr>")
+    if data.get("element_size_mm") is not None:
+        rows.append(f"<tr><th>Element size</th><td>{data['element_size_mm']:g} mm</td></tr>")
+
+    parts = [f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>']
+    parts += ['<table class="kv">', *rows, "</table>"]
+
+    if data["constraints"]:
+        parts.append("<h3>Constraints</h3>")
+        parts.append('<table class="data"><thead><tr><th>Target</th><th>Behaviour</th></tr></thead><tbody>')
+        for c in data["constraints"]:
+            parts.append(
+                f"<tr><td><code>{html.escape(c['target'])}</code></td>"
+                f"<td>{html.escape(c['description'])}</td></tr>"
+            )
+        parts.append("</tbody></table>")
+
+    if data["loads"]:
+        parts.append("<h3>Loads</h3>")
+        parts.append('<table class="data"><thead><tr><th>Target</th><th>Description</th></tr></thead><tbody>')
+        for l in data["loads"]:
+            parts.append(
+                f"<tr><td><code>{html.escape(l['target'])}</code></td>"
+                f"<td>{html.escape(l['description'])}</td></tr>"
+            )
+        parts.append("</tbody></table>")
+
+    if data["eccentric_loads"]:
+        parts.append("<h3>Eccentric loads</h3>")
+        parts.append(
+            '<table class="data"><thead><tr><th>Target</th><th>Offset (mm)</th>'
+            "<th>Applied moment (N&middot;mm)</th></tr></thead><tbody>"
+        )
+        for e in data["eccentric_loads"]:
+            offset = ", ".join(f"{v:g}" for v in e["offset_mm"])
+            moment = ", ".join(f"{v:g}" for v in e["applied_moment_Nmm"])
+            parts.append(
+                f"<tr><td><code>{html.escape(e['target'])}</code></td>"
+                f"<td>[{offset}]</td><td>[{moment}]</td></tr>"
+            )
+        parts.append("</tbody></table>")
+
+    return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- #
+# CHECK BANNERS - force equilibrium, moment equilibrium, validation
+# --------------------------------------------------------------------------- #
+
+_EQUILIBRIUM_INTRO = (
+    "Whatever load goes in must come back out through the constraints. This "
+    "check needs no reference answer, so it works on a part that has none."
+)
+_EQUILIBRIUM_CAVEAT = (
+    "This is a necessary check, not a sufficient one: a balanced model can "
+    "still have too coarse a mesh or the wrong material."
+)
+_MOMENT_INTRO = (
+    "At least one load has an off-centroid pilot node, which introduces a "
+    "moment as well as a force. Checked the same way as force above, about "
+    "the global origin."
+)
+
+
+def _parse_equilibrium_force(text: str) -> dict[str, Any]:
+    residual_percent = _find_float(r"residual is ([\d.]+)% of the applied load", text)
+    passed = "*** DOES NOT BALANCE ***" not in text if (
+        "BALANCED" in text or "DOES NOT BALANCE" in text
+    ) else None
+
+    data: dict[str, Any] = {
+        "reaction": _find_vector("Reaction at constraints", text),
+        "applied_load": _find_vector("Applied load", text),
+        "residual": _find_vector("Residual", text),
+        "residual_percent": residual_percent,
+        "passed": passed,
+        "compared_by_magnitude_only": "magnitude only" in text,
+    }
+    if data["compared_by_magnitude_only"]:
+        data["magnitude_difference_N"] = _find_float(
+            r"Magnitude difference\s+([\d.eE+-]+)", text
+        )
+
+    headline_match = re.search(
+        r"^\s*(BALANCED - residual is [\d.]+% of the applied load\.|\*\*\* DOES NOT BALANCE \*\*\*.*)$",
+        text, re.MULTILINE,
+    )
+    headline = headline_match.group(1).strip() if headline_match else (
+        "BALANCED" if passed else ("DOES NOT BALANCE" if passed is False else "No verdict recorded")
+    )
+
+    return {
+        "data": data,
+        "narrative": {
+            "headline": headline,
+            "detail": f"{_EQUILIBRIUM_INTRO} {_EQUILIBRIUM_CAVEAT}",
+        },
+    }
+
+
+def _parse_equilibrium_moment(text: str) -> dict[str, Any] | None:
+    if "MOMENT BALANCED" not in text and "MOMENT DOES NOT BALANCE" not in text:
+        return None
+
+    residual_percent = _find_float(
+        r"residual is ([\d.]+)% of the applied moment", text
+    )
+    passed = "*** MOMENT DOES NOT BALANCE ***" not in text
+
+    data = {
+        "applied_moment_Nmm": _find_vector("Applied moment (about origin)", text),
+        "reaction_moment_Nmm": _find_vector("Reaction moment", text),
+        "moment_residual_Nmm": _find_vector("Moment residual", text),
+        "residual_percent": residual_percent,
+        "passed": passed,
+    }
+
+    headline_match = re.search(
+        r"^\s*(MOMENT BALANCED - residual is [\d.]+% of the applied moment\.|\*\*\* MOMENT DOES NOT BALANCE \*\*\*.*)$",
+        text, re.MULTILINE,
+    )
+    headline = headline_match.group(1).strip() if headline_match else (
+        "MOMENT BALANCED" if passed else "MOMENT DOES NOT BALANCE"
+    )
+
+    return {
+        "data": data,
+        "narrative": {
+            "headline": headline,
+            "detail": _MOMENT_INTRO,
+        },
+    }
+
+
+def _parse_validation(text: str) -> dict[str, Any]:
+    passed_match = re.search(r"Result\s*:\s*(PASS|FAIL)", text)
+    passed = passed_match.group(1) == "PASS" if passed_match else None
+
+    def field(label: str) -> str | None:
+        match = re.search(rf"{re.escape(label)}\s*:\s*(.+)", text)
+        return match.group(1).strip() if match else None
+
+    simulated = _find_float(r"Simulated\s*:\s*([\d.eE+-]+)", text)
+    tolerance = _find_float(r"Tolerance\s*:\s*([\d.]+)%", text)
+
+    # Explanatory prose is everything after the Result: line - the caveat
+    # paragraphs (e.g. the NAFEMS mesh-density note) vary case by case and
+    # are kept in full rather than re-derived, since they are already
+    # exactly the text this project has validated as correct.
+    detail = ""
+    result_line = re.search(r"Result\s*:\s*(?:PASS|FAIL)\s*\n", text)
+    if result_line:
+        detail = text[result_line.end():].strip()
+
+    return {
+        "data": {
+            "case": field("Case"),
+            "quantity": field("Quantity"),
+            "simulated": simulated,
+            "tolerance_percent": tolerance,
+            "passed": passed,
+        },
+        "narrative": {
+            "headline": f"{field('Case') or 'Validation'}: "
+                       + ("PASS" if passed else "FAIL" if passed is False else "no verdict"),
+            "detail": detail or "No further detail recorded.",
+        },
+    }
+
+
+def _data_checks(results_dir: Path) -> dict[str, Any]:
+    equilibrium_text = _read_text(results_dir / "equilibrium.txt")
+    validation_text = _read_text(results_dir / "validation.txt")
+
+    sections: dict[str, Any] = {}
+    if equilibrium_text:
+        sections["equilibrium_force"] = _parse_equilibrium_force(equilibrium_text)
+        moment = _parse_equilibrium_moment(equilibrium_text)
+        if moment:
+            sections["equilibrium_moment"] = moment
+    if validation_text:
+        sections["validation"] = _parse_validation(validation_text)
+
+    return sections
+
+
+def _banner_html(section: dict[str, Any], title: str) -> str:
+    passed = section["data"].get("passed")
+    cls = "pass" if passed else ("fail" if passed is False else "warn")
+    data = section["data"]
+
+    rows = []
+    for key, value in data.items():
+        if key == "passed" or value is None:
+            continue
+        label = key.replace("_", " ").replace(" N ", " (N) ").strip().capitalize()
+        if isinstance(value, list):
+            shown = "(" + ", ".join(f"{v:.4g}" if isinstance(v, float) else str(v) for v in value) + ")"
+        elif isinstance(value, float):
+            shown = f"{value:.6g}"
+        else:
+            shown = str(value)
+        rows.append(f"<tr><th>{html.escape(label)}</th><td>{html.escape(shown)}</td></tr>")
+
+    return (
+        f'<div class="check {cls}">'
+        f'<div class="check-headline"><span class="badge {cls}">{cls.upper()}</span> '
+        f'{html.escape(section["narrative"]["headline"])}</div>'
+        f'<table class="data">{"".join(rows)}</table>'
+        f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>'
+        f"</div>"
+    )
+
+
+def _html_checks(sections: dict[str, Any]) -> str:
+    titles = {
+        "equilibrium_force": "Force Equilibrium",
+        "equilibrium_moment": "Moment Equilibrium",
+        "validation": "Analytical / Benchmark Validation",
+    }
+    cards = []
+    for key, title in titles.items():
+        if key in sections:
+            cards.append(
+                f'<div class="check-card"><h3>{title}</h3>{_banner_html(sections[key], title)}</div>'
+            )
+    if not cards:
+        return "<p><em>No check output was recorded for this run.</em></p>"
+    return f'<div class="check-grid">{"".join(cards)}</div>'
+
+
+# --------------------------------------------------------------------------- #
+# KEY NUMBERS
+# --------------------------------------------------------------------------- #
+
+def _data_key_numbers(results_dir: Path, material: dict[str, Any] | None) -> dict[str, Any]:
+    from postprocessing import frd_parser
+
+    data: dict[str, Any] = {}
+    frd_candidates = sorted(results_dir.glob("*.frd"))
+    parsed = None
+    if frd_candidates:
+        parsed = frd_parser.parse_frd(frd_candidates[-1])
+        data["max_displacement_mm"] = float(parsed["disp_magnitude"].max())
+        if "mises" in parsed:
+            data["max_von_mises_mpa"] = float(parsed["mises"].max())
+
+    summary_text = _read_text(results_dir / "summary.txt")
+    if summary_text:
+        data["max_von_mises_clean_mpa"] = _find_float(
+            r"Peak away from constraints\s*:\s*([\d.eE+-]+)\s*MPa", summary_text
+        )
+
+    yield_headline = None
+    yield_detail = None
+    yield_status = None
+    if parsed is not None and material is not None:
+        banner = frd_parser.yield_banner(parsed, material)
+        if banner:
+            yield_status = "exceeds" if "EXCEEDS YIELD" in banner else "approaching"
+            lines = [l.strip("= \n") for l in banner.splitlines() if l.strip("= ")]
+            yield_headline = lines[0] if lines else None
+            yield_detail = " ".join(lines[1:])
+
+    data["yield_status"] = yield_status
+
+    return {
+        "data": data,
+        "narrative": {
+            "headline": yield_headline or "Peak stress is comfortably within yield.",
+            "detail": yield_detail or "The linear-elastic assumption holds for this run.",
+        },
+    }
+
+
+def _html_key_numbers(section: dict[str, Any]) -> str:
+    data = section["data"]
+    rows = []
+    if "max_displacement_mm" in data:
+        rows.append(f"<tr><th>Max displacement</th><td>{data['max_displacement_mm']:.6g} mm</td></tr>")
+    if "max_von_mises_mpa" in data:
+        rows.append(f"<tr><th>Max von Mises (whole model)</th><td>{data['max_von_mises_mpa']:.6g} MPa</td></tr>")
+    if data.get("max_von_mises_clean_mpa") is not None:
+        rows.append(f"<tr><th>Max von Mises (clean, away from constraints)</th>"
+                    f"<td>{data['max_von_mises_clean_mpa']:.6g} MPa</td></tr>")
+    if not rows:
+        return "<p><em>No key numbers were available for this run.</em></p>"
+
+    cls = {"exceeds": "fail", "approaching": "warn"}.get(data.get("yield_status"), "pass")
+    parts = ['<table class="data">', *rows, "</table>"]
+    parts.append(
+        f'<div class="check {cls}">'
+        f'<div class="check-headline"><span class="badge {cls}">{cls.upper()}</span> '
+        f'{html.escape(section["narrative"]["headline"])}</div>'
+        f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>'
+        f"</div>"
+    )
+    return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- #
+# RENDER
+# --------------------------------------------------------------------------- #
+
+def _data_render(run_dir: Path, run_name: str) -> dict[str, Any]:
+    png_name = f"render_{run_name}.png"
+    png_path = Path(run_dir) / png_name
+    return {
+        "data": {"render_path": png_name if png_path.is_file() else None},
+        "narrative": {
+            "headline": "Isometric render",
+            "detail": "A static off-screen render using the same camera and colour "
+                     "setup as the interactive viewer.",
+        },
+    }
+
+
+def _html_render(section: dict[str, Any]) -> str:
+    render_path = section["data"].get("render_path")
+    if not render_path:
+        return "<p><em>No render was available for this run.</em></p>"
+    return (
+        f'<img src="{html.escape(render_path)}" alt="Isometric render" class="render">'
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Section registry - ordered, independent, extensible
+# --------------------------------------------------------------------------- #
+
+SECTION_BUILDERS = [
+    ("run_summary", "Run Summary", _data_run_summary, _html_run_summary),
+    ("checks", "Check Banners", _data_checks, _html_checks),
+    ("key_numbers", "Key Numbers", _data_key_numbers, _html_key_numbers),
+    ("render", "Render", _data_render, _html_render),
+]
+"""
+Each entry is (json_key, display_title, data_fn, html_fn). A future prompt
+adds a new section by writing its own data_fn/html_fn pair and appending a
+tuple here - build_report() below stays unchanged.
+"""
+
+
+_STYLE = """
+* { box-sizing: border-box; }
+body {
+    font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+    margin: 0; padding: 2rem 3rem 3.5rem; color: #1a1a1a; background: #f5f6f8;
+    font-size: 17px;
+}
+h1 { margin: 0 0 1.75rem; font-size: 2rem; }
+h2 { font-size: 1.3rem; text-transform: uppercase; letter-spacing: 0.04em;
+     color: #444; margin: 0 0 1.1rem; }
+h3 { font-size: 1.15rem; margin: 1.3rem 0 0.6rem; color: #333; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr));
+        gap: 1.5rem; align-items: start; }
+.panel { background: #fff; border: 1px solid #e0e2e6; border-radius: 10px;
+         padding: 1.75rem 2rem; }
+.panel.wide { grid-column: 1 / -1; }
+.check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 380px));
+              gap: 1.25rem; align-items: start; justify-content: start; }
+.check-card h3 { margin-top: 0; }
+table.kv, table.data { border-collapse: collapse; width: 100%; margin: 0.7rem 0; }
+table.kv th, table.data th { text-align: left; padding: 0.45rem 1.2rem 0.45rem 0;
+    color: #666; font-weight: 600; font-size: 0.95rem; white-space: nowrap; }
+table.data th { border-bottom: 1px solid #eee; }
+table.kv td, table.data td { padding: 0.45rem 0; font-family: ui-monospace, "SF Mono",
+    Consolas, monospace; font-size: 1rem; }
+code { font-family: ui-monospace, "SF Mono", Consolas, monospace; background: #f0f1f3;
+       padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.9em; }
+p.narrative { color: #444; line-height: 1.55; margin: 0.6rem 0; font-size: 0.98rem; }
+.check { border-radius: 8px; padding: 1rem 1.2rem; margin: 0.6rem 0; }
+.check.pass { background: #eef8f0; }
+.check.fail { background: #fdeeee; }
+.check.warn { background: #fff8e8; }
+.check-headline { font-weight: 600; margin-bottom: 0.5rem; font-size: 1.05rem; }
+.badge { display: inline-block; padding: 0.15rem 0.6rem; border-radius: 4px;
+         font-size: 0.78rem; font-weight: 700; letter-spacing: 0.03em; margin-right: 0.5rem; }
+.badge.pass { background: #2e7d32; color: #fff; }
+.badge.fail { background: #c62828; color: #fff; }
+.badge.warn { background: #f9a825; color: #1a1a1a; }
+.render { max-width: 100%; width: 100%; border: 1px solid #e0e2e6; border-radius: 8px;
+          display: block; }
+"""
+
+
+def build_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
+                 material: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+    """
+    Build the HTML report text and the mirrored JSON-serialisable data dict.
+
+    Returns:
+        (html_text, data) - data has one key per section (see
+        SECTION_BUILDERS), each holding "data" and (where applicable)
+        "narrative" sub-objects, ready for json.dumps.
+    """
+    run_dir = Path(run_dir)
+    results_dir = Path(results_dir)
+
+    data: dict[str, Any] = {}
+    panels = []
+
+    for key, title, data_fn, html_fn in SECTION_BUILDERS:
+        if key == "run_summary":
+            section = data_fn(project, run_name, run_dir, material)
+        elif key == "checks":
+            section = data_fn(results_dir)
+        elif key == "key_numbers":
+            section = data_fn(results_dir, material)
+        elif key == "render":
+            section = data_fn(run_dir, run_name)
+        else:
+            section = data_fn()
+
+        data[key] = section
+        wide = key in ("checks", "render")
+        panel_class = "panel wide" if wide else "panel"
+        panels.append(
+            f'<div class="{panel_class}"><h2>{html.escape(title)}</h2>{html_fn(section)}</div>'
+        )
+
+    body = f'<div class="grid">{"".join(panels)}</div>'
+    page = (
+        f"<!doctype html>\n<html><head><meta charset='utf-8'>"
+        f"<title>{html.escape(project)} / {html.escape(run_name)} - FEA Report</title>"
+        f"<style>{_STYLE}</style></head><body>"
+        f"<h1>{html.escape(project)} / {html.escape(run_name)}</h1>\n"
+        f"{body}\n</body></html>\n"
+    )
+    return page, data
+
+
+def write_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
+                 material: dict[str, Any] | None = None,
+                 auto_open: bool = True) -> tuple[Path, Path]:
+    """
+    Build and save both the HTML report and its mirrored JSON data file,
+    named to match this project's pipeline_<run_name>.log convention:
+
+        run_dir/report_<run_name>.html
+        run_dir/report_data_<run_name>.json
+
+    Detailed progress goes through the existing logging channel (log.info -
+    file-only unless --verbose); a single clean confirmation line is
+    printed directly, the same short-notice style the rest of this
+    project's console output already uses.
+
+    Returns:
+        (html_path, json_path)
+    """
+    run_dir = Path(run_dir)
+    html_text, data = build_report(project, run_name, run_dir, results_dir, material)
+
+    html_path = run_dir / f"report_{run_name}.html"
+    json_path = run_dir / f"report_data_{run_name}.json"
+
+    html_path.write_text(html_text, encoding="utf-8")
+    json_path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+
+    log.info("Report HTML written: %s", html_path)
+    log.info("Report JSON written: %s", json_path)
+    print(f"  Report saved: {html_path.name}")
+
+    if auto_open:
+        try:
+            webbrowser.open(html_path.resolve().as_uri())
+        except Exception as exc:  # noqa: BLE001 - opening a browser is never load-bearing
+            log.info("Could not auto-open the report in a browser: %s", exc)
+
+    return html_path, json_path
