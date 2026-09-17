@@ -529,7 +529,7 @@ h3 { font-size: 1.15rem; margin: 1.3rem 0 0.6rem; color: #333; }
 .panel { background: #fff; border: 1px solid #e0e2e6; border-radius: 10px;
          padding: 1.75rem 2rem; }
 .panel.wide { grid-column: 1 / -1; }
-.check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 380px));
+.check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 510px));
               gap: 1.25rem; align-items: start; justify-content: start; }
 .check-card h3 { margin-top: 0; }
 table.kv, table.data { border-collapse: collapse; width: 100%; margin: 0.7rem 0; }
