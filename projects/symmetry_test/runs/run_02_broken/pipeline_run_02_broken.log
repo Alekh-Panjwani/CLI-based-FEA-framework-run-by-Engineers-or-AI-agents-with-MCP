@@ -1,0 +1,136 @@
+2026-09-17 21:30:52 | STAGE   | run                    | ======================================================================
+2026-09-17 21:30:52 | STAGE   | run                    | FEA PIPELINE - symmetry_test / run_02_broken
+2026-09-17 21:30:52 | STAGE   | run                    | Unit system: mm-N-MPa-t
+2026-09-17 21:30:52 | STAGE   | run                    | ======================================================================
+2026-09-17 21:30:52 | INFO    | core.materials.material_loader | Loaded material 'ss304' (Stainless Steel AISI 304, annealed): E = 1.93e+05 MPa, nu = 0.29
+2026-09-17 21:30:52 | STAGE   | run                    | Reusing the existing mesh: the mesh is current.
+2026-09-17 21:30:53 | STAGE   | run                    | --- Solving stage ---
+2026-09-17 21:30:53 | INFO    | meshing.physical_groups | Verified physical groups present in mesh: ['BODY', 'FIXED_END', 'LOAD_FACE']
+2026-09-17 21:30:53 | INFO    | solving.pygccx_builder | pygccx mesh: 11214 nodes, 6469 elements
+2026-09-17 21:30:53 | INFO    | solving.pygccx_builder | Constraint: 'FIXED_END' fixed in xyz (157 nodes)
+2026-09-17 21:30:53 | INFO    | solving.pygccx_builder | Load: resultant [0.0, -500.0, 250.0] N on 'LOAD_FACE' via distributing coupling to pilot node 11215
+2026-09-17 21:30:53 | INFO    | solving.pygccx_builder | Model assembled: linear static, nlgeom off, unit system mm-N-MPa-t
+2026-09-17 21:30:53 | INFO    | solving.solve_runner   | CalculiX executable: /opt/homebrew/bin/ccx
+2026-09-17 21:30:53 | INFO    | solving.solve_runner   | CalculiX input written: fea_pipeline/projects/symmetry_test/runs/run_02_broken/results/symmetry_test_run_02_broken.inp (18930 lines)
+2026-09-17 21:30:53 | INFO    | solving.solve_runner   | Running CalculiX: 1 assembly thread(s), 1 equation-solver thread(s)
+2026-09-17 21:30:55 | INFO    | solving.solve_runner   | Solver log written: fea_pipeline/projects/symmetry_test/runs/run_02_broken/results/symmetry_test_run_02_broken_solver.log
+2026-09-17 21:30:55 | INFO    | solving.solve_runner   | CalculiX raw output:
+======================================================================
+STDOUT:
+
+************************************************************
+
+CalculiX Version 2.23, Copyright(C) 1998-2025 Guido Dhondt
+CalculiX comes with ABSOLUTELY NO WARRANTY. This is free
+software, and you are welcome to redistribute it under
+certain conditions, see gpl.htm
+
+************************************************************
+
+You are using an executable made on Thu Sep 10 09:11:46 UTC 2026
+
+  The numbers below are estimated upper bounds
+
+  number of:
+
+   nodes:        11215
+   elements:         6605
+   one-dimensional elements:            0
+   two-dimensional elements:            0
+   integration points per element:            4
+   degrees of freedom per node:            3
+   layers per element:            1
+
+   distributed facial loads:            0
+   distributed volumetric loads:            0
+   concentrated loads:         1634
+   single point constraints:          471
+   multiple point constraints:            1
+   terms in all multiple point constraints:            1
+   tie constraints:            0
+   dependent nodes tied by cyclic constraints:            0
+   dependent nodes in pre-tension constraints:          544
+
+   sets:            5
+   terms in all sets:        29279
+
+   materials:            1
+   constants per material and temperature:            2
+   temperature points per material:            1
+   plastic data points per material:            0
+
+   orientations:            0
+   amplitudes:            3
+   data points in all amplitudes:            3
+   print requests:            0
+   transformations:            0
+   property cards:            0
+
+
+ STEP            1
+
+ *INFO reading *STEP: nonlinear geometric
+       effects are turned off
+
+ *WARNING reading *STATIC:
+          the minimum increment    0.0000000000000000     
+          is smaller then 1.e-6 times the 
+          step time;
+          the minimum increment is changed
+          to    9.9999999999999995E-007
+          which is the minimum of the initial
+          increment time and 1.e-6 times the step time
+
+ Static analysis was selected
+
+ Decascading the MPC's
+
+ Determining the structure of the matrix:
+ Using up to 1 cpu(s) for setting up the structure of the matrix.
+ number of equations
+ 33171
+ number of nonzero lower triangular matrix elements
+ 1211568
+
+ Using up to 1 cpu(s) for the stress calculation.
+
+ Using up to 1 cpu(s) for the symmetric stiffness/mass contributions.
+
+ Factoring the system of equations using the symmetric spooles solver
+ Using up to 1 cpu(s) for spooles.
+
+ Using up to 1 cpu(s) for the stress calculation.
+
+
+ Job finished
+
+________________________________________
+
+Total CalculiX Time: 1.553809
+________________________________________
+
+STDERR:
+
+2026-09-17 21:30:55 | INFO    | solving.solve_runner   | Solve complete. Results: fea_pipeline/projects/symmetry_test/runs/run_02_broken/results/symmetry_test_run_02_broken.frd (3711.6 kB)
+2026-09-17 21:30:55 | STAGE   | run                    | --- Post-processing stage ---
+2026-09-17 21:30:55 | INFO    | postprocessing.frd_parser | Read 11215 node coordinates from symmetry_test_run_02_broken.inp
+2026-09-17 21:30:55 | INFO    | postprocessing.frd_parser | Parsed 11214 nodes. Max displacement magnitude 0.582572 mm, max von Mises 114.847 MPa
+2026-09-17 21:30:55 | INFO    | postprocessing.frd_parser | Results saved: parsed_results.npz, summary.txt
+2026-09-17 21:30:58 | INFO    | viewing.vtu_export     | Applied workaround for ccx2paraview principal-stress complex-eigenvalue bug.
+2026-09-17 21:30:58 | INFO    | viewing.vtu_export     | Converting symmetry_test_run_02_broken.frd to VTU...
+2026-09-17 21:30:58 | INFO    | root                   | Reading symmetry_test_run_02_broken.frd
+2026-09-17 21:30:58 | INFO    | root                   | 11214 nodes
+2026-09-17 21:30:58 | INFO    | root                   | 6469 cells
+2026-09-17 21:30:58 | INFO    | root                   | 1 time increment(s)
+2026-09-17 21:30:58 | INFO    | root                   | Step 1, time 1.0, U, 3 components, 11214 values
+2026-09-17 21:30:58 | INFO    | root                   | Step 1, time 1.0, S, 6 components, 11214 values
+2026-09-17 21:30:58 | INFO    | root                   | Step 1, time 1.0, S_Mises, 1 components, 11214 values
+2026-09-17 21:30:58 | INFO    | root                   | Step 1, time 1.0, S_Principal, 4 components, 11214 values
+2026-09-17 21:30:58 | INFO    | root                   | Step 1, time 1.0, RF, 3 components, 11214 values
+2026-09-17 21:30:58 | INFO    | root                   | Step 1, time 1.0, ERROR, 1 components, 11214 values
+2026-09-17 21:30:58 | INFO    | root                   | Writing symmetry_test_run_02_broken.vtu
+2026-09-17 21:30:58 | INFO    | viewing.vtu_export     | VTU written: symmetry_test_run_02_broken.vtu (2.2 MB)
+2026-09-17 21:30:58 | INFO    | postprocessing.equilibrium | Equilibrium: reaction [ 3.400000e-03  4.999999e+02 -2.500003e+02] vs applied [   0. -500.  250.], residual 0.00337 N (0.001%) -> balanced
+2026-09-17 21:30:58 | INFO    | postprocessing.symmetry | Symmetry (about XY): 10074/11214 nodes paired (89.8%), displacement residual 89.386%, mises residual 74.227% -> WARNING
+2026-09-17 21:30:58 | INFO    | run                    | No VALIDATION block in the run configuration; skipping validation.
+2026-09-17 21:30:58 | STAGE   | run                    | Run complete. Outputs in fea_pipeline/projects/symmetry_test/runs/run_02_broken/results

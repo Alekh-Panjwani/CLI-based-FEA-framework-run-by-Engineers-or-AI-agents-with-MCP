@@ -26,6 +26,11 @@ log = get_logger(__name__)
 
 AXES = {1: ("x", 0), 2: ("y", 1), 3: ("z", 2)}
 
+AXES_NOT_IN = {"YZ": "x", "XZ": "y", "XY": "z"}
+"""The one coordinate NOT spanned by a named symmetry plane - the axis that
+flips sign when mirroring across it, and the one held at 0 on the plane
+itself. Matches postprocessing.symmetry.PLANES."""
+
 
 # --------------------------------------------------------------------------- #
 # Prompting helpers
@@ -375,6 +380,7 @@ def _build_change_summary(
     old_constraints: list[dict], old_loads: list[dict],
     new_material: str, new_element_size: float,
     new_constraints: list[dict], new_loads: list[dict],
+    old_symmetry_plane: str | None = None, new_symmetry_plane: str | None = None,
 ) -> list[str]:
     """
     Compare an edit's old and new values, returning only the lines that
@@ -392,6 +398,11 @@ def _build_change_summary(
         lines.append(f"  material              {old_material} -> {new_material}")
     if old_element_size != new_element_size:
         lines.append(f"  element size          {old_element_size:g} -> {new_element_size:g} mm")
+    if old_symmetry_plane != new_symmetry_plane:
+        lines.append(
+            f"  symmetry              {old_symmetry_plane or 'none'} -> "
+            f"{new_symmetry_plane or 'none'}"
+        )
 
     def describe(entry):
         if "dof" in entry:
@@ -460,7 +471,8 @@ def suggest_element_size(step_path: Path) -> float | None:
 
 def render_config(material: str, element_size: float,
                   constraints: list[dict], loads: list[dict],
-                  project: str, run_name: str) -> str:
+                  project: str, run_name: str,
+                  symmetry_plane: str | None = None) -> str:
     """Render a run_config.py from the answers given."""
     lines = [
         '"""',
@@ -527,8 +539,20 @@ def render_config(material: str, element_size: float,
                 f"  # MPa, positive into the face"
             )
 
+    lines += ["]"]
+
+    if symmetry_plane:
+        lines += [
+            "",
+            f'SYMMETRY_PLANE = "{symmetry_plane}"',
+            '"""Declares the geometry, constraints and load are all symmetric about',
+            f"this plane (the {symmetry_plane[0]}-{symmetry_plane[1]} plane, i.e. "
+            f"{AXES_NOT_IN[symmetry_plane]} = 0). Checked, warning-only, after solving -",
+            'see postprocessing/symmetry.py. A symmetric geometry with a deliberately',
+            'asymmetric load must NOT declare this."""',
+        ]
+
     lines += [
-        "]",
         "",
         "# VALIDATION is optional. It compares the result against a known answer and",
         "# fails the run if they disagree. There is no known answer for a real part,",
@@ -676,6 +700,26 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     element_size = ask_number("Element size in mm", default=element_size_default,
                               allow_negative=False)
 
+    # ------------------------------------------------------------ symmetry
+    symmetry_options = [
+        ("none", "None - do not check"),
+        ("XY", "XY plane (mirrors z)"),
+        ("YZ", "YZ plane (mirrors x)"),
+        ("XZ", "XZ plane (mirrors y)"),
+    ]
+    symmetry_default = 1
+    existing_plane = getattr(existing_config, "SYMMETRY_PLANE", None) if existing_config else None
+    if existing_plane in ("XY", "YZ", "XZ"):
+        symmetry_default = [k for k, _ in symmetry_options].index(existing_plane) + 1
+    print()
+    print("      Only declare this if the geometry, constraints AND load are all")
+    print("      genuinely symmetric about the chosen plane - an asymmetric load on")
+    print("      symmetric geometry is a legitimate case and must stay 'none'.")
+    symmetry_choice = ask_choice(
+        "Is this run symmetric about a plane?", symmetry_options, default=symmetry_default,
+    )
+    symmetry_plane = symmetry_choice if symmetry_choice != "none" else None
+
     # --------------------------------------------------------------- run name
     runs_dir = project_dir / "runs"
     if run_name is None:
@@ -707,6 +751,8 @@ def setup_run(project_dir: Path, run_name: str | None = None,
             print(f"  {entry['target']:<20} {entry['magnitude']:g} MPa pressure")
     print(f"  {'material':<20} {material}")
     print(f"  {'element size':<20} {element_size:g} mm")
+    if symmetry_plane:
+        print(f"  {'symmetry':<20} {symmetry_plane} plane")
     print(f"  {'writing to':<20} {config_path}")
     print("=" * 66)
 
@@ -720,6 +766,8 @@ def setup_run(project_dir: Path, run_name: str | None = None,
             new_element_size=element_size,
             new_constraints=constraints,
             new_loads=loads,
+            old_symmetry_plane=existing_plane,
+            new_symmetry_plane=symmetry_plane,
         )
         print()
         if change_lines:
@@ -749,7 +797,8 @@ def setup_run(project_dir: Path, run_name: str | None = None,
 
     run_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(
-        render_config(material, element_size, constraints, loads, project, run_name),
+        render_config(material, element_size, constraints, loads, project, run_name,
+                     symmetry_plane=symmetry_plane),
         encoding="utf-8",
     )
 

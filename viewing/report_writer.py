@@ -402,6 +402,88 @@ def _html_checks(sections: dict[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# SYMMETRY - only present for a run that declared a symmetry_plane
+# --------------------------------------------------------------------------- #
+
+_SYMMETRY_DETAIL = (
+    "Mirror-pair coverage is the fraction of mesh nodes that had an actual "
+    "neighbour at their geometric mirror point - low coverage means the mesh "
+    "itself is not symmetric enough for the residual to mean much, a finding "
+    "about the mesh rather than the physics. The residual is the median "
+    "difference between mirrored pairs (displacement correctly mirrored for "
+    "this plane, stress compared directly), as a percentage of the typical "
+    "magnitude present. This is a warning, not a block: a symmetric run that "
+    "does not produce a symmetric result usually means a tagging error, an "
+    "off-plane load, or an asymmetric constraint, but the result itself is "
+    "never invalidated outright."
+)
+
+
+def _parse_symmetry(text: str) -> dict[str, Any] | None:
+    plane_match = re.search(r"Declared symmetric about the (\w+) plane", text)
+    if not plane_match:
+        return None
+    plane = plane_match.group(1)
+
+    coverage_match = re.search(
+        r"Mirror-pair coverage\s+([\d.]+)%\s*\((\d+) of (\d+) nodes\)", text
+    )
+    coverage_percent = float(coverage_match.group(1)) if coverage_match else None
+    paired_count = int(coverage_match.group(2)) if coverage_match else None
+    total_count = int(coverage_match.group(3)) if coverage_match else None
+
+    displacement_residual_percent = _find_float(
+        r"Displacement residual\s+([\d.]+)%", text
+    )
+    mises_residual_percent = _find_float(r"Von Mises residual\s+([\d.]+)%", text)
+
+    passed = "WITHIN TOLERANCE" in text if (
+        "WITHIN TOLERANCE" in text or "WARNING: ASYMMETRY EXCEEDS THRESHOLD" in text
+    ) else None
+
+    status = "within_tolerance" if passed else ("warning" if passed is False else "no_pairs")
+
+    headline_match = re.search(
+        r"^\s*(WITHIN TOLERANCE.*|\*\*\* WARNING: ASYMMETRY EXCEEDS THRESHOLD \*\*\*)$",
+        text, re.MULTILINE,
+    )
+    headline = headline_match.group(1).strip() if headline_match else (
+        f"Mirror coverage {coverage_percent:.1f}%, no mirrored pairs to compare."
+        if coverage_percent is not None else "No verdict recorded."
+    )
+
+    return {
+        "data": {
+            "plane": plane,
+            "mirror_pair_coverage_percent": coverage_percent,
+            "paired_count": paired_count,
+            "total_count": total_count,
+            "displacement_residual_percent": displacement_residual_percent,
+            "mises_residual_percent": mises_residual_percent,
+            "status": status,
+            "passed": passed,
+        },
+        "narrative": {
+            "headline": headline,
+            "detail": _SYMMETRY_DETAIL,
+        },
+    }
+
+
+def _data_symmetry(results_dir: Path) -> dict[str, Any] | None:
+    text = _read_text(results_dir / "symmetry.txt")
+    if not text:
+        return None
+    return _parse_symmetry(text)
+
+
+def _html_symmetry(section: dict[str, Any] | None) -> str:
+    if section is None:
+        return "<p><em>No symmetry check was declared for this run.</em></p>"
+    return _banner_html(section, "Symmetry")
+
+
+# --------------------------------------------------------------------------- #
 # KEY NUMBERS
 # --------------------------------------------------------------------------- #
 
@@ -504,6 +586,7 @@ SECTION_BUILDERS = [
     ("run_summary", "Run Summary", _data_run_summary, _html_run_summary),
     ("checks", "Check Banners", _data_checks, _html_checks),
     ("key_numbers", "Key Numbers", _data_key_numbers, _html_key_numbers),
+    ("symmetry", "Symmetry", _data_symmetry, _html_symmetry),
     ("render", "Render", _data_render, _html_render),
 ]
 """
@@ -579,10 +662,18 @@ def build_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
             section = data_fn(results_dir)
         elif key == "key_numbers":
             section = data_fn(results_dir, material)
+        elif key == "symmetry":
+            section = data_fn(results_dir)
         elif key == "render":
             section = data_fn(run_dir, run_name)
         else:
             section = data_fn()
+
+        if key == "symmetry" and section is None:
+            # Omit entirely for a run with no declared symmetry_plane -
+            # matching how the moment-equilibrium sub-section only appears
+            # for an eccentric run, not as a null/empty placeholder.
+            continue
 
         data[key] = section
         wide = key in ("checks", "render")

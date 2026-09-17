@@ -208,7 +208,7 @@ def run(
         return 0
 
     # ---------------------------------------------------------------- solving
-    from postprocessing import clean_stress, equilibrium, frd_parser, validation
+    from postprocessing import clean_stress, equilibrium, frd_parser, symmetry, validation
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage ---")
@@ -263,6 +263,14 @@ def run(
         manifest_tags={k.upper(): v for k, v in manifest["tags"].items()},
     )
 
+    symmetry_plane = getattr(run_config, "SYMMETRY_PLANE", None)
+    symmetry_report_text = ""
+    if symmetry_plane:
+        symmetry_result = symmetry.check_symmetry(
+            parsed=parsed, symmetry_plane=symmetry_plane, element_size=element_size,
+        )
+        symmetry_report_text = symmetry.symmetry_report(symmetry_result)
+
     print()
     print(frd_parser.build_summary(parsed, material, clean_stress_text=clean_stress_text))
     if equilibrium_report:
@@ -270,6 +278,12 @@ def run(
         print()
         (results_dir / "equilibrium.txt").write_text(
             equilibrium_report.lstrip("\n") + "\n", encoding="utf-8"
+        )
+    if symmetry_report_text:
+        print(symmetry_report_text)
+        print()
+        (results_dir / "symmetry.txt").write_text(
+            symmetry_report_text.lstrip("\n") + "\n", encoding="utf-8"
         )
 
     # ------------------------------------------------------------- validation
@@ -317,6 +331,7 @@ def run(
     # Last thing on screen, deliberately. A warning several screens up is a
     # warning nobody reads.
     for banner in (equilibrium.equilibrium_banner(equilibrium_report),
+                   symmetry.symmetry_banner(symmetry_report_text),
                    frd_parser.yield_banner(parsed, material)):
         if banner:
             print(banner)

@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "unit_system": "mm-N-MPa-t",
+  "geometry_file": "symmetric_beam_200x20x20.step",
+  "tags": {
+    "FIXED_END": {
+      "dim": 2,
+      "members": [
+        {
+          "centroid": [
+            0.0,
+            10.0,
+            -1.387778780781446e-17
+          ],
+          "size": 399.99999999999994,
+          "direction": [
+            -1.0,
+            0.0,
+            0.0
+          ]
+        }
+      ]
+    },
+    "LOAD_FACE": {
+      "dim": 2,
+      "members": [
+        {
+          "centroid": [
+            200.0,
+            10.0,
+            -1.387778780781446e-17
+          ],
+          "size": 399.99999999999994,
+          "direction": [
+            1.0,
+            -0.0,
+            -0.0
+          ]
+        }
+      ]
+    }
+  }
+}
