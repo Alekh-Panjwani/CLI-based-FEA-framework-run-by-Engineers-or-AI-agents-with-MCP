@@ -219,7 +219,7 @@ def run(
         working_dir=results_dir,
     ) as model:
         pygccx_builder.load_mesh_into_model(model, mesh_path, required_tags)
-        pygccx_builder.build_model(
+        build_metadata = pygccx_builder.build_model(
             model,
             material=material,
             constraints=constraints,
@@ -257,7 +257,7 @@ def run(
         parsed=parsed,
         node_sets=node_sets,
         constraints=constraints,
-        loads=loads,
+        loads=build_metadata["loads"],
         manifest_tags={k.upper(): v for k, v in manifest["tags"].items()},
     )
 
