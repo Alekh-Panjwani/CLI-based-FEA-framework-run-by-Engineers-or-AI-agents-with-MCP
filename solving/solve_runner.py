@@ -263,8 +263,12 @@ def _run_with_elapsed_indicator(
     ticker.join(timeout=2.0)
     total = time.monotonic() - start_time
     # Trailing spaces overwrite the last ticked line completely, since it
-    # may be longer than either estimate form.
-    print(f"\r  Solved in {total:.1f}s" + " " * 40)
+    # may be longer than either estimate form. 80 columns comfortably
+    # covers every ticker line this module ever prints (the longest is the
+    # rough-estimate form, itself under 80 chars including a long project/
+    # run description) - 40 was not always enough, leaving a stray tail
+    # (e.g. "lapsed") visible after the overwrite on some solves.
+    print(f"\r  Solved in {total:.1f}s" + " " * 80)
 
     result = subprocess.CompletedProcess(
         args=command, returncode=process.returncode, stdout=stdout, stderr=stderr
@@ -273,7 +277,8 @@ def _run_with_elapsed_indicator(
     return result
 
 
-def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM_THREADS) -> Path:
+def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM_THREADS,
+         verbose: bool = False) -> Path:
     """
     Write the CalculiX input file and run the solver.
 
@@ -282,6 +287,12 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         working_dir: Directory the solver runs in; all output lands here.
         jobname: Base filename for the job.
         num_threads: Value for OMP_NUM_THREADS.
+        verbose: Unused directly here - the raw solver output is always
+            routed through log.info(), which the caller's logging setup
+            already shows on the console only when verbose. Kept as a
+            parameter for symmetry with the rest of the pipeline's
+            verbosity plumbing and in case a future change needs it here
+            directly.
 
     Returns:
         Path to the produced .frd result file.
@@ -342,6 +353,15 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     )
     log.info("Solver log written: %s", solver_log)
 
+    # The raw solver output is always captured above in its own dedicated
+    # *_solver.log file. It is ALSO routed through the pipeline's own
+    # per-run log here (at INFO, so it lands in the log file always, and on
+    # the console only in verbose mode) so a single log file - the one
+    # run.py opens for this run - carries the complete picture without
+    # requiring someone to go find the separate solver log too.
+    log.info("CalculiX raw output:\n%s\nSTDOUT:\n%s\nSTDERR:\n%s",
+             "=" * 70, completed.stdout, completed.stderr)
+
     combined = f"{completed.stdout}\n{completed.stderr}"
 
     if completed.returncode < 0:
@@ -390,12 +410,22 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         warnings.append(line)
 
     if warnings:
-        log.warning(
+        # A short notice always reaches the console via plain print(), not
+        # through logging - console output is kept to just the progress
+        # ticker and final banners/summary by default, but a genuine
+        # solver warning is worth a one-line heads-up even so. The full
+        # warning text is always written to the log file, and reaches the
+        # console too only in verbose mode.
+        print(
+            f"  NOTE: CalculiX emitted {len(warnings)} warning(s) not on the "
+            f"known-benign list - see the run's log file for details."
+        )
+        log.info(
             "CalculiX emitted %d warning(s) that are not on the known-benign list. "
             "Read them before trusting this result:", len(warnings),
         )
         for line in warnings[:20]:
-            log.warning("  %s", line.strip())
+            log.info("  %s", line.strip())
 
     frd_path = working_dir / f"{jobname}.frd"
     if not frd_path.is_file() or frd_path.stat().st_size == 0:

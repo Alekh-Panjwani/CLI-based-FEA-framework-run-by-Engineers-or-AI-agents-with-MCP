@@ -234,7 +234,15 @@ def project_menu(project: str) -> None:
         elif action == "run":
             run = choose_run(project)
             if run:
-                execute("run.py", [f"projects/{project}", run])
+                verbosity = choose(
+                    "Terminal output?",
+                    [("clean", "Clean (default) - full detail still goes to the run's log file"),
+                     ("verbose", "Verbose - print everything to the terminal too")],
+                )
+                arguments = [f"projects/{project}", run]
+                if verbosity == "verbose":
+                    arguments.append("--verbose")
+                execute("run.py", arguments)
         elif action == "mesh":
             run = choose_run(project)
             if run:

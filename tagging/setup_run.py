@@ -197,9 +197,21 @@ def _offset_sanity_warning(offset: list[float], face_area: float) -> str | None:
 # --------------------------------------------------------------------------- #
 
 def ask_entity_role(name: str, entry: dict[str, Any],
-                    existing: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                    existing: dict[str, Any] | None = None,
+                    project_dir: Path | None = None,
+                    verbose: bool = False) -> dict[str, Any] | None:
     """
     Ask what one tagged entity is for.
+
+    Args:
+        project_dir: Needed only to route the offset sanity-check warning's
+            full text to that project's setup.log - None is safe (the
+            warning simply has nowhere to log full detail to, so it prints
+            in full on the console instead, the same fail-safe behaviour as
+            before this logging split existed).
+        verbose: When True, the offset sanity-check warning's full text
+            prints to the console as well as the log, matching this
+            project's console/log split everywhere else.
 
     Returns:
         A dictionary describing the role, or None if it has none.
@@ -294,7 +306,15 @@ def ask_entity_role(name: str, entry: dict[str, Any],
             warning = _offset_sanity_warning(offset, fingerprint.entry_size(entry))
             if warning:
                 print()
-                print(f"      NOTE: {warning}")
+                if verbose:
+                    print(f"      NOTE: {warning}")
+                else:
+                    print("      NOTE: this offset looks unusually large - see the "
+                          "setup log for details.")
+                if project_dir is not None:
+                    setup_log = Path(project_dir) / "setup.log"
+                    with open(setup_log, "a", encoding="utf-8") as f:
+                        f.write(f"NOTE: {warning}\n")
         return result
 
     if role == "pressure":
@@ -523,7 +543,7 @@ def render_config(material: str, element_size: float,
 # --------------------------------------------------------------------------- #
 
 def setup_run(project_dir: Path, run_name: str | None = None,
-              edit: bool = False) -> Path:
+              edit: bool = False, verbose: bool = False) -> Path:
     """
     Ask what each tagged entity does and write a run configuration.
 
@@ -533,6 +553,9 @@ def setup_run(project_dir: Path, run_name: str | None = None,
             default - pressing Enter on every question reproduces the run
             unchanged. Requires run_name to be given; editing "the next new
             run" has no existing configuration to read defaults from.
+        verbose: When True, the offset sanity-check warning's full text
+            prints to the console (in addition to always being logged to
+            this project's setup.log) instead of a short notice only.
 
     Returns:
         Path to the written run_config.py.
@@ -604,7 +627,8 @@ def setup_run(project_dir: Path, run_name: str | None = None,
 
     for name, entry in sorted(entries.items()):
         tag_defaults = _existing_defaults_for_tag(existing_config, name) if existing_config else None
-        role = ask_entity_role(name, entry, existing=tag_defaults)
+        role = ask_entity_role(name, entry, existing=tag_defaults,
+                               project_dir=project_dir, verbose=verbose)
         if role is None:
             continue
         if role["kind"] == "constraint":
@@ -751,13 +775,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--edit", action="store_true",
                         help="Pre-fill every question with the named run's "
                              "current values instead of a generic default.")
+    parser.add_argument("--verbose", action="store_true",
+                        help="Print full warning detail (e.g. the offset "
+                             "sanity-check warning) to the terminal instead "
+                             "of a short notice, matching this project's "
+                             "console/log split elsewhere.")
     args = parser.parse_args(argv)
 
     setup_logging()
     import logging
     logging.disable(logging.INFO)
 
-    setup_run(args.project_dir, args.run_name, edit=args.edit)
+    setup_run(args.project_dir, args.run_name, edit=args.edit, verbose=args.verbose)
     return 0
 
 

@@ -79,7 +79,8 @@ class SurfacePressure:
         return f"*DLOAD\n{self.surface_name},P,{self.magnitude:.7e}"
 
 
-def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str]) -> None:
+def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str],
+                         verbose: bool = False) -> None:
     """
     Load a saved Gmsh mesh into a pygccx model and verify its physical groups.
 
@@ -87,6 +88,12 @@ def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str]) 
         model: An instantiated `pygccx.model.Model`.
         mesh_path: Path to the .msh file produced by the meshing stage.
         expected_face_names: Face tag names the run configuration requires.
+        verbose: Whether to let Gmsh write its own "Info : Reading..."
+            progress to the terminal. Pure output routing - the same
+            General.Terminal option meshing/gmsh_import.py already sets
+            for its own Gmsh session; this model's Gmsh instance is a
+            separate one (from model.get_gmsh()) that never went through
+            that setup, so it needs the same option set here.
 
     Raises:
         PipelineError: If the mesh file is missing, or if physical groups did
@@ -97,6 +104,7 @@ def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str]) 
         raise PipelineError(f"Mesh file not found: {mesh_path}")
 
     gmsh = model.get_gmsh()
+    gmsh.option.setNumber("General.Terminal", 1 if verbose else 0)
     gmsh.merge(str(mesh_path))
 
     # Prove the group names came back before anything depends on them.
@@ -309,7 +317,7 @@ def build_model(
         }
         if offset is not None and any(v != 0.0 for v in offset):
             import numpy as _np
-            applied_moment = list(_np.cross(offset, vector))
+            applied_moment = [float(v) for v in _np.cross(offset, vector)]
             load_metadata["offset"] = offset
             load_metadata["applied_moment"] = applied_moment
             log.info(
@@ -317,13 +325,22 @@ def build_model(
                 "%d, OFFSET %s mm from centroid - applied moment %s N*mm",
                 vector, name, pilot_id, offset, applied_moment,
             )
+            # A short notice always reaches the console via plain print(),
+            # not through logging - the rest of this project's console
+            # output is kept to just the progress ticker and final
+            # banners/summary by default, but a genuine eccentric load is
+            # worth a one-line heads-up even so, same as a solver warning.
             print(
-                f"  Eccentric load on {name}: pilot node offset {offset} mm from "
-                f"centroid.\n"
-                f"  This introduces an applied moment of {applied_moment} N*mm "
-                f"about the pilot node's own\n"
-                f"  location - see the EQUILIBRIUM section after solving for "
-                f"whether it is fully reacted."
+                f"  NOTE: eccentric load on {name} (offset {offset} mm) - see "
+                f"the run's log file for the applied-moment detail, or the "
+                f"EQUILIBRIUM section after solving."
+            )
+            log.info(
+                "Eccentric load on %s: pilot node offset %s mm from centroid.\n"
+                "This introduces an applied moment of %s N*mm about the pilot "
+                "node's own location - see the EQUILIBRIUM section after "
+                "solving for whether it is fully reacted.",
+                name, offset, applied_moment,
             )
         else:
             log.info(

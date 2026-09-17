@@ -103,13 +103,15 @@ def run(
     results_dir.mkdir(parents=True, exist_ok=True)
 
     import logging as _logging
-    setup_logging(run_dir / "run_log.txt",
-                  level=_logging.ERROR if quiet else _logging.INFO)
+    pipeline_log = run_dir / f"pipeline_{run_name}.log"
+    setup_logging(pipeline_log,
+                  level=_logging.ERROR if quiet else _logging.INFO,
+                  verbose=verbose)
 
-    log.info("=" * 70)
-    log.info("FEA PIPELINE - %s / %s", project_dir.name, run_name)
-    log.info("Unit system: %s", cfg.UNIT_SYSTEM)
-    log.info("=" * 70)
+    log.stage("=" * 70)
+    log.stage("FEA PIPELINE - %s / %s", project_dir.name, run_name)
+    log.stage("Unit system: %s", cfg.UNIT_SYSTEM)
+    log.stage("=" * 70)
 
     project_config = load_config_module(project_dir / "project_config.py", "project_config")
     run_config = load_config_module(run_dir / "run_config.py", "run_config")
@@ -176,9 +178,9 @@ def run(
                 "match this configuration. Remove the flag to rebuild it.", reason,
             )
         else:
-            log.info("Reusing the existing mesh: %s.", reason)
+            log.stage("Reusing the existing mesh: %s.", reason)
     elif rebuild:
-        log.info("--- Meshing stage: %s ---", reason)
+        log.stage("--- Meshing stage: %s ---", reason)
         mesher.build_mesh(
             step_path=step_path,
             project_dir=project_dir,
@@ -191,10 +193,10 @@ def run(
         )
         mesh_state.save_fingerprint(mesh_path, fingerprint_now)
     else:
-        log.info("--- Meshing stage skipped: %s ---", reason)
+        log.stage("--- Meshing stage skipped: %s ---", reason)
 
     if mesh_only:
-        log.info("Mesh only was requested, so the solver was not run.")
+        log.stage("Mesh only was requested, so the solver was not run.")
         print()
         print("  Mesh built. Look at it before committing to a solve:")
         print(f"      fea view {project_dir.name} {run_name} --mesh")
@@ -209,7 +211,7 @@ def run(
     from postprocessing import clean_stress, equilibrium, frd_parser, validation
     from solving import pygccx_builder, solve_runner
 
-    log.info("--- Solving stage ---")
+    log.stage("--- Solving stage ---")
     jobname = f"{project_dir.name}_{run_name}"
 
     with pygccx_builder.create_model(
@@ -218,7 +220,7 @@ def run(
         jobname=jobname,
         working_dir=results_dir,
     ) as model:
-        pygccx_builder.load_mesh_into_model(model, mesh_path, required_tags)
+        pygccx_builder.load_mesh_into_model(model, mesh_path, required_tags, verbose=verbose)
         build_metadata = pygccx_builder.build_model(
             model,
             material=material,
@@ -235,10 +237,10 @@ def run(
             for name in required_tags
         }
 
-        frd_path = solve_runner.solve(model, results_dir, jobname)
+        frd_path = solve_runner.solve(model, results_dir, jobname, verbose=verbose)
 
     # ---------------------------------------------------------- postprocessing
-    log.info("--- Post-processing stage ---")
+    log.stage("--- Post-processing stage ---")
     parsed = frd_parser.parse_frd(frd_path)
 
     clean_result = clean_stress.compute_clean_stress(
@@ -274,7 +276,7 @@ def run(
     spec = validation_spec
     exit_code = 0
     if spec:
-        log.info("--- Validation stage ---")
+        log.stage("--- Validation stage ---")
         case = str(spec.get("case", "")).lower()
         validators = {
             "cantilever_end_load": validation.validate_cantilever,
@@ -301,7 +303,7 @@ def run(
     else:
         log.info("No VALIDATION block in the run configuration; skipping validation.")
 
-    log.info("Run complete. Outputs in %s", results_dir)
+    log.stage("Run complete. Outputs in %s", results_dir)
 
     print("View the results:")
     print(f"  fea view {project_dir.name} {run_name} --results     "
@@ -339,7 +341,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mesh-only", action="store_true",
                         help="Build the mesh and stop, without solving.")
     parser.add_argument("--verbose", action="store_true",
-                        help="Let Gmsh write progress to the terminal.")
+                        help="Print full detail to the terminal (raw solver output, "
+                             "Gmsh progress, full warnings and tracebacks) instead of "
+                             "routing it to the run's own log file only.")
     args = parser.parse_args(argv)
 
     return run(
@@ -360,6 +364,16 @@ if __name__ == "__main__":
         print(f"\n{'=' * 70}\nPIPELINE ERROR\n{'=' * 70}\n{exc}\n", file=sys.stderr)
         sys.exit(1)
     except Exception:  # noqa: BLE001
+        # The full traceback always goes to the log file (if one was opened
+        # by this point); it is only ALSO printed to the terminal in verbose
+        # mode - a hard failure must always be visible with at least a short
+        # message, but the traceback body is exactly the kind of noisy
+        # detail this project otherwise keeps off the terminal by default.
+        log.info("UNEXPECTED ERROR - full traceback follows", exc_info=True)
         print(f"\n{'=' * 70}\nUNEXPECTED ERROR\n{'=' * 70}", file=sys.stderr)
-        traceback.print_exc()
+        if "--verbose" in sys.argv:
+            traceback.print_exc()
+        else:
+            print("See the run's own log file for the full traceback, or "
+                  "re-run with --verbose.", file=sys.stderr)
         sys.exit(1)
