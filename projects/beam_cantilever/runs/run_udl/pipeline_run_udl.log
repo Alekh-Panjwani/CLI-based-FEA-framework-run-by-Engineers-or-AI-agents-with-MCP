@@ -1,0 +1,136 @@
+2026-09-17 21:26:05 | STAGE   | run                    | ======================================================================
+2026-09-17 21:26:05 | STAGE   | run                    | FEA PIPELINE - beam_cantilever / run_udl
+2026-09-17 21:26:05 | STAGE   | run                    | Unit system: mm-N-MPa-t
+2026-09-17 21:26:05 | STAGE   | run                    | ======================================================================
+2026-09-17 21:26:05 | INFO    | core.materials.material_loader | Loaded material 'ss304' (Stainless Steel AISI 304, annealed): E = 1.93e+05 MPa, nu = 0.29
+2026-09-17 21:26:05 | STAGE   | run                    | Reusing the existing mesh: the mesh is current.
+2026-09-17 21:26:06 | STAGE   | run                    | --- Solving stage ---
+2026-09-17 21:26:06 | INFO    | meshing.physical_groups | Verified physical groups present in mesh: ['BODY', 'FIXED_END', 'LOAD_FACE', 'TOP_FACE']
+2026-09-17 21:26:06 | INFO    | solving.pygccx_builder | pygccx mesh: 22114 nodes, 12822 elements
+2026-09-17 21:26:06 | INFO    | solving.pygccx_builder | Constraint: 'FIXED_END' fixed in xyz (153 nodes)
+2026-09-17 21:26:06 | INFO    | solving.pygccx_builder | Load: uniform pressure 0.1 MPa on 'TOP_FACE' (positive acts into the face)
+2026-09-17 21:26:06 | INFO    | solving.pygccx_builder | Model assembled: linear static, nlgeom off, unit system mm-N-MPa-t
+2026-09-17 21:26:06 | INFO    | solving.solve_runner   | CalculiX executable: /opt/homebrew/bin/ccx
+2026-09-17 21:26:06 | INFO    | solving.solve_runner   | CalculiX input written: fea_pipeline/projects/beam_cantilever/runs/run_udl/results/beam_cantilever_run_udl.inp (38559 lines)
+2026-09-17 21:26:06 | INFO    | solving.solve_runner   | Running CalculiX: 1 assembly thread(s), 1 equation-solver thread(s)
+2026-09-17 21:26:10 | INFO    | solving.solve_runner   | Solver log written: fea_pipeline/projects/beam_cantilever/runs/run_udl/results/beam_cantilever_run_udl_solver.log
+2026-09-17 21:26:10 | INFO    | solving.solve_runner   | CalculiX raw output:
+======================================================================
+STDOUT:
+
+************************************************************
+
+CalculiX Version 2.23, Copyright(C) 1998-2025 Guido Dhondt
+CalculiX comes with ABSOLUTELY NO WARRANTY. This is free
+software, and you are welcome to redistribute it under
+certain conditions, see gpl.htm
+
+************************************************************
+
+You are using an executable made on Thu Sep 10 09:11:46 UTC 2026
+
+  The numbers below are estimated upper bounds
+
+  number of:
+
+   nodes:        22114
+   elements:        14162
+   one-dimensional elements:            0
+   two-dimensional elements:            0
+   integration points per element:            4
+   degrees of freedom per node:            3
+   layers per element:            1
+
+   distributed facial loads:         1208
+   distributed volumetric loads:            0
+   concentrated loads:            0
+   single point constraints:          459
+   multiple point constraints:            1
+   terms in all multiple point constraints:            1
+   tie constraints:            0
+   dependent nodes tied by cyclic constraints:            0
+   dependent nodes in pre-tension constraints:            0
+
+   sets:            6
+   terms in all sets:        61191
+
+   materials:            1
+   constants per material and temperature:            2
+   temperature points per material:            1
+   plastic data points per material:            0
+
+   orientations:            0
+   amplitudes:            2
+   data points in all amplitudes:            2
+   print requests:            0
+   transformations:            0
+   property cards:            0
+
+
+ STEP            1
+
+ *INFO reading *STEP: nonlinear geometric
+       effects are turned off
+
+ *WARNING reading *STATIC:
+          the minimum increment    0.0000000000000000     
+          is smaller then 1.e-6 times the 
+          step time;
+          the minimum increment is changed
+          to    9.9999999999999995E-007
+          which is the minimum of the initial
+          increment time and 1.e-6 times the step time
+
+ Static analysis was selected
+
+ Decascading the MPC's
+
+ Determining the structure of the matrix:
+ Using up to 1 cpu(s) for setting up the structure of the matrix.
+ number of equations
+ 65883
+ number of nonzero lower triangular matrix elements
+ 2416395
+
+ Using up to 1 cpu(s) for the stress calculation.
+
+ Using up to 1 cpu(s) for the symmetric stiffness/mass contributions.
+
+ Factoring the system of equations using the symmetric spooles solver
+ Using up to 1 cpu(s) for spooles.
+
+ Using up to 1 cpu(s) for the stress calculation.
+
+
+ Job finished
+
+________________________________________
+
+Total CalculiX Time: 3.368465
+________________________________________
+
+STDERR:
+
+2026-09-17 21:26:10 | INFO    | solving.solve_runner   | Solve complete. Results: fea_pipeline/projects/beam_cantilever/runs/run_udl/results/beam_cantilever_run_udl.frd (7325.6 kB)
+2026-09-17 21:26:10 | STAGE   | run                    | --- Post-processing stage ---
+2026-09-17 21:26:10 | INFO    | postprocessing.frd_parser | Read 22114 node coordinates from beam_cantilever_run_udl.inp
+2026-09-17 21:26:10 | INFO    | postprocessing.frd_parser | Parsed 22114 nodes. Max displacement magnitude 2.48376 mm, max von Mises 123.964 MPa
+2026-09-17 21:26:10 | INFO    | postprocessing.frd_parser | Results saved: parsed_results.npz, summary.txt
+2026-09-17 21:26:12 | INFO    | viewing.vtu_export     | Applied workaround for ccx2paraview principal-stress complex-eigenvalue bug.
+2026-09-17 21:26:12 | INFO    | viewing.vtu_export     | Converting beam_cantilever_run_udl.frd to VTU...
+2026-09-17 21:26:12 | INFO    | root                   | Reading beam_cantilever_run_udl.frd
+2026-09-17 21:26:12 | INFO    | root                   | 22114 nodes
+2026-09-17 21:26:12 | INFO    | root                   | 12822 cells
+2026-09-17 21:26:12 | INFO    | root                   | 1 time increment(s)
+2026-09-17 21:26:13 | INFO    | root                   | Step 1, time 1.0, U, 3 components, 22114 values
+2026-09-17 21:26:13 | INFO    | root                   | Step 1, time 1.0, S, 6 components, 22114 values
+2026-09-17 21:26:13 | INFO    | root                   | Step 1, time 1.0, S_Mises, 1 components, 22114 values
+2026-09-17 21:26:13 | INFO    | root                   | Step 1, time 1.0, S_Principal, 4 components, 22114 values
+2026-09-17 21:26:13 | INFO    | root                   | Step 1, time 1.0, RF, 3 components, 22114 values
+2026-09-17 21:26:13 | INFO    | root                   | Step 1, time 1.0, ERROR, 1 components, 22114 values
+2026-09-17 21:26:13 | INFO    | root                   | Writing beam_cantilever_run_udl.vtu
+2026-09-17 21:26:13 | INFO    | viewing.vtu_export     | VTU written: beam_cantilever_run_udl.vtu (4.3 MB)
+2026-09-17 21:26:13 | INFO    | postprocessing.equilibrium | Equilibrium: reaction [ 2.800000e-03  7.989312e+02 -3.000000e-04] vs applied [   0. -800.    0.], residual 1.069 N (0.134%) -> balanced
+2026-09-17 21:26:13 | STAGE   | run                    | --- Validation stage ---
+2026-09-17 21:26:13 | INFO    | postprocessing.validation | Validation: simulated 2.48238 mm (-2.48238 signed) vs Euler-Bernoulli 2.48705 mm (-0.188%) -> PASS
+2026-09-17 21:26:13 | STAGE   | run                    | Run complete. Outputs in fea_pipeline/projects/beam_cantilever/runs/run_udl/results

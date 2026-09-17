@@ -1,0 +1,139 @@
+2026-09-17 21:26:15 | STAGE   | run                    | ======================================================================
+2026-09-17 21:26:15 | STAGE   | run                    | FEA PIPELINE - nafems_le10 / run_01
+2026-09-17 21:26:15 | STAGE   | run                    | Unit system: mm-N-MPa-t
+2026-09-17 21:26:15 | STAGE   | run                    | ======================================================================
+2026-09-17 21:26:15 | INFO    | core.materials.material_loader | Loaded material 'le10_steel' (NAFEMS LE10 benchmark material (specified, not measured)): E = 2.1e+05 MPa, nu = 0.3
+2026-09-17 21:26:16 | STAGE   | run                    | Reusing the existing mesh: the mesh is current.
+2026-09-17 21:26:16 | STAGE   | run                    | --- Solving stage ---
+2026-09-17 21:26:16 | INFO    | meshing.physical_groups | Verified physical groups present in mesh: ['BODY', 'OUTER', 'OUTER_MIDLINE', 'SYM_X', 'SYM_Y', 'TOP']
+2026-09-17 21:26:16 | INFO    | solving.pygccx_builder | pygccx mesh: 27019 nodes, 17040 elements
+2026-09-17 21:26:16 | INFO    | solving.pygccx_builder | Constraint: 'SYM_Y' fixed in y (439 nodes)
+2026-09-17 21:26:16 | INFO    | solving.pygccx_builder | Constraint: 'SYM_X' fixed in x (593 nodes)
+2026-09-17 21:26:16 | INFO    | solving.pygccx_builder | Constraint: 'OUTER' fixed in xy (1653 nodes)
+2026-09-17 21:26:16 | INFO    | solving.pygccx_builder | Constraint: 'OUTER_MIDLINE' fixed in z (97 nodes)
+2026-09-17 21:26:16 | INFO    | solving.pygccx_builder | Load: uniform pressure 1 MPa on 'TOP' (positive acts into the face)
+2026-09-17 21:26:16 | INFO    | solving.pygccx_builder | Model assembled: linear static, nlgeom off, unit system mm-N-MPa-t
+2026-09-17 21:26:16 | INFO    | solving.solve_runner   | CalculiX executable: /opt/homebrew/bin/ccx
+2026-09-17 21:26:16 | INFO    | solving.solve_runner   | CalculiX input written: fea_pipeline/projects/nafems_le10/runs/run_01/results/nafems_le10_run_01.inp (48588 lines)
+2026-09-17 21:26:16 | INFO    | solving.solve_runner   | Running CalculiX: 1 assembly thread(s), 1 equation-solver thread(s)
+2026-09-17 21:26:25 | INFO    | solving.solve_runner   | Solver log written: fea_pipeline/projects/nafems_le10/runs/run_01/results/nafems_le10_run_01_solver.log
+2026-09-17 21:26:25 | INFO    | solving.solve_runner   | CalculiX raw output:
+======================================================================
+STDOUT:
+
+************************************************************
+
+CalculiX Version 2.23, Copyright(C) 1998-2025 Guido Dhondt
+CalculiX comes with ABSOLUTELY NO WARRANTY. This is free
+software, and you are welcome to redistribute it under
+certain conditions, see gpl.htm
+
+************************************************************
+
+You are using an executable made on Thu Sep 10 09:11:46 UTC 2026
+
+  The numbers below are estimated upper bounds
+
+  number of:
+
+   nodes:        27019
+   elements:        19696
+   one-dimensional elements:            0
+   two-dimensional elements:            0
+   integration points per element:            4
+   degrees of freedom per node:            3
+   layers per element:            1
+
+   distributed facial loads:         1364
+   distributed volumetric loads:            0
+   concentrated loads:            0
+   single point constraints:         4435
+   multiple point constraints:            1
+   terms in all multiple point constraints:            1
+   tie constraints:            0
+   dependent nodes tied by cyclic constraints:            0
+   dependent nodes in pre-tension constraints:            0
+
+   sets:            8
+   terms in all sets:        78057
+
+   materials:            1
+   constants per material and temperature:            2
+   temperature points per material:            1
+   plastic data points per material:            0
+
+   orientations:            0
+   amplitudes:            5
+   data points in all amplitudes:            5
+   print requests:            0
+   transformations:            0
+   property cards:            0
+
+
+ STEP            1
+
+ *INFO reading *STEP: nonlinear geometric
+       effects are turned off
+
+ *WARNING reading *STATIC:
+          the minimum increment    0.0000000000000000     
+          is smaller then 1.e-6 times the 
+          step time;
+          the minimum increment is changed
+          to    9.9999999999999995E-007
+          which is the minimum of the initial
+          increment time and 1.e-6 times the step time
+
+ Static analysis was selected
+
+ Decascading the MPC's
+
+ Determining the structure of the matrix:
+ Using up to 1 cpu(s) for setting up the structure of the matrix.
+ number of equations
+ 76648
+ number of nonzero lower triangular matrix elements
+ 2893716
+
+ Using up to 1 cpu(s) for the stress calculation.
+
+ Using up to 1 cpu(s) for the symmetric stiffness/mass contributions.
+
+ Factoring the system of equations using the symmetric spooles solver
+ Using up to 1 cpu(s) for spooles.
+
+ Using up to 1 cpu(s) for the stress calculation.
+
+
+ Job finished
+
+________________________________________
+
+Total CalculiX Time: 8.163082
+________________________________________
+
+STDERR:
+
+2026-09-17 21:26:25 | INFO    | solving.solve_runner   | Solve complete. Results: fea_pipeline/projects/nafems_le10/runs/run_01/results/nafems_le10_run_01.frd (9128.4 kB)
+2026-09-17 21:26:25 | STAGE   | run                    | --- Post-processing stage ---
+2026-09-17 21:26:25 | INFO    | postprocessing.frd_parser | Read 27019 node coordinates from nafems_le10_run_01.inp
+2026-09-17 21:26:25 | INFO    | postprocessing.frd_parser | Parsed 27019 nodes. Max displacement magnitude 0.205609 mm, max von Mises 23.0333 MPa
+2026-09-17 21:26:26 | INFO    | postprocessing.frd_parser | Results saved: parsed_results.npz, summary.txt
+2026-09-17 21:26:28 | INFO    | viewing.vtu_export     | Applied workaround for ccx2paraview principal-stress complex-eigenvalue bug.
+2026-09-17 21:26:28 | INFO    | viewing.vtu_export     | Converting nafems_le10_run_01.frd to VTU...
+2026-09-17 21:26:28 | INFO    | root                   | Reading nafems_le10_run_01.frd
+2026-09-17 21:26:28 | INFO    | root                   | 27019 nodes
+2026-09-17 21:26:28 | INFO    | root                   | 17040 cells
+2026-09-17 21:26:28 | INFO    | root                   | 1 time increment(s)
+2026-09-17 21:26:28 | INFO    | root                   | Step 1, time 1.0, U, 3 components, 27019 values
+2026-09-17 21:26:28 | INFO    | root                   | Step 1, time 1.0, S, 6 components, 27019 values
+2026-09-17 21:26:28 | INFO    | root                   | Step 1, time 1.0, S_Mises, 1 components, 27019 values
+2026-09-17 21:26:28 | INFO    | root                   | Step 1, time 1.0, S_Principal, 4 components, 27019 values
+2026-09-17 21:26:29 | INFO    | root                   | Step 1, time 1.0, RF, 3 components, 27019 values
+2026-09-17 21:26:29 | INFO    | root                   | Step 1, time 1.0, ERROR, 1 components, 27019 values
+2026-09-17 21:26:29 | INFO    | root                   | Writing nafems_le10_run_01.vtu
+2026-09-17 21:26:29 | INFO    | viewing.vtu_export     | VTU written: nafems_le10_run_01.vtu (5.4 MB)
+2026-09-17 21:26:29 | INFO    | postprocessing.equilibrium | Equilibrium: reaction [-4.1120000e-01 -5.1580000e-01  5.4487001e+06] vs applied [       0.            0.     -5448699.7586], residual 0.3414 N (0.000%) -> balanced
+2026-09-17 21:26:29 | STAGE   | run                    | --- Validation stage ---
+2026-09-17 21:26:29 | INFO    | postprocessing.validation | Validation: sigma_yy at D = -5.38134 MPa vs reference -5.38 MPa (-0.025%) -> PASS
+2026-09-17 21:26:29 | STAGE   | run                    | Run complete. Outputs in fea_pipeline/projects/nafems_le10/runs/run_01/results

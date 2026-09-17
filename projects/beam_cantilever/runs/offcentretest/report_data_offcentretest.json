@@ -1,0 +1,122 @@
+{
+  "run_summary": {
+    "data": {
+      "project": "beam_cantilever",
+      "run_name": "offcentretest",
+      "generated_at": "2026-09-17T20:51:39",
+      "material": "Stainless Steel AISI 304, annealed",
+      "element_size_mm": 5.0,
+      "constraints": [
+        {
+          "target": "FIXED_END",
+          "dof": [
+            1,
+            2,
+            3
+          ],
+          "description": "fully fixed"
+        }
+      ],
+      "loads": [
+        {
+          "target": "TOP_FACE",
+          "type": "force",
+          "description": "1000 N along -y"
+        }
+      ],
+      "eccentric_loads": [
+        {
+          "target": "TOP_FACE",
+          "offset_mm": [
+            0.0,
+            0.0,
+            9.0
+          ],
+          "applied_moment_Nmm": [
+            9000.0,
+            0.0,
+            0.0
+          ]
+        }
+      ]
+    },
+    "narrative": {
+      "headline": "offcentretest - 1 constraint(s), 1 load(s), 1 eccentric",
+      "detail": "The configuration actually used for this run, read back from its own run_config.py rather than re-typed, so it always matches what was solved."
+    }
+  },
+  "checks": {
+    "equilibrium_force": {
+      "data": {
+        "reaction": [
+          0.004623,
+          998.3,
+          0.0002765
+        ],
+        "applied_load": [
+          0.0,
+          -1000.0,
+          0.0
+        ],
+        "residual": [
+          0.004623,
+          -1.747,
+          0.0002765
+        ],
+        "residual_percent": 0.17,
+        "passed": true,
+        "compared_by_magnitude_only": false
+      },
+      "narrative": {
+        "headline": "BALANCED - residual is 0.17% of the applied load.",
+        "detail": "Whatever load goes in must come back out through the constraints. This check needs no reference answer, so it works on a part that has none. This is a necessary check, not a sufficient one: a balanced model can still have too coarse a mesh or the wrong material."
+      }
+    },
+    "equilibrium_moment": {
+      "data": {
+        "applied_moment_Nmm": [
+          19000.0,
+          0.0,
+          -200000.0
+        ],
+        "reaction_moment_Nmm": [
+          -18970.0,
+          0.04106,
+          200000.0
+        ],
+        "moment_residual_Nmm": [
+          30.81,
+          0.04106,
+          -0.08822
+        ],
+        "residual_percent": 0.02,
+        "passed": true
+      },
+      "narrative": {
+        "headline": "MOMENT BALANCED - residual is 0.02% of the applied moment.",
+        "detail": "At least one load has an off-centroid pilot node, which introduces a moment as well as a force. Checked the same way as force above, about the global origin."
+      }
+    }
+  },
+  "key_numbers": {
+    "data": {
+      "max_displacement_mm": 3.1146797098281067,
+      "max_von_mises_mpa": 150.35844937887603,
+      "max_von_mises_clean_mpa": 142.244,
+      "yield_status": null
+    },
+    "narrative": {
+      "headline": "Peak stress is comfortably within yield.",
+      "detail": "The linear-elastic assumption holds for this run."
+    }
+  },
+  "render": {
+    "data": {
+      "render_path": "render_offcentretest.png"
+    },
+    "narrative": {
+      "headline": "Isometric render",
+      "detail": "A static off-screen render using the same camera and colour setup as the interactive viewer."
+    }
+  }
+}

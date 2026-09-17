@@ -1,0 +1,62 @@
+<!doctype html>
+<html><head><meta charset='utf-8'><title>beam_cantilever / run_udl - FEA Report</title><style>
+* { box-sizing: border-box; }
+body {
+    font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+    margin: 0; padding: 1.5rem 2.5rem 3rem; color: #1a1a1a; background: #f5f6f8;
+}
+h1 { margin: 0 0 1.5rem; font-size: 1.6rem; }
+h2 { font-size: 1.1rem; text-transform: uppercase; letter-spacing: 0.04em;
+     color: #444; margin: 0 0 1rem; }
+h3 { font-size: 1rem; margin: 1.2rem 0 0.5rem; color: #333; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+        gap: 1.25rem; align-items: start; }
+.panel { background: #fff; border: 1px solid #e0e2e6; border-radius: 10px;
+         padding: 1.25rem 1.5rem; }
+.panel.wide { grid-column: 1 / -1; }
+table.kv, table.data { border-collapse: collapse; width: 100%; margin: 0.5rem 0; }
+table.kv th, table.data th { text-align: left; padding: 0.3rem 1rem 0.3rem 0;
+    color: #666; font-weight: 600; font-size: 0.85rem; white-space: nowrap; }
+table.data th { border-bottom: 1px solid #eee; }
+table.kv td, table.data td { padding: 0.3rem 0; font-family: ui-monospace, "SF Mono",
+    Consolas, monospace; font-size: 0.9rem; }
+code { font-family: ui-monospace, "SF Mono", Consolas, monospace; background: #f0f1f3;
+       padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.85em; }
+p.narrative { color: #444; line-height: 1.5; margin: 0.5rem 0; }
+.check { border-radius: 8px; padding: 0.75rem 1rem; margin: 0.6rem 0; }
+.check.pass { background: #eef8f0; }
+.check.fail { background: #fdeeee; }
+.check.warn { background: #fff8e8; }
+.check-headline { font-weight: 600; margin-bottom: 0.4rem; }
+.badge { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 4px;
+         font-size: 0.72rem; font-weight: 700; letter-spacing: 0.03em; margin-right: 0.4rem; }
+.badge.pass { background: #2e7d32; color: #fff; }
+.badge.fail { background: #c62828; color: #fff; }
+.badge.warn { background: #f9a825; color: #1a1a1a; }
+.render { max-width: 100%; border: 1px solid #e0e2e6; border-radius: 8px; display: block; }
+</style></head><body><h1>beam_cantilever / run_udl</h1>
+<div class="grid"><div class="panel"><h2>Run Summary</h2><p class="narrative">The configuration actually used for this run, read back from its own run_config.py rather than re-typed, so it always matches what was solved.</p>
+<table class="kv">
+<tr><th>Project</th><td>beam_cantilever</td></tr>
+<tr><th>Run</th><td>run_udl</td></tr>
+<tr><th>Generated</th><td>2026-09-17T20:33:25</td></tr>
+<tr><th>Material</th><td>Stainless Steel AISI 304, annealed</td></tr>
+<tr><th>Element size</th><td>4 mm</td></tr>
+</table>
+<h3>Constraints</h3>
+<table class="data"><thead><tr><th>Target</th><th>Behaviour</th></tr></thead><tbody>
+<tr><td><code>FIXED_END</code></td><td>fully fixed</td></tr>
+</tbody></table>
+<h3>Loads</h3>
+<table class="data"><thead><tr><th>Target</th><th>Description</th></tr></thead><tbody>
+<tr><td><code>TOP_FACE</code></td><td>0.1 MPa pressure</td></tr>
+</tbody></table></div><div class="panel wide"><h2>Check Banners</h2><h3>Force Equilibrium</h3>
+<div class="check pass"><div class="check-headline"><span class="badge pass">PASS</span> BALANCED - residual is 0.13% of the applied load.</div><table class="data"><tr><th>Reaction</th><td>(0.002805, 798.9, -0.0003069)</td></tr><tr><th>Applied load</th><td>(0, -800, 0)</td></tr><tr><th>Residual percent</th><td>0.13</td></tr><tr><th>Compared by magnitude only</th><td>True</td></tr><tr><th>Magnitude difference n</th><td>1.069</td></tr></table><p class="narrative">Whatever load goes in must come back out through the constraints. This check needs no reference answer, so it works on a part that has none. This is a necessary check, not a sufficient one: a balanced model can still have too coarse a mesh or the wrong material.</p></div>
+<h3>Analytical / Benchmark Validation</h3>
+<div class="check pass"><div class="check-headline"><span class="badge pass">PASS</span> cantilever_udl: PASS</div><table class="data"><tr><th>Case</th><td>cantilever_udl</td></tr><tr><th>Quantity</th><td>tip deflection (mean over free end face)</td></tr><tr><th>Simulated</th><td>2.48238</td></tr><tr><th>Tolerance percent</th><td>5</td></tr></table><p class="narrative">No further detail recorded.</p></div></div><div class="panel"><h2>Key Numbers</h2><table class="data">
+<tr><th>Max displacement</th><td>2.48376 mm</td></tr>
+<tr><th>Max von Mises (whole model)</th><td>123.964 MPa</td></tr>
+<tr><th>Max von Mises (clean, away from constraints)</th><td>113.695 MPa</td></tr>
+</table>
+<div class="check pass"><div class="check-headline"><span class="badge pass">PASS</span> Peak stress is comfortably within yield.</div><p class="narrative">The linear-elastic assumption holds for this run.</p></div></div><div class="panel wide"><h2>Render</h2><img src="render_run_udl.png" alt="Isometric render" class="render"></div></div>
+</body></html>

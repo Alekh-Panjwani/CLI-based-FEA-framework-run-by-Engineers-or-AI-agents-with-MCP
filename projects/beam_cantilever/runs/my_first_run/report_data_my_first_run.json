@@ -1,0 +1,83 @@
+{
+  "run_summary": {
+    "data": {
+      "project": "beam_cantilever",
+      "run_name": "my_first_run",
+      "generated_at": "2026-09-17T21:28:06",
+      "material": null,
+      "element_size_mm": 5.0,
+      "constraints": [
+        {
+          "target": "FIXED_END",
+          "dof": [
+            1,
+            2,
+            3
+          ],
+          "description": "fully fixed"
+        }
+      ],
+      "loads": [
+        {
+          "target": "LOAD_FACE",
+          "type": "force",
+          "description": "500 N along -y"
+        }
+      ],
+      "eccentric_loads": []
+    },
+    "narrative": {
+      "headline": "my_first_run - 1 constraint(s), 1 load(s)",
+      "detail": "The configuration actually used for this run, read back from its own run_config.py rather than re-typed, so it always matches what was solved."
+    }
+  },
+  "checks": {
+    "equilibrium_force": {
+      "data": {
+        "reaction": [
+          0.00069,
+          500.0,
+          0.001025
+        ],
+        "applied_load": [
+          0.0,
+          -500.0,
+          0.0
+        ],
+        "residual": [
+          0.00069,
+          0.000565,
+          0.001025
+        ],
+        "residual_percent": 0.0,
+        "passed": true,
+        "compared_by_magnitude_only": false
+      },
+      "narrative": {
+        "headline": "BALANCED - residual is 0.00% of the applied load.",
+        "detail": "Whatever load goes in must come back out through the constraints. This check needs no reference answer, so it works on a part that has none. This is a necessary check, not a sufficient one: a balanced model can still have too coarse a mesh or the wrong material."
+      }
+    }
+  },
+  "key_numbers": {
+    "data": {
+      "max_displacement_mm": 4.14063630078386,
+      "max_von_mises_mpa": 150.48686285669928,
+      "max_von_mises_clean_mpa": 145.512,
+      "yield_status": null
+    },
+    "narrative": {
+      "headline": "Peak stress is comfortably within yield.",
+      "detail": "The linear-elastic assumption holds for this run."
+    }
+  },
+  "render": {
+    "data": {
+      "render_path": null
+    },
+    "narrative": {
+      "headline": "Isometric render",
+      "detail": "A static off-screen render using the same camera and colour setup as the interactive viewer."
+    }
+  }
+}

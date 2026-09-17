@@ -1,5 +1,5 @@
 """
-beam_cantilever - menu_test
+my_part - run_02
 
 Written by the guided setup. This is an ordinary configuration file:
 edit it directly whenever that is quicker than answering questions again.
@@ -10,19 +10,19 @@ stresses and pressures in MPa.
 
 MATERIAL = "ss304"
 
-ELEMENT_SIZE = 5
+ELEMENT_SIZE = 1
 """Target element edge length in mm. Smaller means a finer mesh and a
 longer solve. If a result changes when this is reduced, the mesh was too
 coarse to trust."""
 
 CONSTRAINTS = [
-    {"target": "FIXED_END", "dof": [1, 2, 3]},  # fully fixed
+    {"target": "FIXED_EDGE", "dof": [1, 2, 3]},  # fully fixed
 ]
 """Degrees of freedom 1, 2 and 3 are movement along x, y and z. Solid
 elements have no rotation, so a full clamp is all three."""
 
 LOADS = [
-    {"target": "LOAD_FACE", "type": "force", "vector": [0, -1000, 0]},  # 1000 N along -y
+    {"target": "LOAD_EDGE", "type": "force", "vector": [0, 50, 0]},  # 50 N along +y
 ]
 
 # VALIDATION is optional. It compares the result against a known answer and
