@@ -132,6 +132,26 @@ def delete_convergence_study(project_dir: Path, run_name: str) -> None:
     manifest_path.unlink()
 
 
+def existing_study_sizes(project_dir: Path, run_name: str) -> set[float]:
+    """
+    The mesh sizes already present in a run's convergence record, or an
+    empty set if no record exists yet.
+
+    Lets a caller (cli.py's menu) decide, BEFORE calling
+    run_convergence_study(), which of the sizes the user just typed are
+    genuinely new versus already-recorded and need a re-solve confirmation -
+    the "decide what to do" step this project keeps separate from "do it",
+    matching how other menu actions (e.g. delete confirmations) already
+    resolve the user's intent in cli.py before calling into core logic.
+    """
+    project_dir = Path(project_dir).resolve()
+    manifest_path = _study_manifest_path(project_dir, run_name)
+    if not manifest_path.is_file():
+        return set()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return {float(entry["size"]) for entry in manifest.get("sizes", [])}
+
+
 def _node_sets_from_input(inp_path: Path) -> dict[str, set[int]]:
     """
     Read the named node sets out of a CalculiX input file.
@@ -460,11 +480,29 @@ def run_convergence_study(
     project_dir: Path,
     run_name: str,
     sizes: list[float],
-    overwrite: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
     """
-    Solve the same problem at a set of user-supplied mesh sizes and compare.
+    Solve a set of user-supplied mesh sizes and MERGE them into the run's
+    own, growing convergence record.
+
+    This is additive, not one-shot: every call solves whatever sizes it is
+    given and adds (or, for a size already in the record, replaces) just
+    those entries - it never replaces the record as a whole. Confirmed
+    directly with Alekh after live testing showed the previous all-or-
+    nothing model wasting a full re-solve of every size just to check one
+    more. "Delete study" (delete_convergence_study()) remains the only way
+    to clear the record entirely.
+
+    RE-SOLVING A SIZE ALREADY IN THE RECORD IS THIS FUNCTION'S CALLER'S
+    DECISION, NOT THIS FUNCTION'S: any size passed in `sizes` that is
+    already present in the existing record is solved and its entry is
+    replaced, unconditionally - this function does not prompt or refuse.
+    A caller that wants to ask the user first (e.g. cli.py's interactive
+    menu) must check existing_study_sizes() itself BEFORE calling this
+    function, and simply omit any size the user declined to re-solve from
+    its `sizes` argument - matching this project's existing separation
+    between "decide what to do" (menu layer) and "do it" (core function).
 
     Args:
         project_dir: Project root.
@@ -472,15 +510,20 @@ def run_convergence_study(
             a REFERENCE POINT the report can mention, not a value the sizes
             list is required to include - sizes may all be finer, all be
             coarser, or straddle it.
-        sizes: Element sizes to solve at, mm. At least two, any values. Sorted
-            descending (coarsest first) internally regardless of input order.
-        overwrite: If a study already exists for this run_name, delete it and
-            its persisted run folders first. If False (default) and a study
-            already exists, raises PipelineError instead of proceeding.
-        force: Attempt the study even if the finest mesh looks unreasonably large.
+        sizes: Element sizes to solve at THIS CALL, mm. At least one. If this
+            is the very first call for this run (no existing record), at
+            least two are required - a single point says nothing about
+            convergence. Sorted descending (coarsest first) and
+            deduplicated internally regardless of input order.
+        force: Attempt the study even if the finest NEWLY SOLVED mesh (not
+            the record's historical finest) looks unreasonably large.
 
     Returns:
-        A dictionary of the results gathered.
+        A dictionary of the FULL, merged record's results - not just this
+        call's own newly-solved sizes - since build_report(), the plots,
+        and the extrapolation must always reflect everything ever merged
+        in (Prompt C's report section reads the same manifest and must
+        show the same thing "View results" would).
     """
     import run as run_module
 
@@ -489,8 +532,8 @@ def run_convergence_study(
     if not base_config.is_file():
         raise PipelineError(f"No run configuration at {base_config}")
 
-    if len(sizes) < 2:
-        raise PipelineError("A convergence study needs at least two mesh densities.")
+    if len(sizes) < 1:
+        raise PipelineError("A convergence study needs at least one mesh size.")
 
     namespace: dict[str, Any] = {}
     exec(compile(base_config.read_text(encoding="utf-8"), str(base_config), "exec"),
@@ -510,39 +553,28 @@ def run_convergence_study(
     # a real, wasted-compute bug found in live testing. Exact-value dedup
     # only (not a tolerance): a user typing the same size twice is what this
     # guards against, not two close-but-distinct sizes that happen to round
-    # the same way.
-    sizes_sorted = []
+    # the same way. This is dedup WITHIN this call's own input list; merging
+    # against the record's OTHER, previously-solved sizes happens later,
+    # keyed by size, once this call's own solves are done.
+    sizes_to_solve = []
     duplicates_seen = []
     for size in sizes_sorted_raw:
-        if size in sizes_sorted:
+        if size in sizes_to_solve:
             duplicates_seen.append(size)
             continue
-        sizes_sorted.append(size)
-
-    if len(sizes_sorted) < 2:
-        raise PipelineError(
-            "A convergence study needs at least two DISTINCT mesh densities "
-            f"- after removing duplicates, only {sizes_sorted} mm remained."
-        )
+        sizes_to_solve.append(size)
 
     manifest_path = _study_manifest_path(project_dir, run_name)
+    existing_manifest: dict[str, Any] | None = None
     if manifest_path.is_file():
-        if not overwrite:
-            existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            existing_sizes = ", ".join(
-                f"{entry['size']:g}" for entry in existing_manifest.get("sizes", [])
-            )
-            raise PipelineError(
-                f"A convergence study already exists for '{run_name}', created "
-                f"{existing_manifest.get('created_at', 'at an unknown time')}, "
-                f"with sizes: {existing_sizes} mm.\n"
-                f"\n"
-                f"Pass overwrite=True to replace it, or delete it first with "
-                f"delete_convergence_study()."
-            )
-        # overwrite=True: read the old manifest before deleting anything, so
-        # the old persisted folders are found by name, not guessed.
-        delete_convergence_study(project_dir, run_name)
+        existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    if existing_manifest is None and len(sizes_to_solve) < 2:
+        raise PipelineError(
+            "A convergence study needs at least two distinct mesh densities "
+            "to say anything about convergence - this run has no existing "
+            f"record yet, and only {sizes_to_solve} mm was given."
+        )
 
     print()
     print("=" * 70)
@@ -557,19 +589,24 @@ def run_convergence_study(
         print()
     print(f"  Reference: this run's own current ELEMENT_SIZE is {base_size:g} mm.")
     if reordered:
-        print(f"  Sizes were reordered to coarsest-first for reporting: "
-              f"{', '.join(f'{s:g}' for s in sizes_sorted)} mm")
+        print(f"  Sizes to solve this time, reordered to coarsest-first: "
+              f"{', '.join(f'{s:g}' for s in sizes_to_solve)} mm")
     else:
-        print(f"  Element sizes: {', '.join(f'{s:g}' for s in sizes_sorted)} mm")
-    # Element count grows with the cube of refinement, so the finest mesh is
-    # estimated from the coarsest before anything is solved. Anchored to the
-    # base run's own current ELEMENT_SIZE, not the coarsest requested size,
-    # since that is where an actual solved node count already exists to scale
-    # from.
-    finest_size = min(sizes_sorted)
+        print(f"  Sizes to solve this time: "
+              f"{', '.join(f'{s:g}' for s in sizes_to_solve)} mm")
+    # Element count grows with the cube of refinement, so the finest mesh
+    # ACTUALLY BEING SOLVED THIS CALL is estimated before anything is
+    # solved - not the record's overall historical finest, since sizes
+    # already solved in a previous call cost nothing this time and must not
+    # block a small addition just because the record has grown large.
+    # Anchored to the base run's own current ELEMENT_SIZE, not the coarsest
+    # requested size, since that is where an actual solved node count
+    # already exists to scale from.
+    finest_size = min(sizes_to_solve)
     growth = (base_size / finest_size) ** 3
-    print(f"  The finest requested mesh ({finest_size:g} mm) will have roughly "
-          f"{growth:.1f}x the elements of the current run's own mesh.")
+    print(f"  The finest mesh being solved this time ({finest_size:g} mm) will "
+          f"have roughly {growth:.1f}x the elements of the current run's own "
+          f"mesh.")
     print()
 
     existing_results = project_dir / "runs" / run_name / "results" / "parsed_results.npz"
@@ -579,8 +616,8 @@ def run_convergence_study(
             projected = current_nodes * growth
             if projected > NODE_CEILING:
                 raise PipelineError(
-                    f"The finest mesh in this study ({finest_size:g} mm) would have "
-                    f"roughly {projected:,.0f} nodes, above the "
+                    f"The finest mesh being solved this time ({finest_size:g} mm) "
+                    f"would have roughly {projected:,.0f} nodes, above the "
                     f"{NODE_CEILING:,} ceiling.\n"
                     f"\n"
                     f"That is likely to be very slow, and may exhaust memory and "
@@ -591,14 +628,14 @@ def run_convergence_study(
         except (KeyError, OSError):
             pass
 
-    records: list[dict[str, Any]] = []
+    new_records: list[dict[str, Any]] = []
     persisted: list[tuple[float, str]] = []
 
-    for index, size in enumerate(sizes_sorted):
+    for index, size in enumerate(sizes_to_solve):
         persisted_name, target_dir = _persisted_run(project_dir, run_name, size)
         persisted.append((size, persisted_name))
 
-        print(f"  [{index + 1}/{len(sizes_sorted)}]  {size:g} mm ...", end="", flush=True)
+        print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...", end="", flush=True)
 
         run_module.run(
             project_dir=project_dir,
@@ -649,12 +686,37 @@ def run_convergence_study(
             record["peak_node"] = None
             record["peak_on_boundaries"] = None
 
-        records.append(record)
+        new_records.append(record)
         print(f"  {record['nodes']:>7} nodes   "
               f"{record['max_displacement']:.6g} mm", end="")
         if record["peak_mises"] is not None:
             print(f"   {record['peak_mises']:.6g} MPa", end="")
         print()
+
+    # MERGE: combine this call's newly-solved records with whatever the
+    # existing record already had, keyed by element_size - a size just
+    # (re)solved replaces its old entry; every other previously-solved size
+    # is carried over untouched, including its own persisted run folder,
+    # which this call never touches. This is what makes "Create study"
+    # additive rather than one-shot: build_report(), the plots, and the
+    # extrapolation below all read this FULL merged list, not just the
+    # sizes solved in this particular call.
+    solved_sizes = {record["element_size"] for record in new_records}
+    carried_records = []
+    carried_persisted = []
+    if existing_manifest is not None:
+        carried_records = [
+            record for record in existing_manifest.get("records", [])
+            if record["element_size"] not in solved_sizes
+        ]
+        carried_persisted = [
+            (entry["size"], entry["run_name"])
+            for entry in existing_manifest.get("sizes", [])
+            if entry["size"] not in solved_sizes
+        ]
+
+    records = sorted(carried_records + new_records, key=lambda r: r["element_size"], reverse=True)
+    persisted_all = sorted(carried_persisted + persisted, key=lambda p: p[0], reverse=True)
 
     plot_paths = generate_convergence_plots(
         records, project_dir / "runs" / run_name / "results"
@@ -665,7 +727,8 @@ def run_convergence_study(
     # peak_on_boundaries == [] - see richardson_extrapolate()'s own hard
     # rule) - so the manifest can carry the finished numbers directly
     # rather than a report consumer needing to re-import and re-run this
-    # module's own extrapolation logic a second time.
+    # module's own extrapolation logic a second time. Always computed
+    # against the FULL merged record, per the additive model above.
     displacement_extrapolation = richardson_extrapolate(
         [record["element_size"] for record in records],
         [record["max_displacement"] for record in records],
@@ -686,9 +749,13 @@ def run_convergence_study(
         "base_element_size": base_size,
         "sizes": [
             {"size": size, "run_name": persisted_name}
-            for size, persisted_name in persisted
+            for size, persisted_name in persisted_all
         ],
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": (
+            existing_manifest["created_at"] if existing_manifest is not None
+            else datetime.now(timezone.utc).isoformat()
+        ),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
         "plots": {key: str(path) for key, path in plot_paths.items()},
         "records": records,
         "displacement_extrapolation": displacement_extrapolation,
@@ -878,19 +945,21 @@ def main(argv: list[str] | None = None) -> int:
     from core.logging_setup import setup_logging
 
     parser = argparse.ArgumentParser(
-        description="Solve at a set of mesh sizes and report convergence."
+        description="Solve a set of mesh sizes and merge them into the run's "
+                     "convergence record."
     )
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("run_name", type=str)
     parser.add_argument("--sizes", type=str, required=True,
                         help="Comma-separated element sizes to solve at, mm "
-                             "(e.g. \"5,4,3,2.5\"). At least two required.")
-    parser.add_argument("--overwrite", action="store_true",
-                        help="Replace an existing study for this run, deleting "
-                             "its persisted run folders first.")
+                             "(e.g. \"5,4,3,2.5\"). These are ADDED to (or, "
+                             "for a size already recorded, replace within) "
+                             "the run's existing convergence record - at "
+                             "least one; at least two if no record exists "
+                             "yet for this run.")
     parser.add_argument("--force", action="store_true",
-                        help="Attempt the study even if the finest mesh looks "
-                             "unreasonably large.")
+                        help="Attempt the study even if the finest newly-"
+                             "solved mesh looks unreasonably large.")
     args = parser.parse_args(argv)
 
     try:
@@ -905,7 +974,6 @@ def main(argv: list[str] | None = None) -> int:
         project_dir=args.project_dir,
         run_name=args.run_name,
         sizes=sizes,
-        overwrite=args.overwrite,
         force=args.force,
     )
     print(outcome["report"])

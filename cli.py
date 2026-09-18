@@ -448,12 +448,22 @@ def _current_element_size(project: str, run: str) -> float | None:
 
 def convergence_menu(project: str, run: str) -> None:
     """
-    Mesh Convergence submenu for one run: create, delete, view results, or
+    Mesh Convergence submenu for one run: add sizes, delete, view results, or
     view one individual tested size's own results.
 
-    Navigation confirmed directly with Alekh: Create study is always
+    Navigation confirmed directly with Alekh: Add mesh sizes is always
     available for a meshed+solved run; Delete study, View results, and
     View individual result only appear once a study actually exists.
+
+    The record is additive, not one-shot (confirmed directly with Alekh
+    after live testing showed the previous all-or-nothing model wasting a
+    full re-solve of every size just to add one more): every "Add mesh
+    sizes" invocation solves whatever sizes are typed and merges them into
+    the run's existing record. A typed size already present in the record
+    gets its own y/n re-solve confirmation, decided HERE before calling
+    tools.convergence.run_convergence_study() - that function itself always
+    (re)solves whatever it is given, per its own docstring's separation of
+    "decide" (this menu) from "do" (that function).
     """
     from core.logging_setup import PipelineError
     from tools import convergence
@@ -461,7 +471,7 @@ def convergence_menu(project: str, run: str) -> None:
     while True:
         manifest = _convergence_manifest(project, run)
 
-        actions: list[tuple[str, str]] = [("create", "Create study")]
+        actions: list[tuple[str, str]] = [("create", "Add mesh sizes to study")]
         if manifest is not None:
             actions.append(("delete", "Delete study"))
             actions.append(("view", "View results"))
@@ -472,29 +482,6 @@ def convergence_menu(project: str, run: str) -> None:
             return
 
         if action == "create":
-            if manifest is not None:
-                existing_sizes = ", ".join(
-                    f"{entry['size']:g}" for entry in manifest.get("sizes", [])
-                )
-                created = manifest.get("created_at", "at an unknown time")
-                print(f"\n  A convergence study already exists for {run}, "
-                      f"created {created},")
-                print(f"  with sizes: {existing_sizes} mm.")
-                try:
-                    confirm = input(
-                        "\n  Replace it with a new study? This deletes the "
-                        "existing study's own runs. [y/N] > "
-                    ).strip().lower()
-                except (EOFError, KeyboardInterrupt):
-                    print()
-                    continue
-                if confirm != "y":
-                    print("  Not replaced.\n")
-                    continue
-                overwrite = True
-            else:
-                overwrite = False
-
             current_size = _current_element_size(project, run)
             reminder = f" (your current run uses {current_size:g}mm)" if current_size else ""
             try:
@@ -514,16 +501,47 @@ def convergence_menu(project: str, run: str) -> None:
                 print(f"  Could not parse '{raw}' as a comma-separated list of "
                       f"numbers - try again, e.g. 5,4,3,2.5\n")
                 continue
-            if len(sizes) < 2:
-                print("  A convergence study needs at least two mesh sizes.\n")
+            if len(sizes) < 1:
+                print("  Enter at least one mesh size.\n")
+                continue
+
+            # Per-size re-solve confirmation: decided HERE, before calling
+            # into run_convergence_study(), which always (re)solves
+            # whatever it is given. A size the user declines to re-solve is
+            # simply left out of the call entirely - its existing entry and
+            # persisted run folder are untouched.
+            already_present = convergence.existing_study_sizes(PROJECTS_DIR / project, run)
+            sizes_to_solve = []
+            for size in sizes:
+                if size not in already_present or size in sizes_to_solve:
+                    sizes_to_solve.append(size)
+                    continue
+                try:
+                    confirm = input(
+                        f"\n  This run already has a {size:g}mm result. Re-solve "
+                        f"and overwrite it? [y/N] > "
+                    ).strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    continue
+                if confirm == "y":
+                    sizes_to_solve.append(size)
+                else:
+                    print(f"  Skipping {size:g}mm - existing result unchanged.\n")
+
+            if not sizes_to_solve:
+                print("  Nothing to solve.\n")
+                continue
+            if manifest is None and len(sizes_to_solve) < 2:
+                print("  A convergence study needs at least two mesh sizes "
+                      "the first time - enter two or more.\n")
                 continue
 
             try:
                 convergence.run_convergence_study(
                     project_dir=PROJECTS_DIR / project,
                     run_name=run,
-                    sizes=sizes,
-                    overwrite=overwrite,
+                    sizes=sizes_to_solve,
                 )
             except PipelineError as exc:
                 print(f"\n{exc}\n")

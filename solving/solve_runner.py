@@ -184,11 +184,12 @@ def _run_with_elapsed_indicator(
     reference_seconds: float | None = None,
     working_dir: Path | None = None,
     mesh_path: Path | None = None,
+    quiet: bool = False,
 ) -> subprocess.CompletedProcess:
     """
     Run a subprocess, printing a live progress line while it runs.
 
-    Three display states, tried in this order:
+    Three display states, tried in this order (unless `quiet` - see below):
       1. reference_seconds given (this same run's own previous solve time):
          a percentage labelled "(est., based on Ns last time)" - the
          tightest possible comparison, same mesh and same boundary
@@ -212,6 +213,17 @@ def _run_with_elapsed_indicator(
     reference - a solve legitimately taking longer than expected must never
     visually claim 100% before it has actually finished.
 
+    Args:
+        quiet: When True, replaces the percentage/elapsed-time ticker with a
+            plain, unchanging "Solving..." line with a simple animated dot
+            trail - no percentage, no elapsed time, no per-tick overwrite
+            noise. Confirmed with Alekh: this is specifically for a
+            convergence study's own repeated solves, where several runs'
+            worth of ticker noise in a row was unwanted; an ordinary,
+            single `fea run` solve is unaffected and keeps the percentage
+            display exactly as before, since callers pass quiet=False by
+            default.
+
     Returns an object exposing the same .returncode, .stdout and .stderr
     attributes subprocess.run(capture_output=True) would have returned, plus
     a .total_elapsed float (seconds) so the caller can record it for next
@@ -228,12 +240,21 @@ def _run_with_elapsed_indicator(
 
     rough_reference_seconds: float | None = None
     rough_source: str | None = None
-    if reference_seconds is None and working_dir is not None and mesh_path is not None:
+    if not quiet and reference_seconds is None and working_dir is not None and mesh_path is not None:
         rough = _estimate_from_other_runs(working_dir, mesh_path)
         if rough is not None:
             rough_reference_seconds, rough_source = rough
 
     def progress_line(elapsed: float) -> str:
+        if quiet:
+            # Plain, non-noisy indicator: a fixed message with a short dot
+            # trail that grows and wraps, no percentage or elapsed time -
+            # deliberately NOT reusing the normal ticker's estimate logic,
+            # which this mode exists specifically to avoid. Padded to the
+            # longest form ("Solving...") so a shrinking dot count does not
+            # leave a stray tail behind when overwritten in place.
+            dots = "." * (1 + int(elapsed) % 3)
+            return f"  Solving{dots}".ljust(len("  Solving..."))
         if reference_seconds is not None:
             pct = min(99, int((elapsed / reference_seconds) * 100))
             return (
@@ -278,7 +299,7 @@ def _run_with_elapsed_indicator(
 
 
 def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM_THREADS,
-         verbose: bool = False) -> Path:
+         verbose: bool = False, quiet: bool = False) -> Path:
     """
     Write the CalculiX input file and run the solver.
 
@@ -293,6 +314,11 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             parameter for symmetry with the rest of the pipeline's
             verbosity plumbing and in case a future change needs it here
             directly.
+        quiet: Replaces the percentage/elapsed-time progress ticker with a
+            plain "Solving..." indicator - see
+            _run_with_elapsed_indicator()'s own docstring. Does not affect
+            logging verbosity (that is `verbose`, above) - this only
+            changes the live progress line's own display.
 
     Returns:
         Path to the produced .frd result file.
@@ -338,6 +364,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         reference_seconds=reference_seconds,
         working_dir=working_dir,
         mesh_path=working_dir.parent / "mesh.msh",
+        quiet=quiet,
     )
 
     solver_log.write_text(

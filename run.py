@@ -237,7 +237,7 @@ def run(
             for name in required_tags
         }
 
-        frd_path = solve_runner.solve(model, results_dir, jobname, verbose=verbose)
+        frd_path = solve_runner.solve(model, results_dir, jobname, verbose=verbose, quiet=quiet)
 
     # ---------------------------------------------------------- postprocessing
     log.stage("--- Post-processing stage ---")
