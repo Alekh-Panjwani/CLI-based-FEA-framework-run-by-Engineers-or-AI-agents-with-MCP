@@ -24,6 +24,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from core.logging_setup import PipelineError
+
 PROJECT_ROOT = Path(__file__).parent.resolve()
 PROJECTS_DIR = PROJECT_ROOT / "projects"
 
@@ -504,7 +506,7 @@ def delete_project_menu(project: str) -> bool:
     return True
 
 
-def _ask_for_step_file() -> str | None:
+def _ask_for_step_file_macos() -> str | None:
     """
     Ask macOS for a STEP file via its native file-choosing dialog, and
     return the chosen path - or None if the user cancelled or the dialog
@@ -539,6 +541,55 @@ def _ask_for_step_file() -> str | None:
         return None
     path = result.stdout.strip()
     return path or None
+
+
+def _ask_for_step_file_windows() -> str | None:
+    """
+    Ask Windows for a STEP file via tkinter's native file-choosing dialog,
+    and return the chosen path - or None if the user cancelled.
+
+    WRITTEN TO SPEC, NOT TESTED - no Windows machine has been available to
+    verify this. See 05_ENVIRONMENT_AND_QUIRKS.txt.
+
+    Same standing-constraint reasoning as the macOS branch above: this is a
+    normal OS-level request for the user's own input, not a synthetic input
+    event. tkinter shows a genuine native Windows dialog, and only the user
+    clicks inside it - the code only reads back what they chose once they
+    are done, exactly the same distinction already recorded for the macOS
+    osascript dialog.
+    """
+    from tkinter import Tk, filedialog
+
+    root = Tk()
+    root.withdraw()  # No blank Tk window left visible behind the dialog.
+    try:
+        path = filedialog.askopenfilename(
+            title="Choose a STEP file for this project",
+            filetypes=[("STEP files", "*.step *.stp")],
+        )
+    finally:
+        root.destroy()
+    return path or None
+
+
+def _ask_for_step_file() -> str | None:
+    """
+    Ask the user for a STEP file via a native picker, and return the chosen
+    path - or None if the user cancelled or no dialog could be shown.
+
+    Branches by platform: macOS uses its native osascript dialog, Windows
+    uses tkinter.filedialog. Both branches return the same shape (str or
+    None) so callers never need to know which OS they are on.
+    """
+    if sys.platform == "darwin":
+        return _ask_for_step_file_macos()
+    if sys.platform == "win32":
+        return _ask_for_step_file_windows()
+    raise PipelineError(
+        f"No native STEP-file picker is available on this platform "
+        f"({sys.platform}). Copy the STEP file into the project's "
+        f"geometry folder directly instead."
+    )
 
 
 def pick_and_copy_step_file(geometry_dir: Path) -> None:
