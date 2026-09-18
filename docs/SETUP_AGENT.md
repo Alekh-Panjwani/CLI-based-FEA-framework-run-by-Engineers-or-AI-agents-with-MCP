@@ -333,7 +333,8 @@ core/materials/material_loader.py   name -> validated properties
 core/materials/library/*.json       one file per material
 core/materials/sources.md           provenance record; update when adding
 tagging/fingerprint.py              compute, store, re-match face/edge fingerprints
-tagging/pick.py                     CLI for coordinate-table-based tagging
+tagging/pick.py                     CLI for tagging by topological entity ID
+tagging/resolve.py                  CLI for tagging by geometric criteria (no GUI, no ID lookup)
 tagging/interactive.py              click-to-tag via the Gmsh GUI - the user's everyday tool
 tagging/setup_run.py                guided run-configuration builder (`fea setup`)
 meshing/gmsh_import.py              Gmsh session + unit-forced STEP import
@@ -424,6 +425,76 @@ bounding box was nearly the whole model's). Only constrained node sets are
 excluded, not loaded faces - a stress concentration under a load may be a
 real design feature, and folding it into the same exclusion risks hiding a
 genuine result.
+
+**`tagging/resolve.py`'s `--criteria` JSON schema, written down exactly
+because guessing it once already cost a wrong attempt.** All keys are
+top-level in one flat JSON object - never nested under a nested object -
+and any combination given is ANDed together:
+
+| Key | Shape | Required alongside |
+|---|---|---|
+| `normal` (faces) / `direction` (edges) | list of 3 numbers, a direction vector | `tolerance_deg` |
+| `tolerance_deg` | a number, max angular deviation in degrees | only meaningful with `normal`/`direction` present |
+| `size_min` | a number, inclusive lower bound on area (faces) or length (edges) | none - valid alone |
+| `size_max` | a number, inclusive upper bound | none - valid alone |
+| `centroid_near` | list of 3 numbers, a point | `radius` |
+| `radius` | a number, max distance from `centroid_near` | only meaningful with `centroid_near` present |
+
+The pairing check only runs one way: giving `normal` without `tolerance_deg`
+(or `centroid_near` without `radius`) raises `PipelineError` immediately
+("Criteria key 'normal' requires 'tolerance_deg' alongside it."). Giving
+`tolerance_deg` or `radius` alone, with no `normal`/`direction` or
+`centroid_near` to pair with, is **not** rejected - it is silently ignored,
+narrowing nothing, which usually surfaces as an ambiguity refusal listing
+every entity of that dimension rather than a clear "you forgot a key" error.
+If a query unexpectedly matches far more candidates than expected, re-check
+that every criterion is paired correctly before assuming the geometry itself
+is the problem.
+
+`normal`/`direction` matching reuses `fingerprint.py`'s existing
+`_unsigned_angle_deg`, which treats a vector and its exact opposite as
+identical (by original design, for re-matching a re-imported face whose OCC
+parametrisation may have flipped sign - see fingerprint.py's own "WHY
+DIRECTIONS ARE COMPARED UNSIGNED"). `resolve.py` inherited this as-is:
+`{"normal": [0,0,1], "tolerance_deg": 5}` matches a face pointing +Z **and**
+one pointing -Z equally. This is a known, currently-unresolved gap for
+resolve.py's own use case (confirmed on beam_cantilever: tag 5, direction
+`[-0.0, 0.0, -1.0]`, and tag 6, direction `[0.0, -0.0, 1.0]`, both matched
+the same `[0,0,1]` query) - to select one side only, add a second
+distinguishing criterion such as `centroid_near`/`radius` or a `size_min`/
+`size_max` bound that only one candidate satisfies. Do not rely on `normal`
+alone to disambiguate +Z from -Z until this is revisited.
+
+Real, working examples (run against `projects/beam_cantilever`):
+
+```bash
+# A single criterion, standalone - matches faces 3, 4, 5, 6 (area 8000):
+python -m tagging.resolve projects/beam_cantilever --dim face \
+    --criteria '{"size_min": 7000, "size_max": 9000}'
+
+# normal + tolerance_deg alone is ambiguous here (matches both Z faces,
+# see the unsigned-comparison note above):
+python -m tagging.resolve projects/beam_cantilever --dim face \
+    --criteria '{"normal": [0,0,1], "tolerance_deg": 5}'
+
+# Adding centroid_near narrows it to exactly one match (face 6, the +Z one):
+python -m tagging.resolve projects/beam_cantilever --dim face \
+    --criteria '{"normal": [0,0,1], "tolerance_deg": 5,
+                 "centroid_near": [200,10,20], "radius": 1}'
+# -> Matched: tag=6  centroid=[200.0, 10.0, 20.0]  size=8000.0000  direction=[0.0, -0.0, 1.0]
+
+# Edges use "direction" instead of "normal", same tolerance_deg pairing:
+python -m tagging.resolve projects/beam_cantilever --dim edge \
+    --criteria '{"direction": [1,0,0], "tolerance_deg": 5,
+                 "centroid_near": [200,0,0], "radius": 1}'
+# -> Matched: tag=9  centroid=[200.0, 0.0, 0.0]  size=400.0000  direction=[1.0, 0.0, -0.0]
+
+# Add --tag NAME to record the single resolved match to the manifest,
+# exactly as tagging.pick would:
+python -m tagging.resolve projects/beam_cantilever --dim face \
+    --criteria '{"normal": [0,0,1], "tolerance_deg": 5,
+                 "centroid_near": [200,10,20], "radius": 1}' --tag TOP_FACE
+```
 
 ---
 
