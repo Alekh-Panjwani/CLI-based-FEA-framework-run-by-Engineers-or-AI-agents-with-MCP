@@ -142,6 +142,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="With --results: hide the undeformed outline.")
     parser.add_argument("--screenshot", type=Path, default=None,
                         help="With --results: render off-screen to this image.")
+    parser.add_argument("--report-only", action="store_true",
+                        help="With --results: write the HTML/JSON report (and "
+                             "its isometric render) without opening the "
+                             "interactive PyVista window. For a mesh-"
+                             "convergence study's own 'View results', where "
+                             "the base run's single mesh isn't the point - "
+                             "the report's own convergence section covers "
+                             "every tested size.")
 
     args = parser.parse_args(argv)
     setup_logging()
@@ -238,6 +246,9 @@ def main(argv: list[str] | None = None) -> int:
         results_dir=results_dir,
         material=load_run_material(run_dir),
     )
+
+    if args.report_only:
+        return 0
 
     quick_view.quick_view(
         vtu_path=vtu_path,

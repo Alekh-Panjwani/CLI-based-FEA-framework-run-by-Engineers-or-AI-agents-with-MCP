@@ -570,7 +570,13 @@ def convergence_menu(project: str, run: str) -> None:
             # C's report_writer.py already includes the convergence section
             # whenever convergence_study.json exists, so there is no
             # separate convergence-only report to build or open here.
-            execute("view.py", [f"projects/{project}", run, "--results"])
+            # --report-only skips the interactive PyVista window this
+            # command would normally also open: that window always shows
+            # the BASE run's own single mesh, which is not what "View
+            # results" means for a study spanning several different mesh
+            # sizes - the report's own convergence section (charts across
+            # every tested size) is the actually relevant view here.
+            execute("view.py", [f"projects/{project}", run, "--results", "--report-only"])
 
         elif action == "view_one":
             sizes = manifest.get("sizes", [])
