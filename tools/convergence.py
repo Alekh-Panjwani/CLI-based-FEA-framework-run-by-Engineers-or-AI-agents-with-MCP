@@ -166,6 +166,239 @@ def _node_sets_from_input(inp_path: Path) -> dict[str, set[int]]:
     return sets
 
 
+def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | None:
+    """
+    Estimate the mesh-independent (h -> 0) limit of a converging sequence
+    using the finest three points, via generalized Richardson extrapolation
+    for UNEQUAL refinement ratios (Celik et al. 2008 / Roache's GCI method) -
+    NOT the simple constant-ratio two-point formula, which silently produces
+    a wrong limit and a wrong apparent order when the refinement ratio
+    between steps is not constant (confirmed against real literature before
+    implementing, since this project's sizes list is user-supplied and has
+    no reason to be evenly spaced, e.g. [5, 4, 3, 2.5]).
+
+    Args:
+        sizes: Element sizes, mm. Any order - internally sorted ascending
+            (finest first) to select the finest three points.
+        values: The corresponding result values (e.g. max displacement or
+            peak stress) at each size, same order as `sizes`.
+
+    Returns:
+        A dict with keys "extrapolated_value", "apparent_order",
+        "finest_size", "finest_value", "percent_from_estimate" (how far the
+        finest tested value sits from the extrapolated estimate, as a
+        fraction) - or None if fewer than 3 points are available, or the
+        computed apparent order is nonsensical (non-positive, meaning the
+        sequence is not actually behaving like a converging power series -
+        e.g. diverging without bound, as peak stress does at a singularity).
+        A None result must be treated as "cannot estimate," never defaulted
+        to a printed zero or an omitted-but-implied value.
+
+    KNOWN, NAMED LIMITATION (a genuine mathematical property of 3-point
+    Richardson extrapolation, not an implementation gap): the monotonic-
+    convergence-ratio guard used here (same sign, and the finer pair's
+    difference smaller in magnitude than the coarser pair's - the standard
+    GCI/Celik et al. criterion, 0 < eps21/eps32 < 1) correctly rejects
+    oscillating sequences and STRONG/FAST divergence (confirmed directly:
+    a synthetic f(h)=1/h singularity-mimic correctly returns None). It
+    CANNOT, from only 3 points, always distinguish genuine slow
+    convergence from a WEAK power-law divergence (e.g. a synthetic
+    f(h)=100*h^-0.3 case still satisfies the same local ratio test and
+    produces a plausible-looking but wrong extrapolated value - confirmed
+    directly, not theorised). This is a known property of small-sample
+    Richardson extrapolation in the literature, not something a stricter
+    threshold can cleanly close without also risking rejecting genuinely
+    slow-but-real engineering convergence, so no such threshold is applied
+    here. For THIS pipeline's actual singularity behaviour (a re-entrant
+    corner or point-load stress concentration), the growth is typically
+    much sharper than a weak 0.3-order case, so the guard is expected to
+    catch the practically-relevant failure mode - but this is not an
+    airtight guarantee for an arbitrary sequence, and should not be
+    represented as one.
+    """
+    if len(sizes) < 3:
+        return None
+
+    paired = sorted(zip(sizes, values), key=lambda pair: pair[0])
+    (h1, f1), (h2, f2), (h3, f3) = paired[0], paired[1], paired[2]
+
+    eps21 = f2 - f1
+    eps32 = f3 - f2
+
+    # Both differences must be non-zero and of the same sign for the
+    # three-point series to behave like a single converging power law at
+    # all - if the sequence has reversed direction or gone flat between
+    # steps, there is no sensible order to fit.
+    if eps21 == 0 or eps32 == 0:
+        return None
+    if (eps32 > 0) != (eps21 > 0):
+        return None
+
+    # GENUINE CONVERGENCE REQUIRES THE FINER PAIR'S DIFFERENCE TO BE
+    # SMALLER IN MAGNITUDE THAN THE COARSER PAIR'S - this is what "closing
+    # in on a limit as h -> 0" actually means, and it is NOT automatically
+    # guaranteed by a positive fitted apparent order alone. A sequence like
+    # f(h) = 1/h (a genuine singularity-growth pattern) technically fits a
+    # power law with a positive-looking p from the formula below, but its
+    # successive differences GROW rather than shrink as the mesh refines -
+    # confirmed directly by testing this exact case before relying on the
+    # order check alone, which missed it. Reject before ever computing an
+    # apparent order from a sequence that is not actually behaving this way.
+    if abs(eps21) >= abs(eps32):
+        return None
+
+    r21 = h2 / h1
+    r32 = h3 / h2
+    s = 1 if (eps32 / eps21) > 0 else -1
+
+    try:
+        # Fixed-point iteration for the implicit apparent-order equation
+        # (Celik et al. 2008): p = (1/ln r21) * |ln|eps32/eps21| + q(p)|,
+        # q(p) = ln((r21^p - s) / (r32^p - s)). Starting from q=0 and
+        # iterating converges quickly for a genuinely well-behaved sequence;
+        # a sequence that does not actually converge like a power law
+        # (diverging, oscillating) will fail to settle or produce a
+        # nonsensical p, caught below rather than trusted.
+        q = 0.0
+        p = abs(np.log(abs(eps32 / eps21)) + q) / np.log(r21)
+        for _ in range(50):
+            denom21 = r21 ** p - s
+            denom32 = r32 ** p - s
+            if denom21 == 0 or denom32 == 0 or denom21 / denom32 <= 0:
+                return None
+            q = np.log(denom21 / denom32)
+            new_p = abs(np.log(abs(eps32 / eps21)) + q) / np.log(r21)
+            if abs(new_p - p) < 1e-9:
+                p = new_p
+                break
+            p = new_p
+    except (ValueError, ZeroDivisionError, FloatingPointError):
+        return None
+
+    # A non-positive or absurdly large apparent order means the three
+    # points are not actually behaving like a converging power series -
+    # exactly the diverging-toward-a-singularity case this function must
+    # refuse to extrapolate, per this project's own founding discipline
+    # against confident wrong numbers.
+    if not np.isfinite(p) or p <= 0 or p > 20:
+        return None
+
+    extrapolated = f1 + (f1 - f2) / (r21 ** p - 1)
+    if not np.isfinite(extrapolated):
+        return None
+
+    percent_from_estimate = (
+        abs((f1 - extrapolated) / extrapolated) if extrapolated else None
+    )
+    if percent_from_estimate is None or not np.isfinite(percent_from_estimate):
+        return None
+
+    return {
+        "extrapolated_value": float(extrapolated),
+        "apparent_order": float(p),
+        "finest_size": float(h1),
+        "finest_value": float(f1),
+        "percent_from_estimate": float(percent_from_estimate),
+    }
+
+
+def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) -> dict[str, Path]:
+    """
+    Render displacement-vs-size and stress-vs-size PNG charts for a
+    completed convergence study.
+
+    Args:
+        records: The study's records, sorted coarsest-first (as
+            run_convergence_study() builds them).
+        output_dir: Where to save the PNGs - the base run's own results
+            folder, matching how every other per-run output file
+            (parsed_results.npz, the solver log, the HTML report) already
+            lives alongside the run it belongs to.
+
+    Returns:
+        {"displacement": Path, "stress": Path} - only the "stress" key is
+        present if any record actually has a peak_mises value.
+    """
+    import matplotlib
+    matplotlib.use("Agg")  # Headless: this runs from a CLI/solver context
+                            # with no guaranteed display, same reasoning as
+                            # every other non-interactive image this
+                            # pipeline writes to disk.
+    import matplotlib.pyplot as plt
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    paths: dict[str, Path] = {}
+
+    sizes = [record["element_size"] for record in records]
+    displacements = [record["max_displacement"] for record in records]
+
+    disp_extrap = richardson_extrapolate(sizes, displacements)
+
+    fig, ax = plt.subplots(figsize=(7, 5))
+    ax.plot(sizes, displacements, "o-", color="#1f6feb", label="solved values")
+    if disp_extrap is not None:
+        ax.axhline(
+            disp_extrap["extrapolated_value"], color="#d1242f", linestyle="--",
+            label="estimated converged value",
+        )
+    ax.set_xlabel("Element size (mm)")
+    ax.set_ylabel("Max displacement (mm)")
+    ax.set_title("Mesh convergence - displacement")
+    ax.invert_xaxis()  # Finer mesh (smaller size) reads left-to-right as
+                        # "more refined", matching the printed table's own
+                        # coarsest-to-finest reading order reversed visually
+                        # for the more common "refining rightward" chart
+                        # convention.
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    disp_path = output_dir / "convergence_displacement.png"
+    fig.savefig(disp_path, dpi=150)
+    plt.close(fig)
+    paths["displacement"] = disp_path
+
+    stresses = [record.get("peak_mises") for record in records]
+    if all(value is not None for value in stresses):
+        on_boundaries = records[-1].get("peak_on_boundaries")
+        # Guard, per the hard rule confirmed with Alekh: extrapolation for
+        # stress is computed ONLY when the peak is confirmed away from
+        # every boundary condition (on_boundaries == [], the empty-list
+        # case _node_sets_from_input/locate_peak_stress produces for
+        # "checked and genuinely away from all of them" - distinct from
+        # None/-1, which means unknown, not confirmed either way).
+        stress_extrap = (
+            richardson_extrapolate(sizes, stresses) if on_boundaries == [] else None
+        )
+
+        fig, ax = plt.subplots(figsize=(7, 5))
+        ax.plot(sizes, stresses, "o-", color="#1f6feb", label="solved values")
+        if stress_extrap is not None:
+            ax.axhline(
+                stress_extrap["extrapolated_value"], color="#d1242f", linestyle="--",
+                label="estimated converged value",
+            )
+        ax.set_xlabel("Element size (mm)")
+        ax.set_ylabel("Peak von Mises stress (MPa)")
+        if on_boundaries:
+            ax.set_title(
+                "Mesh convergence - peak stress\n"
+                "(expected divergence at a boundary condition - not a mesh-quality failure)"
+            )
+        else:
+            ax.set_title("Mesh convergence - peak stress")
+        ax.invert_xaxis()
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+        stress_path = output_dir / "convergence_stress.png"
+        fig.savefig(stress_path, dpi=150)
+        plt.close(fig)
+        paths["stress"] = stress_path
+
+    return paths
+
+
 def locate_peak_stress(results_dir: Path) -> tuple[int, list[str]]:
     """
     Find the peak stress node and which named boundary conditions it belongs to.
@@ -341,6 +574,10 @@ def run_convergence_study(
             print(f"   {record['peak_mises']:.6g} MPa", end="")
         print()
 
+    plot_paths = generate_convergence_plots(
+        records, project_dir / "runs" / run_name / "results"
+    )
+
     manifest = {
         "run_name": run_name,
         "base_element_size": base_size,
@@ -349,10 +586,11 @@ def run_convergence_study(
             for size, persisted_name in persisted
         ],
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "plots": {key: str(path) for key, path in plot_paths.items()},
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    return {"records": records, "report": build_report(records)}
+    return {"records": records, "report": build_report(records), "plots": plot_paths}
 
 
 def build_report(records: list[dict[str, Any]]) -> str:
@@ -423,11 +661,26 @@ def build_report(records: list[dict[str, Any]]) -> str:
             "  further and repeat before relying on this result.",
         ]
 
+    disp_extrap = richardson_extrapolate(
+        [record["element_size"] for record in records],
+        [record["max_displacement"] for record in records],
+    )
+    if disp_extrap is not None:
+        lines += [
+            "",
+            f"  Estimated true converged displacement: "
+            f"{disp_extrap['extrapolated_value']:.6g} mm "
+            f"(finest mesh is {disp_extrap['percent_from_estimate']:.2%} from "
+            f"this estimate).",
+        ]
+
     if records[-1].get("peak_mises") is not None:
         stress_change = abs(
             (records[-1]["peak_mises"] - records[-2]["peak_mises"])
             / records[-2]["peak_mises"]
         ) if records[-2]["peak_mises"] else 0.0
+
+        on_boundaries = records[-1].get("peak_on_boundaries")
 
         lines.append("")
         if stress_change <= STRESS_TOLERANCE:
@@ -440,7 +693,6 @@ def build_report(records: list[dict[str, Any]]) -> str:
                 f"  PEAK STRESS HAS NOT SETTLED, moving {stress_change:.2%} on the last "
                 f"refinement."
             )
-            on_boundaries = records[-1].get("peak_on_boundaries")
             lines.append("")
             if on_boundaries:
                 names = ", ".join(on_boundaries)
@@ -468,6 +720,27 @@ def build_report(records: list[dict[str, Any]]) -> str:
                     "  Check where the peak is before refining further. On a boundary",
                     "  condition it will never settle, because the elastic solution there",
                     "  is singular. In open material it should, and has not.",
+                ]
+
+        # HARD RULE, not a style choice: extrapolation for stress is
+        # computed and shown ONLY when the peak is confirmed away from
+        # every boundary condition (on_boundaries == [], not merely
+        # falsy/unknown). Showing an estimated "true converged value" for a
+        # sequence that is genuinely diverging toward a singularity would
+        # itself be exactly the confident wrong number this project exists
+        # to prevent.
+        if on_boundaries == []:
+            stress_extrap = richardson_extrapolate(
+                [record["element_size"] for record in records],
+                [record["peak_mises"] for record in records],
+            )
+            if stress_extrap is not None:
+                lines += [
+                    "",
+                    f"  Estimated true converged peak stress: "
+                    f"{stress_extrap['extrapolated_value']:.6g} MPa "
+                    f"(finest mesh is {stress_extrap['percent_from_estimate']:.2%} "
+                    f"from this estimate).",
                 ]
 
     lines += [
