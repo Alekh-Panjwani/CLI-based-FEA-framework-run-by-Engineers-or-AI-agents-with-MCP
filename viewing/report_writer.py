@@ -591,6 +591,80 @@ _CONVERGENCE_DETAIL = (
     "converge toward."
 )
 
+FLAT_SPREAD_THRESHOLD = 0.02
+"""A metric's total spread (max - min across every tested size, as a
+fraction of the mean - see _percent_spread()'s own docstring for exactly
+why the mean and not e.g. the finest value) at or below this counts as
+"already flat" for narrative purposes. Deliberately the same 2% used for
+DISPLACEMENT_TOLERANCE in tools/convergence.py - both answer the same
+underlying question ("has this number stopped moving"), just applied to
+the whole record instead of only the last refinement step."""
+
+# Nominal order of convergence for this pipeline's ONLY element type
+# (meshing/mesh_config.py: second-order/quadratic tetrahedra, C3D10 - no
+# other element type exists to branch on). A complete quadratic
+# displacement interpolation gives a theoretical order of ~2 for
+# displacement; stress is obtained by differentiating that field once,
+# which drops the theoretical order to ~1 (standard FEM interpolation-
+# theory result, e.g. Zienkiewicz & Taylor). The OBSERVED/fitted order from
+# a real, non-idealised 3-point mesh sequence routinely departs from this
+# theoretical value without indicating a bad study - Celik et al. (2008)
+# and Roache's own GCI literature both note this explicitly, since Gmsh's
+# unstructured tetrahedral refinement does not hold a constant refinement
+# ratio or reproduce geometrically similar meshes between levels, and a
+# reported PEAK/max value (rather than an integrated norm) is sensitive to
+# exactly which node attains it, which can shift between refinement
+# levels. The ranges below are accordingly a plausibility band, not a pass/
+# fail threshold - roughly 0.5x-1.5x the theoretical order for each
+# quantity, matching that literature's own guidance.
+DISPLACEMENT_APPARENT_ORDER_RANGE = (1.0, 3.0)
+STRESS_APPARENT_ORDER_RANGE = (0.7, 1.5)
+
+
+def _percent_spread(values: list[float]) -> float | None:
+    """
+    Total variation across a full set of tested values, as a fraction of
+    their mean: (max - min) / mean.
+
+    The mean, not the finest value, is used as the reference - it is a
+    single stable number representative of the whole record rather than
+    one that shifts depending on which size happens to be finest, and is
+    the natural reference when the record may be non-monotonic (as
+    already-converged/flat stress typically is) rather than cleanly
+    approaching a limit.
+
+    Returns None if fewer than 2 values, or the mean is zero (a spread
+    percentage is meaningless against a zero reference).
+    """
+    if len(values) < 2:
+        return None
+    mean = sum(values) / len(values)
+    if not mean:
+        return None
+    return (max(values) - min(values)) / abs(mean)
+
+
+def _apparent_order_note(order: float, expected_range: tuple[float, float],
+                          quantity: str) -> str:
+    """Plain-language sentence placing a fitted apparent order against this
+    pipeline's own expected range for `quantity` (see the module-level
+    range constants' own docstring for the reasoning behind the numbers)."""
+    low, high = expected_range
+    if low <= order <= high:
+        return (
+            f"The apparent order of convergence ({order:.2g}) is consistent "
+            f"with what is expected for this pipeline's second-order "
+            f"(C3D10) tetrahedral mesh."
+        )
+    return (
+        f"The apparent order of convergence ({order:.2g}) falls outside the "
+        f"{low:.1f}-{high:.1f} range typically expected for this pipeline's "
+        f"second-order (C3D10) tetrahedral mesh for {quantity} - worth a "
+        f"second look, though this can also happen from an unstructured "
+        f"tetrahedral refinement sequence without indicating a genuine "
+        f"problem."
+    )
+
 
 def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     """
@@ -647,12 +721,59 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             )
             return None
 
+    max_displacement_values = [record["max_displacement"] for record in records]
+    peak_mises_values = [record.get("peak_mises") for record in records]
+    stress_values_present = [v for v in peak_mises_values if v is not None]
+
+    displacement_percent_spread = _percent_spread(max_displacement_values)
+    stress_percent_spread = _percent_spread(stress_values_present)
+
+    displacement_apparent_order = (
+        displacement_extrapolation["apparent_order"] if displacement_extrapolation else None
+    )
+    displacement_apparent_order_reasonable = (
+        DISPLACEMENT_APPARENT_ORDER_RANGE[0] <= displacement_apparent_order
+        <= DISPLACEMENT_APPARENT_ORDER_RANGE[1]
+        if displacement_apparent_order is not None else None
+    )
+    stress_apparent_order = (
+        stress_extrapolation["apparent_order"] if stress_extrapolation else None
+    )
+    stress_apparent_order_reasonable = (
+        STRESS_APPARENT_ORDER_RANGE[0] <= stress_apparent_order <= STRESS_APPARENT_ORDER_RANGE[1]
+        if stress_apparent_order is not None else None
+    )
+
+    # WHY stress_extrapolation is null, when it is - distinguishing a
+    # genuine boundary singularity (case a) from the peak already being
+    # essentially flat/converged (case b, a GOOD outcome, not a gap) from
+    # a third, rarer case: away from every boundary, not flat, but still
+    # guard-rejected by richardson_extrapolate() itself for some other
+    # reason (e.g. fewer than 3 sizes tested, or a non-monotonic ratio that
+    # is not simply noise-level flat). Computed here, once, as a real,
+    # named field - never left for a reader to infer from a bare null.
+    stress_extrapolation_null_reason: str | None = None
+    if stress_extrapolation is None:
+        if is_singularity:
+            stress_extrapolation_null_reason = "boundary_singularity"
+        elif peak_on_boundaries == []:
+            if stress_percent_spread is not None and stress_percent_spread <= FLAT_SPREAD_THRESHOLD:
+                stress_extrapolation_null_reason = "already_flat"
+            else:
+                stress_extrapolation_null_reason = "insufficient_trend"
+        else:
+            # peak_on_boundaries is None - never actually determined for
+            # this run (e.g. a run with no CONSTRAINTS, so
+            # _clean_peak_stress() had nothing to check) - genuinely
+            # unknown, not one of the two named cases.
+            stress_extrapolation_null_reason = "boundary_status_unknown"
+
     data: dict[str, Any] = {
         "base_element_size_mm": manifest.get("base_element_size"),
         "sizes_mm": [record["element_size"] for record in records],
         "nodes": [record["nodes"] for record in records],
-        "max_displacement_mm": [record["max_displacement"] for record in records],
-        "peak_mises_mpa": [record.get("peak_mises") for record in records],
+        "max_displacement_mm": max_displacement_values,
+        "peak_mises_mpa": peak_mises_values,
         "peak_on_boundary": is_singularity,
         "peak_boundary_names": peak_on_boundaries if peak_on_boundaries else [],
         "displacement_extrapolated_mm": (
@@ -663,12 +784,19 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             displacement_extrapolation["percent_from_estimate"]
             if displacement_extrapolation else None
         ),
+        "displacement_apparent_order": displacement_apparent_order,
+        "displacement_apparent_order_reasonable": displacement_apparent_order_reasonable,
+        "displacement_percent_spread": displacement_percent_spread,
         "stress_extrapolated_mpa": (
             stress_extrapolation["extrapolated_value"] if stress_extrapolation else None
         ),
         "stress_percent_from_estimate": (
             stress_extrapolation["percent_from_estimate"] if stress_extrapolation else None
         ),
+        "stress_apparent_order": stress_apparent_order,
+        "stress_apparent_order_reasonable": stress_apparent_order_reasonable,
+        "stress_percent_spread": stress_percent_spread,
+        "stress_extrapolation_null_reason": stress_extrapolation_null_reason,
         "displacement_plot_path": _relative_plot_path("displacement"),
         "stress_plot_path": _relative_plot_path("stress"),
         "created_at": manifest.get("created_at"),
@@ -692,13 +820,35 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         headline = "Mesh convergence study on record"
 
     detail_parts = [_CONVERGENCE_DETAIL]
+
+    if displacement_percent_spread is not None:
+        detail_parts.append(
+            f"Displacement varied by {displacement_percent_spread:.2%} in total "
+            f"across every mesh size tested."
+        )
+
     if displacement_extrapolation:
         detail_parts.append(
-            f"Estimated true converged displacement: "
-            f"{displacement_extrapolation['extrapolated_value']:.6g} mm "
-            f"(finest mesh is {displacement_extrapolation['percent_from_estimate']:.2%} "
-            f"from this estimate)."
+            f"The finest mesh tested ({records[-1]['element_size']:g}mm) is "
+            f"estimated to be within "
+            f"{displacement_extrapolation['percent_from_estimate']:.2%} of the "
+            f"true converged displacement "
+            f"({displacement_extrapolation['extrapolated_value']:.6g} mm)."
         )
+        detail_parts.append(
+            _apparent_order_note(
+                displacement_apparent_order, DISPLACEMENT_APPARENT_ORDER_RANGE,
+                "displacement",
+            )
+        )
+
+    if stress_percent_spread is not None:
+        detail_parts.append(
+            f"Peak stress (away from constraints) varied by "
+            f"{stress_percent_spread:.2%} in total across every mesh size "
+            f"tested."
+        )
+
     if is_singularity:
         names = ", ".join(peak_on_boundaries)
         detail_parts.append(
@@ -707,12 +857,36 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             f"the mesh. Quote a stress from away from the boundary "
             f"conditions instead."
         )
-    elif peak_on_boundaries == [] and stress_extrapolation:
+    elif stress_extrapolation:
         detail_parts.append(
-            f"Estimated true converged peak stress: "
-            f"{stress_extrapolation['extrapolated_value']:.6g} MPa "
-            f"(finest mesh is {stress_extrapolation['percent_from_estimate']:.2%} "
-            f"from this estimate)."
+            f"The finest mesh tested is estimated to be within "
+            f"{stress_extrapolation['percent_from_estimate']:.2%} of the true "
+            f"converged peak stress "
+            f"({stress_extrapolation['extrapolated_value']:.6g} MPa)."
+        )
+        detail_parts.append(
+            _apparent_order_note(
+                stress_apparent_order, STRESS_APPARENT_ORDER_RANGE, "stress",
+            )
+        )
+    elif stress_extrapolation_null_reason == "already_flat":
+        detail_parts.append(
+            f"Peak stress has not been extrapolated: it is already "
+            f"essentially flat across the study "
+            f"({stress_percent_spread:.2%} total spread), so there is no "
+            f"real trend to fit toward a finer-mesh estimate. This is not a "
+            f"boundary artefact - it means the stress has already "
+            f"converged, and that is a good outcome, not missing "
+            f"information."
+        )
+    elif stress_extrapolation_null_reason == "insufficient_trend":
+        detail_parts.append(
+            "Peak stress has not been extrapolated: it is away from every "
+            "boundary condition but does not show a clean, monotonically "
+            "closing-in trend across the sizes tested, so no reliable "
+            "estimate could be fit. This is different from a boundary "
+            "singularity - it may simply need one or two more mesh sizes "
+            "before a trend is clear."
         )
 
     return {

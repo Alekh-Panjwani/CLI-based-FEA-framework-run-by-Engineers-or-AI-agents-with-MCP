@@ -44,7 +44,8 @@ p.narrative { color: #444; line-height: 1.55; margin: 0.6rem 0; font-size: 0.98r
 <table class="kv">
 <tr><th>Project</th><td>beam_cantilever</td></tr>
 <tr><th>Run</th><td>my_first_run</td></tr>
-<tr><th>Generated</th><td>2026-09-17T21:28:06</td></tr>
+<tr><th>Generated</th><td>2026-09-18T20:30:56</td></tr>
+<tr><th>Material</th><td>Stainless Steel AISI 304, annealed</td></tr>
 <tr><th>Element size</th><td>5 mm</td></tr>
 </table>
 <h3>Constraints</h3>
@@ -59,5 +60,14 @@ p.narrative { color: #444; line-height: 1.55; margin: 0.6rem 0; font-size: 0.98r
 <tr><th>Max von Mises (whole model)</th><td>150.487 MPa</td></tr>
 <tr><th>Max von Mises (clean, away from constraints)</th><td>145.512 MPa</td></tr>
 </table>
-<div class="check pass"><div class="check-headline"><span class="badge pass">PASS</span> Peak stress is comfortably within yield.</div><p class="narrative">The linear-elastic assumption holds for this run.</p></div></div><div class="panel wide"><h2>Render</h2><p><em>No render was available for this run.</em></p></div></div>
+<div class="check pass"><div class="check-headline"><span class="badge pass">PASS</span> Peak stress is comfortably within yield.</div><p class="narrative">The linear-elastic assumption holds for this run.</p></div></div><div class="panel"><h2>Mesh Convergence</h2><p class="narrative">Solving the same problem at a set of user-chosen mesh sizes and comparing the answer. Displacement is expected to settle to a stable value; peak stress often does not, because a stress singularity at a sharp corner under a load or constraint has no true finite value for any mesh to converge toward. Displacement varied by 0.07% in total across every mesh size tested. The finest mesh tested (2mm) is estimated to be within 0.01% of the true converged displacement (4.14283 mm). The apparent order of convergence (1.7) is consistent with what is expected for this pipeline&#x27;s second-order (C3D10) tetrahedral mesh. Peak stress (away from constraints) varied by 0.89% in total across every mesh size tested. Peak stress has not been extrapolated: it is already essentially flat across the study (0.89% total spread), so there is no real trend to fit toward a finer-mesh estimate. This is not a boundary artefact - it means the stress has already converged, and that is a good outcome, not missing information.</p>
+<table class="data"><thead><tr><th>Element size (mm)</th><th>Nodes</th><th>Max displacement (mm)</th><th>Peak stress (MPa)</th></tr></thead><tbody>
+<tr><td>7</td><td>6176</td><td>4.13936</td><td>144.661</td></tr>
+<tr><td>6</td><td>8301</td><td>4.14068</td><td>145.953</td></tr>
+<tr><td>4</td><td>22114</td><td>4.14132</td><td>145.509</td></tr>
+<tr><td>3</td><td>48048</td><td>4.1419</td><td>145.577</td></tr>
+<tr><td>2</td><td>145339</td><td>4.14236</td><td>145.505</td></tr>
+</tbody></table>
+<img src="results/convergence_displacement.png" alt="Displacement vs mesh size" class="render">
+<img src="results/convergence_stress.png" alt="Peak stress vs mesh size" class="render"></div><div class="panel wide"><h2>Render</h2><img src="render_my_first_run.png" alt="Isometric render" class="render"></div></div>
 </body></html>
