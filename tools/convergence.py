@@ -32,7 +32,9 @@ of refinement will settle it and that the value should not be quoted.
 Stress away from boundary conditions converges normally and is judged normally.
 """
 
+import json
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -48,15 +50,11 @@ DISPLACEMENT_TOLERANCE = 0.02
 STRESS_TOLERANCE = 0.05
 """Stress converges more slowly than displacement, so it gets more room."""
 
-DEFAULT_REFINEMENT_STEPS = 3
-DEFAULT_RATIO = 1.3
-"""Each step divides the element size by this.
-
-Element count grows with the CUBE of the refinement, so this number matters
-more than it looks. Three steps at 1.3 spans a factor of 1.7 in element size,
-which is roughly a five-fold increase in element count - enough to show a
-trend. The same three steps at 1.5 would be an eleven-fold increase, which on
-an already-large model is how you exhaust memory and get the solver killed."""
+STUDY_MANIFEST_NAME = "convergence_study.json"
+"""Lives inside the base run's own folder (runs/<run_name>/), not a temporary
+location - Prompts C and D read this to know whether a study exists for a
+given run and what is in it, so its schema is depended on exactly as written
+here."""
 
 NODE_CEILING = 250_000
 """Refuse to attempt a mesh larger than this without being asked explicitly.
@@ -66,15 +64,23 @@ finest mesh before solving anything, and stopping if it looks unreasonable, is
 better than discovering the problem two solves in."""
 
 
-def _temporary_run(project_dir: Path, run_name: str, element_size: float,
-                   index: int) -> tuple[str, Path]:
-    """Create a throwaway run directory with one element size changed."""
+def _format_size(size: float) -> str:
+    """Render a mesh size for a folder name: e.g. 2.5 -> "2.5", 5 -> "5"."""
+    return f"{size:g}"
+
+
+def _study_manifest_path(project_dir: Path, run_name: str) -> Path:
+    return project_dir / "runs" / run_name / STUDY_MANIFEST_NAME
+
+
+def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tuple[str, Path]:
+    """Create a permanently-named run directory with one element size changed."""
     source = project_dir / "runs" / run_name / "run_config.py"
     if not source.is_file():
         raise PipelineError(f"No run configuration at {source}")
 
-    temporary_name = f"_convergence_{index}"
-    target_dir = project_dir / "runs" / temporary_name
+    persisted_name = f"{run_name}_converge_{_format_size(element_size)}mm"
+    target_dir = project_dir / "runs" / persisted_name
     if target_dir.exists():
         shutil.rmtree(target_dir)
     target_dir.mkdir(parents=True)
@@ -92,7 +98,38 @@ def _temporary_run(project_dir: Path, run_name: str, element_size: float,
         lines.append(f"ELEMENT_SIZE = {element_size:g}")
 
     (target_dir / "run_config.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return temporary_name, target_dir
+    return persisted_name, target_dir
+
+
+def delete_convergence_study(project_dir: Path, run_name: str) -> None:
+    """
+    Delete an existing convergence study's persisted run folders and its
+    manifest.
+
+    Reads which folders to delete from the manifest itself, not by guessing
+    the naming convention, so a study built under a future naming change is
+    still deleted correctly by whichever version of this function wrote it.
+
+    Raises:
+        PipelineError: If no study exists for this run_name.
+    """
+    project_dir = Path(project_dir).resolve()
+    manifest_path = _study_manifest_path(project_dir, run_name)
+    if not manifest_path.is_file():
+        raise PipelineError(
+            f"No convergence study exists for '{run_name}' - nothing to delete."
+        )
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for size_entry in manifest.get("sizes", []):
+        folder_name = size_entry.get("run_name")
+        if not folder_name:
+            continue
+        folder = project_dir / "runs" / folder_name
+        if folder.exists():
+            shutil.rmtree(folder, ignore_errors=True)
+
+    manifest_path.unlink()
 
 
 def _node_sets_from_input(inp_path: Path) -> dict[str, set[int]]:
@@ -160,22 +197,24 @@ def locate_peak_stress(results_dir: Path) -> tuple[int, list[str]]:
 def run_convergence_study(
     project_dir: Path,
     run_name: str,
-    steps: int = DEFAULT_REFINEMENT_STEPS,
-    ratio: float = DEFAULT_RATIO,
-    keep_runs: bool = False,
+    sizes: list[float],
+    overwrite: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
     """
-    Solve the same problem at progressively finer meshes and compare.
+    Solve the same problem at a set of user-supplied mesh sizes and compare.
 
     Args:
         project_dir: Project root.
-        run_name: The run to base the study on. Its element size is the coarsest
-            point; each step divides by `ratio`.
-        steps: How many mesh densities to solve. Two is the minimum that says
-            anything; three shows whether the trend is settling.
-        ratio: Element size divisor between steps.
-        keep_runs: Leave the temporary run directories in place afterwards.
+        run_name: The run to base the study on. Its own current ELEMENT_SIZE is
+            a REFERENCE POINT the report can mention, not a value the sizes
+            list is required to include - sizes may all be finer, all be
+            coarser, or straddle it.
+        sizes: Element sizes to solve at, mm. At least two, any values. Sorted
+            descending (coarsest first) internally regardless of input order.
+        overwrite: If a study already exists for this run_name, delete it and
+            its persisted run folders first. If False (default) and a study
+            already exists, raises PipelineError instead of proceeding.
         force: Attempt the study even if the finest mesh looks unreasonably large.
 
     Returns:
@@ -188,6 +227,9 @@ def run_convergence_study(
     if not base_config.is_file():
         raise PipelineError(f"No run configuration at {base_config}")
 
+    if len(sizes) < 2:
+        raise PipelineError("A convergence study needs at least two mesh densities.")
+
     namespace: dict[str, Any] = {}
     exec(compile(base_config.read_text(encoding="utf-8"), str(base_config), "exec"),
          namespace)
@@ -195,13 +237,30 @@ def run_convergence_study(
     if base_size <= 0:
         raise PipelineError(
             f"{base_config} does not set a positive ELEMENT_SIZE, so there is "
-            f"nothing to refine from."
+            f"no reference point to report against."
         )
 
-    if steps < 2:
-        raise PipelineError("A convergence study needs at least two mesh densities.")
+    sizes_sorted = sorted(sizes, reverse=True)
+    reordered = sizes_sorted != list(sizes)
 
-    sizes = [base_size / (ratio ** step) for step in range(steps)]
+    manifest_path = _study_manifest_path(project_dir, run_name)
+    if manifest_path.is_file():
+        if not overwrite:
+            existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            existing_sizes = ", ".join(
+                f"{entry['size']:g}" for entry in existing_manifest.get("sizes", [])
+            )
+            raise PipelineError(
+                f"A convergence study already exists for '{run_name}', created "
+                f"{existing_manifest.get('created_at', 'at an unknown time')}, "
+                f"with sizes: {existing_sizes} mm.\n"
+                f"\n"
+                f"Pass overwrite=True to replace it, or delete it first with "
+                f"delete_convergence_study()."
+            )
+        # overwrite=True: read the old manifest before deleting anything, so
+        # the old persisted folders are found by name, not guessed.
+        delete_convergence_study(project_dir, run_name)
 
     print()
     print("=" * 70)
@@ -210,78 +269,88 @@ def run_convergence_study(
     print("  Solving the same problem at progressively finer meshes. If the")
     print("  answer keeps moving, the coarse mesh was not good enough to trust.")
     print()
+    print(f"  Reference: this run's own current ELEMENT_SIZE is {base_size:g} mm.")
+    if reordered:
+        print(f"  Sizes were reordered to coarsest-first for reporting: "
+              f"{', '.join(f'{s:g}' for s in sizes_sorted)} mm")
+    else:
+        print(f"  Element sizes: {', '.join(f'{s:g}' for s in sizes_sorted)} mm")
     # Element count grows with the cube of refinement, so the finest mesh is
-    # estimated from the coarsest before anything is solved.
-    growth = (base_size / sizes[-1]) ** 3
-    print(f"  Element sizes: {', '.join(f'{s:g}' for s in sizes)} mm")
-    print(f"  The finest mesh will have roughly {growth:.1f}x the elements of "
-          f"the coarsest.")
+    # estimated from the coarsest before anything is solved. Anchored to the
+    # base run's own current ELEMENT_SIZE, not the coarsest requested size,
+    # since that is where an actual solved node count already exists to scale
+    # from.
+    finest_size = min(sizes_sorted)
+    growth = (base_size / finest_size) ** 3
+    print(f"  The finest requested mesh ({finest_size:g} mm) will have roughly "
+          f"{growth:.1f}x the elements of the current run's own mesh.")
     print()
 
-    existing = project_dir / "runs" / run_name / "results" / "parsed_results.npz"
-    if existing.is_file() and not force:
+    existing_results = project_dir / "runs" / run_name / "results" / "parsed_results.npz"
+    if existing_results.is_file() and not force:
         try:
-            current_nodes = int(len(np.load(existing)["node_ids"]))
+            current_nodes = int(len(np.load(existing_results)["node_ids"]))
             projected = current_nodes * growth
             if projected > NODE_CEILING:
                 raise PipelineError(
-                    f"The finest mesh in this study would have roughly "
-                    f"{projected:,.0f} nodes, above the {NODE_CEILING:,} ceiling.\n"
+                    f"The finest mesh in this study ({finest_size:g} mm) would have "
+                    f"roughly {projected:,.0f} nodes, above the "
+                    f"{NODE_CEILING:,} ceiling.\n"
                     f"\n"
                     f"That is likely to be very slow, and may exhaust memory and "
                     f"have the solver killed.\n"
                     f"\n"
-                    f"Use fewer steps or a gentler ratio:\n"
-                    f"    fea converge {project_dir.name} {run_name} --steps 2\n"
-                    f"    fea converge {project_dir.name} {run_name} --ratio 1.2\n"
-                    f"\n"
-                    f"Or pass --force to attempt it anyway."
+                    f"Request coarser sizes, or pass --force to attempt it anyway."
                 )
         except (KeyError, OSError):
             pass
 
     records: list[dict[str, Any]] = []
-    temporary: list[Path] = []
+    persisted: list[tuple[float, str]] = []
 
-    try:
-        for index, size in enumerate(sizes):
-            temporary_name, target_dir = _temporary_run(
-                project_dir, run_name, size, index
-            )
-            temporary.append(target_dir)
+    for index, size in enumerate(sizes_sorted):
+        persisted_name, target_dir = _persisted_run(project_dir, run_name, size)
+        persisted.append((size, persisted_name))
 
-            print(f"  [{index + 1}/{len(sizes)}]  {size:g} mm ...", end="", flush=True)
+        print(f"  [{index + 1}/{len(sizes_sorted)}]  {size:g} mm ...", end="", flush=True)
 
-            run_module.run(
-                project_dir=project_dir,
-                run_name=temporary_name,
-                export_vtu=False,
-                quiet=True,
-            )
+        run_module.run(
+            project_dir=project_dir,
+            run_name=persisted_name,
+            export_vtu=False,
+            quiet=True,
+        )
 
-            archive = target_dir / "results" / "parsed_results.npz"
-            data = np.load(archive)
-            record = {
-                "element_size": size,
-                "nodes": int(len(data["node_ids"])),
-                "max_displacement": float(np.max(data["disp_magnitude"])),
-                "peak_mises": float(np.max(data["mises"])) if "mises" in data else None,
-            }
-            if index == len(sizes) - 1:
-                node, on_sets = locate_peak_stress(target_dir / "results")
-                record["peak_node"] = node
-                record["peak_on_boundaries"] = on_sets
-            records.append(record)
-            print(f"  {record['nodes']:>7} nodes   "
-                  f"{record['max_displacement']:.6g} mm", end="")
-            if record["peak_mises"] is not None:
-                print(f"   {record['peak_mises']:.6g} MPa", end="")
-            print()
+        archive = target_dir / "results" / "parsed_results.npz"
+        data = np.load(archive)
+        record = {
+            "element_size": size,
+            "run_name": persisted_name,
+            "nodes": int(len(data["node_ids"])),
+            "max_displacement": float(np.max(data["disp_magnitude"])),
+            "peak_mises": float(np.max(data["mises"])) if "mises" in data else None,
+        }
+        if index == len(sizes_sorted) - 1:
+            node, on_sets = locate_peak_stress(target_dir / "results")
+            record["peak_node"] = node
+            record["peak_on_boundaries"] = on_sets
+        records.append(record)
+        print(f"  {record['nodes']:>7} nodes   "
+              f"{record['max_displacement']:.6g} mm", end="")
+        if record["peak_mises"] is not None:
+            print(f"   {record['peak_mises']:.6g} MPa", end="")
+        print()
 
-    finally:
-        if not keep_runs:
-            for path in temporary:
-                shutil.rmtree(path, ignore_errors=True)
+    manifest = {
+        "run_name": run_name,
+        "base_element_size": base_size,
+        "sizes": [
+            {"size": size, "run_name": persisted_name}
+            for size, persisted_name in persisted
+        ],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     return {"records": records, "report": build_report(records)}
 
@@ -419,28 +488,34 @@ def main(argv: list[str] | None = None) -> int:
     from core.logging_setup import setup_logging
 
     parser = argparse.ArgumentParser(
-        description="Solve at progressively finer meshes and report convergence."
+        description="Solve at a set of mesh sizes and report convergence."
     )
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("run_name", type=str)
-    parser.add_argument("--steps", type=int, default=DEFAULT_REFINEMENT_STEPS,
-                        help="How many mesh densities to solve. Default 3.")
-    parser.add_argument("--ratio", type=float, default=DEFAULT_RATIO,
-                        help="Element size divisor between steps. Default 1.5.")
-    parser.add_argument("--keep", action="store_true",
-                        help="Leave the temporary run directories in place.")
+    parser.add_argument("--sizes", type=str, required=True,
+                        help="Comma-separated element sizes to solve at, mm "
+                             "(e.g. \"5,4,3,2.5\"). At least two required.")
+    parser.add_argument("--overwrite", action="store_true",
+                        help="Replace an existing study for this run, deleting "
+                             "its persisted run folders first.")
     parser.add_argument("--force", action="store_true",
                         help="Attempt the study even if the finest mesh looks "
                              "unreasonably large.")
     args = parser.parse_args(argv)
 
+    try:
+        sizes = [float(part.strip()) for part in args.sizes.split(",") if part.strip()]
+    except ValueError:
+        raise PipelineError(
+            f"--sizes must be a comma-separated list of numbers, got: {args.sizes!r}"
+        )
+
     setup_logging()
     outcome = run_convergence_study(
         project_dir=args.project_dir,
         run_name=args.run_name,
-        steps=args.steps,
-        ratio=args.ratio,
-        keep_runs=args.keep,
+        sizes=sizes,
+        overwrite=args.overwrite,
         force=args.force,
     )
     print(outcome["report"])
