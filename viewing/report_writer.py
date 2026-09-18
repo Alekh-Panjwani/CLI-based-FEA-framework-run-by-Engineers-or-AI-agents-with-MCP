@@ -579,6 +579,187 @@ def _html_render(section: dict[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# MESH CONVERGENCE - only present when a convergence_study.json exists for
+# this run (tools/convergence.py's own output)
+# --------------------------------------------------------------------------- #
+
+_CONVERGENCE_DETAIL = (
+    "Solving the same problem at a set of user-chosen mesh sizes and comparing "
+    "the answer. Displacement is expected to settle to a stable value; peak "
+    "stress often does not, because a stress singularity at a sharp corner "
+    "under a load or constraint has no true finite value for any mesh to "
+    "converge toward."
+)
+
+
+def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
+    """
+    Read back a completed convergence study's own manifest, if one exists
+    for this run.
+
+    Returns None (omit the section entirely) when no study is on record -
+    matching the same convention _data_symmetry() already uses for a run
+    with no declared symmetry_plane.
+    """
+    from tools.convergence import DISPLACEMENT_TOLERANCE
+
+    manifest_path = Path(run_dir) / "convergence_study.json"
+    if not manifest_path.is_file():
+        return None
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    records = manifest.get("records", [])
+    if not records:
+        return None
+
+    final_record = records[-1]
+    peak_on_boundaries = final_record.get("peak_on_boundaries")
+    # None/absent means "not determined" (only the finest record carries
+    # this field at all, per tools/convergence.py's own run_convergence_
+    # study()); [] means genuinely confirmed away from every boundary - the
+    # two are never conflated here, matching the exact distinction Prompt
+    # B's own hard guard depends on.
+    is_singularity = bool(peak_on_boundaries)
+
+    displacement_extrapolation = manifest.get("displacement_extrapolation")
+    # HARD RULE, carried through exactly as it exists in the underlying
+    # data: stress_extrapolation is null in the manifest whenever Prompt
+    # B's guard decided not to compute it (peak not confirmed away from
+    # every boundary) - never recomputed or second-guessed here, and never
+    # displayed under any framing when it is null.
+    stress_extrapolation = manifest.get("stress_extrapolation")
+
+    plots = manifest.get("plots", {})
+    run_dir_resolved = Path(run_dir).resolve()
+
+    def _relative_plot_path(key: str) -> str | None:
+        raw = plots.get(key)
+        if not raw:
+            return None
+        try:
+            return Path(raw).resolve().relative_to(run_dir_resolved).as_posix()
+        except ValueError:
+            # A plot path outside run_dir would be a genuine data problem,
+            # not something to paper over with a guessed relative path.
+            log.warning(
+                "Convergence plot path %s is not inside the run directory %s; "
+                "omitting it from the report.", raw, run_dir_resolved,
+            )
+            return None
+
+    data: dict[str, Any] = {
+        "base_element_size_mm": manifest.get("base_element_size"),
+        "sizes_mm": [record["element_size"] for record in records],
+        "nodes": [record["nodes"] for record in records],
+        "max_displacement_mm": [record["max_displacement"] for record in records],
+        "peak_mises_mpa": [record.get("peak_mises") for record in records],
+        "peak_on_boundary": is_singularity,
+        "peak_boundary_names": peak_on_boundaries if peak_on_boundaries else [],
+        "displacement_extrapolated_mm": (
+            displacement_extrapolation["extrapolated_value"]
+            if displacement_extrapolation else None
+        ),
+        "displacement_percent_from_estimate": (
+            displacement_extrapolation["percent_from_estimate"]
+            if displacement_extrapolation else None
+        ),
+        "stress_extrapolated_mpa": (
+            stress_extrapolation["extrapolated_value"] if stress_extrapolation else None
+        ),
+        "stress_percent_from_estimate": (
+            stress_extrapolation["percent_from_estimate"] if stress_extrapolation else None
+        ),
+        "displacement_plot_path": _relative_plot_path("displacement"),
+        "stress_plot_path": _relative_plot_path("stress"),
+        "created_at": manifest.get("created_at"),
+    }
+
+    final_disp_change = None
+    if len(records) >= 2:
+        previous = records[-2]["max_displacement"]
+        current = records[-1]["max_displacement"]
+        final_disp_change = abs((current - previous) / previous) if previous else None
+    displacement_converged = (
+        final_disp_change is not None and final_disp_change <= DISPLACEMENT_TOLERANCE
+    )
+    data["displacement_converged"] = displacement_converged if final_disp_change is not None else None
+
+    if displacement_converged:
+        headline = "Displacement has converged"
+    elif final_disp_change is not None:
+        headline = "Displacement has not settled"
+    else:
+        headline = "Mesh convergence study on record"
+
+    detail_parts = [_CONVERGENCE_DETAIL]
+    if displacement_extrapolation:
+        detail_parts.append(
+            f"Estimated true converged displacement: "
+            f"{displacement_extrapolation['extrapolated_value']:.6g} mm "
+            f"(finest mesh is {displacement_extrapolation['percent_from_estimate']:.2%} "
+            f"from this estimate)."
+        )
+    if is_singularity:
+        names = ", ".join(peak_on_boundaries)
+        detail_parts.append(
+            f"The peak stress sits on {names}, which carries a boundary "
+            f"condition - it will never settle, and that is not a fault of "
+            f"the mesh. Quote a stress from away from the boundary "
+            f"conditions instead."
+        )
+    elif peak_on_boundaries == [] and stress_extrapolation:
+        detail_parts.append(
+            f"Estimated true converged peak stress: "
+            f"{stress_extrapolation['extrapolated_value']:.6g} MPa "
+            f"(finest mesh is {stress_extrapolation['percent_from_estimate']:.2%} "
+            f"from this estimate)."
+        )
+
+    return {
+        "data": data,
+        "narrative": {
+            "headline": headline,
+            "detail": " ".join(detail_parts),
+        },
+    }
+
+
+def _html_convergence(section: dict[str, Any] | None) -> str:
+    if section is None:
+        return "<p><em>No mesh convergence study was run for this run.</em></p>"
+
+    data = section["data"]
+    parts = [f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>']
+
+    parts.append(
+        '<table class="data"><thead><tr><th>Element size (mm)</th><th>Nodes</th>'
+        "<th>Max displacement (mm)</th><th>Peak stress (MPa)</th></tr></thead><tbody>"
+    )
+    for size, nodes, disp, stress in zip(
+        data["sizes_mm"], data["nodes"], data["max_displacement_mm"], data["peak_mises_mpa"]
+    ):
+        stress_cell = f"{stress:.6g}" if stress is not None else "-"
+        parts.append(
+            f"<tr><td>{size:g}</td><td>{nodes}</td><td>{disp:.6g}</td>"
+            f"<td>{stress_cell}</td></tr>"
+        )
+    parts.append("</tbody></table>")
+
+    if data.get("displacement_plot_path"):
+        parts.append(
+            f'<img src="{html.escape(data["displacement_plot_path"])}" '
+            f'alt="Displacement vs mesh size" class="render">'
+        )
+    if data.get("stress_plot_path"):
+        parts.append(
+            f'<img src="{html.escape(data["stress_plot_path"])}" '
+            f'alt="Peak stress vs mesh size" class="render">'
+        )
+
+    return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- #
 # Section registry - ordered, independent, extensible
 # --------------------------------------------------------------------------- #
 
@@ -587,6 +768,7 @@ SECTION_BUILDERS = [
     ("checks", "Check Banners", _data_checks, _html_checks),
     ("key_numbers", "Key Numbers", _data_key_numbers, _html_key_numbers),
     ("symmetry", "Symmetry", _data_symmetry, _html_symmetry),
+    ("convergence", "Mesh Convergence", _data_convergence, _html_convergence),
     ("render", "Render", _data_render, _html_render),
 ]
 """
@@ -664,15 +846,18 @@ def build_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
             section = data_fn(results_dir, material)
         elif key == "symmetry":
             section = data_fn(results_dir)
+        elif key == "convergence":
+            section = data_fn(run_dir)
         elif key == "render":
             section = data_fn(run_dir, run_name)
         else:
             section = data_fn()
 
-        if key == "symmetry" and section is None:
-            # Omit entirely for a run with no declared symmetry_plane -
-            # matching how the moment-equilibrium sub-section only appears
-            # for an eccentric run, not as a null/empty placeholder.
+        if key in ("symmetry", "convergence") and section is None:
+            # Omit entirely for a run with no declared symmetry_plane, or no
+            # convergence study on record - matching how the moment-
+            # equilibrium sub-section only appears for an eccentric run,
+            # not as a null/empty placeholder.
             continue
 
         data[key] = section
