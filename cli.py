@@ -258,9 +258,9 @@ def project_menu(project: str) -> None:
             if run:
                 execute("view.py", [f"projects/{project}", run, "--paraview"])
         elif action == "converge":
-            run = choose_run(project)
+            run = choose_run(project, require_results=True)
             if run:
-                execute_module("tools.convergence", [f"projects/{project}", run])
+                convergence_menu(project, run)
         elif action == "check":
             run = choose_run(project, require_results=True)
             if run:
@@ -422,6 +422,154 @@ def untag_menu(project: str) -> None:
     confirm = choose(f"Remove {chosen}?", [("no", "No"), ("yes", "Yes, remove it")])
     if confirm == "yes":
         untag(project, [chosen])
+
+
+def _convergence_manifest(project: str, run: str) -> dict | None:
+    """Read a run's convergence_study.json, or None if no study exists."""
+    import json
+
+    manifest_path = PROJECTS_DIR / project / "runs" / run / "convergence_study.json"
+    if not manifest_path.is_file():
+        return None
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+def _current_element_size(project: str, run: str) -> float | None:
+    """Read a run's own current ELEMENT_SIZE from its run_config.py."""
+    import run as run_module
+
+    config_path = PROJECTS_DIR / project / "runs" / run / "run_config.py"
+    if not config_path.is_file():
+        return None
+    module = run_module.load_config_module(config_path, "_cli_convergence_config")
+    size = getattr(module, "ELEMENT_SIZE", None)
+    return float(size) if size else None
+
+
+def convergence_menu(project: str, run: str) -> None:
+    """
+    Mesh Convergence submenu for one run: create, delete, view results, or
+    view one individual tested size's own results.
+
+    Navigation confirmed directly with Alekh: Create study is always
+    available for a meshed+solved run; Delete study, View results, and
+    View individual result only appear once a study actually exists.
+    """
+    from core.logging_setup import PipelineError
+    from tools import convergence
+
+    while True:
+        manifest = _convergence_manifest(project, run)
+
+        actions: list[tuple[str, str]] = [("create", "Create study")]
+        if manifest is not None:
+            actions.append(("delete", "Delete study"))
+            actions.append(("view", "View results"))
+            actions.append(("view_one", "View individual result"))
+
+        action = choose(f"Mesh Convergence  -  {project} / {run}", actions)
+        if action is None:
+            return
+
+        if action == "create":
+            if manifest is not None:
+                existing_sizes = ", ".join(
+                    f"{entry['size']:g}" for entry in manifest.get("sizes", [])
+                )
+                created = manifest.get("created_at", "at an unknown time")
+                print(f"\n  A convergence study already exists for {run}, "
+                      f"created {created},")
+                print(f"  with sizes: {existing_sizes} mm.")
+                try:
+                    confirm = input(
+                        "\n  Replace it with a new study? This deletes the "
+                        "existing study's own runs. [y/N] > "
+                    ).strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    continue
+                if confirm != "y":
+                    print("  Not replaced.\n")
+                    continue
+                overwrite = True
+            else:
+                overwrite = False
+
+            current_size = _current_element_size(project, run)
+            reminder = f" (your current run uses {current_size:g}mm)" if current_size else ""
+            try:
+                raw = input(
+                    f"\n  Enter mesh sizes to test, comma-separated{reminder} - "
+                    f"4 is a typical choice:\n  > "
+                ).strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                continue
+            if not raw:
+                print("  No sizes entered.\n")
+                continue
+            try:
+                sizes = [float(part.strip()) for part in raw.split(",") if part.strip()]
+            except ValueError:
+                print(f"  Could not parse '{raw}' as a comma-separated list of "
+                      f"numbers - try again, e.g. 5,4,3,2.5\n")
+                continue
+            if len(sizes) < 2:
+                print("  A convergence study needs at least two mesh sizes.\n")
+                continue
+
+            try:
+                convergence.run_convergence_study(
+                    project_dir=PROJECTS_DIR / project,
+                    run_name=run,
+                    sizes=sizes,
+                    overwrite=overwrite,
+                )
+            except PipelineError as exc:
+                print(f"\n{exc}\n")
+
+        elif action == "delete":
+            try:
+                confirm = input(
+                    f"\n  Delete the convergence study for {run}? This removes "
+                    f"every persisted mesh-size run it created. This cannot be "
+                    f"undone. [y/N] > "
+                ).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                continue
+            if confirm != "y":
+                print("  Not deleted.\n")
+                continue
+            try:
+                convergence.delete_convergence_study(PROJECTS_DIR / project, run)
+                print(f"\n  Deleted the convergence study for {run}\n")
+            except PipelineError as exc:
+                print(f"\n{exc}\n")
+
+        elif action == "view":
+            # Same report the run's own normal "View results" opens - Prompt
+            # C's report_writer.py already includes the convergence section
+            # whenever convergence_study.json exists, so there is no
+            # separate convergence-only report to build or open here.
+            execute("view.py", [f"projects/{project}", run, "--results"])
+
+        elif action == "view_one":
+            sizes = manifest.get("sizes", [])
+            if not sizes:
+                print("\n  This study has no recorded sizes.\n")
+                continue
+            options = [
+                (entry["run_name"], f"{entry['size']:g} mm")
+                for entry in sizes
+            ]
+            chosen = choose("Which tested size?", options)
+            if chosen is None:
+                continue
+            # The persisted run is a real, ordinary run directory (Prompt
+            # A's own persistence) - reuse the exact same single-run
+            # results flow as any other normal run, not a separate path.
+            execute("view.py", [f"projects/{project}", chosen, "--results"])
 
 
 def delete_run_menu(project: str) -> None:
@@ -716,7 +864,7 @@ fea - FEA pipeline
   fea tag <project> --list     tag from a coordinate table instead
   fea untag <project> [NAME]   remove a tag, or list them if no name given
   fea setup <project> [run]    build a run configuration by answering questions
-  fea converge <project> [run] solve at finer meshes, report convergence
+  fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
   fea check <project> [run]    solver determinism self-test
 
 Anything after the project and run is passed straight through, so the
