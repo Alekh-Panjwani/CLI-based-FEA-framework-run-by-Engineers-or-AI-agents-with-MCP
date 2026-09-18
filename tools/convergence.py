@@ -364,9 +364,9 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
         # Guard, per the hard rule confirmed with Alekh: extrapolation for
         # stress is computed ONLY when the peak is confirmed away from
         # every boundary condition (on_boundaries == [], the empty-list
-        # case _node_sets_from_input/locate_peak_stress produces for
-        # "checked and genuinely away from all of them" - distinct from
-        # None/-1, which means unknown, not confirmed either way).
+        # case _clean_peak_stress produces for "checked and genuinely away
+        # from all of them" - distinct from None, which means unknown or
+        # unavailable, not confirmed either way).
         stress_extrap = (
             richardson_extrapolate(sizes, stresses) if on_boundaries == [] else None
         )
@@ -399,32 +399,61 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
     return paths
 
 
-def locate_peak_stress(results_dir: Path) -> tuple[int, list[str]]:
+def _clean_peak_stress(
+    run_dir: Path, results_dir: Path, element_size: float
+) -> dict[str, Any] | None:
     """
-    Find the peak stress node and which named boundary conditions it belongs to.
+    Peak von Mises stress excluding nodes near a constraint, for one
+    persisted convergence run - the SAME figure the pipeline's own regular
+    per-run report already computes and prints as "Peak away from
+    constraints" (postprocessing/clean_stress.py's compute_clean_stress()).
+
+    This is deliberately a second CALL to that existing function, not a
+    second implementation of its exclusion-radius logic - it re-derives
+    compute_clean_stress()'s inputs from the persisted run's own files
+    (parsed_results.npz for node ids/coordinates/mises, run_config.py for
+    CONSTRAINTS, the solved .inp for node-set membership) because
+    run.run() does not return these to its caller.
 
     Returns:
-        Tuple of (node id, names of the sets containing it). An empty list means
-        the peak is in open material, away from any boundary condition - which
-        changes the verdict completely, since that peak should converge and a
-        peak on a constraint never will.
+        None if there is nothing to compute (no stress result, no
+        constraints, or the run's own files are missing) - the same "no
+        result" convention compute_clean_stress() itself uses. Otherwise
+        the raw dict compute_clean_stress() returns.
     """
+    import run as run_module
+    from postprocessing import clean_stress
+
     archive = results_dir / "parsed_results.npz"
     inp_files = sorted(results_dir.glob("*.inp"))
     if not archive.is_file() or not inp_files:
-        return -1, []
+        return None
 
     try:
         data = np.load(archive)
-        peak_node = int(data["node_ids"][int(np.argmax(data["mises"]))])
+        if "mises" not in data or "coordinates" not in data:
+            return None
+        parsed = {
+            "node_ids": data["node_ids"],
+            "coordinates": data["coordinates"],
+            "mises": data["mises"],
+        }
     except (KeyError, OSError, ValueError):
-        return -1, []
+        return None
 
-    sets = _node_sets_from_input(inp_files[0])
-    return peak_node, sorted(
-        name for name, ids in sets.items()
-        if name != "BODY" and peak_node in ids
-    )
+    config_path = run_dir / "run_config.py"
+    if not config_path.is_file():
+        return None
+    module = run_module.load_config_module(config_path, "_convergence_clean_stress_config")
+    constraints = list(getattr(module, "CONSTRAINTS", []))
+    if not constraints:
+        return None
+
+    node_sets = {
+        name: list(ids) for name, ids in _node_sets_from_input(inp_files[0]).items()
+    }
+
+    return clean_stress.compute_clean_stress(parsed, node_sets, constraints, element_size)
 
 
 def run_convergence_study(
@@ -473,8 +502,28 @@ def run_convergence_study(
             f"no reference point to report against."
         )
 
-    sizes_sorted = sorted(sizes, reverse=True)
-    reordered = sizes_sorted != list(sizes)
+    sizes_sorted_raw = sorted(sizes, reverse=True)
+    reordered = sizes_sorted_raw != list(sizes)
+
+    # Deduplicate BEFORE any node-ceiling estimate or run folder is created,
+    # so a repeated size (e.g. "3,2,2.5,2,1.75") is solved once, not twice -
+    # a real, wasted-compute bug found in live testing. Exact-value dedup
+    # only (not a tolerance): a user typing the same size twice is what this
+    # guards against, not two close-but-distinct sizes that happen to round
+    # the same way.
+    sizes_sorted = []
+    duplicates_seen = []
+    for size in sizes_sorted_raw:
+        if size in sizes_sorted:
+            duplicates_seen.append(size)
+            continue
+        sizes_sorted.append(size)
+
+    if len(sizes_sorted) < 2:
+        raise PipelineError(
+            "A convergence study needs at least two DISTINCT mesh densities "
+            f"- after removing duplicates, only {sizes_sorted} mm remained."
+        )
 
     manifest_path = _study_manifest_path(project_dir, run_name)
     if manifest_path.is_file():
@@ -502,6 +551,10 @@ def run_convergence_study(
     print("  Solving the same problem at progressively finer meshes. If the")
     print("  answer keeps moving, the coarse mesh was not good enough to trust.")
     print()
+    if duplicates_seen:
+        for size in sorted(set(duplicates_seen), reverse=True):
+            print(f"  Note: {size:g}mm was entered twice; solving it once.")
+        print()
     print(f"  Reference: this run's own current ELEMENT_SIZE is {base_size:g} mm.")
     if reordered:
         print(f"  Sizes were reordered to coarsest-first for reporting: "
@@ -561,12 +614,41 @@ def run_convergence_study(
             "run_name": persisted_name,
             "nodes": int(len(data["node_ids"])),
             "max_displacement": float(np.max(data["disp_magnitude"])),
-            "peak_mises": float(np.max(data["mises"])) if "mises" in data else None,
         }
-        if index == len(sizes_sorted) - 1:
-            node, on_sets = locate_peak_stress(target_dir / "results")
-            record["peak_node"] = node
-            record["peak_on_boundaries"] = on_sets
+
+        # Stress metric: the SAME boundary-excluded "peak away from
+        # constraints" value the run's own regular report already computes
+        # and prints - not the raw, unfiltered whole-model peak, which
+        # routinely sits on a constrained/loaded node and climbs without
+        # bound under refinement (a modelling-singularity artefact, not a
+        # real result - see module docstring). Falls back to the raw peak,
+        # with no boundary claim, only when clean stress genuinely cannot
+        # be computed (e.g. a run with no CONSTRAINTS at all).
+        clean = None
+        if "mises" in data:
+            clean = _clean_peak_stress(target_dir, target_dir / "results", size)
+        if clean is not None and not clean["all_excluded"]:
+            record["peak_mises"] = clean["peak_clean"]
+            record["peak_node"] = clean["peak_clean_node"]
+            record["peak_on_boundaries"] = []
+        elif clean is not None and clean["all_excluded"]:
+            # Every node fell within a constraint's own exclusion radius -
+            # there is no region away from a boundary condition to quote a
+            # clean peak from at all, on this mesh. Report no usable stress
+            # metric rather than silently falling back to the raw peak,
+            # which would reintroduce exactly the bug this fix closes.
+            record["peak_mises"] = None
+            record["peak_node"] = None
+            record["peak_on_boundaries"] = None
+        elif "mises" in data:
+            record["peak_mises"] = float(np.max(data["mises"]))
+            record["peak_node"] = int(data["node_ids"][int(np.argmax(data["mises"]))])
+            record["peak_on_boundaries"] = None
+        else:
+            record["peak_mises"] = None
+            record["peak_node"] = None
+            record["peak_on_boundaries"] = None
+
         records.append(record)
         print(f"  {record['nodes']:>7} nodes   "
               f"{record['max_displacement']:.6g} mm", end="")
@@ -589,10 +671,11 @@ def run_convergence_study(
         [record["max_displacement"] for record in records],
     )
     peak_on_boundaries = records[-1].get("peak_on_boundaries")
+    stress_records = [r for r in records if r.get("peak_mises") is not None]
     stress_extrapolation = (
         richardson_extrapolate(
-            [record["element_size"] for record in records],
-            [record["peak_mises"] for record in records],
+            [record["element_size"] for record in stress_records],
+            [record["peak_mises"] for record in stress_records],
         )
         if peak_on_boundaries == []
         else None
@@ -647,14 +730,24 @@ def build_report(records: list[dict[str, Any]]) -> str:
             "  " + "-" * 44,
         ]
         for index, record in enumerate(records):
-            if index == 0:
-                change = "     -"
-            else:
-                previous = records[index - 1]["peak_mises"]
-                current = record["peak_mises"]
-                change = f"{(current - previous) / previous:+8.2%}" if previous else "     -"
+            current = record["peak_mises"]
+            if current is None:
+                # No usable stress metric at this size (e.g. every node fell
+                # within a constraint's own exclusion radius on a coarse
+                # mesh) - state that plainly rather than showing a stale or
+                # fabricated number.
+                lines.append(
+                    f"  {record['element_size']:>11g} mm  {'n/a':>11}      "
+                    f"{'-':>9}"
+                )
+                continue
+            previous = records[index - 1]["peak_mises"] if index > 0 else None
+            change = (
+                f"{(current - previous) / previous:+8.2%}"
+                if previous else "     -"
+            )
             lines.append(
-                f"  {record['element_size']:>11g} mm  {record['peak_mises']:>11.6g} MPa"
+                f"  {record['element_size']:>11g} mm  {current:>11.6g} MPa"
                 f"  {change:>9}"
             )
 
@@ -697,11 +790,12 @@ def build_report(records: list[dict[str, Any]]) -> str:
             f"this estimate).",
         ]
 
-    if records[-1].get("peak_mises") is not None:
+    stress_records = [r for r in records if r.get("peak_mises") is not None]
+    if records[-1].get("peak_mises") is not None and len(stress_records) >= 2:
+        previous_stress = stress_records[-2]["peak_mises"]
         stress_change = abs(
-            (records[-1]["peak_mises"] - records[-2]["peak_mises"])
-            / records[-2]["peak_mises"]
-        ) if records[-2]["peak_mises"] else 0.0
+            (records[-1]["peak_mises"] - previous_stress) / previous_stress
+        ) if previous_stress else 0.0
 
         on_boundaries = records[-1].get("peak_on_boundaries")
 
@@ -754,8 +848,8 @@ def build_report(records: list[dict[str, Any]]) -> str:
         # to prevent.
         if on_boundaries == []:
             stress_extrap = richardson_extrapolate(
-                [record["element_size"] for record in records],
-                [record["peak_mises"] for record in records],
+                [record["element_size"] for record in stress_records],
+                [record["peak_mises"] for record in stress_records],
             )
             if stress_extrap is not None:
                 lines += [
