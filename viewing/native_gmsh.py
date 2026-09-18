@@ -21,11 +21,32 @@ DETECTING THE SHIM
 return the Python shim. A native executable begins with a binary magic number;
 a shim is text starting with `#!`. Reading the first two bytes tells them
 apart reliably and costs nothing.
+
+CONFIRMED ROOT CAUSE (investigation pass, dual-support arc item 3/4): the
+shim is not an impostor or an unrelated tool - it is a literal file the
+`gmsh` PyPI package itself bundles (confirmed via the wheel's own RECORD;
+its entry_points list is empty, so this is not setuptools console_scripts
+machinery). pip drops this same file into `<venv>/bin/gmsh` on macOS and
+`<venv>\\Scripts\\gmsh` on Windows for every installation, on every OS -
+the collision risk itself is not platform-specific. What IS platform-
+specific is only the detection mechanism below: macOS can check for a
+`.app` bundle at a small number of conventional locations, because macOS
+app installation itself is conventional (drag into /Applications). Windows
+Gmsh has no equivalent convention - the official distribution is a
+standalone .zip a user extracts wherever they choose, not an installer -
+so WINDOWS_APP_PATHS below is a best-effort list of common locations, not
+a reliable enumeration the way MACOS_APP_PATHS is.
+
+WINDOWS DUAL-SUPPORT WORK - the Windows branch below (WINDOWS_APP_PATHS,
+_is_native_windows_executable, and find_native_gmsh's win32 branch) is
+WRITTEN TO SPEC, NOT TESTED - no Windows machine has been available to
+verify it. See 05_ENVIRONMENT_AND_QUIRKS.txt.
 """
 
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from core.logging_setup import PipelineError, get_logger
@@ -35,6 +56,20 @@ log = get_logger(__name__)
 MACOS_APP_PATHS = [
     "/Applications/Gmsh.app/Contents/MacOS/gmsh",
     str(Path.home() / "Applications/Gmsh.app/Contents/MacOS/gmsh"),
+]
+
+# Best-effort common locations only - unlike MACOS_APP_PATHS, this is NOT a
+# reliable enumeration. Gmsh's official Windows distribution is a standalone
+# .zip (gmsh-<version>-Windows64.zip from gmsh.info) that a user extracts
+# wherever they choose; there is no installer and no single conventional
+# install location the way macOS has /Applications. These are plausible
+# guesses at common choices, not a confirmed convention - the GMSH_APP
+# override is the more reliable path on Windows specifically, precisely
+# because this list cannot be trusted the way its macOS counterpart can.
+WINDOWS_APP_PATHS = [
+    r"C:\Program Files\gmsh\gmsh.exe",
+    r"C:\Program Files\gmsh\bin\gmsh.exe",
+    r"C:\gmsh\gmsh.exe",
 ]
 
 
@@ -48,14 +83,49 @@ def _is_native_executable(path: Path) -> bool:
     return magic != b"#!"
 
 
+def _is_native_windows_executable(path: Path) -> bool:
+    """
+    True if the file is a real Windows gmsh.exe rather than the pip-bundled
+    launcher script.
+
+    Belt-and-suspenders, per Alekh's own direct instruction: a candidate
+    only counts as the real native executable if BOTH its filename ends in
+    .exe AND its first two bytes are b"MZ" (the standard Windows PE
+    executable signature). Either check alone would be weaker - a renamed
+    file could pass an extension-only check, and the shim script itself has
+    no reason it could not theoretically be given a .exe name by a user's
+    own mistake, so the magic-bytes check stays load-bearing even when the
+    extension looks right. The pip-bundled shim fails both: no .exe
+    extension, and its first two bytes are b"#!", matching
+    _is_native_executable's own existing macOS check exactly.
+    """
+    if path.suffix.lower() != ".exe":
+        return False
+    try:
+        with open(path, "rb") as handle:
+            magic = handle.read(2)
+    except OSError:
+        return False
+    return magic == b"MZ"
+
+
 def find_native_gmsh() -> Path | None:
     """
     Locate a native Gmsh executable, if one is installed.
 
-    Resolution order:
-        1. The GMSH_APP environment variable, if set.
-        2. The standard macOS application bundle locations.
-        3. A `gmsh` on PATH, provided it is a real binary and not a shim.
+    Resolution order, per platform (sys.platform):
+        macOS (darwin):
+            1. The GMSH_APP environment variable, if set.
+            2. The standard macOS application bundle locations.
+            3. A `gmsh` on PATH, provided it is a real binary and not a shim.
+        Windows (win32):
+            1. The GMSH_APP environment variable, if set.
+            2. WINDOWS_APP_PATHS' best-effort common locations.
+            3. A `gmsh` on PATH, provided it passes the combined
+               magic-bytes-and-.exe-extension check.
+        Any other platform: falls through to the PATH-only check, same as
+        macOS's own third tier, since there is no known bundle convention
+        to check first.
 
     Returns:
         Path to the executable, or None if only the Python shim is available.
@@ -69,6 +139,25 @@ def find_native_gmsh() -> Path | None:
         raise PipelineError(
             f"GMSH_APP is set to {override}, but no file exists there."
         )
+
+    if sys.platform == "win32":
+        for location in WINDOWS_APP_PATHS:
+            candidate = Path(location)
+            if candidate.is_file():
+                log.info("Found native Gmsh application: %s", candidate)
+                return candidate
+
+        on_path = shutil.which("gmsh")
+        if on_path:
+            candidate = Path(on_path)
+            if _is_native_windows_executable(candidate):
+                log.info("Found native Gmsh on PATH: %s", candidate)
+                return candidate
+            log.info(
+                "The 'gmsh' on PATH (%s) is a Python shim, not a native "
+                "application. Ignoring it.", candidate,
+            )
+        return None
 
     for location in MACOS_APP_PATHS:
         candidate = Path(location)
