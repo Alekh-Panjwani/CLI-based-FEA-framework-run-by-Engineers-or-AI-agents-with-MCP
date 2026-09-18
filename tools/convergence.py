@@ -578,6 +578,26 @@ def run_convergence_study(
         records, project_dir / "runs" / run_name / "results"
     )
 
+    # Extrapolation is computed here, once, using the exact same guarded
+    # logic build_report() itself uses (never for stress unless
+    # peak_on_boundaries == [] - see richardson_extrapolate()'s own hard
+    # rule) - so the manifest can carry the finished numbers directly
+    # rather than a report consumer needing to re-import and re-run this
+    # module's own extrapolation logic a second time.
+    displacement_extrapolation = richardson_extrapolate(
+        [record["element_size"] for record in records],
+        [record["max_displacement"] for record in records],
+    )
+    peak_on_boundaries = records[-1].get("peak_on_boundaries")
+    stress_extrapolation = (
+        richardson_extrapolate(
+            [record["element_size"] for record in records],
+            [record["peak_mises"] for record in records],
+        )
+        if peak_on_boundaries == []
+        else None
+    )
+
     manifest = {
         "run_name": run_name,
         "base_element_size": base_size,
@@ -587,6 +607,9 @@ def run_convergence_study(
         ],
         "created_at": datetime.now(timezone.utc).isoformat(),
         "plots": {key: str(path) for key, path in plot_paths.items()},
+        "records": records,
+        "displacement_extrapolation": displacement_extrapolation,
+        "stress_extrapolation": stress_extrapolation,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
