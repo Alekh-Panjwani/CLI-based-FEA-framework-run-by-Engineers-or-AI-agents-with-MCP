@@ -43,6 +43,16 @@ Fixture set, and what each one is FOR:
                          -> out of scope by design (MESHING_CONTEXT.txt:
                             "No handling of more than one solid"); must
                             raise PipelineError, not return a verdict
+  elliptical_hole_plate.step   a flat plate of constant thickness with an
+                         ELLIPTICAL (non-circular) through-hole
+                         -> SWEEPABLE; added after a real false negative
+                            was found on the real NAFEMS LE10 benchmark
+                            plate, which has exactly this shape. A
+                            circular hole's wall is Gmsh type "Cylinder";
+                            a non-circular hole's wall reports as
+                            "Unknown" - this fixture is the permanent
+                            regression guard against re-narrowing the
+                            wall check back to a type-name allowlist.
 """
 
 from pathlib import Path
@@ -97,8 +107,16 @@ def main() -> None:
     gmsh.model.occ.addBox(50, 0, 0, 10, 10, 10)
     _write("two_boxes")
 
+    gmsh.model.add("elliptical_hole_plate")
+    plate = gmsh.model.occ.addBox(0, 0, 0, 60, 40, 5)
+    disk = gmsh.model.occ.addDisk(30, 20, -1, 10, 5)  # rx=10, ry=5 -> ellipse
+    hole = gmsh.model.occ.extrude([(2, disk)], 0, 0, 7)
+    hole_vol = [tag for dim, tag in hole if dim == 3][0]
+    gmsh.model.occ.cut([(3, plate)], [(3, hole_vol)])
+    _write("elliptical_hole_plate")
+
     gmsh.finalize()
-    print(f"Wrote 7 fixture STEP files to {OUT_DIR}")
+    print(f"Wrote 8 fixture STEP files to {OUT_DIR}")
 
 
 if __name__ == "__main__":

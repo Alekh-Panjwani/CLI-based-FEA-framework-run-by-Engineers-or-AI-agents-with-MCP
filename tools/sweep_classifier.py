@@ -15,6 +15,24 @@ direct pythonocc-core dependency, since Gmsh is already this pipeline's
 installed geometry/meshing engine (see meshing/gmsh_import.py,
 tagging/fingerprint.py) and this avoids adding a new, heavier CAD-kernel
 dependency for a task Gmsh's own API already covers.
+
+A CAP (one of exactly two required end faces) must be a literal Plane, by
+gmsh's own type name. A WALL is judged purely GEOMETRICALLY, not by type
+name: a face is a valid wall exactly when its surface normal stays
+perpendicular to the candidate sweep axis across its ENTIRE parametric
+domain (sampled at a grid of points, not just one). This deliberately
+recognises more than "Plane + Cylinder" - a non-circular hole (elliptical,
+or any other closed profile extruded straight along the axis) is a
+genuinely valid, constant-cross-section wall even though Gmsh's own
+getType() reports it as "Unknown" (Gmsh has no distinct name for a
+general surface of linear extrusion). Confirmed directly against a real
+part: the first version of this classifier, restricted to Plane/Cylinder
+by type name, incorrectly reported NOT_SWEEPABLE on the NAFEMS LE10
+benchmark plate - a flat plate of constant thickness with an ELLIPTICAL
+hole through it, which is geometrically a perfectly ordinary sweep -
+solely because its elliptical hole wall's gmsh type is "Unknown", not
+"Cylinder". Reproduced synthetically and fixed; see WHY section of the
+prompt this shipped with.
 """
 
 from __future__ import annotations
@@ -53,8 +71,11 @@ except ImportError:  # pragma: no cover - allows standalone use before wiring
 class FaceInfo:
     tag: int
     gmsh_type: str
-    normal: list[float] | None = None   # unit normal, planar faces only
-    axis: list[float] | None = None     # unit axis, cylindrical faces only
+    normal: list[float] | None = None          # unit normal, planar faces only
+    sample_normals: list[list[float]] = field(default_factory=list)
+    # ^ several unit normals sampled across this face's full parametric
+    # domain, used by the generic wall check below regardless of the
+    # face's named gmsh type.
 
 
 @dataclass
@@ -101,40 +122,59 @@ def _angle_deg_between(a, b) -> float:
     return math.degrees(math.acos(d))
 
 
+def _sample_normals(dim: int, tag: int, n_u: int = 5, n_v: int = 3) -> list[list[float]]:
+    """Sample unit normals across a face's FULL parametric domain (not
+    just its midpoint), skipping the extreme domain edges where some
+    surface parametrisations are degenerate (a cone's apex, a sphere's
+    poles, a periodic seam). Used by the generic wall check below.
+
+    This is deliberately GEOMETRIC, not type-based: a valid sweep wall is
+    defined by "its normal is perpendicular to the sweep axis everywhere
+    on the face", which holds for a flat side wall and a circular
+    cylindrical wall alike, but ALSO for a wall whose cross-section is
+    some other constant, non-circular curve extruded straight along the
+    axis (an elliptical hole, a keyway, any closed profile) - Gmsh's own
+    getType() has no clean name for that last case (confirmed directly:
+    it reports "Unknown" for it, see module docstring), so recognising it
+    by type name alone under-recognises real, legitimately sweepable
+    parts.
+    """
+    (umin, vmin), (umax, vmax) = gmsh.model.getParametrizationBounds(dim, tag)
+    normals = []
+    for iu in range(n_u):
+        fu = 0.1 + 0.8 * iu / max(n_u - 1, 1)
+        u = umin + fu * (umax - umin)
+        for iv in range(n_v):
+            fv = 0.1 + 0.8 * iv / max(n_v - 1, 1)
+            v = vmin + fv * (vmax - vmin)
+            try:
+                n = gmsh.model.getNormal(tag, [u, v])
+            except Exception:
+                continue  # skip a degenerate sample point rather than fail the whole face
+            normals.append(_unit(n))
+    return normals
+
+
 def _classify_faces(surfaces) -> list[FaceInfo]:
-    """Build a FaceInfo for every boundary surface: Plane -> normal at its
-    parametric midpoint; Cylinder -> axis derived from two sampled surface
-    normals (a cylinder's normal is always radial, i.e. perpendicular to
-    its axis, so the cross product of two non-parallel radial normals
-    gives the axis direction); anything else is recorded with no
-    normal/axis, which later disqualifies it from being a recognised
-    cap or wall."""
+    """Build a FaceInfo for every boundary surface: every face gets a set
+    of sampled normals across its full parametric domain (used for the
+    generic wall check); a face whose gmsh type is "Plane" additionally
+    gets its single representative normal (used when this face is tried
+    as an END CAP specifically - a cap must be genuinely flat, which the
+    generic wall test alone does not require)."""
     faces: list[FaceInfo] = []
     for dim, tag in surfaces:
         gtype = gmsh.model.getType(dim, tag)
-        (umin, vmin), (umax, vmax) = gmsh.model.getParametrizationBounds(dim, tag)
+        sample_normals = _sample_normals(dim, tag)
 
+        normal = None
         if gtype == "Plane":
+            (umin, vmin), (umax, vmax) = gmsh.model.getParametrizationBounds(dim, tag)
             umid, vmid = (umin + umax) / 2.0, (vmin + vmax) / 2.0
             normal = _unit(gmsh.model.getNormal(tag, [umid, vmid]))
-            faces.append(FaceInfo(tag=tag, gmsh_type=gtype, normal=normal))
 
-        elif gtype == "Cylinder":
-            v = (vmin + vmax) / 2.0
-            u1 = umin + 0.15 * (umax - umin)
-            u2 = umin + 0.55 * (umax - umin)
-            n1 = [float(c) for c in gmsh.model.getNormal(tag, [u1, v])]
-            n2 = [float(c) for c in gmsh.model.getNormal(tag, [u2, v])]
-            cx = n1[1] * n2[2] - n1[2] * n2[1]
-            cy = n1[2] * n2[0] - n1[0] * n2[2]
-            cz = n1[0] * n2[1] - n1[1] * n2[0]
-            axis = _unit([cx, cy, cz])
-            faces.append(FaceInfo(tag=tag, gmsh_type=gtype, axis=axis))
-
-        else:
-            # Cone, Sphere, Torus, BSpline Surface, etc. - not a shape this
-            # classifier recognises as a valid sweep cap or wall.
-            faces.append(FaceInfo(tag=tag, gmsh_type=gtype))
+        faces.append(FaceInfo(tag=tag, gmsh_type=gtype, normal=normal,
+                               sample_normals=sample_normals))
 
     return faces
 
@@ -142,45 +182,33 @@ def _classify_faces(surfaces) -> list[FaceInfo]:
 def _try_axis_candidate(cap_a: FaceInfo, cap_b: FaceInfo, others: list[FaceInfo],
                          tolerance_deg: float):
     """Given a candidate pair of end caps, check whether every remaining
-    face is a valid wall for that axis. Returns (ok: bool, reason: str)."""
+    face is a valid wall for that axis: a face is a valid wall exactly
+    when EVERY sampled normal across its full surface is perpendicular to
+    the candidate axis (see _sample_normals for why this is checked
+    geometrically rather than by gmsh type name). Returns (ok, reason)."""
     axis = cap_a.normal
 
     for face in others:
-        if face.gmsh_type == "Plane":
-            if face.normal is None:
-                return False, f"face {face.tag} is planar but has no usable normal"
-            angle = _angle_deg_between(face.normal, axis)
-            # A valid flat wall's normal must be PERPENDICULAR to the axis
-            # (angle near 90deg between normal and axis).
-            if angle < 90.0 - tolerance_deg:
-                return False, (
-                    f"face {face.tag} is planar with its normal {angle:.2f} deg "
-                    f"from perpendicular to the candidate sweep axis "
-                    f"{tuple(round(c, 4) for c in axis)} - this indicates a "
-                    f"second cross-section change along the sweep direction "
-                    f"(e.g. a step, boss, or pocket), not a flat side wall"
-                )
-        elif face.gmsh_type == "Cylinder":
-            if face.axis is None:
-                return False, f"face {face.tag} is cylindrical but has no usable axis"
-            angle = _angle_deg_between(face.axis, axis)
-            # A valid cylindrical wall's axis must be PARALLEL to the
-            # candidate sweep axis.
-            if angle > tolerance_deg:
-                return False, (
-                    f"face {face.tag} is cylindrical with its axis "
-                    f"{angle:.2f} deg away from the candidate sweep axis "
-                    f"{tuple(round(c, 4) for c in axis)} - not aligned with "
-                    f"the rest of the solid's sweep direction"
-                )
-        else:
+        if not face.sample_normals:
             return False, (
-                f"face {face.tag} is of type {face.gmsh_type!r}, which this "
-                f"classifier does not recognise as a valid sweep wall or cap "
-                f"(only Plane and Cylinder are handled)"
+                f"face {face.tag} ({face.gmsh_type}) produced no usable normal "
+                f"samples - cannot confirm it as a valid wall"
+            )
+        worst_angle = 0.0
+        for n in face.sample_normals:
+            angle = _angle_deg_between(n, axis)
+            worst_angle = max(worst_angle, abs(90.0 - angle))
+        if worst_angle > tolerance_deg:
+            return False, (
+                f"face {face.tag} ({face.gmsh_type}) has a normal up to "
+                f"{worst_angle:.2f} deg away from perpendicular to the "
+                f"candidate sweep axis {tuple(round(c, 4) for c in axis)} "
+                f"across its surface - not a constant-cross-section wall "
+                f"along this axis (e.g. a step, boss, pocket, taper, or a "
+                f"genuinely curved end)"
             )
 
-    return True, "every remaining face is a flat wall or cylindrical wall aligned with this axis"
+    return True, "every remaining face's normal stays perpendicular to this axis across its full surface"
 
 
 def classify_sweepability(step_path: str, tolerance_deg: float = 1.0) -> SweepResult:
@@ -221,22 +249,20 @@ def classify_sweepability(step_path: str, tolerance_deg: float = 1.0) -> SweepRe
         ]
 
         planar = [f for f in faces if f.gmsh_type == "Plane" and f.normal is not None]
-        unrecognised = [f for f in faces if f.gmsh_type not in ("Plane", "Cylinder")]
-
-        if unrecognised:
-            tags = ", ".join(f"{f.tag} ({f.gmsh_type})" for f in unrecognised)
-            return SweepResult(
-                status="NOT_SWEEPABLE",
-                step_file=str(path),
-                num_solids=1,
-                tolerance_deg=tolerance_deg,
-                reason=(
-                    f"face(s) {tags} are of a type this classifier does not "
-                    f"recognise as a valid sweep wall or cap (only Plane and "
-                    f"Cylinder are handled)"
-                ),
-                face_summary=face_summary,
-            )
+        # NOTE: there is deliberately no upfront rejection of "unrecognised"
+        # gmsh face types here. A wall's validity is judged purely
+        # geometrically (see _try_axis_candidate) - by whether its normal
+        # stays perpendicular to the candidate axis across its whole
+        # surface - not by its gmsh type name. A non-circular hole wall
+        # (elliptical, or any other closed profile extruded straight along
+        # the axis) is a genuinely valid, constant-cross-section sweep
+        # wall even though Gmsh's own getType() reports it as "Unknown"
+        # (confirmed directly: this is exactly what happened on the real
+        # NAFEMS LE10 plate fixture, whose elliptical-hole wall faces
+        # report as "Unknown" - see module docstring). Only a CAP is still
+        # required to be a literal "Plane", since a genuinely curved or
+        # tapered end is not a valid constant-cross-section end regardless
+        # of how its normal behaves.
 
         if len(planar) < 2:
             return SweepResult(
@@ -277,8 +303,9 @@ def classify_sweepability(step_path: str, tolerance_deg: float = 1.0) -> SweepRe
                             f"faces {cap_a.tag} and {cap_b.tag} form a pair of "
                             f"parallel planar end caps along axis "
                             f"{tuple(round(c, 4) for c in cap_a.normal)}, and "
-                            f"every other face is a flat or cylindrical wall "
-                            f"aligned with that axis"
+                            f"every other face's normal stays perpendicular to "
+                            f"that axis across its full surface - a constant "
+                            f"cross-section held all the way along the sweep"
                         ),
                         face_summary=face_summary,
                     )
