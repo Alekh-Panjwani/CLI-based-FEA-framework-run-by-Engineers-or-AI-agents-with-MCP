@@ -32,6 +32,8 @@ Options
 
 import argparse
 import importlib.util
+import json
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -83,6 +85,48 @@ def find_step_file(project_dir: Path) -> Path:
     return step_files[0]
 
 
+def log_sweep_classification(step_path: Path) -> None:
+    """
+    Run tools/sweep_classifier.py against the run's geometry and log the
+    verdict. Purely informational groundwork for a future hex-meshing path -
+    this pipeline has no hex-meshing capability today, and this call never
+    changes what gets meshed or blocks the run.
+
+    Run as a subprocess rather than imported and called in-process: the
+    classifier manages its own Gmsh session (gmsh.initialize()/gmsh.finalize())
+    with no awareness of meshing.gmsh_import's shared-session discipline (see
+    that module's docstring - it deliberately never calls gmsh.finalize(),
+    because pygccx owns the session for the rest of the run). Calling the
+    classifier in-process during a run would tear down that shared session out
+    from under later meshing/solving stages. A subprocess sidesteps this
+    entirely, at the cost of a second Gmsh startup - acceptable for a one-off
+    diagnostic check.
+    """
+    try:
+        result = subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "tools" / "sweep_classifier.py"), str(step_path)],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            # classify_sweepability() raises PipelineError for anything
+            # outside its declared scope (multi-solid geometry, a bad STEP
+            # file, ...) - the last traceback line carries that message.
+            cause = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "unknown error"
+            raise RuntimeError(cause)
+        verdict = json.loads(result.stdout)
+        status, reason = verdict["status"], verdict["reason"]
+    except Exception as exc:
+        # Never let a classification failure affect an otherwise-normal run.
+        # This is diagnostic-only.
+        log.warning("Sweep classification skipped: %s", exc)
+        return
+
+    if status == "SWEEPABLE":
+        log.info("Sweep classification: SWEEPABLE - %s", reason)
+    else:
+        log.warning("Sweep classification: %s - %s", status, reason)
+
+
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
@@ -117,6 +161,7 @@ def run(
     run_config = load_config_module(run_dir / "run_config.py", "run_config")
 
     step_path = find_step_file(project_dir)
+    log_sweep_classification(step_path)
     mesh_path = run_dir / "mesh.msh"
 
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
