@@ -194,6 +194,7 @@ def project_menu(project: str) -> None:
             actions.append(("setup", "Set up a new run  -  answer a few questions"))
         if list_runs(project):
             actions.append(("edit_run", "Edit an existing run's values"))
+            actions.append(("mesh_state", "Mesh (Create/Edit)"))
         actions.append(("meshonly", "Build the mesh only  -  inspect before solving"))
         actions.append(("run", "Run an analysis"))
         if any(has_mesh(project, r) for r in list_runs(project)):
@@ -229,6 +230,13 @@ def project_menu(project: str) -> None:
             run = choose_run(project)
             if run:
                 execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
+        elif action == "mesh_state":
+            # Reuses meshing.mesh_run_state's persistent per-run state
+            # model and tools.mesh_menu's build/edit logic, unchanged
+            # from Part 1 - this is a menu-placement fix only. Already
+            # inside this project's own menu, so no project re-selection
+            # is needed, unlike the old top-level placement.
+            mesh_menu_project(project)
         elif action == "meshonly":
             run = choose_run(project)
             if run:
@@ -294,7 +302,6 @@ def interactive() -> int:
             detail = f"{len(runs)} run(s)" + (f", {solved} solved" if solved else "")
             labels.append((project, f"{project:<24} {detail}"))
         labels.append(("__new__", "Create a new project"))
-        labels.append(("__meshing__", "Meshing  -  build or edit a run's mesh"))
         labels.append(("__hex_proof__",
                         "Diagnostics: hex-mesh proof-of-concept (beam_cantilever)"))
         project = choose("Which project?", labels)
@@ -308,18 +315,6 @@ def interactive() -> int:
             if name:
                 new_project(name)
                 projects = list_projects()
-            continue
-        if project == "__meshing__":
-            # Standalone top-level menu, sibling to the per-project run
-            # menu, not nested inside it - Part 1 of the hex-meshing
-            # menu-integration restructure (Documentation/MESHING_CONTEXT.txt).
-            # Tracks mesh state explicitly per run via
-            # meshing.mesh_run_state, wiring the EXISTING tet/Delaunay
-            # build_mesh() path into it unchanged. The old run-setup
-            # meshing path (run.py's own --mesh-only / auto-rebuild) is
-            # left completely untouched here - removing it is Part 2's
-            # job, not this one's.
-            mesh_menu_top()
             continue
         if project == "__hex_proof__":
             # Standalone, not per-project: this diagnostic is hardcoded to
@@ -620,31 +615,19 @@ def convergence_menu(project: str, run: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Meshing menu (Part 1 of the hex-meshing menu-integration restructure)
+# Mesh (Create/Edit) menu - lives inside a project's own menu (project_menu),
+# not as a top-level entry - Part 1 of the hex-meshing menu-integration
+# restructure.
 # --------------------------------------------------------------------------- #
 
-def mesh_menu_top() -> None:
-    """Top-level Meshing menu: pick a project, then a run within it."""
-    from meshing import mesh_run_state
-
-    while True:
-        projects = list_projects()
-        if not projects:
-            print(f"\n  No projects found in {PROJECTS_DIR}.\n")
-            return
-
-        labels = [(p, p) for p in projects]
-        project = choose("Meshing  -  which project?", labels)
-        if project is None:
-            return
-        mesh_menu_project(project, mesh_run_state)
-
-
-def mesh_menu_project(project: str, mesh_run_state) -> None:
+def mesh_menu_project(project: str) -> None:
     """List every run of a project with its current mesh state (NOT BUILT
     or BUILT, per meshing.mesh_run_state), including runs that have never
     been meshed at all - shown explicitly, never hidden or omitted, per
-    Alekh's own instruction."""
+    Alekh's own instruction. Called from within project_menu(), so the
+    project is already known - no project re-selection here."""
+    from meshing import mesh_run_state
+
     while True:
         runs = list_runs(project)
         if not runs:
@@ -658,7 +641,7 @@ def mesh_menu_project(project: str, mesh_run_state) -> None:
             state = mesh_run_state.load_state(run_dir)
             labels.append((run, f"{run:<24} {mesh_run_state.describe(state)}"))
 
-        run = choose(f"Meshing  -  {project}  -  which run?", labels)
+        run = choose(f"Mesh (Create/Edit)  -  {project}  -  which run?", labels)
         if run is None:
             return
         mesh_menu_run(project, run, mesh_run_state)

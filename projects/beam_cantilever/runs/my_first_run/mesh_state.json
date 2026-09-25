@@ -2,10 +2,10 @@
   "state_version": 1,
   "built": true,
   "mesher_type": "tet",
-  "element_size": 3.0,
+  "element_size": 5.0,
   "stats": {
-    "nodes": 48048,
-    "tet10_elements": 29291,
+    "nodes": 13155,
+    "tet10_elements": 7219,
     "entity_tags": {
       "FIXED_END": [
         2,
