@@ -1,0 +1,129 @@
+"""
+Per-run mesh-state tracking for the standalone Meshing menu.
+
+WHY THIS IS A SEPARATE FILE FROM mesh_state.py
+-----------------------------------------------
+meshing/mesh_state.py answers a different question: "is the mesh ON DISK
+still valid, given the run's current inputs?" (a derived, internal
+staleness fingerprint, mesh.mesh_inputs.json, written automatically
+beside mesh.msh). This module answers a different one: "what did the
+user EXPLICITLY choose to build for this run, and did they build it
+yet?" - the mesher type and element size as a deliberate, persistent,
+user-facing choice, tracked per run regardless of whether the mesh file
+happens to be stale.
+
+The distinction matters once hex meshing is wired in (Part 3): a run
+could have a stale-but-present tet mesh, or no mesh at all, or a hex
+mesh - mesh_state.py's staleness check does not know about "mesher
+type" as a concept at all, and was never meant to.
+
+STORAGE FORMAT
+--------------
+A plain, git-trackable JSON file inside the run's own directory,
+runs/<run_name>/mesh_state.json - matching this project's own standing
+"config format is the real interface" discipline (Agentic Discipline
+Check 1): readable, diffable, editable by hand if genuinely needed, no
+binary or opaque format. Lives alongside run_config.py (the run's other
+persistent, human-readable configuration), not inside results/ or
+elsewhere, since it is describing the RUN's own mesh choice, not a
+generated artifact of a solve.
+
+Not merged into run_config.py itself: run_config.py is written by the
+guided setup (tagging/setup_run.py) and edited by answering its
+questions again; mesh-state is written by an entirely separate menu
+flow (this module + cli.py's new Meshing menu) with its own edit path,
+and keeping the two files separate means neither flow needs to parse or
+preserve the other's content.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from core.logging_setup import PipelineError, get_logger
+
+log = get_logger(__name__)
+
+MESH_STATE_VERSION = 1
+STATE_FILENAME = "mesh_state.json"
+
+MESHER_TET = "tet"
+"""The only mesher type selectable today (meshing/mesh_config.py's Delaunay
+tet-generation path). Hex is deliberately NOT added here - see Part 3."""
+
+VALID_MESHER_TYPES = (MESHER_TET,)
+
+
+def state_path(run_dir: Path) -> Path:
+    return Path(run_dir) / STATE_FILENAME
+
+
+def load_state(run_dir: Path) -> dict[str, Any] | None:
+    """
+    Read a run's mesh-state record, or None if it has never been built.
+
+    Returns:
+        The state dict, or None if no mesh_state.json exists yet (a run
+        that has not been meshed through this menu at all - shown as
+        NOT BUILT).
+    """
+    path = state_path(run_dir)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise PipelineError(f"Mesh state file {path} is not valid JSON: {exc}") from exc
+
+    if payload.get("state_version") != MESH_STATE_VERSION:
+        raise PipelineError(
+            f"Mesh state file {path} has version {payload.get('state_version')}; "
+            f"this pipeline reads version {MESH_STATE_VERSION}."
+        )
+    return payload
+
+
+def save_state(
+    run_dir: Path,
+    mesher_type: str,
+    element_size: float,
+    stats: dict[str, Any],
+) -> None:
+    """
+    Persist a run's mesh-state record after a successful build.
+
+    Args:
+        run_dir: The run's own directory (runs/<project>/<run_name>).
+        mesher_type: One of VALID_MESHER_TYPES.
+        element_size: The element size actually used for this build.
+        stats: The dict returned by meshing.mesher.build_mesh() - carries
+            whatever element-count/type detail that mesher reports, so a
+            future mesher type (hex, in Part 3) can carry its own stats
+            shape without this module needing to know its structure.
+    """
+    if mesher_type not in VALID_MESHER_TYPES:
+        raise PipelineError(
+            f"'{mesher_type}' is not a valid mesher type. Valid: {VALID_MESHER_TYPES}"
+        )
+
+    payload = {
+        "state_version": MESH_STATE_VERSION,
+        "built": True,
+        "mesher_type": mesher_type,
+        "element_size": float(element_size),
+        "stats": stats,
+    }
+    path = state_path(run_dir)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    log.info("Wrote mesh state to %s", path)
+
+
+def describe(state: dict[str, Any] | None) -> str:
+    """One-line human summary for the Meshing menu's run list."""
+    if state is None:
+        return "NOT BUILT"
+    element_size = state.get("element_size")
+    mesher_type = state.get("mesher_type", "?")
+    return f"BUILT ({mesher_type}, {element_size:g} mm)"

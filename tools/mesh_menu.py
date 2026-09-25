@@ -1,0 +1,161 @@
+"""
+Standalone mesh-build entry point for the new Meshing menu.
+
+Part 1 of the hex-meshing menu-integration restructure (see
+Documentation/MESHING_CONTEXT.txt). This module triggers the pipeline's
+EXISTING tet/Delaunay mesh-generation code (meshing/mesher.py's own
+build_mesh(), which in turn calls meshing/mesh_config.py's
+generate_mesh() - completely unmodified, same "ELEMENT ORDER IS NOT
+NEGOTIABLE" lock as always) from a new, standalone place: a menu action
+tracked explicitly via meshing/mesh_run_state.py, rather than only as a
+side effect of run.py's own solve flow.
+
+This does NOT replace or remove run.py's own meshing trigger (its
+"--mesh-only" flag and its automatic rebuild-on-stale-config behaviour
+via meshing/mesh_state.py are both untouched) - that removal is
+explicitly Part 2's job, not this one's. Right now there are
+deliberately two paths to the same build_mesh() call: the old one
+(inside a run/solve) and this new one (standalone, from the Meshing
+menu). Reconciling them is later work.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from core.logging_setup import PipelineError, get_logger
+from meshing import mesh_run_state, mesher
+
+log = get_logger(__name__)
+
+
+def _find_step_file(project_dir: Path) -> Path:
+    """Same rule as run.py's own find_step_file: exactly one STEP file
+    per project, under geometry/."""
+    geometry_dir = Path(project_dir) / "geometry"
+    step_files = sorted(
+        p for p in geometry_dir.glob("*") if p.suffix.lower() in (".step", ".stp")
+    )
+    if not step_files:
+        raise PipelineError(f"No STEP file in {geometry_dir}.")
+    if len(step_files) > 1:
+        raise PipelineError(
+            f"Multiple STEP files in {geometry_dir}: {[p.name for p in step_files]}. "
+            f"A project holds exactly one geometry."
+        )
+    return step_files[0]
+
+
+def _required_tags(run_config) -> set[str]:
+    """Same derivation run.py's own run() uses: every tag named by this
+    run's constraints, loads, or validation target."""
+    constraints = list(getattr(run_config, "CONSTRAINTS", []))
+    loads = list(getattr(run_config, "LOADS", []))
+    required_tags = {str(e["target"]).upper() for e in constraints + loads}
+
+    validation_spec = getattr(run_config, "VALIDATION", None)
+    if validation_spec and validation_spec.get("target"):
+        required_tags.add(str(validation_spec["target"]).upper())
+
+    return required_tags
+
+
+def build_run_mesh(
+    project_dir: Path,
+    run_name: str,
+    mesher_type: str,
+    element_size: float,
+    verbose: bool = False,
+) -> dict[str, Any]:
+    """
+    Build (or rebuild) a run's mesh via the new, standalone Meshing menu
+    path, and persist its mesh-state record.
+
+    Args:
+        project_dir: Project root.
+        run_name: The run to mesh - must already have a run_config.py
+            (created via the existing tagging.setup_run flow).
+        mesher_type: One of meshing.mesh_run_state.VALID_MESHER_TYPES.
+            Only "tet" exists today - hex is Part 3's job.
+        element_size: Target element edge length, mm. This OVERRIDES
+            whatever ELEMENT_SIZE the run's own run_config.py currently
+            holds, for this build only - it does not rewrite
+            run_config.py. Reconciling the two (should building via this
+            menu also update run_config.py's own ELEMENT_SIZE) is a Part
+            2 question, not this one's.
+        verbose: Whether Gmsh writes progress to the terminal.
+
+    Returns:
+        The stats dict from meshing.mesher.build_mesh(), plus the
+        mesher_type/element_size actually used.
+    """
+    import importlib.util
+    from types import ModuleType
+
+    project_dir = Path(project_dir).resolve()
+    run_dir = project_dir / "runs" / run_name
+    run_config_path = run_dir / "run_config.py"
+    if not run_config_path.is_file():
+        raise PipelineError(
+            f"No run_config.py at {run_config_path}. Create the run first via "
+            f"the existing 'Set up a new run' flow."
+        )
+
+    if mesher_type not in mesh_run_state.VALID_MESHER_TYPES:
+        raise PipelineError(
+            f"'{mesher_type}' is not a valid mesher type. Valid: "
+            f"{mesh_run_state.VALID_MESHER_TYPES}"
+        )
+
+    def load_config_module(path: Path, name: str) -> ModuleType:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    project_config = load_config_module(project_dir / "project_config.py", "project_config")
+    run_config = load_config_module(run_config_path, "run_config")
+
+    step_path = _find_step_file(project_dir)
+    mesh_path = run_dir / "mesh.msh"
+    required_tags = _required_tags(run_config)
+    if not required_tags:
+        raise PipelineError(
+            f"{run_config_path} defines neither constraints nor loads - "
+            f"nothing to tag/mesh against."
+        )
+    curvature_elements = int(getattr(project_config, "CURVATURE_ELEMENTS", 12))
+
+    log.info(
+        "Building %s mesh for %s/%s: element size %g mm",
+        mesher_type, project_dir.name, run_name, element_size,
+    )
+
+    stats = mesher.build_mesh(
+        step_path=step_path,
+        project_dir=project_dir,
+        mesh_path=mesh_path,
+        required_tags=required_tags,
+        element_size=element_size,
+        curvature_elements=curvature_elements,
+        verbose=verbose,
+    )
+
+    # Keep meshing/mesh_state.py's own staleness fingerprint in sync too,
+    # so run.py's existing "reuse or rebuild" logic does not immediately
+    # consider this fresh mesh stale the next time a normal run touches
+    # it - reuses that module's own function, does not reimplement it.
+    from meshing import mesh_state
+    fingerprint_now = mesh_state.compute_fingerprint(
+        step_path=step_path,
+        manifest_path=project_dir / "tagging" / "tag_manifest.json",
+        element_size=element_size,
+        curvature_elements=curvature_elements,
+        required_tags=required_tags,
+    )
+    mesh_state.save_fingerprint(mesh_path, fingerprint_now)
+
+    mesh_run_state.save_state(run_dir, mesher_type, element_size, stats)
+
+    return {**stats, "mesher_type": mesher_type, "element_size": element_size}

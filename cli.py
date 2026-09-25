@@ -294,6 +294,7 @@ def interactive() -> int:
             detail = f"{len(runs)} run(s)" + (f", {solved} solved" if solved else "")
             labels.append((project, f"{project:<24} {detail}"))
         labels.append(("__new__", "Create a new project"))
+        labels.append(("__meshing__", "Meshing  -  build or edit a run's mesh"))
         labels.append(("__hex_proof__",
                         "Diagnostics: hex-mesh proof-of-concept (beam_cantilever)"))
         project = choose("Which project?", labels)
@@ -307,6 +308,18 @@ def interactive() -> int:
             if name:
                 new_project(name)
                 projects = list_projects()
+            continue
+        if project == "__meshing__":
+            # Standalone top-level menu, sibling to the per-project run
+            # menu, not nested inside it - Part 1 of the hex-meshing
+            # menu-integration restructure (Documentation/MESHING_CONTEXT.txt).
+            # Tracks mesh state explicitly per run via
+            # meshing.mesh_run_state, wiring the EXISTING tet/Delaunay
+            # build_mesh() path into it unchanged. The old run-setup
+            # meshing path (run.py's own --mesh-only / auto-rebuild) is
+            # left completely untouched here - removing it is Part 2's
+            # job, not this one's.
+            mesh_menu_top()
             continue
         if project == "__hex_proof__":
             # Standalone, not per-project: this diagnostic is hardcoded to
@@ -604,6 +617,106 @@ def convergence_menu(project: str, run: str) -> None:
             # A's own persistence) - reuse the exact same single-run
             # results flow as any other normal run, not a separate path.
             execute("view.py", [f"projects/{project}", chosen, "--results"])
+
+
+# --------------------------------------------------------------------------- #
+# Meshing menu (Part 1 of the hex-meshing menu-integration restructure)
+# --------------------------------------------------------------------------- #
+
+def mesh_menu_top() -> None:
+    """Top-level Meshing menu: pick a project, then a run within it."""
+    from meshing import mesh_run_state
+
+    while True:
+        projects = list_projects()
+        if not projects:
+            print(f"\n  No projects found in {PROJECTS_DIR}.\n")
+            return
+
+        labels = [(p, p) for p in projects]
+        project = choose("Meshing  -  which project?", labels)
+        if project is None:
+            return
+        mesh_menu_project(project, mesh_run_state)
+
+
+def mesh_menu_project(project: str, mesh_run_state) -> None:
+    """List every run of a project with its current mesh state (NOT BUILT
+    or BUILT, per meshing.mesh_run_state), including runs that have never
+    been meshed at all - shown explicitly, never hidden or omitted, per
+    Alekh's own instruction."""
+    while True:
+        runs = list_runs(project)
+        if not runs:
+            print(f"\n  {project} has no runs yet. Create one first: "
+                  f"from the project's own menu, 'Set up a new run'.\n")
+            return
+
+        labels = []
+        for run in runs:
+            run_dir = PROJECTS_DIR / project / "runs" / run
+            state = mesh_run_state.load_state(run_dir)
+            labels.append((run, f"{run:<24} {mesh_run_state.describe(state)}"))
+
+        run = choose(f"Meshing  -  {project}  -  which run?", labels)
+        if run is None:
+            return
+        mesh_menu_run(project, run, mesh_run_state)
+
+
+def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
+    """Build (first time) or edit (regenerate) a single run's mesh."""
+    run_dir = PROJECTS_DIR / project / "runs" / run
+
+    while True:
+        state = mesh_run_state.load_state(run_dir)
+        print(f"\n  {project} / {run}  -  mesh state: {mesh_run_state.describe(state)}\n")
+
+        if state is None:
+            actions = [("build", "Build the mesh")]
+        else:
+            actions = [("edit", "Edit and regenerate (change type/size)")]
+
+        action = choose("What would you like to do?", actions)
+        if action is None:
+            return
+
+        mesher_type = mesh_run_state.MESHER_TET
+        default_size = state["element_size"] if state else None
+        prompt = (
+            f"\n  Element size in mm{f' (current: {default_size:g})' if default_size else ''} > "
+        )
+        try:
+            raw = input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            continue
+        if not raw and default_size:
+            element_size = default_size
+        else:
+            try:
+                element_size = float(raw)
+            except ValueError:
+                print(f"  '{raw}' is not a number.\n")
+                continue
+            if element_size <= 0:
+                print("  Element size must be positive.\n")
+                continue
+
+        from tools import mesh_menu as mesh_menu_module
+        try:
+            stats = mesh_menu_module.build_run_mesh(
+                PROJECTS_DIR / project, run, mesher_type, element_size,
+            )
+        except PipelineError as exc:
+            print(f"\n{exc}\n")
+            continue
+
+        print(
+            f"\n  Mesh built: {stats.get('nodes')} nodes, "
+            f"{stats.get('tet10_elements')} C3D10 elements "
+            f"({stats['mesher_type']}, {stats['element_size']:g} mm)\n"
+        )
 
 
 def delete_run_menu(project: str) -> None:
