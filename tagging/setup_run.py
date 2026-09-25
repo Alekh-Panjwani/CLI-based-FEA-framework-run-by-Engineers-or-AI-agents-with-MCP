@@ -376,9 +376,9 @@ def _existing_defaults_for_tag(run_config, tag_name: str) -> dict[str, Any] | No
 
 
 def _build_change_summary(
-    old_material: str, old_element_size: float,
+    old_material: str,
     old_constraints: list[dict], old_loads: list[dict],
-    new_material: str, new_element_size: float,
+    new_material: str,
     new_constraints: list[dict], new_loads: list[dict],
     old_symmetry_plane: str | None = None, new_symmetry_plane: str | None = None,
 ) -> list[str]:
@@ -396,8 +396,6 @@ def _build_change_summary(
 
     if old_material != new_material:
         lines.append(f"  material              {old_material} -> {new_material}")
-    if old_element_size != new_element_size:
-        lines.append(f"  element size          {old_element_size:g} -> {new_element_size:g} mm")
     if old_symmetry_plane != new_symmetry_plane:
         lines.append(
             f"  symmetry              {old_symmetry_plane or 'none'} -> "
@@ -469,11 +467,19 @@ def suggest_element_size(step_path: Path) -> float | None:
 # File generation
 # --------------------------------------------------------------------------- #
 
-def render_config(material: str, element_size: float,
+def render_config(material: str,
                   constraints: list[dict], loads: list[dict],
                   project: str, run_name: str,
                   symmetry_plane: str | None = None) -> str:
-    """Render a run_config.py from the answers given."""
+    """
+    Render a run_config.py from the answers given.
+
+    Element size is deliberately NOT part of this file: it is owned
+    exclusively by the Mesh (Create/Edit) menu's own per-run state
+    (meshing/mesh_run_state.py), not by run setup/editing - see
+    cli.py's project_menu for that flow. A run's mesh must already
+    exist, built through that menu, before this run can be solved.
+    """
     lines = [
         '"""',
         f"{project} - {run_name}",
@@ -486,11 +492,6 @@ def render_config(material: str, element_size: float,
         '"""',
         "",
         f'MATERIAL = "{material}"',
-        "",
-        f"ELEMENT_SIZE = {element_size:g}",
-        '"""Target element edge length in mm. Smaller means a finer mesh and a',
-        "longer solve. If a result changes when this is reduced, the mesh was too",
-        'coarse to trust."""',
         "",
         "CONSTRAINTS = [",
     ]
@@ -683,23 +684,6 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         default=material_default,
     )
 
-    # ----------------------------------------------------------- element size
-    step_files = sorted(
-        p for p in (project_dir / "geometry").glob("*")
-        if p.suffix.lower() in (".step", ".stp")
-    )
-    suggestion = suggest_element_size(step_files[0]) if step_files else None
-    element_size_default = (
-        existing_config.ELEMENT_SIZE if existing_config is not None
-        else (suggestion or 5.0)
-    )
-    print()
-    if existing_config is None and suggestion:
-        print(f"  Suggested element size: {suggestion:g} mm")
-        print("  (about five elements across the thinnest part of the geometry)")
-    element_size = ask_number("Element size in mm", default=element_size_default,
-                              allow_negative=False)
-
     # ------------------------------------------------------------ symmetry
     symmetry_options = [
         ("none", "None - do not check"),
@@ -750,7 +734,6 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         else:
             print(f"  {entry['target']:<20} {entry['magnitude']:g} MPa pressure")
     print(f"  {'material':<20} {material}")
-    print(f"  {'element size':<20} {element_size:g} mm")
     if symmetry_plane:
         print(f"  {'symmetry':<20} {symmetry_plane} plane")
     print(f"  {'writing to':<20} {config_path}")
@@ -759,11 +742,9 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     if existing_config is not None:
         change_lines = _build_change_summary(
             old_material=existing_config.MATERIAL,
-            old_element_size=existing_config.ELEMENT_SIZE,
             old_constraints=list(getattr(existing_config, "CONSTRAINTS", [])),
             old_loads=list(getattr(existing_config, "LOADS", [])),
             new_material=material,
-            new_element_size=element_size,
             new_constraints=constraints,
             new_loads=loads,
             old_symmetry_plane=existing_plane,
@@ -797,7 +778,7 @@ def setup_run(project_dir: Path, run_name: str | None = None,
 
     run_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(
-        render_config(material, element_size, constraints, loads, project, run_name,
+        render_config(material, constraints, loads, project, run_name,
                      symmetry_plane=symmetry_plane),
         encoding="utf-8",
     )

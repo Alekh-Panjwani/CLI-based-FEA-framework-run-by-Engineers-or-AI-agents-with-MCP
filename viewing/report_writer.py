@@ -65,6 +65,20 @@ def _load_run_config(run_dir: Path) -> Any:
     return module
 
 
+def _current_mesh_element_size(run_dir: Path) -> float | None:
+    """
+    Read a run's element size from its tracked mesh state
+    (meshing.mesh_run_state), not from run_config.py - that file no longer
+    carries ELEMENT_SIZE at all (Part 2 of the mesh-menu restructure: a
+    run's mesh, including its size, is owned exclusively by the "Mesh
+    (Create/Edit)" menu).
+    """
+    from meshing import mesh_run_state
+
+    state = mesh_run_state.load_state(run_dir)
+    return float(state["element_size"]) if state else None
+
+
 def _read_text(path: Path) -> str | None:
     return path.read_text(encoding="utf-8") if path.is_file() else None
 
@@ -145,7 +159,7 @@ def _data_run_summary(project: str, run_name: str, run_dir: Path,
             "run_name": run_name,
             "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
             "material": material.get("display_name", material.get("name")) if material else None,
-            "element_size_mm": float(getattr(run_config, "ELEMENT_SIZE", 0.0)) if run_config else None,
+            "element_size_mm": _current_mesh_element_size(run_dir),
             "constraints": [
                 {"target": e["target"], "dof": e["dof"], "description": _describe_constraint(e)}
                 for e in constraints

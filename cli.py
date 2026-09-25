@@ -67,6 +67,20 @@ def has_mesh(project: str, run: str) -> bool:
     return (PROJECTS_DIR / project / "runs" / run / "mesh.msh").is_file()
 
 
+def has_built_mesh(project: str, run: str) -> bool:
+    """
+    Whether a run has a mesh BUILT via the "Mesh (Create/Edit)" menu, per
+    meshing.mesh_run_state's own persistent per-run state - the authoritative
+    source of truth this restructure introduced, distinct from has_mesh()'s
+    simple file-presence check (still used for "View the mesh", which only
+    cares whether a mesh file exists to look at, not whether the new
+    tracked-state model considers it built).
+    """
+    from meshing import mesh_run_state
+    run_dir = PROJECTS_DIR / project / "runs" / run
+    return mesh_run_state.load_state(run_dir) is not None
+
+
 def has_geometry(project: str) -> bool:
     geometry = PROJECTS_DIR / project / "geometry"
     return geometry.is_dir() and any(
@@ -155,13 +169,10 @@ def choose(prompt: str, options: list[tuple[str, str]]) -> str | None:
         print(f"  Enter 1 to {len(options)}, or b to go back, or q to quit.")
 
 
-def choose_run(project: str, require_results: bool = False) -> str | None:
-    runs = list_runs(project)
-    if require_results:
-        runs = [r for r in runs if has_results(project, r)]
-        if not runs:
-            print(f"\n  No run of {project} has results yet. Run an analysis first.\n")
-            return None
+def choose_run_from(project: str, runs: list[str]) -> str | None:
+    """Pick one run from an already-filtered list, labelled with its mesh/
+    solved state. Shared by choose_run() (no filtering) and the run-analysis
+    path (pre-filtered to only runs with a built mesh)."""
     if not runs:
         print(f"\n  {project} has no runs. Create one under "
               f"projects/{project}/runs/<n>/run_config.py\n")
@@ -180,6 +191,16 @@ def choose_run(project: str, require_results: bool = False) -> str | None:
     return choose(f"Which run of {project}?", labels)
 
 
+def choose_run(project: str, require_results: bool = False) -> str | None:
+    runs = list_runs(project)
+    if require_results:
+        runs = [r for r in runs if has_results(project, r)]
+        if not runs:
+            print(f"\n  No run of {project} has results yet. Run an analysis first.\n")
+            return None
+    return choose_run_from(project, runs)
+
+
 def project_menu(project: str) -> None:
     while True:
         actions: list[tuple[str, str]] = []
@@ -195,8 +216,11 @@ def project_menu(project: str) -> None:
         if list_runs(project):
             actions.append(("edit_run", "Edit an existing run's values"))
             actions.append(("mesh_state", "Mesh (Create/Edit)"))
-        actions.append(("meshonly", "Build the mesh only  -  inspect before solving"))
-        actions.append(("run", "Run an analysis"))
+        if any(has_built_mesh(project, r) for r in list_runs(project)):
+            # Hidden entirely (no error state) unless at least one run has a
+            # mesh built via "Mesh (Create/Edit)" - per Alekh's own explicit
+            # decision. Solving no longer meshes implicitly (see run.py).
+            actions.append(("run", "Run an analysis"))
         if any(has_mesh(project, r) for r in list_runs(project)):
             actions.append(("mesh", "View the mesh"))
         if any(has_results(project, r) for r in list_runs(project)):
@@ -237,12 +261,13 @@ def project_menu(project: str) -> None:
             # inside this project's own menu, so no project re-selection
             # is needed, unlike the old top-level placement.
             mesh_menu_project(project)
-        elif action == "meshonly":
-            run = choose_run(project)
-            if run:
-                execute("run.py", [f"projects/{project}", run, "--mesh-only"])
         elif action == "run":
-            run = choose_run(project)
+            # Only runs with a built mesh are offered - this menu item is
+            # itself hidden unless at least one exists (see the action list
+            # above), and here the individual-run choice is restricted the
+            # same way, so an unmeshed run can never be selected to solve.
+            meshed_runs = [r for r in list_runs(project) if has_built_mesh(project, r)]
+            run = choose_run_from(project, meshed_runs)
             if run:
                 verbosity = choose(
                     "Terminal output?",
@@ -453,15 +478,14 @@ def _convergence_manifest(project: str, run: str) -> dict | None:
 
 
 def _current_element_size(project: str, run: str) -> float | None:
-    """Read a run's own current ELEMENT_SIZE from its run_config.py."""
-    import run as run_module
+    """Read a run's own current element size from its tracked mesh state
+    (meshing.mesh_run_state) - run_config.py no longer carries ELEMENT_SIZE
+    at all (Part 2 of the mesh-menu restructure)."""
+    from meshing import mesh_run_state
 
-    config_path = PROJECTS_DIR / project / "runs" / run / "run_config.py"
-    if not config_path.is_file():
-        return None
-    module = run_module.load_config_module(config_path, "_cli_convergence_config")
-    size = getattr(module, "ELEMENT_SIZE", None)
-    return float(size) if size else None
+    run_dir = PROJECTS_DIR / project / "runs" / run
+    state = mesh_run_state.load_state(run_dir)
+    return float(state["element_size"]) if state else None
 
 
 def convergence_menu(project: str, run: str) -> None:
@@ -987,8 +1011,9 @@ fea - FEA pipeline
   fea                          interactive menu, nothing to memorise
   fea list                     show projects and runs
   fea new <n>               create an empty project, ready for a STEP file
-  fea run <project> [run]      mesh, solve, validate
-  fea mesh <project> [run]     build the mesh only, without solving
+  fea run <project> [run]      solve and validate (the run must already have a
+                               built mesh - use the interactive menu's own
+                               "Mesh (Create/Edit)" entry to build one)
   fea view <project> [run]     view geometry, mesh or results
   fea tag <project>            click faces and edges in Gmsh to tag them
   fea tag <project> --list     tag from a coordinate table instead
@@ -1000,7 +1025,7 @@ fea - FEA pipeline
 Anything after the project and run is passed straight through, so the
 underlying options still work:
 
-  fea run beam run_01 --reuse-mesh
+  fea run beam run_01 --verbose
   fea view le10 run_01 --results --field U
   fea view le10 --tags
 """
@@ -1046,7 +1071,7 @@ def main(argv: list[str]) -> int:
         print()
         return 0
 
-    if command not in ("run", "mesh", "view", "tag", "untag", "setup",
+    if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
@@ -1077,15 +1102,13 @@ def main(argv: list[str]) -> int:
         run = remainder[0]
         remainder = remainder[1:]
 
-    if command in ("run", "mesh"):
+    if command == "run":
         if run is None:
             runs = list_runs(project)
             if len(runs) != 1:
                 print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
                 return 1
             run = runs[0]
-        if command == "mesh":
-            remainder = ["--mesh-only", *remainder]
         return execute("run.py", [f"projects/{project}", run, *remainder])
 
     if command == "view":

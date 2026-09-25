@@ -3,31 +3,18 @@ Pipeline entry point.
 
 Runs one analysis, end to end:
 
-    STEP -> resolve tags -> mesh -> CalculiX input -> solve -> parse -> validate
+    (mesh already built via the Mesh (Create/Edit) menu) -> CalculiX input
+    -> solve -> parse -> validate
+
+A run's mesh is no longer built implicitly here - it must already exist,
+built through cli.py's "Mesh (Create/Edit)" menu (meshing.mesh_run_state
+tracks this per run). Solving without one raises PipelineError rather than
+meshing on the fly.
 
 Usage
 -----
     python run.py projects/beam_cantilever run_01
-    python run.py projects/beam_cantilever run_02 --reuse-mesh
     python run.py projects/beam_cantilever run_01 --verbose
-
-Options
--------
---reuse-mesh
-    Force reuse of the existing mesh even when it is out of date.
-
-    This is not normally needed. A mesh is rebuilt automatically whenever the
-    geometry, the tags, the element size or the curvature setting have changed,
-    and skipped when they have not - so repeat runs do not re-mesh, and a
-    changed configuration cannot silently solve on the old mesh.
-
-    The flag exists for the case where you deliberately want the previous mesh
-    despite a change. It warns when it is doing so.
-
---allow-ambiguous-tags
-    Debugging escape hatch. Lets fingerprint resolution pick the closest of
-    several candidate faces instead of refusing. Any result produced this way
-    is untrustworthy and is labelled as such in the log.
 """
 
 import argparse
@@ -134,10 +121,7 @@ def log_sweep_classification(step_path: Path) -> None:
 def run(
     project_dir: Path,
     run_name: str,
-    reuse_mesh: bool = False,
-    allow_ambiguous_tags: bool = False,
     export_vtu: bool = True,
-    mesh_only: bool = False,
     verbose: bool = False,
     quiet: bool = False,
 ) -> int:
@@ -157,7 +141,6 @@ def run(
     log.stage("Unit system: %s", cfg.UNIT_SYSTEM)
     log.stage("=" * 70)
 
-    project_config = load_config_module(project_dir / "project_config.py", "project_config")
     run_config = load_config_module(run_dir / "run_config.py", "run_config")
 
     step_path = find_step_file(project_dir)
@@ -178,16 +161,34 @@ def run(
     if validation_spec and validation_spec.get("target"):
         required_tags.add(str(validation_spec["target"]).upper())
 
-    element_size = float(
-        getattr(run_config, "ELEMENT_SIZE", getattr(project_config, "DEFAULT_ELEMENT_SIZE"))
-    )
-    curvature_elements = int(getattr(project_config, "CURVATURE_ELEMENTS", 12))
     material_name = str(getattr(run_config, "MATERIAL"))
-
     material = material_loader.load_material(material_name)
 
-    # ---------------------------------------------------------------- meshing
-    from meshing import mesher
+    # ------------------------------------------------------- mesh precondition
+    # Meshing is no longer triggered implicitly here - it happens exclusively
+    # through the "Mesh (Create/Edit)" menu (cli.py's project_menu), tracked
+    # via meshing.mesh_run_state. Solving assumes a mesh already exists;
+    # this is a structural, catchable failure if it does not, not a silent
+    # on-the-fly mesh. The menu itself is expected to prevent this state
+    # from being reachable in the first place (an unmeshed run's project
+    # does not even offer "Run an analysis") - this check is a defensive
+    # backstop for any other caller (e.g. direct `python run.py` use).
+    from meshing import mesh_run_state
+
+    mesh_state_record = mesh_run_state.load_state(run_dir)
+    if mesh_state_record is None:
+        raise PipelineError(
+            f"No mesh has been built for {project_dir.name}/{run_name}. Build one "
+            f"first via the 'Mesh (Create/Edit)' menu."
+        )
+    element_size = float(mesh_state_record["element_size"])
+
+    if not mesh_path.is_file():
+        raise PipelineError(
+            f"Mesh state for {project_dir.name}/{run_name} says a mesh was built, "
+            f"but {mesh_path} is missing. Rebuild it via 'Mesh (Create/Edit)'."
+        )
+
     from tagging import fingerprint
 
     manifest = fingerprint.load_manifest(project_dir / "tagging" / "tag_manifest.json")
@@ -195,62 +196,6 @@ def run(
         name.upper(): fingerprint.entry_centroid(entry)
         for name, entry in manifest["tags"].items()
     }
-
-    from meshing import mesh_state
-
-    fingerprint_now = mesh_state.compute_fingerprint(
-        step_path=step_path,
-        manifest_path=project_dir / "tagging" / "tag_manifest.json",
-        element_size=element_size,
-        curvature_elements=curvature_elements,
-        required_tags=required_tags,
-    )
-    rebuild, reason = mesh_state.mesh_needs_rebuilding(mesh_path, fingerprint_now)
-
-    if reuse_mesh:
-        # An override for debugging, not part of normal use. Staleness is
-        # detected automatically, so forcing reuse means deliberately solving
-        # on a mesh that may not match the configuration - which is worth
-        # saying out loud.
-        if not mesh_path.is_file():
-            raise PipelineError(
-                f"--reuse-mesh was given but no mesh exists at {mesh_path}. "
-                f"Run once without the flag first."
-            )
-        if rebuild:
-            log.warning(
-                "--reuse-mesh was given, but %s. Solving on a mesh that does NOT "
-                "match this configuration. Remove the flag to rebuild it.", reason,
-            )
-        else:
-            log.stage("Reusing the existing mesh: %s.", reason)
-    elif rebuild:
-        log.stage("--- Meshing stage: %s ---", reason)
-        mesher.build_mesh(
-            step_path=step_path,
-            project_dir=project_dir,
-            mesh_path=mesh_path,
-            required_tags=required_tags,
-            element_size=element_size,
-            curvature_elements=curvature_elements,
-            allow_ambiguous_tags=allow_ambiguous_tags,
-            verbose=verbose,
-        )
-        mesh_state.save_fingerprint(mesh_path, fingerprint_now)
-    else:
-        log.stage("--- Meshing stage skipped: %s ---", reason)
-
-    if mesh_only:
-        log.stage("Mesh only was requested, so the solver was not run.")
-        print()
-        print("  Mesh built. Look at it before committing to a solve:")
-        print(f"      fea view {project_dir.name} {run_name} --mesh")
-        print(f"      fea view {project_dir.name} {run_name} --mesh --quality")
-        print()
-        print("  Then solve it with:")
-        print(f"      fea run {project_dir.name} {run_name} --reuse-mesh")
-        print()
-        return 0
 
     # ---------------------------------------------------------------- solving
     from postprocessing import clean_stress, equilibrium, frd_parser, symmetry, validation
@@ -389,17 +334,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run one FEA analysis end to end.")
     parser.add_argument("project_dir", type=Path, help="Path to the project directory.")
     parser.add_argument("run_name", type=str, help="Run subdirectory name, e.g. run_01.")
-    parser.add_argument("--reuse-mesh", action="store_true",
-                        help="Force reuse of the existing mesh even if it is out of "
-                             "date. Staleness is detected automatically, so this is "
-                             "a debugging override rather than something normally "
-                             "needed.")
-    parser.add_argument("--allow-ambiguous-tags", action="store_true",
-                        help="Debugging only. Permit ambiguous fingerprint matches.")
     parser.add_argument("--no-vtu", action="store_true",
                         help="Skip the ParaView VTU export.")
-    parser.add_argument("--mesh-only", action="store_true",
-                        help="Build the mesh and stop, without solving.")
     parser.add_argument("--verbose", action="store_true",
                         help="Print full detail to the terminal (raw solver output, "
                              "Gmsh progress, full warnings and tracebacks) instead of "
@@ -409,10 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     return run(
         project_dir=args.project_dir,
         run_name=args.run_name,
-        reuse_mesh=args.reuse_mesh,
-        allow_ambiguous_tags=args.allow_ambiguous_tags,
         export_vtu=not args.no_vtu,
-        mesh_only=args.mesh_only,
         verbose=args.verbose,
     )
 

@@ -74,7 +74,18 @@ def _study_manifest_path(project_dir: Path, run_name: str) -> Path:
 
 
 def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tuple[str, Path]:
-    """Create a permanently-named run directory with one element size changed."""
+    """
+    Create a permanently-named run directory for one tested element size.
+
+    Element size is no longer a run_config.py field (that file's own
+    ELEMENT_SIZE was retired in Part 2 - a run's mesh, including its size,
+    is now owned exclusively by the "Mesh (Create/Edit)" menu's tracked
+    state, meshing.mesh_run_state). run_config.py is therefore copied
+    UNMODIFIED; the persisted run's own mesh at this size is built
+    separately, explicitly, via tools.mesh_menu.build_run_mesh() - see
+    run_convergence_study() below - rather than by relying on run.py's old
+    implicit "mesh if not already meshed" behaviour, which no longer exists.
+    """
     source = project_dir / "runs" / run_name / "run_config.py"
     if not source.is_file():
         raise PipelineError(f"No run configuration at {source}")
@@ -85,19 +96,7 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
         shutil.rmtree(target_dir)
     target_dir.mkdir(parents=True)
 
-    text = source.read_text(encoding="utf-8")
-    lines = []
-    replaced = False
-    for line in text.splitlines():
-        if line.strip().startswith("ELEMENT_SIZE"):
-            lines.append(f"ELEMENT_SIZE = {element_size:g}")
-            replaced = True
-        else:
-            lines.append(line)
-    if not replaced:
-        lines.append(f"ELEMENT_SIZE = {element_size:g}")
-
-    (target_dir / "run_config.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    shutil.copy2(source, target_dir / "run_config.py")
     return persisted_name, target_dir
 
 
@@ -506,8 +505,9 @@ def run_convergence_study(
 
     Args:
         project_dir: Project root.
-        run_name: The run to base the study on. Its own current ELEMENT_SIZE is
-            a REFERENCE POINT the report can mention, not a value the sizes
+        run_name: The run to base the study on. Its own current element size
+            (from its tracked mesh state, meshing.mesh_run_state) is a
+            REFERENCE POINT the report can mention, not a value the sizes
             list is required to include - sizes may all be finer, all be
             coarser, or straddle it.
         sizes: Element sizes to solve at THIS CALL, mm. At least one. If this
@@ -526,6 +526,8 @@ def run_convergence_study(
         show the same thing "View results" would).
     """
     import run as run_module
+    from meshing import mesh_run_state
+    from tools import mesh_menu
 
     project_dir = Path(project_dir).resolve()
     base_config = project_dir / "runs" / run_name / "run_config.py"
@@ -535,15 +537,20 @@ def run_convergence_study(
     if len(sizes) < 1:
         raise PipelineError("A convergence study needs at least one mesh size.")
 
-    namespace: dict[str, Any] = {}
-    exec(compile(base_config.read_text(encoding="utf-8"), str(base_config), "exec"),
-         namespace)
-    base_size = float(namespace.get("ELEMENT_SIZE", 0) or 0)
-    if base_size <= 0:
+    # The base run's own current element size is now read from its tracked
+    # mesh state (meshing.mesh_run_state), not from run_config.py - that
+    # file no longer carries ELEMENT_SIZE at all (Part 2 of the mesh-menu
+    # restructure: a run's mesh, including its size, is owned exclusively
+    # by the "Mesh (Create/Edit)" menu).
+    base_run_dir = project_dir / "runs" / run_name
+    base_state = mesh_run_state.load_state(base_run_dir)
+    if base_state is None:
         raise PipelineError(
-            f"{base_config} does not set a positive ELEMENT_SIZE, so there is "
-            f"no reference point to report against."
+            f"{run_name} has no mesh built yet (via 'Mesh (Create/Edit)'), so "
+            f"there is no reference element size to report a convergence study "
+            f"against. Build its mesh first."
         )
+    base_size = float(base_state["element_size"])
 
     sizes_sorted_raw = sorted(sizes, reverse=True)
     reordered = sizes_sorted_raw != list(sizes)
@@ -636,6 +643,13 @@ def run_convergence_study(
         persisted.append((size, persisted_name))
 
         print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...", end="", flush=True)
+
+        # run.py no longer meshes implicitly (Part 2) - each persisted
+        # size-run needs its own mesh built explicitly first, via the same
+        # tet build path the "Mesh (Create/Edit)" menu itself uses.
+        mesh_menu.build_run_mesh(
+            project_dir, persisted_name, mesh_run_state.MESHER_TET, size,
+        )
 
         run_module.run(
             project_dir=project_dir,
