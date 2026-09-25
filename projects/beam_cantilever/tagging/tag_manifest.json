@@ -1,48 +1,42 @@
 {
-  "manifest_version": 2,
+  "manifest_version": 3,
   "unit_system": "mm-N-MPa-t",
   "geometry_file": "beam_400x20x20.step",
   "tags": {
     "FIXED_END": {
       "dim": 2,
-      "centroid": [
-        0.0,
-        10.0,
-        10.0
-      ],
-      "size": 399.99999999999994,
-      "direction": [
-        -1.0,
-        0.0,
-        0.0
+      "members": [
+        {
+          "centroid": [
+            0.0,
+            10.0,
+            10.0
+          ],
+          "size": 399.99999999999994,
+          "direction": [
+            -1.0,
+            0.0,
+            0.0
+          ]
+        }
       ]
     },
     "LOAD_FACE": {
       "dim": 2,
-      "centroid": [
-        400.0,
-        10.0,
-        10.0
-      ],
-      "size": 399.99999999999994,
-      "direction": [
-        1.0,
-        -0.0,
-        -0.0
-      ]
-    },
-    "TOP_FACE": {
-      "dim": 2,
-      "centroid": [
-        200.0,
-        20.0,
-        10.0
-      ],
-      "size": 7999.999999999998,
-      "direction": [
-        -0.0,
-        1.0,
-        0.0
+      "members": [
+        {
+          "centroid": [
+            400.0,
+            10.0,
+            10.0
+          ],
+          "size": 399.99999999999994,
+          "direction": [
+            1.0,
+            -0.0,
+            -0.0
+          ]
+        }
       ]
     }
   }

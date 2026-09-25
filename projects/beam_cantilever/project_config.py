@@ -1,25 +1,19 @@
 """
-Project-level settings for the cantilever commissioning case.
+beam_cantilever
 
-Geometry: 400 x 20 x 20 mm rectangular prism, origin at the fixed end face.
-    x  length,  0 -> 400 mm
-    y  depth,   0 -> 20 mm   (bending direction: the tip load acts along -y)
-    z  width,   0 -> 20 mm
+Settings shared by every run of this part. Anything that changes
+between runs belongs in that run's own run_config.py instead.
 
-Slenderness L/h = 20, which keeps shear deflection below roughly 0.2% and makes
-the Euler-Bernoulli closed-form solution a fair comparison.
-
-Settings here are shared by every run in this project. Anything that changes
-between runs belongs in the run's own run_config.py.
+Units are mm-N-MPa-t: lengths in mm, forces in N, stresses and
+pressures in MPa.
 """
 
 PROJECT_NAME = "beam_cantilever"
 
-DEFAULT_ELEMENT_SIZE = 4.0
-"""Target global element edge length in mm. Five elements through the 20 mm
-depth. A run may override this with its own ELEMENT_SIZE."""
+DEFAULT_ELEMENT_SIZE = 5.0
+"""Fallback element size in mm. Setting up a run suggests one from the
+geometry and overrides this, so it rarely matters."""
 
 CURVATURE_ELEMENTS = 12
-"""Elements Gmsh aims to place around 2*pi of curvature. Has no effect on this
-prismatic part, but applies automatically to fillets and holes in real
-geometry."""
+"""Elements placed around a full turn of curvature. Higher values
+resolve fillets and holes more finely."""

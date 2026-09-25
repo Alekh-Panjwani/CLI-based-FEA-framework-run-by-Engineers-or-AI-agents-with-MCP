@@ -1,9 +1,0 @@
-2026-09-17 19:41:03 | STAGE   | run                    | ======================================================================
-2026-09-17 19:41:03 | STAGE   | run                    | FEA PIPELINE - torsion_test / run_01
-2026-09-17 19:41:03 | STAGE   | run                    | Unit system: mm-N-MPa-t
-2026-09-17 19:41:03 | STAGE   | run                    | ======================================================================
-2026-09-17 19:41:03 | INFO    | core.materials.material_loader | Loaded material 'ss304' (Stainless Steel AISI 304, annealed): E = 1.93e+05 MPa, nu = 0.29
-2026-09-17 19:41:03 | STAGE   | run                    | --- Meshing stage: the tagged faces and edges changed ---
-2026-09-17 19:41:03 | INFO    | meshing.mesher         | --- Meshing stage ---
-2026-09-17 19:41:03 | INFO    | meshing.gmsh_import    | Imported frame.step: 1 volume(s), 128 face(s), units forced to MM
-2026-09-17 19:41:03 | INFO    | meshing.gmsh_import    | Bounding box (mm): x [-100.000, 100.000], y [-4.000, 4.000], z [-0.000, 180.000]
