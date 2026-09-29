@@ -281,7 +281,7 @@ def project_menu(project: str) -> None:
         elif action == "mesh":
             run = choose_run(project)
             if run:
-                execute("view.py", [f"projects/{project}", run, "--mesh"])
+                view_run_mesh(project, run)
         elif action == "results":
             run = choose_run(project, require_results=True)
             if run:
@@ -900,9 +900,80 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
         f"cross_b={stats.get('divisions_cross_b')})\n"
     )
 
+    # Open a fresh viewer on the generated mesh, per Part 3a's own VIEWER
+    # BEHAVIOR spec: close the pre-mesh edge-tagging viewer (already closed
+    # by this point - tag_cross_sections above blocks until its own native
+    # Gmsh window is closed) and show the actual result, no manual step
+    # required. A short settle delay before launching mirrors
+    # native_gmsh.py's own existing pattern (its launch()/launch_background()
+    # both sleep 0.5s before asking macOS to raise a just-started process) -
+    # launching a second native Gmsh window immediately after the first one's
+    # process has only just exited risks the front-raise step targeting an
+    # application still mid-teardown and doing nothing visible, which is
+    # indistinguishable from the viewer not opening at all. Any failure here
+    # is reported rather than silently swallowed - this call was previously
+    # unguarded, so an exception would propagate silently past the point
+    # where the user could tell whether it fired.
+    import time
+    time.sleep(0.5)
+
     from viewing import gmsh_viewer
     mesh_path = project_dir / "runs" / run / "mesh.msh"
-    gmsh_viewer.view_mesh(mesh_path)
+    try:
+        gmsh_viewer.view_mesh(mesh_path)
+    except PipelineError as exc:
+        print(f"\n  Mesh was built, but the viewer could not be opened: {exc}\n")
+
+
+def view_run_mesh(project: str, run: str) -> None:
+    """
+    Open menu item "View the mesh" for a specific run.
+
+    Reads the run's own mesh_run_state.json (Part 1's established source
+    of truth for "what did the user explicitly choose to build, and did
+    they build it") to determine whether tet or hex is CURRENT for this
+    run, rather than assuming tet - a hard-coded assumption this menu
+    entry carried from before hex meshing existed, since both mesher
+    types write their output to the same mesh.msh path and this entry
+    previously opened that path directly without checking which one is
+    actually current.
+
+    If mesh_run_state reports NOT BUILT (no tracked state at all) but a
+    mesh.msh file happens to exist on disk anyway - e.g. a leftover from
+    before Part 1's tracked-state model existed, or a file left behind by
+    some other means - that file is opened anyway with a note that its
+    origin is not tracked, rather than refusing outright: this menu item
+    is only reachable at all when has_mesh() (a raw file-presence check)
+    already found something to look at (see project_menu's own action-
+    list gating), so silently doing nothing here would contradict that
+    gate. This differs from "Run an analysis" (Part 2), which is hidden
+    entirely rather than shown with a caveat - solving has a hard
+    correctness requirement on the mesh being the one actually chosen,
+    while viewing does not.
+    """
+    from meshing import mesh_run_state
+    from viewing import gmsh_viewer
+
+    run_dir = PROJECTS_DIR / project / "runs" / run
+    mesh_path = run_dir / "mesh.msh"
+    state = mesh_run_state.load_state(run_dir)
+
+    if state is None:
+        if not mesh_path.is_file():
+            print(f"\n  No mesh exists for {project}/{run}.\n")
+            return
+        print(
+            f"\n  {project}/{run} has a mesh.msh file, but no tracked mesh "
+            f"state (mesh_run_state.json) - its mesher type is not known. "
+            f"Opening it anyway.\n"
+        )
+    else:
+        print(f"\n  {project}/{run}: {mesh_run_state.describe(state)}\n")
+
+    try:
+        gmsh_viewer.view_mesh(mesh_path)
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
 
 
 def delete_run_menu(project: str) -> None:
