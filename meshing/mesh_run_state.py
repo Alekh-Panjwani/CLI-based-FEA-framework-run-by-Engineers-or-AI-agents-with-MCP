@@ -50,10 +50,17 @@ MESH_STATE_VERSION = 1
 STATE_FILENAME = "mesh_state.json"
 
 MESHER_TET = "tet"
-"""The only mesher type selectable today (meshing/mesh_config.py's Delaunay
-tet-generation path). Hex is deliberately NOT added here - see Part 3."""
+"""meshing/mesh_config.py's Delaunay tet-generation path (unchanged by
+Part 3a's hex addition)."""
 
-VALID_MESHER_TYPES = (MESHER_TET,)
+MESHER_HEX = "hex"
+"""meshing/hex_mesher.py's guided transfinite+recombine hex path (Part 3a),
+scoped to rectangular sweeps. Its element_size field (see save_state) is not
+meaningful for hex - hex-specific division counts/target size live in the
+opaque stats dict instead, which this module does not need to know the
+shape of."""
+
+VALID_MESHER_TYPES = (MESHER_TET, MESHER_HEX)
 
 
 def state_path(run_dir: Path) -> Path:
@@ -97,11 +104,17 @@ def save_state(
     Args:
         run_dir: The run's own directory (runs/<project>/<run_name>).
         mesher_type: One of VALID_MESHER_TYPES.
-        element_size: The element size actually used for this build.
-        stats: The dict returned by meshing.mesher.build_mesh() - carries
+        element_size: The element size actually used for this build. For
+            hex, where three different per-direction sizes may apply,
+            this is a representative average (their mean actual edge
+            length / division count) - the exact per-direction values
+            live in `stats` instead; nothing downstream reads this field
+            for a hex-built mesh yet (Part 3b's job).
+        stats: The dict returned by meshing.mesher.build_mesh() (or
+            meshing.hex_mesher.build_hex_mesh() for hex) - carries
             whatever element-count/type detail that mesher reports, so a
-            future mesher type (hex, in Part 3) can carry its own stats
-            shape without this module needing to know its structure.
+            mesher type can carry its own stats shape without this module
+            needing to know its structure.
     """
     if mesher_type not in VALID_MESHER_TYPES:
         raise PipelineError(
@@ -124,6 +137,14 @@ def describe(state: dict[str, Any] | None) -> str:
     """One-line human summary for the Meshing menu's run list."""
     if state is None:
         return "NOT BUILT"
-    element_size = state.get("element_size")
     mesher_type = state.get("mesher_type", "?")
+    if mesher_type == MESHER_HEX:
+        stats = state.get("stats", {})
+        axial = stats.get("divisions_axial")
+        cross_a = stats.get("divisions_cross_a")
+        cross_b = stats.get("divisions_cross_b")
+        if axial is not None and cross_a is not None and cross_b is not None:
+            return f"BUILT (hex, {axial}x{cross_a}x{cross_b} divisions)"
+        return "BUILT (hex)"
+    element_size = state.get("element_size")
     return f"BUILT ({mesher_type}, {element_size:g} mm)"

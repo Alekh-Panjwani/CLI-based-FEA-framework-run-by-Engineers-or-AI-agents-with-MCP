@@ -30,6 +30,17 @@ from meshing import mesh_run_state, mesher
 log = get_logger(__name__)
 
 
+def _resolve_run_dir(project_dir: Path, run_name: str) -> Path:
+    project_dir = Path(project_dir).resolve()
+    run_dir = project_dir / "runs" / run_name
+    if not (run_dir / "run_config.py").is_file():
+        raise PipelineError(
+            f"No run_config.py at {run_dir / 'run_config.py'}. Create the run "
+            f"first via the existing 'Set up a new run' flow."
+        )
+    return run_dir
+
+
 def _find_step_file(project_dir: Path) -> Path:
     """Same rule as run.py's own find_step_file: exactly one STEP file
     per project, under geometry/."""
@@ -159,3 +170,75 @@ def build_run_mesh(
     mesh_run_state.save_state(run_dir, mesher_type, element_size, stats)
 
     return {**stats, "mesher_type": mesher_type, "element_size": element_size}
+
+
+def build_run_hex_mesh(
+    project_dir: Path,
+    run_name: str,
+    divisions_axial: int,
+    divisions_cross_a: int,
+    divisions_cross_b: int,
+    cross_a_tag: int,
+    cross_b_tag: int,
+    verbose: bool = False,
+) -> dict[str, Any]:
+    """
+    Build (or rebuild) a run's mesh using the guided hex path (Part 3a),
+    and persist its mesh-state record.
+
+    A separate function from build_run_mesh() rather than an overload of
+    it: hex takes three independent division counts and two already-
+    identified cross-section curve tags, not a single element_size - the
+    parameter shapes are genuinely different, not a variant of the same
+    call.
+
+    Does not update meshing/mesh_state.py's staleness fingerprint (unlike
+    build_run_mesh above) - that mechanism is tet/run.py-specific
+    (element_size + curvature_elements as its own inputs) and hex is not
+    wired into the solve flow yet regardless (Part 3b).
+
+    Args:
+        project_dir: Project root.
+        run_name: The run to mesh - must already have a run_config.py.
+        divisions_axial/divisions_cross_a/divisions_cross_b: Element
+            counts along each of the three independent directions.
+        cross_a_tag/cross_b_tag: One representative curve tag for each
+            cross-section direction, from
+            meshing.hex_edge_tagging.tag_cross_sections.
+        verbose: Whether Gmsh writes progress to the terminal.
+
+    Returns:
+        The stats dict from meshing.hex_mesher.build_hex_mesh(), plus
+        mesher_type/element_size (a representative average, see
+        mesh_run_state.save_state's own docstring).
+    """
+    from meshing import hex_mesher
+
+    run_dir = _resolve_run_dir(project_dir, run_name)
+    project_dir = Path(project_dir).resolve()
+    step_path = _find_step_file(project_dir)
+    mesh_path = run_dir / "mesh.msh"
+
+    log.info(
+        "Building hex mesh for %s/%s: axial=%d, cross_a=%d, cross_b=%d",
+        project_dir.name, run_name, divisions_axial, divisions_cross_a, divisions_cross_b,
+    )
+
+    stats = hex_mesher.build_hex_mesh(
+        step_path=step_path,
+        mesh_path=mesh_path,
+        divisions_axial=divisions_axial,
+        divisions_cross_a=divisions_cross_a,
+        divisions_cross_b=divisions_cross_b,
+        cross_a_tag=cross_a_tag,
+        cross_b_tag=cross_b_tag,
+        verbose=verbose,
+    )
+
+    representative_size = (
+        stats["axial_element_size"] + stats["cross_a_element_size"] + stats["cross_b_element_size"]
+    ) / 3.0
+
+    mesh_run_state.save_state(run_dir, mesh_run_state.MESHER_HEX, representative_size, stats)
+
+    return {**stats, "mesher_type": mesh_run_state.MESHER_HEX, "element_size": representative_size}

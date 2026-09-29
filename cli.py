@@ -688,42 +688,221 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
         if action is None:
             return
 
-        mesher_type = mesh_run_state.MESHER_TET
-        default_size = state["element_size"] if state else None
-        prompt = (
-            f"\n  Element size in mm{f' (current: {default_size:g})' if default_size else ''} > "
+        default_type = state["mesher_type"] if state else mesh_run_state.MESHER_TET
+        type_options = [
+            (mesh_run_state.MESHER_TET, "Tet (Delaunay, existing)"),
+            (mesh_run_state.MESHER_HEX, "Hex (guided, rectangular sweeps only)"),
+        ]
+        mesher_type = choose(
+            f"Mesher type{' (current: ' + default_type + ')' if state else ''}?",
+            type_options,
         )
-        try:
-            raw = input(prompt).strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
+        if mesher_type is None:
             continue
-        if not raw and default_size:
-            element_size = default_size
+
+        if mesher_type == mesh_run_state.MESHER_TET:
+            _mesh_menu_build_tet(project, run, state)
         else:
-            try:
-                element_size = float(raw)
-            except ValueError:
-                print(f"  '{raw}' is not a number.\n")
-                continue
-            if element_size <= 0:
-                print("  Element size must be positive.\n")
-                continue
+            _mesh_menu_build_hex(project, run)
 
-        from tools import mesh_menu as mesh_menu_module
+
+def _mesh_menu_build_tet(project: str, run: str, state) -> None:
+    """The existing tet build/edit flow, unchanged in behaviour - split out
+    of mesh_menu_run only to make room for the new tet/hex choice above it."""
+    from meshing import mesh_run_state
+
+    default_size = (
+        state["element_size"] if state and state["mesher_type"] == mesh_run_state.MESHER_TET
+        else None
+    )
+    prompt = (
+        f"\n  Element size in mm{f' (current: {default_size:g})' if default_size else ''} > "
+    )
+    try:
+        raw = input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+    if not raw and default_size:
+        element_size = default_size
+    else:
         try:
-            stats = mesh_menu_module.build_run_mesh(
-                PROJECTS_DIR / project, run, mesher_type, element_size,
-            )
-        except PipelineError as exc:
-            print(f"\n{exc}\n")
-            continue
+            element_size = float(raw)
+        except ValueError:
+            print(f"  '{raw}' is not a number.\n")
+            return
+        if element_size <= 0:
+            print("  Element size must be positive.\n")
+            return
 
-        print(
-            f"\n  Mesh built: {stats.get('nodes')} nodes, "
-            f"{stats.get('tet10_elements')} C3D10 elements "
-            f"({stats['mesher_type']}, {stats['element_size']:g} mm)\n"
+    from tools import mesh_menu as mesh_menu_module
+    try:
+        stats = mesh_menu_module.build_run_mesh(
+            PROJECTS_DIR / project, run, mesh_run_state.MESHER_TET, element_size,
         )
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return
+
+    print(
+        f"\n  Mesh built: {stats.get('nodes')} nodes, "
+        f"{stats.get('tet10_elements')} C3D10 elements "
+        f"({stats['mesher_type']}, {stats['element_size']:g} mm)\n"
+    )
+
+
+def _mesh_menu_build_hex(project: str, run: str) -> None:
+    """
+    Guided hex mesh build flow (Part 3a): checks the cross-section is a
+    clean rectangle, asks Element Size or Divisions, click-tags cross-A/
+    cross-B in the Gmsh viewer, resolves final division counts, generates
+    the mesh, then closes the pre-mesh viewer and reopens showing the
+    actual generated mesh.
+    """
+    from meshing import hex_edge_tagging, mesh_run_state, rectangular_cross_section
+    from meshing.hex_mesher import resolve_size_candidates
+    from tools import mesh_menu as mesh_menu_module
+    from tools.sweep_classifier import classify_sweepability
+
+    project_dir = PROJECTS_DIR / project
+    step_files = sorted(
+        p for p in (project_dir / "geometry").glob("*")
+        if p.suffix.lower() in (".step", ".stp")
+    )
+    if not step_files:
+        print(f"\n  No STEP file in {project_dir / 'geometry'}.\n")
+        return
+    step_path = step_files[0]
+
+    try:
+        verdict = classify_sweepability(str(step_path))
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return
+    if verdict.status != "SWEEPABLE":
+        print(
+            f"\n  Hex meshing needs a simple prismatic sweep; "
+            f"the classifier reported {verdict.status}: {verdict.reason}\n"
+        )
+        return
+
+    from meshing import gmsh_import
+    gmsh = gmsh_import.import_step(step_path)
+    try:
+        try:
+            rect = rectangular_cross_section.detect_rectangle(verdict.cap_faces[0])
+        except PipelineError as exc:
+            print(
+                f"\n  Only rectangular cross-sections are currently supported "
+                f"for guided hex setup: {exc}\n"
+            )
+            return
+    finally:
+        gmsh_import.finalize_gmsh()
+
+    input_mode = choose(
+        "Element size or exact divisions?",
+        [("size", "Element Size (one target, resolved per direction)"),
+         ("divisions", "Divisions (enter each direction's count directly)")],
+    )
+    if input_mode is None:
+        return
+
+    try:
+        cross_a_tag, cross_b_tag = hex_edge_tagging.tag_cross_sections(
+            project_dir, step_path, verdict.cap_faces, verdict.axis,
+        )
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return
+
+    if cross_a_tag in rect.side_a_tags:
+        cross_a_length, cross_b_length = rect.side_a_length, rect.side_b_length
+    else:
+        cross_a_length, cross_b_length = rect.side_b_length, rect.side_a_length
+
+    gmsh = gmsh_import.import_step(step_path)
+    try:
+        try:
+            axial_length = rectangular_cross_section.axial_length_of(verdict.cap_faces)
+        except PipelineError as exc:
+            print(f"\n  Could not determine the axial edge length: {exc}\n")
+            return
+    finally:
+        gmsh_import.finalize_gmsh()
+
+    if input_mode == "size":
+        try:
+            target_raw = input("\n  Target element size in mm > ").strip()
+            target_size = float(target_raw)
+        except (ValueError, EOFError, KeyboardInterrupt):
+            print("\n  Not a number.\n")
+            return
+        if target_size <= 0:
+            print("\n  Element size must be positive.\n")
+            return
+
+        divisions = {}
+        for direction_name, length in (
+            ("axial", axial_length), ("cross-A", cross_a_length), ("cross-B", cross_b_length),
+        ):
+            primary, secondary = resolve_size_candidates(length, target_size)
+            size_primary = length / primary
+            size_secondary = length / secondary
+            print(
+                f"\n  {direction_name} (length {length:g} mm): "
+                f"{primary} divisions ({size_primary:.3f} mm, closest) or "
+                f"{secondary} divisions ({size_secondary:.3f} mm)"
+            )
+            choice = choose(
+                f"Divisions for {direction_name}?",
+                [(str(primary), f"{primary} divisions ({size_primary:.3f} mm) - closest to target"),
+                 (str(secondary), f"{secondary} divisions ({size_secondary:.3f} mm)")],
+            )
+            if choice is None:
+                return
+            divisions[direction_name] = int(choice)
+
+        divisions_axial = divisions["axial"]
+        divisions_cross_a = divisions["cross-A"]
+        divisions_cross_b = divisions["cross-B"]
+    else:
+        divisions_values = {}
+        for direction_name in ("axial", "cross-A", "cross-B"):
+            try:
+                raw = input(f"\n  Divisions for {direction_name} > ").strip()
+                count = int(raw)
+            except (ValueError, EOFError, KeyboardInterrupt):
+                print("\n  Not a whole number.\n")
+                return
+            if count < 1:
+                print("\n  Divisions must be at least 1.\n")
+                return
+            divisions_values[direction_name] = count
+
+        divisions_axial = divisions_values["axial"]
+        divisions_cross_a = divisions_values["cross-A"]
+        divisions_cross_b = divisions_values["cross-B"]
+
+    try:
+        stats = mesh_menu_module.build_run_hex_mesh(
+            project_dir, run, divisions_axial, divisions_cross_a, divisions_cross_b,
+            cross_a_tag, cross_b_tag,
+        )
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return
+
+    print(
+        f"\n  Hex mesh built: {stats.get('nodes')} nodes, "
+        f"{stats.get('hex20_elements')} HEX20 elements "
+        f"(axial={stats.get('divisions_axial')}, cross_a={stats.get('divisions_cross_a')}, "
+        f"cross_b={stats.get('divisions_cross_b')})\n"
+    )
+
+    from viewing import gmsh_viewer
+    mesh_path = project_dir / "runs" / run / "mesh.msh"
+    gmsh_viewer.view_mesh(mesh_path)
 
 
 def delete_run_menu(project: str) -> None:
