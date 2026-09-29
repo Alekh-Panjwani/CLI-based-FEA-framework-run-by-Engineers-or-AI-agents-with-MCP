@@ -93,6 +93,7 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
     persisted_name = f"{run_name}_converge_{_format_size(element_size)}mm"
     target_dir = project_dir / "runs" / persisted_name
     if target_dir.exists():
+        # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
         shutil.rmtree(target_dir)
     target_dir.mkdir(parents=True)
 
@@ -126,8 +127,10 @@ def delete_convergence_study(project_dir: Path, run_name: str) -> None:
             continue
         folder = project_dir / "runs" / folder_name
         if folder.exists():
+            # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
             shutil.rmtree(folder, ignore_errors=True)
 
+    # WINDOWS-UNTESTED [W-012]: unlinking a file that another process may hold open succeeds; on Windows it raises PermissionError | RISK: LOW | VERIFY: on Windows, trigger both code paths with the target file open in another program; confirm a clear outcome
     manifest_path.unlink()
 
 
@@ -770,6 +773,7 @@ def run_convergence_study(
             else datetime.now(timezone.utc).isoformat()
         ),
         "updated_at": datetime.now(timezone.utc).isoformat(),
+        # WINDOWS-UNTESTED [W-018]: an absolute, machine-specific path is stored in the convergence manifest, so a project copied between machines or drive letters carries a wrong path | RISK: MEDIUM | VERIFY: copy a project containing a convergence study between macOS and Windows; the report and manifest still load correctly
         "plots": {key: str(path) for key, path in plot_paths.items()},
         "records": records,
         "displacement_extrapolation": displacement_extrapolation,

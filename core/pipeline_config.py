@@ -78,6 +78,7 @@ takes seconds either way, so the speed traded away is negligible."""
 # Fingerprint resolution tolerances (see tagging/fingerprint.py)
 # --------------------------------------------------------------------------- #
 
+# WINDOWS-UNTESTED [W-019]: the SPOOLES threaded-factorisation race (wrong answer, exit 0, no warning) is avoided by CCX_NPROC_EQUATION_SOLVER=1, measured only on macOS arm64 Homebrew CalculiX 2.23; unverified on any Windows CalculiX build | RISK: HIGH | VERIFY: on the Windows ccx build run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; results must reproduce exactly (tolerance 1e-12) at every thread count the pipeline uses
 CCX_EQUATION_SOLVER_THREADS = int(os.environ.get("CCX_EQUATION_SOLVER_THREADS", "1"))
 """Threads for CalculiX's equation solver, passed as CCX_NPROC_EQUATION_SOLVER.
 

@@ -66,6 +66,7 @@ MACOS_APP_PATHS = [
 # guesses at common choices, not a confirmed convention - the GMSH_APP
 # override is the more reliable path on Windows specifically, precisely
 # because this list cannot be trusted the way its macOS counterpart can.
+# WINDOWS-UNTESTED [W-003]: gmsh.exe sits in one of three guessed folders; the official Gmsh Windows download is a zip with no install-location convention | RISK: MEDIUM | VERIFY: extract the official Gmsh zip; confirm find_native_gmsh() resolves it via GMSH_APP and via the default list; correct the list to the observed convention
 WINDOWS_APP_PATHS = [
     r"C:\Program Files\gmsh\gmsh.exe",
     r"C:\Program Files\gmsh\bin\gmsh.exe",
@@ -83,6 +84,7 @@ def _is_native_executable(path: Path) -> bool:
     return magic != b"#!"
 
 
+# WINDOWS-UNTESTED [W-004]: a .exe suffix plus MZ header bytes distinguishes the real gmsh.exe from the launcher file the pip gmsh package installs | RISK: MEDIUM | VERIFY: pip install gmsh on Windows; confirm the pip-installed file is rejected and the official gmsh.exe is accepted
 def _is_native_windows_executable(path: Path) -> bool:
     """
     True if the file is a real Windows gmsh.exe rather than the pip-bundled
@@ -140,6 +142,7 @@ def find_native_gmsh() -> Path | None:
             f"GMSH_APP is set to {override}, but no file exists there."
         )
 
+    # WINDOWS-UNTESTED [W-005]: the win32 branch resolves gmsh.exe through the GMSH_APP override and WINDOWS_APP_PATHS (see W-003, W-004) | RISK: MEDIUM | VERIFY: on Windows, the native Gmsh window opens for tagging and viewing; a missing gmsh.exe raises a clear PipelineError
     if sys.platform == "win32":
         for location in WINDOWS_APP_PATHS:
             candidate = Path(location)
@@ -222,6 +225,7 @@ def launch(executable: Path, geo_path: Path) -> int:
         # PyVista results window does. Originally fixed only for the
         # non-blocking setup path; applied here too so every Gmsh view -
         # geometry, tags, mesh - comes to the front the same way.
+        # WINDOWS-UNTESTED [W-021]: bringing the Gmsh window to the front uses macOS open -a; there is no Windows equivalent, so a window may open behind the terminal | RISK: LOW | VERIFY: on Windows, launch a viewer from the menu and note whether the window appears in front; add a Windows mechanism if it does not
         app_name = _macos_app_name(executable)
         if app_name:
             subprocess.run(
@@ -299,6 +303,7 @@ def launch_background(executable: Path, geo_path: Path) -> subprocess.Popen:
         # This addresses a specific reported behaviour: the native Gmsh
         # app opens correctly but stays behind other windows rather than
         # coming to the front the way the PyVista results window does.
+        # WINDOWS-UNTESTED [W-021]: bringing the Gmsh window to the front uses macOS open -a; there is no Windows equivalent, so a window may open behind the terminal | RISK: LOW | VERIFY: on Windows, launch a viewer from the menu and note whether the window appears in front; add a Windows mechanism if it does not
         app_name = _macos_app_name(executable)
         if app_name:
             subprocess.run(

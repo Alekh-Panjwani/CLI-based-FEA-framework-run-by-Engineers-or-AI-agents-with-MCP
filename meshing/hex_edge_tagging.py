@@ -96,6 +96,7 @@ def _write_geo(step_path: Path, geo_path: Path, cap_faces: list[int], axis: list
         f"Color {{40, 160, 70}} {{ Surface{{{listed_caps}}}; }}",
         "",
     ]
+    # WINDOWS-UNTESTED [W-007]: write_text in text mode writes CRLF line endings on Windows; Gmsh is believed to accept them in .geo scripts | RISK: LOW | VERIFY: open a .geo written on Windows in Windows Gmsh; it parses and loads with no errors
     geo_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return geo_path
 

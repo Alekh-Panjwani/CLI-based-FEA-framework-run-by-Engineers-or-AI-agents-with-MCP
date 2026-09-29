@@ -57,6 +57,7 @@ def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = Tru
     """Run CalculiX once on an existing input file in an isolated directory."""
     work_dir = inp_path.parent / f"_determinism_trial_{trial}"
     if work_dir.exists():
+        # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True)
 
@@ -93,6 +94,7 @@ def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = Tru
         "displacement": parsed["displacement"].copy(),
         "max_magnitude": float(parsed["disp_magnitude"].max()),
     }
+    # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
     shutil.rmtree(work_dir, ignore_errors=True)
     return result
 

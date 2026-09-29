@@ -150,6 +150,7 @@ def frd_to_vtu(frd_path: Path) -> Path:
     _patch_ccx2paraview_principal_stress()
 
     log.info("Converting %s to VTU...", frd_path.name)
+    # WINDOWS-UNTESTED [W-023]: ccx2paraview conversion of a .frd file works on Windows | RISK: LOW | VERIFY: convert a real .frd on Windows; a valid .vtu is produced
     Converter(str(frd_path), ["vtu"]).run()
 
     vtu_path = frd_path.with_suffix(".vtu")

@@ -456,6 +456,7 @@ def untag(project: str, names: list[str]) -> int:
     )
 
     # The tagging session file is stale now; it is regenerated on demand.
+    # WINDOWS-UNTESTED [W-012]: unlinking a file that another process may hold open succeeds; on Windows it raises PermissionError | RISK: LOW | VERIFY: on Windows, trigger both code paths with the target file open in another program; confirm a clear outcome
     stale = PROJECTS_DIR / project / "tagging" / "_tagging.geo"
     stale.unlink(missing_ok=True)
 
@@ -1115,6 +1116,7 @@ def delete_run_menu(project: str) -> None:
         print("  Not deleted.\n")
         return
 
+    # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
     shutil.rmtree(run_dir)
     print(f"\n  Deleted {project}/runs/{chosen}\n")
 
@@ -1146,6 +1148,7 @@ def delete_project_menu(project: str) -> bool:
         print("  Names did not match. Not deleted.\n")
         return False
 
+    # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
     shutil.rmtree(PROJECTS_DIR / project)
     print(f"\n  Deleted {project}\n")
     return True
@@ -1188,6 +1191,7 @@ def _ask_for_step_file_macos() -> str | None:
     return path or None
 
 
+# WINDOWS-UNTESTED [W-002]: Windows STEP picker uses tkinter.filedialog.askopenfilename (filetypes, title); tkinter is installed with the Windows Python and returns a usable path | RISK: MEDIUM | VERIFY: on Windows, new-project STEP pick opens a native dialog, returns a path, cancel returns None, and the file is copied into the geometry folder
 def _ask_for_step_file_windows() -> str | None:
     """
     Ask Windows for a STEP file via tkinter's native file-choosing dialog,
@@ -1228,6 +1232,7 @@ def _ask_for_step_file() -> str | None:
     """
     if sys.platform == "darwin":
         return _ask_for_step_file_macos()
+    # WINDOWS-UNTESTED [W-002]: Windows STEP picker uses tkinter.filedialog.askopenfilename (filetypes, title); tkinter is installed with the Windows Python and returns a usable path | RISK: MEDIUM | VERIFY: on Windows, new-project STEP pick opens a native dialog, returns a path, cancel returns None, and the file is copied into the geometry folder
     if sys.platform == "win32":
         return _ask_for_step_file_windows()
     raise PipelineError(
@@ -1337,6 +1342,7 @@ def new_project(name: str) -> int:
     print(f"  Created projects/{slug}")
     print()
     print("  Next: put ONE STEP file in the geometry folder.")
+    # WINDOWS-UNTESTED [W-016]: the printed hint names the macOS open command, which does not exist on Windows | RISK: LOW | VERIFY: on Windows the hint names a working command (for example explorer) or is omitted
     print(f"      open projects/{slug}/geometry")
     print()
 

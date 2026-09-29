@@ -150,6 +150,7 @@ def _write_tagging_geo(step_path: Path, geo_path: Path,
         "",
         'SetFactory("OpenCASCADE");',
         'Geometry.OCCTargetUnit = "MM";',
+        # WINDOWS-UNTESTED [W-006]: as_posix() forward slashes inside a Gmsh Merge string are accepted by Gmsh on Windows, including drive letters and folders with spaces | RISK: HIGH | VERIFY: on Windows, tag and view a part in a project under a path with a space; the .geo files load the STEP and mesh through Merge without errors
         f'Merge "{step_path.as_posix()}";',
         "",
         "// Shaded faces, no labels: you are clicking, not reading numbers.",
@@ -167,6 +168,7 @@ def _write_tagging_geo(step_path: Path, geo_path: Path,
     ]
     if existing:
         lines.extend(existing)
+    # WINDOWS-UNTESTED [W-007]: write_text in text mode writes CRLF line endings on Windows; Gmsh is believed to accept them in .geo scripts | RISK: LOW | VERIFY: open a .geo written on Windows in Windows Gmsh; it parses and loads with no errors
     geo_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return geo_path
 

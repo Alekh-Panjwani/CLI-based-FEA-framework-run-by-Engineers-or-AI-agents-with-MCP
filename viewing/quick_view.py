@@ -278,6 +278,7 @@ def quick_view(
         summary["screenshot"] = str(screenshot)
     else:
         print("  Opening results...")
+        # WINDOWS-UNTESTED [W-022]: the in-process PyVista/VTK window and OpenGL driver behave as on macOS | RISK: MEDIUM | VERIFY: on Windows with a real GPU and default drivers, the quick view opens, renders, saves its PNG and closes
         plotter.show()
 
     return summary

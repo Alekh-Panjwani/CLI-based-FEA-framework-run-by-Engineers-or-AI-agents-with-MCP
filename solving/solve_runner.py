@@ -44,6 +44,7 @@ a warning nobody will read again.
 """
 
 
+# WINDOWS-UNTESTED [W-008]: only the single name from CCX_PATH (default ccx) is tried; Windows builds may be named ccx.exe, ccx_static.exe or versioned, and shutil.which applies PATHEXT only to the given name | RISK: HIGH | VERIFY: on Windows with the chosen CalculiX build, with CCX_PATH unset and set, check_solver_available resolves it or raises a clear PipelineError
 def check_solver_available(ccx_path: str = cfg.CCX_PATH) -> str:
     """
     Confirm the CalculiX executable can be found and run.
@@ -57,6 +58,7 @@ def check_solver_available(ccx_path: str = cfg.CCX_PATH) -> str:
     resolved = shutil.which(ccx_path)
     if resolved is None and Path(ccx_path).is_file():
         resolved = str(Path(ccx_path).resolve())
+    # WINDOWS-UNTESTED [W-010]: the not-found error text names only a brew install command | RISK: LOW | VERIFY: on Windows with ccx missing, the message names a usable Windows remedy and the CCX_PATH override
     if resolved is None:
         raise PipelineError(
             f"CalculiX executable '{ccx_path}' was not found.\n"
@@ -272,6 +274,7 @@ def _run_with_elapsed_indicator(
     def tick() -> None:
         while not stop_ticking.is_set():
             elapsed = time.monotonic() - start_time
+            # WINDOWS-UNTESTED [W-015]: carriage-return overwriting of one console line works on the Windows console; there is no isatty check | RISK: LOW | VERIFY: run a solve in cmd.exe and Windows Terminal; the ticker overwrites a single line and the final line clears it
             print(f"\r{progress_line(elapsed)}", end="", flush=True)
             stop_ticking.wait(1.0)
 
@@ -289,6 +292,7 @@ def _run_with_elapsed_indicator(
     # rough-estimate form, itself under 80 chars including a long project/
     # run description) - 40 was not always enough, leaving a stray tail
     # (e.g. "lapsed") visible after the overwrite on some solves.
+    # WINDOWS-UNTESTED [W-015]: carriage-return overwriting of one console line works on the Windows console; there is no isatty check | RISK: LOW | VERIFY: run a solve in cmd.exe and Windows Terminal; the ticker overwrites a single line and the final line clears it
     print(f"\r  Solved in {total:.1f}s" + " " * 80)
 
     result = subprocess.CompletedProcess(
@@ -345,6 +349,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     # Set explicitly rather than inherited. The equation solver is the layer
     # with the known race, so the pipeline controls it on every solve instead
     # of trusting that the right value happens to be exported in this shell.
+    # WINDOWS-UNTESTED [W-019]: the SPOOLES threaded-factorisation race (wrong answer, exit 0, no warning) is avoided by CCX_NPROC_EQUATION_SOLVER=1, measured only on macOS arm64 Homebrew CalculiX 2.23; unverified on any Windows CalculiX build | RISK: HIGH | VERIFY: on the Windows ccx build run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; results must reproduce exactly (tolerance 1e-12) at every thread count the pipeline uses
     env["CCX_NPROC_EQUATION_SOLVER"] = str(cfg.CCX_EQUATION_SOLVER_THREADS)
 
     solver_log = working_dir / f"{jobname}_solver.log"
@@ -391,6 +396,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     combined = f"{completed.stdout}\n{completed.stderr}"
 
+    # WINDOWS-UNTESTED [W-009]: a negative return code means a POSIX signal (out-of-memory heuristic); Windows reports large positive codes for OS-terminated processes, so the message would be less specific | RISK: MEDIUM | VERIFY: force ccx to be killed on Windows; confirm the reported message and exit code are accurate, then adapt the check
     if completed.returncode < 0:
         # A negative status means the operating system killed the process. On a
         # large model that is almost always memory exhaustion, and reporting it

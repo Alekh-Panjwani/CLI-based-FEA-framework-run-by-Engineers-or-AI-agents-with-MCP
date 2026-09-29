@@ -105,10 +105,12 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core.logging_setup import PipelineError  # noqa: E402
 
+# WINDOWS-UNTESTED [W-017]: printed citation strings name a Homebrew Cellar path; they are never opened as files | RISK: LOW | VERIFY: on Windows the script still runs to completion and its citation text is platform-neutral
 CCX_MANUAL_FIGURE = (
     "/opt/homebrew/Cellar/calculix-ccx/2.23/share/doc/calculix-ccx/node31.html "
     "(Figure 60, img297.png) - 'Twenty-node brick element (C3D20)'"
 )
+# WINDOWS-UNTESTED [W-017]: printed citation strings name a Homebrew Cellar path; they are never opened as files | RISK: LOW | VERIFY: on Windows the script still runs to completion and its citation text is platform-neutral
 CCX_REFERENCE_TEST_CASE = (
     "/opt/homebrew/Cellar/calculix-ccx/2.23/share/calculix-ccx/oneel20rs.inp "
     "- CalculiX's own single-element C3D20R regression test, real node "

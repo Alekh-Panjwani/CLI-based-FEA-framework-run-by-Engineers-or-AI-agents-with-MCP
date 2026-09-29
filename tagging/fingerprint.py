@@ -56,6 +56,7 @@ log = get_logger(__name__)
 MANIFEST_VERSION = 3
 
 
+# WINDOWS-UNTESTED [W-014]: project names are reduced to letters, digits and underscore, but reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9) are not rejected | RISK: LOW | VERIFY: on Windows, create projects named con and nul; a clear error results rather than a failed mkdir
 def normalise_name(raw: str) -> str:
     """
     Convert a name typed by a person into one safe to use everywhere.

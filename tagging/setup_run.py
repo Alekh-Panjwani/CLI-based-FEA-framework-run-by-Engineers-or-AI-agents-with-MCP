@@ -711,8 +711,10 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         index = 1
         while f"run_{index:02d}" in existing_names:
             index += 1
+        # WINDOWS-UNTESTED [W-013]: the typed run name becomes a folder name with no sanitising; Windows forbids the characters < > : double-quote slash backslash | ? * and reserved device names | RISK: HIGH | VERIFY: on Windows, enter run names containing each forbidden character and a reserved name; a clear error or a sanitised name results and no stray folders are created
         run_name = ask_text("Name for this run", default=f"run_{index:02d}")
 
+    # WINDOWS-UNTESTED [W-013]: the typed run name becomes a folder name with no sanitising; Windows forbids the characters < > : double-quote slash backslash | ? * and reserved device names | RISK: HIGH | VERIFY: on Windows, enter run names containing each forbidden character and a reserved name; a clear error or a sanitised name results and no stray folders are created
     run_dir = runs_dir / run_name
     config_path = run_dir / "run_config.py"
 
