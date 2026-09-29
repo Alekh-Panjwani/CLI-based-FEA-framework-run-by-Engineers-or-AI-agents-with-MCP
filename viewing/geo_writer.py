@@ -91,13 +91,29 @@ def write_geometry_geo(
     return geo_path
 
 
-def write_mesh_geo(mesh_path: Path, geo_path: Path) -> Path:
+def write_mesh_geo(mesh_path: Path, geo_path: Path, show_volume_edges: bool = False) -> Path:
     """
     Write a .geo script that loads a generated mesh for viewing.
 
     Args:
         mesh_path: The .msh file.
         geo_path: Where to write the script.
+        show_volume_edges: Whether to draw Mesh.VolumeEdges. False (the
+            default) matches this project's original tet-only behaviour:
+            every tet solid face carries a genuine 2D surface mesh, so
+            Mesh.SurfaceEdges alone draws every element boundary cleanly,
+            and suppressing VolumeEdges avoids visual clutter from
+            internal tetrahedra edges. A hex mesh built via the guided
+            transfinite path (meshing/hex_mesher.py) is different: only
+            the tagged BC/load faces get a real 2D physical group - the
+            long side walls have no 2D surface mesh at all, only 3D
+            volume elements - so with VolumeEdges off, those walls render
+            as an apparently undivided solid block even when genuinely,
+            correctly subdivided (confirmed directly: a real, independently-
+            verified 100x5x5 hex mesh rendered this way). Callers viewing a
+            hex mesh must pass True. See viewing/gmsh_viewer.py's own
+            _has_hex_elements() for how view_mesh() decides this
+            automatically from the mesh's own element types.
 
     Returns:
         The path written.
@@ -114,7 +130,7 @@ def write_mesh_geo(mesh_path: Path, geo_path: Path) -> Path:
         "",
         "Mesh.SurfaceFaces = 1;",
         "Mesh.SurfaceEdges = 1;",
-        "Mesh.VolumeEdges = 0;",
+        f"Mesh.VolumeEdges = {1 if show_volume_edges else 0};",
         # Without this, only the tagged faces carry 2D elements and the rest of
         # the part renders as bare wireframe - the solid tetrahedra have no
         # faces drawn at all, so most of the mesh looks missing.

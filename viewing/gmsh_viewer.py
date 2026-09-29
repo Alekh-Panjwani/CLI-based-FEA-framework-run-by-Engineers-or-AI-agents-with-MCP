@@ -49,6 +49,37 @@ TAG_COLOURS: list[tuple[int, int, int]] = [
 ]
 UNTAGGED_COLOUR = (190, 190, 190)
 
+_ELEM_TYPE_HEX20 = 17
+"""Same gmsh elementType constant meshing/hex_mesher.py already uses."""
+
+
+def _has_hex_elements(gmsh_module) -> bool:
+    """
+    Whether the currently-merged mesh contains any HEX20 elements.
+
+    Drives Mesh.VolumeEdges (see view_mesh() below): a tet mesh's every
+    solid face carries a genuine 2D surface mesh (mesher.py's tet path
+    always creates one per named face, plus the BODY volume), so
+    Mesh.SurfaceEdges alone draws every element boundary cleanly and
+    Mesh.VolumeEdges=0 avoids visual clutter from internal tetrahedra
+    edges. A hex mesh built via the guided transfinite path
+    (meshing/hex_mesher.py) is different: only the tagged BC/load faces
+    (FIXED_END, LOAD_FACE, ...) get a real 2D physical group - the long
+    side walls have no 2D surface mesh at all, only 3D volume elements.
+    With Mesh.VolumeEdges=0, those side walls render as a solid, uniform-
+    looking block with no visible element boundaries at all, even though
+    the underlying mesh is genuinely, correctly subdivided - confirmed
+    directly: a real 100x5x5 hex mesh (2500 elements, independently
+    verified via element centroid positions) rendered as an apparently
+    undivided green block on its long faces, while its two end caps
+    (which DO carry a real 2D surface mesh, from their FIXED_END/
+    LOAD_FACE physical groups) showed a correct, crisp 5x5 grid. This
+    was a display-option bug, not a mesh-generation bug - the mesh data
+    itself was already correct.
+    """
+    elem_types, _, _ = gmsh_module.model.mesh.getElements(dim=3)
+    return _ELEM_TYPE_HEX20 in {int(t) for t in elem_types}
+
 
 def _require_display() -> None:
     """Fail clearly rather than hanging if no window system is available."""
@@ -213,10 +244,11 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
 
     try:
         _gmsh.merge(str(mesh_path))
+        is_hex = _has_hex_elements(_gmsh)
 
         _gmsh.option.setNumber("Mesh.SurfaceFaces", 1)
         _gmsh.option.setNumber("Mesh.SurfaceEdges", 1)
-        _gmsh.option.setNumber("Mesh.VolumeEdges", 0)
+        _gmsh.option.setNumber("Mesh.VolumeEdges", 1 if is_hex else 0)
         _gmsh.option.setNumber("General.Axes", 3)
 
         groups = _gmsh.model.getPhysicalGroups()
@@ -236,7 +268,7 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
         native = native_gmsh.find_native_gmsh()
         if native is not None:
             geo_path = mesh_path.parent / "_view_mesh.geo"
-            geo_writer.write_mesh_geo(mesh_path, geo_path)
+            geo_writer.write_mesh_geo(mesh_path, geo_path, show_volume_edges=is_hex)
             native_gmsh.launch(native, geo_path)
             return
 
