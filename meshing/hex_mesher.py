@@ -179,35 +179,68 @@ def build_hex_mesh(
             raise PipelineError(f"Expected exactly one volume, found {len(volumes)}.")
         volume_tag = volumes[0][1]
 
-        rect = rectangular_cross_section.detect_rectangle(cap_faces[0])
-        if cross_a_tag in rect.side_a_tags:
-            side_a_tags, side_b_tags = rect.side_a_tags, rect.side_b_tags
-        elif cross_a_tag in rect.side_b_tags:
-            side_a_tags, side_b_tags = rect.side_b_tags, rect.side_a_tags
-        else:
+        # A tagged cross-section edge may legitimately belong to EITHER
+        # cap - the click-to-tag viewer's own instructions never told the
+        # user to click specifically on cap_faces[0], and there is no
+        # geometric reason they should have to (both caps' rectangles
+        # cover the same two directions). Checking only cap_faces[0]'s own
+        # rectangle here rejected a perfectly valid edge tagged on
+        # cap_faces[1] instead - confirmed directly against a real failure
+        # (beam_cantilever, cap_faces=[1, 2]: cap 1's boundary is curves
+        # {1,2,3,4}, cap 2's is {5,6,7,8}; tagging curve 5, on cap 2, was
+        # rejected against cap 1's own edge list {1,3,4,2} even though
+        # curve 5 is a genuinely valid cross-section edge). Both caps'
+        # rectangles are therefore detected up front and the tagged curve
+        # is matched against whichever one actually contains it.
+        rect_cap0 = rectangular_cross_section.detect_rectangle(cap_faces[0])
+        rect_cap1 = rectangular_cross_section.detect_rectangle(cap_faces[1])
+
+        def _side_tags_for(tag: int, rect) -> tuple[list[int], list[int]] | None:
+            if tag in rect.side_a_tags:
+                return rect.side_a_tags, rect.side_b_tags
+            if tag in rect.side_b_tags:
+                return rect.side_b_tags, rect.side_a_tags
+            return None
+
+        matched = _side_tags_for(cross_a_tag, rect_cap0) or _side_tags_for(cross_a_tag, rect_cap1)
+        if matched is None:
             raise PipelineError(
-                f"Tagged cross-A curve {cross_a_tag} is not one of this cap's "
-                f"rectangle edges ({rect.side_a_tags + rect.side_b_tags}). "
-                f"Re-run hex setup for this run."
+                f"Tagged cross-A curve {cross_a_tag} is not one of either cap's "
+                f"rectangle edges (cap {cap_faces[0]}: "
+                f"{rect_cap0.side_a_tags + rect_cap0.side_b_tags}, cap {cap_faces[1]}: "
+                f"{rect_cap1.side_a_tags + rect_cap1.side_b_tags}). Re-run hex setup "
+                f"for this run."
             )
-        if cross_b_tag not in side_b_tags:
+        side_a_tags, side_b_tags_same_cap = matched
+        # side_b_tags_same_cap is the OTHER direction on the SAME cap the
+        # tagged edge was found on - cross-B must be one of those tags,
+        # not merely "some edge on some cap", since a same-cap pairing is
+        # what confirms it is genuinely the other, perpendicular direction
+        # rather than e.g. an axial edge or the other cap's copy of side_a.
+        if cross_b_tag not in side_b_tags_same_cap:
             raise PipelineError(
                 f"Tagged cross-B curve {cross_b_tag} is not the OTHER rectangle "
-                f"direction from cross-A ({side_b_tags}). Re-run hex setup."
+                f"direction from cross-A on the same cap ({side_b_tags_same_cap}). "
+                f"Re-run hex setup."
             )
+        side_b_tags = side_b_tags_same_cap
 
-        # Extend cap_faces[0]'s rectangle edges to the OTHER cap's matching
-        # curves, via shared wall-face connectivity rather than length
-        # matching: a length comparison cannot distinguish the two
+        rect = rect_cap0 if cross_a_tag in (rect_cap0.side_a_tags + rect_cap0.side_b_tags) else rect_cap1
+
+        # Extend the tagged cap's rectangle edges to the OTHER cap's
+        # matching curves, via shared wall-face connectivity rather than
+        # length matching: a length comparison cannot distinguish the two
         # directions on a square cross-section (both 20mm on
         # beam_cantilever), which silently misclassified one cap's curves
         # and produced an inconsistent transfinite volume (confirmed
         # directly: gmsh's generate(3) raised "Incompatible surface ... in
         # transfinite volume" when cross_a != cross_b divisions were used).
-        # Each long wall face's own boundary connects exactly one
-        # cap_faces[0] edge to its true opposite on cap_faces[1] (plus two
-        # axial edges) - that connectivity is unambiguous regardless of
-        # edge length.
+        # Each long wall face's own boundary connects exactly one tagged-
+        # cap edge to its true opposite on the OTHER cap (plus two axial
+        # edges) - that connectivity is unambiguous regardless of edge
+        # length.
+        other_cap_rect = rect_cap1 if rect is rect_cap0 else rect_cap0
+
         wall_faces = [
             face_tag for _dim, face_tag in gmsh.model.getEntities(2)
             if face_tag not in cap_faces
@@ -217,23 +250,22 @@ def build_hex_mesh(
             for face_tag in wall_faces
         }
 
-        def _matching_cap2_edge(cap1_edge: int) -> int:
+        def _matching_other_cap_edge(tagged_cap_edge: int) -> int:
             for face_tag, curves in face_curves.items():
-                if cap1_edge not in curves:
+                if tagged_cap_edge not in curves:
                     continue
-                on_cap2 = curves & (set(second_cap_rect.side_a_tags) | set(second_cap_rect.side_b_tags))
-                if len(on_cap2) == 1:
-                    return next(iter(on_cap2))
+                on_other_cap = curves & (set(other_cap_rect.side_a_tags) | set(other_cap_rect.side_b_tags))
+                if len(on_other_cap) == 1:
+                    return next(iter(on_other_cap))
             raise PipelineError(
-                f"Could not find the wall face connecting cap edge {cap1_edge} "
+                f"Could not find the wall face connecting cap edge {tagged_cap_edge} "
                 f"to its opposite on the other cap."
             )
 
-        second_cap_rect = rectangular_cross_section.detect_rectangle(cap_faces[1])
         all_cross_a = list(side_a_tags)
         all_cross_b = list(side_b_tags)
-        all_cross_a.extend(_matching_cap2_edge(e) for e in side_a_tags)
-        all_cross_b.extend(_matching_cap2_edge(e) for e in side_b_tags)
+        all_cross_a.extend(_matching_other_cap_edge(e) for e in side_a_tags)
+        all_cross_b.extend(_matching_other_cap_edge(e) for e in side_b_tags)
 
         axial_tags, cross_a_tags, cross_b_tags = _classify_curves_by_direction(
             cap_faces, all_cross_a, all_cross_b,

@@ -169,6 +169,54 @@ def choose(prompt: str, options: list[tuple[str, str]]) -> str | None:
         print(f"  Enter 1 to {len(options)}, or b to go back, or q to quit.")
 
 
+def choose_with_default(prompt: str, options: list[tuple[str, str]], default_index: int = 1) -> str:
+    """
+    Present a numbered menu where bare Enter accepts a shown default,
+    rather than choose()'s own "blank means go back" convention.
+
+    choose()'s blank-means-back behaviour is right for this project's
+    top-level project/action menus, where stepping back out of a submenu
+    is a sensible thing for Enter to do. It is the wrong tool inside a
+    linear multi-step wizard (hex mesh setup): a blank answer partway
+    through such a flow silently discarded every prior answer and
+    aborted back to the mesh menu with nothing built - a real usability
+    regression against this project's own established convention
+    elsewhere (tagging/setup_run.py's ask_choice(), which shows a
+    bracketed "[default]" and treats bare Enter as accepting it, never
+    as aborting). This is that same convention, reused here rather than
+    reimplemented differently.
+
+    Args:
+        prompt: Heading shown above the options.
+        options: List of (key, label) pairs.
+        default_index: 1-based index of the option Enter accepts.
+
+    Returns:
+        The chosen key. Never None - there is no "back" here; an
+        invalid answer re-prompts the same question instead.
+    """
+    print()
+    print(prompt)
+    print("-" * max(len(prompt), 40))
+    for index, (_, label) in enumerate(options, start=1):
+        marker = " (default)" if index == default_index else ""
+        print(f"  {index:>2}. {label}{marker}")
+    print()
+
+    while True:
+        try:
+            answer = input(f"  > [{default_index}] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            raise SystemExit(0)
+
+        if not answer:
+            return options[default_index - 1][0]
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][0]
+        print(f"  Enter 1 to {len(options)}, or press Enter for the default.")
+
+
 def choose_run_from(project: str, runs: list[str]) -> str | None:
     """Pick one run from an already-filtered list, labelled with its mesh/
     solved state. Shared by choose_run() (no filtering) and the run-analysis
@@ -693,12 +741,11 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
             (mesh_run_state.MESHER_TET, "Tet (Delaunay, existing)"),
             (mesh_run_state.MESHER_HEX, "Hex (guided, rectangular sweeps only)"),
         ]
-        mesher_type = choose(
+        default_type_index = 2 if default_type == mesh_run_state.MESHER_HEX else 1
+        mesher_type = choose_with_default(
             f"Mesher type{' (current: ' + default_type + ')' if state else ''}?",
-            type_options,
+            type_options, default_index=default_type_index,
         )
-        if mesher_type is None:
-            continue
 
         if mesher_type == mesh_run_state.MESHER_TET:
             _mesh_menu_build_tet(project, run, state)
@@ -751,6 +798,61 @@ def _mesh_menu_build_tet(project: str, run: str, state) -> None:
     )
 
 
+def _ask_positive_float(question: str) -> float:
+    """
+    Ask for a positive number, re-prompting on empty or invalid input
+    rather than aborting the flow - there is no sensible default for a
+    target element size (unlike the mesher-type or closest/second-choice
+    picks elsewhere in hex setup, which do show a bracketed default via
+    choose_with_default), so the fallback here is simply "ask again",
+    matching this project's own established re-prompt convention
+    (tagging/setup_run.py's ask_number()) rather than choose()'s
+    "blank means go back" one - blank previously aborted the entire hex
+    setup flow with everything gathered so far discarded.
+    """
+    while True:
+        try:
+            raw = input(f"\n  {question} > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            continue
+        if not raw:
+            print("  Enter a number.")
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            print(f"  '{raw}' is not a number.")
+            continue
+        if value <= 0:
+            print("  Must be positive.")
+            continue
+        return value
+
+
+def _ask_positive_int(question: str) -> int:
+    """Same re-prompt discipline as _ask_positive_float, for a whole
+    division count."""
+    while True:
+        try:
+            raw = input(f"\n  {question} > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            continue
+        if not raw:
+            print("  Enter a whole number.")
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            print(f"  '{raw}' is not a whole number.")
+            continue
+        if value < 1:
+            print("  Must be at least 1.")
+            continue
+        return value
+
+
 def _mesh_menu_build_hex(project: str, run: str) -> None:
     """
     Guided hex mesh build flow (Part 3a): checks the cross-section is a
@@ -800,13 +902,12 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
     finally:
         gmsh_import.finalize_gmsh()
 
-    input_mode = choose(
+    input_mode = choose_with_default(
         "Element size or exact divisions?",
         [("size", "Element Size (one target, resolved per direction)"),
          ("divisions", "Divisions (enter each direction's count directly)")],
+        default_index=1,
     )
-    if input_mode is None:
-        return
 
     try:
         cross_a_tag, cross_b_tag = hex_edge_tagging.tag_cross_sections(
@@ -832,15 +933,7 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
         gmsh_import.finalize_gmsh()
 
     if input_mode == "size":
-        try:
-            target_raw = input("\n  Target element size in mm > ").strip()
-            target_size = float(target_raw)
-        except (ValueError, EOFError, KeyboardInterrupt):
-            print("\n  Not a number.\n")
-            return
-        if target_size <= 0:
-            print("\n  Element size must be positive.\n")
-            return
+        target_size = _ask_positive_float("Target element size in mm")
 
         divisions = {}
         for direction_name, length in (
@@ -848,19 +941,38 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
         ):
             primary, secondary = resolve_size_candidates(length, target_size)
             size_primary = length / primary
+
+            if primary == secondary:
+                # The target size divides this direction's edge length with
+                # zero remainder (floor(L/T) == ceil(L/T)) - there is no
+                # genuine second choice, so only ONE option is shown,
+                # labelled as an exact match. Previously this case still
+                # ran the closest/second-choice picker below with two
+                # options that displayed identical numbers ("100 divisions
+                # (4.000mm, closest)" and "100 divisions (4.000mm)"),
+                # which read as broken even though the underlying division
+                # count was correct - confirmed directly: a 4mm target
+                # against beam_cantilever's own 400mm and 20mm edges hits
+                # this exactly (400/4=100, 20/4=5, both exact).
+                print(
+                    f"\n  {direction_name} (length {length:g} mm): "
+                    f"{primary} divisions ({size_primary:.3f} mm) - exact match to target"
+                )
+                divisions[direction_name] = primary
+                continue
+
             size_secondary = length / secondary
             print(
                 f"\n  {direction_name} (length {length:g} mm): "
                 f"{primary} divisions ({size_primary:.3f} mm, closest) or "
                 f"{secondary} divisions ({size_secondary:.3f} mm)"
             )
-            choice = choose(
+            choice = choose_with_default(
                 f"Divisions for {direction_name}?",
                 [(str(primary), f"{primary} divisions ({size_primary:.3f} mm) - closest to target"),
                  (str(secondary), f"{secondary} divisions ({size_secondary:.3f} mm)")],
+                default_index=1,
             )
-            if choice is None:
-                return
             divisions[direction_name] = int(choice)
 
         divisions_axial = divisions["axial"]
@@ -869,16 +981,7 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
     else:
         divisions_values = {}
         for direction_name in ("axial", "cross-A", "cross-B"):
-            try:
-                raw = input(f"\n  Divisions for {direction_name} > ").strip()
-                count = int(raw)
-            except (ValueError, EOFError, KeyboardInterrupt):
-                print("\n  Not a whole number.\n")
-                return
-            if count < 1:
-                print("\n  Divisions must be at least 1.\n")
-                return
-            divisions_values[direction_name] = count
+            divisions_values[direction_name] = _ask_positive_int(f"Divisions for {direction_name}")
 
         divisions_axial = divisions_values["axial"]
         divisions_cross_a = divisions_values["cross-A"]
