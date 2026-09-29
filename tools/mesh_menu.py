@@ -212,12 +212,29 @@ def build_run_hex_mesh(
         mesher_type/element_size (a representative average, see
         mesh_run_state.save_state's own docstring).
     """
+    import importlib.util
+    from types import ModuleType
+
     from meshing import hex_mesher
 
     run_dir = _resolve_run_dir(project_dir, run_name)
     project_dir = Path(project_dir).resolve()
     step_path = _find_step_file(project_dir)
     mesh_path = run_dir / "mesh.msh"
+
+    def load_config_module(path: Path, name: str) -> ModuleType:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    run_config = load_config_module(run_dir / "run_config.py", "run_config")
+    required_tags = _required_tags(run_config)
+    if not required_tags:
+        raise PipelineError(
+            f"{run_dir / 'run_config.py'} defines neither constraints nor loads - "
+            f"nothing to tag/mesh against."
+        )
 
     log.info(
         "Building hex mesh for %s/%s: axial=%d, cross_a=%d, cross_b=%d",
@@ -232,6 +249,8 @@ def build_run_hex_mesh(
         divisions_cross_b=divisions_cross_b,
         cross_a_tag=cross_a_tag,
         cross_b_tag=cross_b_tag,
+        project_dir=project_dir,
+        required_tags=required_tags,
         verbose=verbose,
     )
 

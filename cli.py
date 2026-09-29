@@ -375,8 +375,6 @@ def interactive() -> int:
             detail = f"{len(runs)} run(s)" + (f", {solved} solved" if solved else "")
             labels.append((project, f"{project:<24} {detail}"))
         labels.append(("__new__", "Create a new project"))
-        labels.append(("__hex_proof__",
-                        "Diagnostics: hex-mesh proof-of-concept (beam_cantilever)"))
         project = choose("Which project?", labels)
         if project is None:
             return 0
@@ -388,14 +386,6 @@ def interactive() -> int:
             if name:
                 new_project(name)
                 projects = list_projects()
-            continue
-        if project == "__hex_proof__":
-            # Standalone, not per-project: this diagnostic is hardcoded to
-            # beam_cantilever's own geometry by Milestone 1's own scope, so
-            # it does not belong inside project_menu()'s per-project action
-            # list the way every other action there does (each of those is
-            # parameterized by whichever project/run was actually picked).
-            execute_module("tools.hex_transfinite_proof", ["--open-in-gmsh"])
             continue
         project_menu(project)
 
@@ -738,7 +728,7 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
 
         default_type = state["mesher_type"] if state else mesh_run_state.MESHER_TET
         type_options = [
-            (mesh_run_state.MESHER_TET, "Tet (Delaunay, existing)"),
+            (mesh_run_state.MESHER_TET, "Tet (Delaunay)"),
             (mesh_run_state.MESHER_HEX, "Hex (guided, rectangular sweeps only)"),
         ]
         default_type_index = 2 if default_type == mesh_run_state.MESHER_HEX else 1

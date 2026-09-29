@@ -134,6 +134,8 @@ def build_hex_mesh(
     divisions_cross_b: int,
     cross_a_tag: int,
     cross_b_tag: int,
+    project_dir: Path,
+    required_tags: set[str],
     verbose: bool = False,
 ) -> dict[str, Any]:
     """
@@ -149,18 +151,39 @@ def build_hex_mesh(
             meshing.hex_edge_tagging.tag_cross_sections. Their parallel
             opposite edges are found automatically via
             rectangular_cross_section.detect_rectangle.
+        project_dir: Project root, used to locate the tag manifest -
+            same role as mesher.build_mesh()'s own project_dir parameter.
+        required_tags: Tag names (FIXED_END, LOAD_FACE, ...) the run
+            configuration refers to - same role as mesher.build_mesh()'s
+            own required_tags. Part 3a generated hex meshes with ZERO
+            physical groups at all (confirmed directly: gmsh.merge()'ing
+            a hex-built mesh.msh and calling getPhysicalGroups() returned
+            an empty list), because this function never called
+            tag_resolution.py/physical_groups.py the way mesher.py's tet
+            path always has - a hex mesh could be generated and viewed,
+            but never actually solved, since pygccx_builder.
+            load_mesh_into_model() requires BODY/FIXED_END/LOAD_FACE
+            groups to exist on the mesh it merges. Fixed here by running
+            the exact same tag_resolution.resolve_project_tags() ->
+            physical_groups.create_physical_groups() sequence
+            mesher.build_mesh() already uses for tet, on the same
+            geometry, before mesh generation - reusing those modules
+            unchanged, not modifying their logic (Part 3b's own standing
+            constraint).
         verbose: Whether Gmsh writes progress to the terminal.
 
     Returns:
-        Stats dict: nodes, hex20_elements, entity counts - matching this
-        project's existing mesher.build_mesh() stats-dict convention
-        (mesh_run_state.py's stats field is opaque, so hex-specific keys
-        here need no schema change there).
+        Stats dict: nodes, hex20_elements, entity counts, plus
+        entity_tags (matching mesher.build_mesh()'s own stats shape, so
+        anything that already reads that key - e.g. cli.py's has_mesh-
+        adjacent code, if any - sees the same structure regardless of
+        mesher type).
 
     Raises:
         PipelineError: If the classifier does not report SWEEPABLE, the
-            cross-section is not a clean rectangle, or the resulting mesh
-            is not cleanly all-hex20.
+            cross-section is not a clean rectangle, the tag manifest is
+            missing required tags, or the resulting mesh is not cleanly
+            all-hex20.
     """
     step_path = Path(step_path)
     verdict = classify_sweepability(str(step_path))
@@ -285,6 +308,25 @@ def build_hex_mesh(
 
         gmsh.model.mesh.setTransfiniteVolume(volume_tag)
 
+        # Resolve BCs/loads (FIXED_END, LOAD_FACE, ...) against this SAME
+        # geometry and create their physical groups, exactly as
+        # mesher.build_mesh() already does for tet - reusing
+        # tag_resolution.py/physical_groups.py completely unchanged. This
+        # must happen before generate(3): physical groups are assigned to
+        # geometric entities (faces/edges/the volume), and a group applied
+        # to geometry propagates to whichever elements/nodes end up on it
+        # once the mesh exists, the same way it always has for tet. Without
+        # this call, Part 3a's hex mesh files carried zero physical groups
+        # at all (confirmed directly against a real hex-built mesh.msh) -
+        # a mesh that could be generated and viewed, but never solved,
+        # since pygccx_builder.load_mesh_into_model() requires BODY plus
+        # every required tag's own group to exist on the merged mesh.
+        from meshing import tag_resolution
+        from meshing import physical_groups as physical_groups_module
+
+        entity_tags = tag_resolution.resolve_project_tags(gmsh, project_dir, required_tags)
+        physical_groups_module.create_physical_groups(gmsh, entity_tags)
+
         gmsh.option.setNumber("Mesh.RecombineAll", 1)
         gmsh.option.setNumber("Mesh.ElementOrder", 2)
         gmsh.option.setNumber("Mesh.SecondOrderIncomplete", 1)
@@ -343,6 +385,7 @@ def build_hex_mesh(
             "axial_element_size": axial_size,
             "cross_a_element_size": cross_a_size,
             "cross_b_element_size": cross_b_size,
+            "entity_tags": entity_tags,
         }
     finally:
         gmsh_import.finalize_gmsh()
