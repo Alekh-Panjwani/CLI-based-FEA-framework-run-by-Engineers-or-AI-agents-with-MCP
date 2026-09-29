@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -44,28 +45,106 @@ a warning nobody will read again.
 """
 
 
-# WINDOWS-UNTESTED [W-008]: only the single name from CCX_PATH (default ccx) is tried; Windows builds may be named ccx.exe, ccx_static.exe or versioned, and shutil.which applies PATHEXT only to the given name | RISK: HIGH | VERIFY: on Windows with the chosen CalculiX build, with CCX_PATH unset and set, check_solver_available resolves it or raises a clear PipelineError
-def check_solver_available(ccx_path: str = cfg.CCX_PATH) -> str:
-    """
-    Confirm the CalculiX executable can be found and run.
+# The default executable name. A caller or CCX_PATH value equal to this name
+# does NOT count as an explicit choice unless CCX_PATH is set in the environment.
+_CCX_DEFAULT_NAME = "ccx"
+# Names tried, in this order, only when no explicit path was given.
+_CCX_CANDIDATE_NAMES = ("ccx", "ccx_static", "ccx_2.23")
 
-    Returns:
-        The resolved absolute path to the executable.
 
-    Raises:
-        PipelineError: If the executable is not on PATH and not at the given path.
-    """
-    resolved = shutil.which(ccx_path)
-    if resolved is None and Path(ccx_path).is_file():
-        resolved = str(Path(ccx_path).resolve())
-    # WINDOWS-UNTESTED [W-010]: the not-found error text names only a brew install command | RISK: LOW | VERIFY: on Windows with ccx missing, the message names a usable Windows remedy and the CCX_PATH override
-    if resolved is None:
-        raise PipelineError(
-            f"CalculiX executable '{ccx_path}' was not found.\n"
-            f"Install it with:\n"
-            f"    brew install costerwi/calculix/calculix-ccx\n"
-            f"or set the CCX_PATH environment variable to its full path."
+# WINDOWS-UNTESTED [W-010]: the not-found message shows a platform-specific remedy chosen from sys.platform (macOS brew line, Windows third-party build with cmd.exe and PowerShell set-variable forms, generic otherwise); only the message text is sandbox-tested, with the platform passed in as a value, and the Windows command syntax is unconfirmed in a real Windows shell | RISK: LOW | VERIFY: on Windows with no ccx present, the message appears and the cmd.exe and PowerShell commands it shows work as typed
+def _ccx_install_hint(platform: str) -> str:
+    names = ", ".join(_CCX_CANDIDATE_NAMES)
+    if platform == "darwin":
+        return (
+            "Install it with:\n"
+            "    brew install costerwi/calculix/calculix-ccx\n"
+            "or set the CCX_PATH environment variable to its full path."
         )
+    if platform == "win32":
+        return (
+            "CalculiX has no official Windows installer, so a third-party "
+            "Windows build is needed.\n"
+            f"Put its executable on PATH under one of these names ({names}), "
+            "or set CCX_PATH to its full path:\n"
+            "    cmd.exe:     set CCX_PATH=C:\\path\\to\\ccx.exe\n"
+            "    PowerShell:  $env:CCX_PATH = 'C:\\path\\to\\ccx.exe'"
+        )
+    return (
+        f"Install CalculiX so that one of these names ({names}) is on PATH, "
+        "or set the CCX_PATH environment variable to its full path."
+    )
+
+
+def _resolve_ccx_explicit(value: str):
+    found = shutil.which(value)
+    if found is None and Path(value).is_file():
+        found = str(Path(value).resolve())
+    return found
+
+
+def _discover_ccx_candidates() -> list:
+    distinct = {}
+    for name in _CCX_CANDIDATE_NAMES:
+        found = shutil.which(name)
+        if found is None:
+            continue
+        key = os.path.normcase(os.path.realpath(found))
+        distinct.setdefault(key, found)
+    return list(distinct.values())
+
+
+# WINDOWS-UNTESTED [W-008]: solver discovery uses an explicit CCX_PATH alone when set, otherwise the names ccx, ccx_static and ccx_2.23 via shutil.which (PATHEXT applies on Windows), accepts exactly one distinct binary and refuses several; the real Windows CalculiX file name and its PATH placement are unconfirmed | RISK: HIGH | VERIFY: on Windows with the chosen CalculiX build: with CCX_PATH unset and the build on PATH it resolves; with CCX_PATH set to its full path it resolves; with CCX_PATH set to a wrong path it fails with a clear error and no fallback; with two different builds on PATH and CCX_PATH unset it refuses and lists both
+def check_solver_available(ccx_path: str = cfg.CCX_PATH) -> str:
+    """Return the full path of the CalculiX executable, or raise PipelineError.
+
+    An explicit choice always wins and is never second-guessed: a non-default
+    ccx_path argument, or else a non-blank CCX_PATH environment variable. If it
+    does not resolve, this raises; it does NOT fall back to searching PATH.
+
+    With no explicit choice, the names in _CCX_CANDIDATE_NAMES are looked up on
+    PATH. Several names that resolve to the SAME file (for example a symlink)
+    count as one. Exactly one distinct executable is accepted. None, or more
+    than one different executable, raises PipelineError: different CalculiX
+    builds can give different results, so the pipeline refuses to guess.
+    """
+    env_override = os.environ.get("CCX_PATH", "").strip()
+    if ccx_path != _CCX_DEFAULT_NAME:
+        explicit = ccx_path
+    elif env_override:
+        explicit = env_override
+    else:
+        explicit = None
+
+    if explicit is not None:
+        resolved = _resolve_ccx_explicit(explicit)
+        if resolved is None:
+            raise PipelineError(
+                f"CalculiX executable '{explicit}' was not found.\n"
+                "This path was given explicitly (CCX_PATH or the caller), so "
+                "no other CalculiX executable was tried.\n"
+                + _ccx_install_hint(sys.platform)
+            )
+    else:
+        candidates = _discover_ccx_candidates()
+        if not candidates:
+            raise PipelineError(
+                "No CalculiX executable was found on PATH (names tried: "
+                + ", ".join(_CCX_CANDIDATE_NAMES)
+                + ").\n"
+                + _ccx_install_hint(sys.platform)
+            )
+        if len(candidates) > 1:
+            listing = "\n".join(f"    {c}" for c in candidates)
+            raise PipelineError(
+                "More than one different CalculiX executable was found on PATH:\n"
+                f"{listing}\n"
+                "Refusing to guess which one to use, because different builds "
+                "can give different results.\n"
+                "Set the CCX_PATH environment variable to the full path of the "
+                "one you intend to use."
+            )
+        resolved = candidates[0]
     log.info("CalculiX executable: %s", resolved)
     return resolved
 

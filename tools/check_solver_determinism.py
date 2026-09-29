@@ -64,6 +64,7 @@ def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = Tru
     jobname = inp_path.stem
     shutil.copy(inp_path, work_dir / inp_path.name)
 
+    # WINDOWS-UNTESTED [W-025]: tools/check_solver_determinism.py finds ccx with its own shutil.which of the single CCX_PATH name and does not use the shared discovery function, so on Windows it may fail to find a build that the main solve finds | RISK: MEDIUM | VERIFY: on Windows with only ccx_static.exe on PATH, run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; the tool finds the executable exactly as the main solve does, or it is switched to check_solver_available
     ccx = shutil.which(cfg.CCX_PATH) or cfg.CCX_PATH
     env = dict(os.environ)
     env["OMP_NUM_THREADS"] = str(threads)
@@ -177,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     print("SOLVER DETERMINISM SELF-TEST")
     print("=" * 68)
     print(f"Input      : {inp_path.name}")
+    # WINDOWS-UNTESTED [W-025]: tools/check_solver_determinism.py finds ccx with its own shutil.which of the single CCX_PATH name and does not use the shared discovery function, so on Windows it may fail to find a build that the main solve finds | RISK: MEDIUM | VERIFY: on Windows with only ccx_static.exe on PATH, run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; the tool finds the executable exactly as the main solve does, or it is switched to check_solver_available
     print(f"Solver     : {shutil.which(cfg.CCX_PATH) or cfg.CCX_PATH}")
     print()
     print("A correct solver reproduces its own result exactly. Any variation")
