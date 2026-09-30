@@ -9,3 +9,14 @@ projects/*/runs/*/run_log.txt
 _view_*.geo
 _tagging.geo
 *.mesh_inputs.json
+
+# Regenerable per-run outputs (rebuilt by the pipeline, never hand-authored)
+projects/*/runs/*/pipeline_*.log
+projects/*/runs/*/render_*.png
+projects/*/runs/*/report_data_*.json
+projects/*/runs/*/report_*.html
+
+# Scratch and proof output written by tools/ scripts
+tools/_hex_*
+
+fixtures/sweep_test_solids/
