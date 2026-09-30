@@ -65,7 +65,45 @@ def value_via_powershell(command: str) -> str:
     return result.stdout.strip()
 
 
+fake = tmp / "fake_ccx.exe"
+fake.write_bytes(b"MZ\x90\x00fake-ccx")
+pick = tmp / "pick.py"
+pick.write_text(
+    "import sys\nsys.path.insert(0, %r)\nfrom solving import solve_runner as sr\n"
+    "try:\n    print(sr.check_solver_available())\nexcept Exception as exc:\n    print('ERROR: ' + str(exc)[:200])\n" % str(Path(__file__).resolve().parent.parent),
+    encoding="utf-8",
+)
+ROOT_DIR = str(Path(__file__).resolve().parent.parent)
+
+
+def same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a.strip())) == os.path.normcase(os.path.realpath(b.strip()))
+
+
+def pickup_via_cmd(command_line: str) -> str:
+    bat = tmp / "pick.bat"
+    bat.write_bytes(("@echo off\r\n" + command_line + "\r\n" + '"' + sys.executable + '" "' + str(pick) + '"\r\n').encode("ascii"))
+    result = subprocess.run(["cmd.exe", "/d", "/c", str(bat)], capture_output=True, text=True, env=clean_env, cwd=ROOT_DIR, timeout=120)
+    return result.stdout.strip()
+
+
+def pickup_via_powershell(command: str) -> str:
+    script = command + "; & '" + sys.executable + "' '" + str(pick) + "'"
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True, text=True, env=clean_env, cwd=ROOT_DIR, timeout=120,
+    )
+    return result.stdout.strip()
+
+
 if IS_WINDOWS and cmd_cmd and ps_cmd:
+    # the same commands as shown, with only the example path replaced by a real (fake) executable
+    cmd_real = cmd_cmd.replace(EXPECTED, str(fake))
+    ps_real = ps_cmd.replace(EXPECTED, str(fake))
+    rec.control("pickup helper (cmd.exe) does NOT report the fake exe when CCX_PATH points elsewhere", not same_path(pickup_via_cmd("set CCX_PATH=" + str(tmp / "nope.exe")), str(fake)))
+    rec.control("pickup helper (PowerShell) does NOT report the fake exe when CCX_PATH points elsewhere", not same_path(pickup_via_powershell("$env:CCX_PATH = '" + str(tmp / "nope.exe") + "'"), str(fake)))
+    rec.guard("cmd.exe: after the shown command, check_solver_available finds the executable", lambda: (same_path(pickup_via_cmd(cmd_real), str(fake)), "output=" + repr(pickup_via_cmd(cmd_real))))
+    rec.guard("PowerShell: after the shown command, check_solver_available finds the executable", lambda: (same_path(pickup_via_powershell(ps_real), str(fake)), "output=" + repr(pickup_via_powershell(ps_real))))
     rec.control("cmd.exe helper can detect a DIFFERENT value", value_via_cmd("set CCX_PATH=other_value") != EXPECTED)
     rec.control("PowerShell helper can detect a DIFFERENT value", value_via_powershell("$env:CCX_PATH = 'other_value'") != EXPECTED)
     rec.guard("cmd.exe: the command shown in the message sets CCX_PATH as typed", lambda: (value_via_cmd(cmd_cmd) == EXPECTED, "value=" + repr(value_via_cmd(cmd_cmd))))

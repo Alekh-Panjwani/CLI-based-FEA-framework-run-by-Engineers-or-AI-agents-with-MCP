@@ -52,7 +52,7 @@ _CCX_DEFAULT_NAME = "ccx"
 _CCX_CANDIDATE_NAMES = ("ccx", "ccx_static", "ccx_2.23")
 
 
-# WINDOWS-UNTESTED [W-010]: the two commands shown in the Windows not-found message (a set command for cmd.exe and a $env: command for PowerShell) work as typed in real cmd.exe and PowerShell windows; the message text itself was verified on Windows, and the second CI run executes both commands | RISK: LOW | VERIFY: read the T05 step of the second CI run on both runners; and on a real Windows machine type each shown command in its own shell, then start fea and confirm CCX_PATH is picked up
+# WINDOWS-UNTESTED [W-010]: a CCX_PATH set with the commands shown in the Windows not-found message is picked up by check_solver_available when a program is started from that same shell (checked by T05 from the next CI run on) and, through fea.bat, by fea; the commands themselves set the variable as typed in real cmd.exe and PowerShell on Windows Server 2025 and Windows Server 2022 | RISK: LOW | VERIFY: read the pickup rows of T05 in the next CI run; then on a real Windows machine set CCX_PATH with the shown command, start fea.bat from the same window and confirm the solver is found
 def _ccx_install_hint(platform: str) -> str:
     names = ", ".join(_CCX_CANDIDATE_NAMES)
     if platform == "darwin":

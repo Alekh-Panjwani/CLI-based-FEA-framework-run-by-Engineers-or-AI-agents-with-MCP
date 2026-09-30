@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness import IS_WINDOWS, Recorder  # noqa: E402
 
+from core.logging_setup import PipelineError  # noqa: E402
 from viewing import native_gmsh as ng  # noqa: E402
 
 rec = Recorder("t04_native_gmsh", ["W-003", "W-004", "W-005"])
@@ -43,6 +44,29 @@ except Exception as exc:  # noqa: BLE001
 upper = tmp / "GMSH.EXE"
 upper.write_bytes(b"MZ\x90\x00" + b"\x00" * 64)
 rec.check("upper-case suffix .EXE is accepted", is_native(upper) is True)
+
+# ---- a GMSH_APP that points at a missing file must raise a clear PipelineError (every OS)
+def override_raises(path):
+    """(raised_pipeline_error, message) for find_native_gmsh() with GMSH_APP=path."""
+    saved_app = os.environ.get("GMSH_APP")
+    os.environ["GMSH_APP"] = str(path)
+    try:
+        try:
+            ng.find_native_gmsh()
+            return False, "did not raise"
+        except PipelineError as exc:
+            return True, str(exc)
+    finally:
+        if saved_app is None:
+            os.environ.pop("GMSH_APP", None)
+        else:
+            os.environ["GMSH_APP"] = saved_app
+
+
+rec.control("override check: an EXISTING file does not raise", override_raises(good)[0] is False)
+raised, message = override_raises(tmp / "no_such_gmsh.exe")
+rec.check("a GMSH_APP pointing at a missing file raises PipelineError", raised, message[:200])
+rec.check("the error names GMSH_APP or the missing path", raised and ("GMSH_APP" in message or "no_such_gmsh" in message), message[:200])
 
 # ---- GMSH_APP override (Windows)
 def override_returns_path():

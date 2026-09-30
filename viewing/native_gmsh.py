@@ -84,7 +84,7 @@ def _is_native_executable(path: Path) -> bool:
     return magic != b"#!"
 
 
-# WINDOWS-UNTESTED [W-004]: the .exe plus MZ header rule accepts the official gmsh.exe and rejects everything pip installs for gmsh inside a virtual environment; verified on Windows Server 2025 (the official gmsh.exe was accepted and ran headless; pip installed only a text script and a .bat, both rejected) but with the setup-python install, not a venv, and with one pip gmsh version | RISK: MEDIUM | VERIFY: repeat inside a venv created with python -m venv (the second CI run does this) and on windows-2022, and confirm the venv Scripts folder holds no file that the rule accepts
+# WINDOWS-VERIFIED [W-004] 2026-09-30
 def _is_native_windows_executable(path: Path) -> bool:
     """
     True if the file is a real Windows gmsh.exe rather than the pip-bundled
@@ -142,7 +142,7 @@ def find_native_gmsh() -> Path | None:
             f"GMSH_APP is set to {override}, but no file exists there."
         )
 
-    # WINDOWS-UNTESTED [W-005]: find_native_gmsh on Windows returns the GMSH_APP override and the native Gmsh window then opens for tagging and viewing; only the return value was verified on Windows (a native-looking file now, and the official gmsh.exe in the second CI run), and with GMSH_APP unset it returned None without crashing | RISK: MEDIUM | VERIFY: on a real Windows desktop set GMSH_APP to the official gmsh.exe, choose a tagging or viewing action in fea and confirm the Gmsh window opens with the part, and confirm a missing or wrong GMSH_APP gives a clear PipelineError
+    # WINDOWS-UNTESTED [W-005]: the native Gmsh window opens on Windows for tagging and viewing when GMSH_APP points at the official gmsh.exe, and a missing GMSH_APP file gives a clear PipelineError (checked by T04 from the next CI run on); find_native_gmsh returning the override, for a native-looking file and for the official gmsh.exe, and returning None when nothing is found, was verified headless on Windows Server 2025 and Windows Server 2022 | RISK: MEDIUM | VERIFY: on a real Windows desktop set GMSH_APP to the official gmsh.exe, choose a tagging or viewing action in fea and confirm the Gmsh window opens with the part; read the missing-file rows of T04 in the next CI run
     if sys.platform == "win32":
         for location in WINDOWS_APP_PATHS:
             candidate = Path(location)
