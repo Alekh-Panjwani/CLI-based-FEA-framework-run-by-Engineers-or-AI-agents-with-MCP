@@ -1,0 +1,117 @@
+# Windows headless CI (added 2026-09-30). See 03_WORKING_METHOD.txt rule 12 in the
+# Documentation repository: a green run verifies ONLY what a named step below
+# asserted, in a non-interactive session. It never verifies windows, dialogs, focus,
+# rendering, or anything that needs CalculiX (no CalculiX is installed here).
+name: windows-headless
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-headless:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12 (the Mac uses 3.12.14)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Runner identity (evidence - printed, never assumed)
+        shell: pwsh
+        run: |
+          "ImageOS=$env:ImageOS"
+          "ImageVersion=$env:ImageVersion"
+          "RUNNER_OS=$env:RUNNER_OS RUNNER_ARCH=$env:RUNNER_ARCH"
+          cmd /c ver
+          python -c "import platform, sys; print(platform.platform()); print(sys.version); print(sys.platform)"
+          "git core.autocrlf: " + (git config --get core.autocrlf)
+          "PATHEXT=$env:PATHEXT"
+          "Default text encoding: " + (python -c "import locale; print(locale.getpreferredencoding(False))")
+
+      - name: Install the dependencies from docs/requirements.txt
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
+          python -m pip install -r docs/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install -r docs/requirements.txt failed" }
+
+      - name: Fetch the pygccx 0.3.0 wheel and verify it is the file installed on the Mac
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: 278a7006934cc7459950de319bcea09aca7c04059bd78a4272ab26101293c6eb
+        run: |
+          gh release download v0.3.0 --repo calculix/pygccx --pattern "*.whl" --dir wheel
+          if ($LASTEXITCODE -ne 0) { throw "gh release download failed" }
+          $wheel = Get-ChildItem wheel -Filter *.whl | Select-Object -First 1
+          if (-not $wheel) { throw "no .whl asset found in the pygccx v0.3.0 release" }
+          $actual = (Get-FileHash $wheel.FullName -Algorithm SHA256).Hash.ToLower()
+          "wheel=$($wheel.Name)"
+          "sha256=$actual"
+          "expected=$env:EXPECTED_SHA256"
+          if ($actual -ne $env:EXPECTED_SHA256) { throw "pygccx wheel hash differs from the wheel installed on the Mac" }
+          python -m pip install $wheel.FullName
+          if ($LASTEXITCODE -ne 0) { throw "pip install of the pygccx wheel failed" }
+
+      - name: Installed packages (evidence)
+        shell: pwsh
+        run: python -m pip freeze
+
+      - name: Optional - fetch the official Gmsh Windows zip (W-003, W-004)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ver = python -c "import gmsh; print(gmsh.__version__)"
+          $url = "https://gmsh.info/bin/Windows/gmsh-$ver-Windows64.zip"
+          "trying $url"
+          Invoke-WebRequest -Uri $url -OutFile gmsh.zip -UseBasicParsing
+          "zip sha256: " + (Get-FileHash gmsh.zip -Algorithm SHA256).Hash
+          Expand-Archive gmsh.zip -DestinationPath gmsh_official -Force
+          $exe = Get-ChildItem gmsh_official -Recurse -Filter gmsh.exe | Select-Object -First 1
+          if (-not $exe) { throw "gmsh.exe not found inside the zip" }
+          "found $($exe.FullName)"
+          "OFFICIAL_GMSH_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: "T00 compile and import every module (foundation)"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: python tests_windows/t00_imports.py
+
+      - name: "T01 W-013 / W-014 folder names on the real file system"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: python tests_windows/t01_folder_names.py
+
+      - name: "T02 W-011 safe folder deletion (real read-only and held-open files)"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: python tests_windows/t02_safe_delete.py
+
+      - name: "T03 W-008 / W-010 CalculiX discovery with fake executables (PATHEXT)"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: python tests_windows/t03_ccx_discovery.py
+
+      - name: "T04 W-003 / W-004 / W-005 native Gmsh helpers (headless)"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: python tests_windows/t04_native_gmsh.py
+
+      - name: Upload the result files (evidence)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-ci-results
+          path: tests_windows/out/
+          if-no-files-found: warn

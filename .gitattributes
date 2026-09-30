@@ -1,0 +1,16 @@
+# Line endings, added 2026-09-30 for the Windows CI. Repository blobs stay LF (as
+# they are today); only the working-tree copy on a checkout differs where stated.
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+fea text eol=lf
+# The Windows launcher must have CRLF line endings in the working tree.
+*.bat text eol=crlf
+# Geometry and images: never touched.
+*.step -text
+*.stp -text
+*.png binary

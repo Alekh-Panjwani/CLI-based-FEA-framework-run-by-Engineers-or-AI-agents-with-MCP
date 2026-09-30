@@ -20,3 +20,4 @@ projects/*/runs/*/report_*.html
 tools/_hex_*
 
 fixtures/sweep_test_solids/
+tests_windows/out/
