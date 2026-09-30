@@ -40,6 +40,7 @@ from typing import Any
 
 import numpy as np
 
+from core.fs_safety import remove_tree
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
@@ -93,8 +94,7 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
     persisted_name = f"{run_name}_converge_{_format_size(element_size)}mm"
     target_dir = project_dir / "runs" / persisted_name
     if target_dir.exists():
-        # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
-        shutil.rmtree(target_dir)
+        remove_tree(target_dir)
     target_dir.mkdir(parents=True)
 
     shutil.copy2(source, target_dir / "run_config.py")
@@ -127,8 +127,7 @@ def delete_convergence_study(project_dir: Path, run_name: str) -> None:
             continue
         folder = project_dir / "runs" / folder_name
         if folder.exists():
-            # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_tree(folder, best_effort=True)
 
     # WINDOWS-UNTESTED [W-012]: unlinking a file that another process may hold open succeeds; on Windows it raises PermissionError | RISK: LOW | VERIFY: on Windows, trigger both code paths with the target file open in another program; confirm a clear outcome
     manifest_path.unlink()

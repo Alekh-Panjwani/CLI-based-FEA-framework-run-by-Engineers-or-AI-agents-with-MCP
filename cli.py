@@ -24,6 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from core.fs_safety import open_files_warning, remove_tree
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name
 
@@ -1104,6 +1105,7 @@ def delete_run_menu(project: str) -> None:
         return
 
     run_dir = PROJECTS_DIR / project / "runs" / chosen
+    print("  " + open_files_warning())
     try:
         confirm = input(
             f"\n  Delete {project}/runs/{chosen} entirely? This cannot be undone. "
@@ -1117,8 +1119,11 @@ def delete_run_menu(project: str) -> None:
         print("  Not deleted.\n")
         return
 
-    # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
-    shutil.rmtree(run_dir)
+    try:
+        remove_tree(run_dir, allowed_root=PROJECTS_DIR / project / "runs")
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return
     print(f"\n  Deleted {project}/runs/{chosen}\n")
 
 
@@ -1139,6 +1144,7 @@ def delete_project_menu(project: str) -> bool:
     """
     print(f"\n  This will permanently delete {project} - its geometry, tags,")
     print(f"  and every run. This cannot be undone.")
+    print("  " + open_files_warning())
     try:
         typed = input(f"\n  Type '{project}' to confirm > ").strip()
     except (EOFError, KeyboardInterrupt):
@@ -1149,8 +1155,11 @@ def delete_project_menu(project: str) -> bool:
         print("  Names did not match. Not deleted.\n")
         return False
 
-    # WINDOWS-UNTESTED [W-011]: rmtree of a folder whose files may be open (viewer, ccx) or read-only succeeds; on Windows it raises PermissionError and can leave a partly deleted folder | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present; confirm behaviour and add error handling
-    shutil.rmtree(PROJECTS_DIR / project)
+    try:
+        remove_tree(PROJECTS_DIR / project, allowed_root=PROJECTS_DIR)
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return False
     print(f"\n  Deleted {project}\n")
     return True
 
