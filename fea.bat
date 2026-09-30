@@ -11,7 +11,7 @@ REM
 REM Usage, from the project root:
 REM     fea.bat [args...]
 REM     .\fea.bat [args...]
-REM WINDOWS-UNTESTED [W-001]: launcher uses %~dp0 root and .venv\Scripts\python.exe, has no errorlevel handling, and is LF-ended; never run in cmd.exe | RISK: HIGH | VERIFY: run fea.bat from cmd.exe and PowerShell in a folder path containing a space; menu starts, arguments pass through, missing-venv message shows, exit code propagates
+REM WINDOWS-VERIFIED [W-001] 2026-10-01
 
 setlocal
 

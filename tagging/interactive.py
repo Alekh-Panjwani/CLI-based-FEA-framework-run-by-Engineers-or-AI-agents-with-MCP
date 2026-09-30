@@ -150,7 +150,7 @@ def _write_tagging_geo(step_path: Path, geo_path: Path,
         "",
         'SetFactory("OpenCASCADE");',
         'Geometry.OCCTargetUnit = "MM";',
-        # WINDOWS-UNTESTED [W-006]: as_posix() forward slashes inside a Gmsh Merge string are accepted by Gmsh on Windows, including drive letters and folders with spaces | RISK: HIGH | VERIFY: on Windows, tag and view a part in a project under a path with a space; the .geo files load the STEP and mesh through Merge without errors
+        # WINDOWS-UNTESTED [W-006]: the Merge lines the pipeline writes with forward slashes (drive letter, folder with a space, long form after Path.resolve) make Gmsh load the STEP file and the mesh on Windows: verified headless with the Gmsh Python API on Windows Server 2025 and 2022, where a raw backslash path in a .geo also loaded, so as_posix() is harmless but was not required there; the official gmsh.exe in batch mode is checked by T08 from the next CI run on | RISK: HIGH | VERIFY: on a real Windows desktop, tag and view a part in a project under a path with a space in the native Gmsh window; the part appears and the tagging round trip returns the named groups; read the application rows of T08 in the next CI run
         f'Merge "{step_path.as_posix()}";',
         "",
         "// Shaded faces, no labels: you are clicking, not reading numbers.",
@@ -168,7 +168,7 @@ def _write_tagging_geo(step_path: Path, geo_path: Path,
     ]
     if existing:
         lines.extend(existing)
-    # WINDOWS-UNTESTED [W-007]: write_text in text mode writes CRLF line endings on Windows; Gmsh is believed to accept them in .geo scripts | RISK: LOW | VERIFY: open a .geo written on Windows in Windows Gmsh; it parses and loads with no errors
+    # WINDOWS-UNTESTED [W-007]: write_text in text mode writes CRLF line endings on Windows (verified: every line CRLF in the files written by the viewer and tagging writers) and Gmsh reads CRLF and LF variants of the same .geo with identical results (Gmsh Python API, Windows Server 2025 and 2022); the official gmsh.exe parsing such a file in batch mode is checked by T08 from the next CI run on, and the .geo written by hex_edge_tagging.py is covered only by sharing the same write call | RISK: LOW | VERIFY: read the application rows of T08 in the next CI run; then open a .geo written on Windows in the native Gmsh window and confirm it loads with no errors
     geo_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return geo_path
 

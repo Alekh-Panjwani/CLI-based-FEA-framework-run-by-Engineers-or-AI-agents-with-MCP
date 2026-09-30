@@ -335,6 +335,7 @@ def build_hex_mesh(
         gmsh.model.mesh.setOrder(2)
 
         Path(mesh_path).parent.mkdir(parents=True, exist_ok=True)
+        # WINDOWS-UNTESTED [W-028]: Gmsh API calls that take a Windows path as a string (gmsh.model.occ.importShapes for the STEP file, gmsh.write for the mesh file) accept backslashes, folders with spaces and short 8.3 names exactly as on macOS, and the millimetre setting applied before the import holds | RISK: HIGH | VERIFY: read the import_step, bounding-box and gmsh.write rows of T08 in the next CI run; then run a real meshing step on Windows through the pipeline
         gmsh.write(str(Path(mesh_path)))
 
         elem_types, elem_tags, _ = gmsh.model.mesh.getElements(dim=3)

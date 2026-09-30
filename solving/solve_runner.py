@@ -416,6 +416,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     ccx = check_solver_available(model.ccx_path)
 
+    # WINDOWS-UNTESTED [W-029]: pygccx (third-party) writes the .inp with open(filename, 'w') and reads the .frd with open(filename), both without encoding=, so on Windows they use the platform default text encoding and text-mode newline translation (CRLF written); the Windows CalculiX build reads that .inp and this pipeline reads the resulting .frd without error and without changed numbers | RISK: MEDIUM | VERIFY: run a real pipeline run on Windows with a real CalculiX build and compare its displacements and stresses with the macOS run (they must agree to solver tolerance); also try a non-ASCII character in a material or run name to see whether writing fails
     model.write_ccx_input_file()
     inp_path = working_dir / f"{jobname}.inp"
     if not inp_path.is_file():

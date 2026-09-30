@@ -1,7 +1,7 @@
 # Windows headless CI (added 2026-09-30, extended after the first run). See
 # 03_WORKING_METHOD.txt rule 12 in the Documentation repository: a green run verifies
 # ONLY what a named step below asserted, in a non-interactive session. It never verifies
-# windows, dialogs, focus, rendering, or anything that needs CalculiX (none is installed).
+# windows, dialogs, focus or rendering. CalculiX comes only from the optional download step (T09).
 name: windows-headless
 
 on:
@@ -95,6 +95,37 @@ jobs:
           "found $($exe.FullName)"
           "OFFICIAL_GMSH_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Optional - fetch Guido Dhondt's CalculiX Windows package from dhondt.de (W-008, W-009, W-025)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ccx_official | Out-Null
+          $got = $false
+          $used = ""
+          foreach ($v in @("2.23", "2.22")) {
+            foreach ($scheme in @("https", "http")) {
+              $url = "${scheme}://www.dhondt.de/calculix_${v}_4win.zip"
+              "trying $url"
+              try {
+                Invoke-WebRequest -Uri $url -OutFile "ccx_official\calculix.zip" -UseBasicParsing -TimeoutSec 300
+                if ((Get-Item "ccx_official\calculix.zip").Length -gt 100000) { $got = $true; $used = $url; break }
+              } catch { "not available: $url ($($_.Exception.Message))" }
+            }
+            if ($got) { break }
+          }
+          if (-not $got) { "No CalculiX download succeeded; T09 will record that it was skipped."; exit 0 }
+          "downloaded: $used"
+          "zip size: " + (Get-Item "ccx_official\calculix.zip").Length + " bytes"
+          "zip sha256: " + (Get-FileHash "ccx_official\calculix.zip" -Algorithm SHA256).Hash
+          Expand-Archive -Path "ccx_official\calculix.zip" -DestinationPath "ccx_official\unpacked" -Force
+          Get-ChildItem -Recurse "ccx_official\unpacked" | ForEach-Object { "{0,12}  {1}" -f $_.Length, $_.FullName }
+          $exe = Get-ChildItem -Recurse "ccx_official\unpacked" -Filter "ccx_static.exe" | Select-Object -First 1
+          if (-not $exe) { throw "ccx_static.exe not found inside the package" }
+          "found $($exe.FullName)"
+          "REAL_CCX_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "REAL_CCX_SOURCE=$used" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "REAL_CCX_ZIP_SHA256=$((Get-FileHash 'ccx_official\calculix.zip' -Algorithm SHA256).Hash)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: "T00 compile and import every module (foundation)"
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -134,6 +165,16 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: .\.venv\Scripts\python.exe tests_windows/t07_gmsh_geo.py
+
+      - name: "T08 W-028 the pipeline's STEP import, gmsh.write, and the official Gmsh application in batch mode"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t08_pipeline_gmsh.py
+
+      - name: "T09 W-008 / W-009 a real CalculiX solves a hand-checkable test (closed-form answer)"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t09_real_ccx.py
 
       - name: Upload the result files (evidence)
         if: ${{ !cancelled() }}

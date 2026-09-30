@@ -84,6 +84,7 @@ def import_step(step_path: Path, verbose: bool = False):
     # MUST be set before importShapes. See module docstring.
     gmsh.option.setString("Geometry.OCCTargetUnit", cfg.OCC_TARGET_UNIT)
 
+    # WINDOWS-UNTESTED [W-028]: Gmsh API calls that take a Windows path as a string (gmsh.model.occ.importShapes for the STEP file, gmsh.write for the mesh file) accept backslashes, folders with spaces and short 8.3 names exactly as on macOS, and the millimetre setting applied before the import holds | RISK: HIGH | VERIFY: read the import_step, bounding-box and gmsh.write rows of T08 in the next CI run; then run a real meshing step on Windows through the pipeline
     gmsh.model.occ.importShapes(str(step_path))
     gmsh.model.occ.synchronize()
 

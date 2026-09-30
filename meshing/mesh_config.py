@@ -129,5 +129,6 @@ def write_mesh(gmsh, mesh_path) -> None:
     mesh_path = str(mesh_path)
     gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
     gmsh.option.setNumber("Mesh.SaveAll", 0)  # physical groups only
+    # WINDOWS-UNTESTED [W-028]: Gmsh API calls that take a Windows path as a string (gmsh.model.occ.importShapes for the STEP file, gmsh.write for the mesh file) accept backslashes, folders with spaces and short 8.3 names exactly as on macOS, and the millimetre setting applied before the import holds | RISK: HIGH | VERIFY: read the import_step, bounding-box and gmsh.write rows of T08 in the next CI run; then run a real meshing step on Windows through the pipeline
     gmsh.write(mesh_path)
     log.info("Mesh written to %s", mesh_path)

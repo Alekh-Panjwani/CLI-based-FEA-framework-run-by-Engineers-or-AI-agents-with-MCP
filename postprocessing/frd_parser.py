@@ -102,6 +102,7 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
     if not frd_path.is_file():
         raise PipelineError(f"Result file not found: {frd_path}")
 
+    # WINDOWS-UNTESTED [W-029]: pygccx (third-party) writes the .inp with open(filename, 'w') and reads the .frd with open(filename), both without encoding=, so on Windows they use the platform default text encoding and text-mode newline translation (CRLF written); the Windows CalculiX build reads that .inp and this pipeline reads the resulting .frd without error and without changed numbers | RISK: MEDIUM | VERIFY: run a real pipeline run on Windows with a real CalculiX build and compare its displacements and stresses with the macOS run (they must agree to solver tolerance); also try a non-ASCII character in a material or run name to see whether writing fails
     result = FrdResult.from_file(str(frd_path))
 
     disp_sets = result.get_result_sets_by(entity=enums.EFrdEntities.DISP)

@@ -105,7 +105,7 @@ def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str],
 
     gmsh = model.get_gmsh()
     gmsh.option.setNumber("General.Terminal", 1 if verbose else 0)
-    # WINDOWS-UNTESTED [W-027]: gmsh.merge(str(path)) called with a Windows path (backslashes, folders with spaces, short 8.3 temporary names) loads the mesh through the Gmsh Python API exactly as it does on macOS; the .geo scripts instead use forward slashes (W-006) | RISK: HIGH | VERIFY: read the gmsh.merge row of T07 in the next CI run; then run a real solve on Windows, which reads the mesh through pygccx_builder
+    # WINDOWS-UNTESTED [W-027]: gmsh.merge(str(path)) called with a Windows path (backslashes, folder with a space, short 8.3 temporary name) loads the mesh through the Gmsh Python API: verified headless on Windows Server 2025 and 2022 (350 nodes arrived); the call as made inside the real solve, in solving/pygccx_builder.py with a pygccx model, is untested | RISK: HIGH | VERIFY: run a real solve on Windows with a real CalculiX build; the mesh must load through pygccx_builder and the run must finish
     gmsh.merge(str(mesh_path))
 
     # Prove the group names came back before anything depends on them.
