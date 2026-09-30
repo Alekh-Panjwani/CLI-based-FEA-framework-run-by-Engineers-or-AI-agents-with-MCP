@@ -20,6 +20,7 @@ from typing import Any
 from core import pipeline_config as cfg
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
+from core.names import ask_valid_name, check_directory_name
 from tagging import fingerprint
 
 log = get_logger(__name__)
@@ -711,10 +712,18 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         index = 1
         while f"run_{index:02d}" in existing_names:
             index += 1
-        # WINDOWS-UNTESTED [W-013]: the typed run name becomes a folder name with no sanitising; Windows forbids the characters < > : double-quote slash backslash | ? * and reserved device names | RISK: HIGH | VERIFY: on Windows, enter run names containing each forbidden character and a reserved name; a clear error or a sanitised name results and no stray folders are created
-        run_name = ask_text("Name for this run", default=f"run_{index:02d}")
+        existing_run_names = (
+            [entry.name for entry in runs_dir.iterdir() if entry.is_dir()]
+            if runs_dir.is_dir()
+            else []
+        )
+        run_name = ask_valid_name(
+            ask_text,
+            "Name for this run",
+            default=f"run_{index:02d}",
+            existing=existing_run_names,
+        )
 
-    # WINDOWS-UNTESTED [W-013]: the typed run name becomes a folder name with no sanitising; Windows forbids the characters < > : double-quote slash backslash | ? * and reserved device names | RISK: HIGH | VERIFY: on Windows, enter run names containing each forbidden character and a reserved name; a clear error or a sanitised name results and no stray folders are created
     run_dir = runs_dir / run_name
     config_path = run_dir / "run_config.py"
 
@@ -777,6 +786,11 @@ def setup_run(project_dir: Path, run_name: str | None = None,
                          [("yes", "Yes"), ("no", "No, cancel")], default=1)
     if confirm == "no":
         raise PipelineError("Cancelled. Nothing was written.")
+
+    if not run_dir.exists():
+        problem = check_directory_name(run_name)
+        if problem is not None:
+            raise PipelineError(f"Invalid run name {run_name!r}: {problem}.")
 
     run_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(

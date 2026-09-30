@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 from core.logging_setup import PipelineError
+from core.names import ask_valid_name, check_directory_name
 
 PROJECT_ROOT = Path(__file__).parent.resolve()
 PROJECTS_DIR = PROJECT_ROOT / "projects"
@@ -1301,8 +1302,22 @@ def new_project(name: str) -> int:
     from core import pipeline_config as cfg
     from tagging import fingerprint
 
+    def _ask(question: str, default: str = "") -> str:
+        return name
+
     try:
-        slug = fingerprint.normalise_name(name).lower()
+        slug = ask_valid_name(
+            _ask,
+            "Name for the new project",
+            default=name,
+            existing=[p.name for p in PROJECTS_DIR.iterdir() if p.is_dir()]
+            if PROJECTS_DIR.is_dir() else [],
+            transform=lambda text: fingerprint.normalise_name(text).lower(),
+            max_attempts=1,
+        )
+    except PipelineError as exc:
+        print(f"\n  '{name}' cannot be used as a project name: {exc}\n")
+        return 1
     except Exception:  # noqa: BLE001
         print(f"\n  '{name}' cannot be used as a project name.\n")
         return 1
@@ -1311,6 +1326,10 @@ def new_project(name: str) -> int:
     if project_dir.exists():
         print(f"\n  A project called {slug} already exists.\n")
         return 1
+
+    problem = check_directory_name(slug)
+    if problem is not None:
+        raise PipelineError(f"Invalid project name {slug!r}: {problem}.")
 
     for sub in ("geometry", "tagging", "runs"):
         (project_dir / sub).mkdir(parents=True)
