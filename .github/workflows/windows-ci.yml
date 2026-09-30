@@ -125,6 +125,16 @@ jobs:
         shell: pwsh
         run: .\.venv\Scripts\python.exe tests_windows/t05_env_commands.py
 
+      - name: "T06 W-001 the launcher fea.bat in cmd.exe and PowerShell, from a folder with a space"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t06_launcher.py
+
+      - name: "T07 W-006 / W-007 / W-027 Gmsh reads the pipeline's .geo files (LF and CRLF) and gmsh.merge"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t07_gmsh_geo.py
+
       - name: Upload the result files (evidence)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

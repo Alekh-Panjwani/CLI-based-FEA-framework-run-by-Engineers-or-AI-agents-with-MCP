@@ -169,6 +169,7 @@ def run_benchmark() -> dict:
     ) as model:
         gmsh = model.get_gmsh()
         gmsh.option.setNumber("General.Terminal", 0)
+        # WINDOWS-UNTESTED [W-027]: gmsh.merge(str(path)) called with a Windows path (backslashes, folders with spaces, short 8.3 temporary names) loads the mesh through the Gmsh Python API exactly as it does on macOS; the .geo scripts instead use forward slashes (W-006) | RISK: HIGH | VERIFY: read the gmsh.merge row of T07 in the next CI run; then run a real solve on Windows, which reads the mesh through pygccx_builder
         gmsh.merge(str(HEX_MESH_PATH))
 
         print("\nSTEP 1: confirm which cap face is FIXED_END (x=0) vs LOAD_FACE (x=400)")

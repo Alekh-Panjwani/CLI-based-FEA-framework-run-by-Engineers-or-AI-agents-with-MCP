@@ -142,7 +142,7 @@ def find_native_gmsh() -> Path | None:
             f"GMSH_APP is set to {override}, but no file exists there."
         )
 
-    # WINDOWS-UNTESTED [W-005]: the native Gmsh window opens on Windows for tagging and viewing when GMSH_APP points at the official gmsh.exe, and a missing GMSH_APP file gives a clear PipelineError (checked by T04 from the next CI run on); find_native_gmsh returning the override, for a native-looking file and for the official gmsh.exe, and returning None when nothing is found, was verified headless on Windows Server 2025 and Windows Server 2022 | RISK: MEDIUM | VERIFY: on a real Windows desktop set GMSH_APP to the official gmsh.exe, choose a tagging or viewing action in fea and confirm the Gmsh window opens with the part; read the missing-file rows of T04 in the next CI run
+    # WINDOWS-UNTESTED [W-005]: the native Gmsh window opens on Windows for tagging and viewing when GMSH_APP points at the official gmsh.exe; find_native_gmsh returning the override (a native-looking file and the official gmsh.exe), returning None when nothing is found, and raising a clear PipelineError for a missing GMSH_APP file were all verified headless on Windows Server 2025 and Windows Server 2022 | RISK: MEDIUM | VERIFY: on a real Windows desktop set GMSH_APP to the official gmsh.exe, choose a tagging or viewing action in fea and confirm the Gmsh window opens with the part
     if sys.platform == "win32":
         for location in WINDOWS_APP_PATHS:
             candidate = Path(location)

@@ -105,6 +105,7 @@ def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str],
 
     gmsh = model.get_gmsh()
     gmsh.option.setNumber("General.Terminal", 1 if verbose else 0)
+    # WINDOWS-UNTESTED [W-027]: gmsh.merge(str(path)) called with a Windows path (backslashes, folders with spaces, short 8.3 temporary names) loads the mesh through the Gmsh Python API exactly as it does on macOS; the .geo scripts instead use forward slashes (W-006) | RISK: HIGH | VERIFY: read the gmsh.merge row of T07 in the next CI run; then run a real solve on Windows, which reads the mesh through pygccx_builder
     gmsh.merge(str(mesh_path))
 
     # Prove the group names came back before anything depends on them.
