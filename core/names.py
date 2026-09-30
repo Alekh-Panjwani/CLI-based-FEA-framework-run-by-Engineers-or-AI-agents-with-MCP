@@ -23,6 +23,11 @@ MAX_NAME_LENGTH = 40
 _ALLOWED_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
 _ALLOWED_CHARACTER = re.compile(r"[A-Za-z0-9_-]")
 
+# What a person may TYPE for a project name, before the project-name tidy-up
+# (spaces and capital letters are tolerated there and announced afterwards).
+# Anything else, in particular a dot or a path separator, is refused up front.
+_ALLOWED_PROJECT_INPUT = re.compile(r"[A-Za-z0-9 _-]")
+
 # WINDOWS-UNTESTED [W-014]: the reserved Windows device names are CON, PRN, AUX, NUL, COM0 to COM9 and LPT0 to LPT9, compared ignoring case; the list follows the published Windows file-naming rules and has never been confirmed on a real Windows machine | RISK: LOW | VERIFY: on Windows, try to create projects and runs named con, nul, com1 and lpt9 and confirm each is rejected by the pipeline before any folder is made; also try com0 and lpt0 and adjust the list to what Windows actually does
 _WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -73,6 +78,27 @@ def check_directory_name(name: str, existing: Iterable[str] = ()) -> str | None:
     return None
 
 
+def check_project_name_input(raw: str) -> str | None:
+    """Return None if the TYPED text may be tidied into a project name, else why not.
+
+    This runs on the raw text BEFORE any cleaning. Only ASCII letters, digits,
+    plain spaces, underscore and hyphen are accepted; anything else (a dot, a
+    slash, a backslash, a colon, punctuation, a non-ASCII letter, a tab) is
+    refused with the offending characters named. The cleaning step must never get
+    the chance to reinterpret such input (for example "../x" or "a/b").
+    """
+    if raw.strip() == "":
+        return "the name is empty"
+    bad = sorted({c for c in raw.strip() if not _ALLOWED_PROJECT_INPUT.match(c)})
+    if bad:
+        shown = " ".join(ascii(c) for c in bad)
+        return (
+            "it contains characters that are not allowed: " + shown
+            + " (allowed: ASCII letters, digits, spaces, underscore and hyphen)"
+        )
+    return None
+
+
 def ask_valid_name(
     ask: Callable[..., str],
     question: str,
@@ -80,26 +106,47 @@ def ask_valid_name(
     default: str = "",
     existing: Iterable[str] = (),
     transform: Callable[[str], str] | None = None,
+    raw_check: Callable[[str], str | None] | None = None,
     max_attempts: int = 10,
 ) -> str:
     """Ask until a valid name is given; return it.
 
     `ask` is called as ask(question, default=default) and must return the typed
-    text (the menu's ask_text has this shape). `transform`, if given, is applied
-    to the typed text before checking (project names keep their existing
-    cleaning this way); the transformed value is what is checked and returned.
+    text (the menu's ask_text has this shape).
+
+    `raw_check`, if given, is called on the TYPED text first; it returns None if
+    the text is acceptable, else the reason it is not. `transform`, if given,
+    tidies the typed text afterwards (project names use this to turn spaces into
+    underscores and to lower-case). The tidied value is what is then checked by
+    check_directory_name and returned; when it differs from what was typed, the
+    folder name actually used is announced, so nothing is changed silently.
+
+    A `transform` WITHOUT a `raw_check` is refused with ValueError: cleaning typed
+    text before checking it is exactly how "../x" once became "x" unnoticed.
+
     A bad name is REJECTED with its reason and the question is asked again. After
     `max_attempts` bad answers a PipelineError is raised, so a non-interactive
     caller can never loop forever.
     """
+    if transform is not None and raw_check is None:
+        raise ValueError(
+            "ask_valid_name: a transform needs a raw_check, otherwise typed text "
+            "is cleaned before it is checked"
+        )
     existing = list(existing)
     problem = ""
     for _ in range(max_attempts):
         answer = ask(question, default=default)
-        candidate = transform(answer) if transform is not None else answer
-        problem = check_directory_name(candidate, existing=existing)
+        problem = None
+        if raw_check is not None:
+            problem = raw_check(answer)
         if problem is None:
-            return candidate
+            candidate = transform(answer) if transform is not None else answer
+            problem = check_directory_name(candidate, existing=existing)
+            if problem is None:
+                if candidate != answer.strip():
+                    print("  Using the folder name '" + candidate + "'.")
+                return candidate
         print("  That name cannot be used: " + problem + ".")
         print("  Please try another name.")
     raise PipelineError(

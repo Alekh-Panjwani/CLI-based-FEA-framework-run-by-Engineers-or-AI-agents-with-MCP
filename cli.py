@@ -26,7 +26,7 @@ from pathlib import Path
 
 from core.fs_safety import open_files_warning, remove_tree
 from core.logging_setup import PipelineError
-from core.names import ask_valid_name, check_directory_name
+from core.names import ask_valid_name, check_directory_name, check_project_name_input
 
 PROJECT_ROOT = Path(__file__).parent.resolve()
 PROJECTS_DIR = PROJECT_ROOT / "projects"
@@ -1322,6 +1322,7 @@ def new_project(name: str) -> int:
             existing=[p.name for p in PROJECTS_DIR.iterdir() if p.is_dir()]
             if PROJECTS_DIR.is_dir() else [],
             transform=lambda text: fingerprint.normalise_name(text).lower(),
+            raw_check=check_project_name_input,
             max_attempts=1,
         )
     except PipelineError as exc:
