@@ -28,7 +28,7 @@ _ALLOWED_CHARACTER = re.compile(r"[A-Za-z0-9_-]")
 # Anything else, in particular a dot or a path separator, is refused up front.
 _ALLOWED_PROJECT_INPUT = re.compile(r"[A-Za-z0-9 _-]")
 
-# WINDOWS-UNTESTED [W-014]: the reserved Windows device names are CON, PRN, AUX, NUL, COM0 to COM9 and LPT0 to LPT9, compared ignoring case; the list follows the published Windows file-naming rules and has never been confirmed on a real Windows machine | RISK: LOW | VERIFY: on Windows, try to create projects and runs named con, nul, com1 and lpt9 and confirm each is rejected by the pipeline before any folder is made; also try com0 and lpt0 and adjust the list to what Windows actually does
+# WINDOWS-UNTESTED [W-014]: rejecting the reserved device names (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9, any case) is kept for portability although Windows Server 2025 build 26100 refused only NUL of the names tried and created real folders for the others; behaviour on other Windows versions and in other tools is unknown | RISK: LOW | VERIFY: read the reserved-name INFO rows of the second CI run (windows-2022) and repeat them on a Windows 10 or 11 client, and check how an archive tool and Explorer treat folders with these names; relax the rule only if every version accepts them and no tool misbehaves
 _WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {"COM" + str(n) for n in range(10)}
@@ -36,7 +36,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 
-# WINDOWS-UNTESTED [W-013]: folder names for projects and runs are limited to ASCII letters, digits, underscore and hyphen, must not start with a hyphen, must be at most 40 characters, must not be a reserved Windows device name and must not clash, ignoring capital letters, with an existing name; the rule set follows the documented Windows file-name restrictions and no Windows folder has ever been created to confirm it | RISK: HIGH | VERIFY: on Windows, create runs and projects with names at the edge of each rule (each forbidden character, a reserved name, 40 and 41 characters, a name differing from an existing one only by capital letters); every rejected name gives its reason, every accepted name creates a real folder, and no stray folder appears
+# WINDOWS-UNTESTED [W-013]: the interactive project-name and run-name prompts refuse and accept names on Windows exactly as the rule set does, and other Windows versions, names over 40 characters and very long paths behave like the tested Windows Server 2025; the rule set itself (allowed characters, forbidden characters refused or altered by Windows, 40 characters, case-insensitive clash) was verified on that build | RISK: HIGH | VERIFY: at a real Windows console run fea and create projects and runs with names at the edge of each rule (a forbidden character, a reserved name, 41 characters, a capital-letter twin) and confirm each refusal shows its reason and each accepted name creates its folder; the second CI run repeats the file-system rows on windows-2022
 def check_directory_name(name: str, existing: Iterable[str] = ()) -> str | None:
     """Return None if `name` is usable as a folder name, else the reason it is not.
 

@@ -52,7 +52,7 @@ _CCX_DEFAULT_NAME = "ccx"
 _CCX_CANDIDATE_NAMES = ("ccx", "ccx_static", "ccx_2.23")
 
 
-# WINDOWS-UNTESTED [W-010]: the not-found message shows a platform-specific remedy chosen from sys.platform (macOS brew line, Windows third-party build with cmd.exe and PowerShell set-variable forms, generic otherwise); only the message text is sandbox-tested, with the platform passed in as a value, and the Windows command syntax is unconfirmed in a real Windows shell | RISK: LOW | VERIFY: on Windows with no ccx present, the message appears and the cmd.exe and PowerShell commands it shows work as typed
+# WINDOWS-UNTESTED [W-010]: the two commands shown in the Windows not-found message (a set command for cmd.exe and a $env: command for PowerShell) work as typed in real cmd.exe and PowerShell windows; the message text itself was verified on Windows, and the second CI run executes both commands | RISK: LOW | VERIFY: read the T05 step of the second CI run on both runners; and on a real Windows machine type each shown command in its own shell, then start fea and confirm CCX_PATH is picked up
 def _ccx_install_hint(platform: str) -> str:
     names = ", ".join(_CCX_CANDIDATE_NAMES)
     if platform == "darwin":
@@ -89,12 +89,13 @@ def _discover_ccx_candidates() -> list:
         found = shutil.which(name)
         if found is None:
             continue
+        # WINDOWS-UNTESTED [W-026]: two candidate names that are hard links to one file count as two different executables on Windows because realpath does not resolve hard links, so discovery would refuse; symbolic-link aliases are unified | RISK: LOW | VERIFY: on Windows create a hard link to a CalculiX build under a second candidate name and confirm discovery accepts it, or switch the comparison to os.path.samefile and repeat
         key = os.path.normcase(os.path.realpath(found))
         distinct.setdefault(key, found)
     return list(distinct.values())
 
 
-# WINDOWS-UNTESTED [W-008]: solver discovery uses an explicit CCX_PATH alone when set, otherwise the names ccx, ccx_static and ccx_2.23 via shutil.which (PATHEXT applies on Windows), accepts exactly one distinct binary and refuses several; the real Windows CalculiX file name and its PATH placement are unconfirmed | RISK: HIGH | VERIFY: on Windows with the chosen CalculiX build: with CCX_PATH unset and the build on PATH it resolves; with CCX_PATH set to its full path it resolves; with CCX_PATH set to a wrong path it fails with a clear error and no fallback; with two different builds on PATH and CCX_PATH unset it refuses and lists both
+# WINDOWS-UNTESTED [W-008]: a real third-party Windows CalculiX build is found by the names ccx, ccx_static or ccx_2.23, can be started from the path found and needs no extra runtime libraries beside it; the file-name handling (bare names through PATHEXT, refusal of two different builds, an explicit CCX_PATH winning) was verified on Windows with fake executables | RISK: HIGH | VERIFY: install a real Windows CalculiX build (for example the ccx_static.exe shipped with PrePoMax), put it on PATH or set CCX_PATH, confirm check_solver_available finds it from a folder whose path contains a space and that ccx -v runs, and record its file name and any DLLs it needs
 def check_solver_available(ccx_path: str = cfg.CCX_PATH) -> str:
     """Return the full path of the CalculiX executable, or raise PipelineError.
 

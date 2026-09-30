@@ -66,7 +66,7 @@ MACOS_APP_PATHS = [
 # guesses at common choices, not a confirmed convention - the GMSH_APP
 # override is the more reliable path on Windows specifically, precisely
 # because this list cannot be trusted the way its macOS counterpart can.
-# WINDOWS-UNTESTED [W-003]: gmsh.exe sits in one of three guessed folders; the official Gmsh Windows download is a zip with no install-location convention | RISK: MEDIUM | VERIFY: extract the official Gmsh zip; confirm find_native_gmsh() resolves it via GMSH_APP and via the default list; correct the list to the observed convention
+# WINDOWS-UNTESTED [W-003]: the three guessed folders (C:\Program Files\gmsh\gmsh.exe, C:\Program Files\gmsh\bin\gmsh.exe and C:\gmsh\gmsh.exe) are places where the official Gmsh Windows download ends up; a real Windows run showed it does not: the official zip has no install location, it unpacks to a folder named gmsh-<version>-Windows64 holding gmsh.exe, and none of the three guesses matched, so today only the GMSH_APP override finds it | RISK: MEDIUM | VERIFY: after the search is extended to look on PATH as well (and GMSH_APP is kept), unpack the official zip, put its folder on PATH or set GMSH_APP, and confirm find_native_gmsh() finds gmsh.exe without any guessed folder
 WINDOWS_APP_PATHS = [
     r"C:\Program Files\gmsh\gmsh.exe",
     r"C:\Program Files\gmsh\bin\gmsh.exe",
@@ -84,7 +84,7 @@ def _is_native_executable(path: Path) -> bool:
     return magic != b"#!"
 
 
-# WINDOWS-UNTESTED [W-004]: a .exe suffix plus MZ header bytes distinguishes the real gmsh.exe from the launcher file the pip gmsh package installs | RISK: MEDIUM | VERIFY: pip install gmsh on Windows; confirm the pip-installed file is rejected and the official gmsh.exe is accepted
+# WINDOWS-UNTESTED [W-004]: the .exe plus MZ header rule accepts the official gmsh.exe and rejects everything pip installs for gmsh inside a virtual environment; verified on Windows Server 2025 (the official gmsh.exe was accepted and ran headless; pip installed only a text script and a .bat, both rejected) but with the setup-python install, not a venv, and with one pip gmsh version | RISK: MEDIUM | VERIFY: repeat inside a venv created with python -m venv (the second CI run does this) and on windows-2022, and confirm the venv Scripts folder holds no file that the rule accepts
 def _is_native_windows_executable(path: Path) -> bool:
     """
     True if the file is a real Windows gmsh.exe rather than the pip-bundled
@@ -142,7 +142,7 @@ def find_native_gmsh() -> Path | None:
             f"GMSH_APP is set to {override}, but no file exists there."
         )
 
-    # WINDOWS-UNTESTED [W-005]: the win32 branch resolves gmsh.exe through the GMSH_APP override and WINDOWS_APP_PATHS (see W-003, W-004) | RISK: MEDIUM | VERIFY: on Windows, the native Gmsh window opens for tagging and viewing; a missing gmsh.exe raises a clear PipelineError
+    # WINDOWS-UNTESTED [W-005]: find_native_gmsh on Windows returns the GMSH_APP override and the native Gmsh window then opens for tagging and viewing; only the return value was verified on Windows (a native-looking file now, and the official gmsh.exe in the second CI run), and with GMSH_APP unset it returned None without crashing | RISK: MEDIUM | VERIFY: on a real Windows desktop set GMSH_APP to the official gmsh.exe, choose a tagging or viewing action in fea and confirm the Gmsh window opens with the part, and confirm a missing or wrong GMSH_APP gives a clear PipelineError
     if sys.platform == "win32":
         for location in WINDOWS_APP_PATHS:
             candidate = Path(location)

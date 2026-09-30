@@ -61,6 +61,7 @@ def override_returns_path():
 rec.windows_guard("Windows: GMSH_APP pointing at a native-looking .exe is what find_native_gmsh returns", override_returns_path)
 
 # ---- what the pip-installed gmsh provides (recorded, never failing)
+rec.info("running inside a virtual environment", str(sys.prefix != getattr(sys, "base_prefix", sys.prefix)) + " (sys.prefix=" + sys.prefix + ")")
 if IS_WINDOWS:
     scripts = Path(sys.prefix) / "Scripts"
     found = sorted(scripts.glob("gmsh*")) if scripts.is_dir() else []
@@ -93,6 +94,20 @@ if official and Path(official).is_file():
     p = Path(official)
     rec.info("official gmsh.exe location", str(p))
     rec.check("official gmsh.exe is accepted by the .exe + MZ rule", is_native(p) is True)
+
+    def official_via_override():
+        saved_app = os.environ.get("GMSH_APP")
+        os.environ["GMSH_APP"] = str(p)
+        try:
+            result = ng.find_native_gmsh()
+        finally:
+            if saved_app is None:
+                os.environ.pop("GMSH_APP", None)
+            else:
+                os.environ["GMSH_APP"] = saved_app
+        return (result is not None and os.path.normcase(str(result)) == os.path.normcase(str(p)), "returned " + repr(result))
+
+    rec.guard("official gmsh.exe is what find_native_gmsh returns when GMSH_APP points at it", official_via_override)
     try:
         out = subprocess.run([str(p), "-version"], capture_output=True, text=True, timeout=60)
         rec.check("official gmsh.exe runs headless (-version) and exits 0", out.returncode == 0, (out.stdout or out.stderr)[:120])

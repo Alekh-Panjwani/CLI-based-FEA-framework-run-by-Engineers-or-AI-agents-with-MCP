@@ -1,8 +1,9 @@
 """T01 - W-013 / W-014: folder-name rules against the real file system.
 
 Ground truth on Windows (NTFS): every name our rules ACCEPT must create exactly
-one real folder with exactly that name; the characters and device names our rules
-REJECT must really be refused (or silently altered) by Windows. Checks that need
+one real folder with exactly that name; the forbidden characters our rules REJECT
+must really be refused (or silently altered) by Windows. Reserved device names are
+only RECORDED per OS (the first CI run showed Windows Server 2025 refuses just NUL). Checks that need
 Windows behaviour are skipped elsewhere (INFO) so this script can be validated on
 a Mac first.
 """
@@ -68,13 +69,14 @@ for name in ["x.", "x "]:
         "Windows silently alters a trailing dot/space (and we reject): " + ascii(name),
         lambda n=name: (check_directory_name(n) is not None and not creates_single_folder(n), ""),
     )
-for name in ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9", "CON", "Nul"]:
-    rec.windows_guard(
-        "Windows refuses (and we reject) the reserved device name: " + name,
-        lambda n=name: (check_directory_name(n) is not None and not creates_single_folder(n), ""),
-    )
-for name in ["com0", "lpt0", "COM0", "LPT0"]:
-    rec.info("reserved-name edge (recorded only): " + name, "our rule rejects=" + str(check_directory_name(name) is not None) + "; Windows creates a real folder=" + str(creates_single_folder(name)))
+# Reserved device names. First CI run (Windows Server 2025, build 26100): Windows refused only
+# NUL and created real folders for the others, so the OS outcome is RECORDED, not asserted.
+# What is asserted is our own rule: every reserved name is rejected (portable, conservative).
+RESERVED = ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9", "CON", "Nul", "com0", "lpt0", "COM0", "LPT0"]
+for name in RESERVED:
+    rec.check("our rule rejects the reserved device name: " + name, check_directory_name(name) is not None)
+for name in RESERVED:
+    rec.info("reserved name on this OS: " + name, "OS creates a real single folder=" + str(creates_single_folder(name)))
 
 # ---- case-insensitivity: the clash rule
 parent = Path(tempfile.mkdtemp(prefix="nm_"))

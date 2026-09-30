@@ -48,7 +48,7 @@ def _rmtree(target: Path, handler) -> None:
         shutil.rmtree(target, onerror=handler)
 
 
-# WINDOWS-UNTESTED [W-011]: folder deletion first clears read-only flags on whatever blocked it (the file and its parent folder, inside the target only), then deletes again and names up to five still-blocked items in a PipelineError; this follows documented Windows behaviour (open or read-only files block a delete) and has only been tested with a Unix read-only-folder analogue and a simulated lock | RISK: MEDIUM | VERIFY: on Windows, delete a run and a project while a Gmsh window or result file is open and with read-only files present: read-only files are removed, a locked file stops the delete with a message naming it, the folder is still listed so the delete can be repeated after closing the program, and nothing outside the target folder is touched
+# WINDOWS-UNTESTED [W-011]: the menu actions Delete a run and Delete this project behave on Windows as remove_tree did in the headless tests, and a real Gmsh or ParaView window holding files blocks a delete the same way a file held open by Python did (read-only files, a held-open file named in the message, repeating after release and a working directory inside the target were verified with the function itself on Windows) | RISK: MEDIUM | VERIFY: on a real Windows desktop open a run's mesh in Gmsh, choose Delete a run in fea, confirm the warning line appears before the confirmation and the delete stops naming the blocked file; close the window, repeat, and confirm the run is deleted and the project still lists correctly; repeat for Delete this project
 def remove_tree(path, *, allowed_root=None, best_effort: bool = False) -> list:
     """Delete the folder `path` and everything in it.
 
