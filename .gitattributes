@@ -13,4 +13,5 @@ fea text eol=lf
 # Geometry and images: never touched.
 *.step -text
 *.stp -text
+*.msh -text
 *.png binary
