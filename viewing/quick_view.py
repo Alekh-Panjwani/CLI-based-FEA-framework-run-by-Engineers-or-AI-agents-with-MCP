@@ -278,7 +278,7 @@ def quick_view(
         summary["screenshot"] = str(screenshot)
     else:
         print("  Opening results...")
-        # WINDOWS-UNTESTED [W-022]: the in-process PyVista/VTK window and OpenGL driver behave as on macOS | RISK: MEDIUM | VERIFY: on Windows with a real GPU and default drivers, the quick view opens, renders, saves its PNG and closes
+        # WINDOWS-UNTESTED [W-022]: the in-process PyVista/VTK window and OpenGL driver behave as on macOS: on a headless Windows Server the offscreen render CRASHES the viewer process with an access violation (return code 3221225477, 'osmesa.dll not found', T18, run 10, both Windows versions), so a Windows machine without working OpenGL drivers cannot use the results window or the report render; the .vtu it reads is verified (W-023); a real desktop with a graphics card and its driver is untested | RISK: MEDIUM | VERIFY: on Windows with a real GPU and default drivers, the quick view opens, renders, saves its PNG and closes (checklist item D6)
         plotter.show()
 
     return summary

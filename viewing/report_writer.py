@@ -689,7 +689,7 @@ def resolve_manifest_plot(raw: str, run_dir: Path) -> str | None:
     older entries are absolute and still work while they lie inside it.
     """
     run_dir = Path(run_dir).resolve()
-    # WINDOWS-UNTESTED [W-018]: the convergence manifest stores each plot path relative to the run folder with forward slashes (it stored an absolute, machine-specific path before Prompt 20), and viewing/report_writer.py resolves a relative entry against the run folder (an old absolute entry inside the run folder still works; one outside it is omitted with a warning, as before); written in Prompt 20 and not yet run on Windows | RISK: MEDIUM | VERIFY: read the T16 rows of the next CI run (a manifest written in one folder and read after the folder is copied elsewhere); then copy a project with a convergence study between macOS and Windows and open its report
+    # WINDOWS-UNTESTED [W-018]: the convergence manifest stores each plot path relative to the run folder with forward slashes (it stored an absolute, machine-specific path before Prompt 20), and viewing/report_writer.py resolves a relative entry against the run folder (an old absolute entry inside the run folder still works; one outside it is omitted with a warning, as before): verified headless on Windows Server 2025 and 2022 (T16, run 10: entries relative with forward slashes and no drive letter; after the folder was copied elsewhere the entry still resolved with the real resolver; an old absolute entry pointing at the first location was refused) | RISK: MEDIUM | VERIFY: copy a project containing a real convergence study between macOS and Windows and open its report
     candidate = Path(raw)
     if not candidate.is_absolute():
         candidate = run_dir / candidate

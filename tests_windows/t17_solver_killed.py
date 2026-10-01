@@ -4,7 +4,8 @@ A copy of the tracked files is set up as in T10 (folder with a space). A tet mes
 tens of seconds) is built with the pipeline's own function, then the real launcher starts the run in the background.
 As soon as the solver process appears BELOW THE LAUNCHER THE TEST STARTED (never any other ccx on the machine) the test ENDS IT FROM OUTSIDE (Windows: taskkill /F, the same call Task Manager's
 End task makes; elsewhere: kill -9) and watches what the pipeline does:
-  * it must stop with a non-zero exit code and a message that names CalculiX and the status (no traceback);
+  * it must stop with a non-zero exit code and a message that names CalculiX and the status (no traceback); on Windows the
+    message is the 'stopped before it finished' text (Prompt 21) that names status 201 and shows no start-up banner;
   * it must not present results: no summary.txt and no parsed_results.npz are written;
   * RECORDED, not asserted: the exit status the solver log holds for the killed process on this OS (Windows: expected 1,
     the 'terminated child' code of T09) and the first lines of the message, so the wording can be judged from the evidence.
@@ -144,7 +145,9 @@ stdout = _e2e.text(log_out.read_bytes())
 stderr = _e2e.text(log_err.read_bytes())
 both = stdout + stderr
 rec.check("the pipeline exited with a non-zero code", finished and proc.returncode not in (0, None), "rc=%s" % proc.returncode)
-rec.check("the pipeline printed a clear message that names CalculiX (no traceback)", "CalculiX" in both and "Traceback" not in both and ("exited with status" in both or "killed by the operating system" in both), both[-500:])
+rec.check("the pipeline printed a clear message that names CalculiX (no traceback)", "CalculiX" in both and "Traceback" not in both and ("exited with status" in both or "killed by the operating system" in both or "was stopped before it finished" in both), both[-500:])
+if IS_WINDOWS:
+    rec.check("W-009 (Windows): the message says the solver was stopped from outside, names CalculiX's own status 201 and does not dump the start-up banner", "was stopped before it finished" in both and "201" in both and "Last lines" not in both, both[-600:])
 rec.check("no results were presented as valid: no summary.txt and no parsed_results.npz", not (results_dir / "summary.txt").exists() and not (results_dir / "parsed_results.npz").exists(), "found: %s" % (sorted(p.name for p in results_dir.iterdir()) if results_dir.is_dir() else "no results folder"))
 solver_log = results_dir / (jobname + "_solver.log")
 status_line = next((l for l in solver_log.read_text(encoding="utf-8", errors="replace").splitlines() if l.startswith("exit status:")), "no solver log") if solver_log.is_file() else "no solver log"

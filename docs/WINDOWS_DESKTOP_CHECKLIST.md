@@ -58,7 +58,7 @@ both outcomes.
 
 ## B. Results and viewers
 
-**D6. The results viewer [W-022, W-021].**
+**D6. The results viewer [W-022, W-021].** (On a cloud Windows Server without a graphics card this step crashed with `osmesa.dll not found`; a desktop with a graphics driver should not.)
 Run the commissioning case (`SETUP_HUMAN_WINDOWS.md` section 8), then
 `.\fea.bat view beam_cantilever my_first_run --results`. Expected: a window with
 the deformed beam and stress colours opens, can be rotated, saves a PNG and

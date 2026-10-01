@@ -221,6 +221,11 @@ jobs:
         shell: pwsh
         run: .\.venv\Scripts\python.exe tests_windows/t18_vtu_and_render.py
 
+      - name: "T19 W-015 / W-009 / W-002 the progress line in a pipe, the message for a solver ended from outside, the STEP picker's logic"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t19_progress_message_dialog.py
+
       - name: Upload the result files (evidence)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

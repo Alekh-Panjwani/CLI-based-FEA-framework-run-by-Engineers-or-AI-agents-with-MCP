@@ -458,7 +458,7 @@ def untag(project: str, names: list[str]) -> int:
     )
 
     # The tagging session file is stale now; it is regenerated on demand.
-    # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat); written in Prompt 20 and not yet run on Windows | RISK: LOW | VERIFY: read the T16 rows of the next CI run (a file really held open on Windows: remove_file returns False in best-effort mode and otherwise raises a PipelineError that names the file, and the file is removed once the handle is closed); then with Gmsh open on the tagging file run fea untag on a real desktop
+    # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat): verified headless on Windows Server 2025 and 2022 (T16, run 10): with a file really held open a plain unlink fails, remove_file returns False in best-effort mode and otherwise raises a PipelineError naming the file (PermissionError WinError 32), a convergence study whose manifest is held open stops with a named error, and the file is removed once the handle is closed | RISK: LOW | VERIFY: with Gmsh open on the tagging file run fea untag on a real desktop and read the note
     stale = PROJECTS_DIR / project / "tagging" / "_tagging.geo"
     if not remove_file(stale, best_effort=True):
         print(f"\n  Note: {stale.name} is open in another program and was left in place;")
@@ -472,7 +472,7 @@ def untag(project: str, names: list[str]) -> int:
 def geometry_folder_hint(slug: str, platform: str | None = None) -> str:
     """The command that opens a new project's geometry folder, for the current OS."""
     platform = sys.platform if platform is None else platform
-    # WINDOWS-UNTESTED [W-016]: the hint printed after fea new used the macOS open command, which does not exist on Windows; it now comes from geometry_folder_hint(), which names explorer with backslashes on win32 and open elsewhere; written in Prompt 20 and not yet run on Windows | RISK: LOW | VERIFY: read the T16 rows of the next CI run (the hint for win32 and for darwin); then run fea new on a real Windows desktop and read the printed hint
+    # WINDOWS-UNTESTED [W-016]: the hint printed after fea new used the macOS open command, which does not exist on Windows; it now comes from geometry_folder_hint(), which names explorer with backslashes on win32 and open elsewhere: verified headless on Windows Server 2025 and 2022 (T16, run 10: the function returns the explorer form for win32 and for the running OS); the text as printed in a real console is unchecked | RISK: LOW | VERIFY: run fea new on a real Windows desktop and read the printed hint
     if platform == "win32":
         return f"explorer projects\\{slug}\\geometry"
     return f"open projects/{slug}/geometry"
@@ -1382,7 +1382,7 @@ def new_project(name: str) -> int:
     print(f"  Created projects/{slug}")
     print()
     print("  Next: put ONE STEP file in the geometry folder.")
-    # WINDOWS-UNTESTED [W-016]: the hint printed after fea new used the macOS open command, which does not exist on Windows; it now comes from geometry_folder_hint(), which names explorer with backslashes on win32 and open elsewhere; written in Prompt 20 and not yet run on Windows | RISK: LOW | VERIFY: read the T16 rows of the next CI run (the hint for win32 and for darwin); then run fea new on a real Windows desktop and read the printed hint
+    # WINDOWS-UNTESTED [W-016]: the hint printed after fea new used the macOS open command, which does not exist on Windows; it now comes from geometry_folder_hint(), which names explorer with backslashes on win32 and open elsewhere: verified headless on Windows Server 2025 and 2022 (T16, run 10: the function returns the explorer form for win32 and for the running OS); the text as printed in a real console is unchecked | RISK: LOW | VERIFY: run fea new on a real Windows desktop and read the printed hint
     print(f"      {geometry_folder_hint(slug)}")
     print()
 

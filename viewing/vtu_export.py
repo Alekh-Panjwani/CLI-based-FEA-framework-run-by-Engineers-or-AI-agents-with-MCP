@@ -150,7 +150,7 @@ def frd_to_vtu(frd_path: Path) -> Path:
     _patch_ccx2paraview_principal_stress()
 
     log.info("Converting %s to VTU...", frd_path.name)
-    # WINDOWS-UNTESTED [W-023]: ccx2paraview conversion of a .frd file works on Windows | RISK: LOW | VERIFY: convert a real .frd on Windows; a valid .vtu is produced
+    # WINDOWS-UNTESTED [W-023]: ccx2paraview conversion of a .frd file works on Windows: verified headless on Windows Server 2025 and 2022 (T18, run 10): frd_to_vtu converted the real .frd of the 5 mm tet case in 1.8 s into a 2590324 byte .vtu with 13165 points and the fields U, S, S_Mises, S_Principal, RF and ERROR; pyvista read it without a window and the largest displacement in it equals the pipeline's own result (relative 1e-4); ParaView opening the file is unchecked | RISK: LOW | VERIFY: open the .vtu in ParaView on a real Windows desktop (checklist item D7)
     Converter(str(frd_path), ["vtu"]).run()
 
     vtu_path = frd_path.with_suffix(".vtu")

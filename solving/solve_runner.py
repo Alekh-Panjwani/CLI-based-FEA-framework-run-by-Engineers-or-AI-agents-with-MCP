@@ -261,6 +261,37 @@ def _estimate_from_other_runs(working_dir: Path, mesh_path: Path) -> tuple[float
     return this_size * rate, description
 
 
+def _stdout_is_console() -> bool:
+    """True if standard output is an interactive console (not a pipe or a file)."""
+    try:
+        return bool(sys.stdout.isatty())
+    except (AttributeError, ValueError):
+        return False
+
+
+def _external_stop_message(returncode: int, platform: str, solver_log) -> str | None:
+    """
+    The message for a solver that was ended from OUTSIDE on Windows, or None.
+
+    Measured on Windows (CI runs 5 to 10): CalculiX reports its own failures
+    (a broken input, a missing input file) with status 201, while a process
+    ended from outside (taskkill /F, the call Task Manager's End task makes)
+    returns status 1. On other systems a signal shows as a negative status,
+    handled separately in solve().
+    """
+    if platform == "win32" and returncode == 1:
+        return (
+            "CalculiX was stopped before it finished (exit status 1).\n"
+            "On Windows that is the status of a program that was ended from outside - for "
+            "example in Task Manager, by antivirus software, or because the machine ran out "
+            "of memory. CalculiX reports its own errors with status 201.\n"
+            "Nothing was solved and no results are shown. Run again; if it keeps happening, "
+            "use a larger element size in the run configuration or check the antivirus "
+            f"settings. The full solver output is in {solver_log}."
+        )
+    return None
+
+
 def _run_with_elapsed_indicator(
     command: list[str], cwd: str, env: dict,
     reference_seconds: float | None = None,
@@ -354,17 +385,24 @@ def _run_with_elapsed_indicator(
     def tick() -> None:
         while not stop_ticking.is_set():
             elapsed = time.monotonic() - start_time
-            # WINDOWS-UNTESTED [W-015]: carriage-return overwriting of one console line works on the Windows console; there is no isatty check | RISK: LOW | VERIFY: run a solve in cmd.exe and Windows Terminal; the ticker overwrites a single line and the final line clears it
+            # WINDOWS-UNTESTED [W-015]: the live progress line overwrites one console line with carriage returns, and nothing else is printed in a pipe or a file: _stdout_is_console() now decides, so a redirected run (as in CI, where run 10 counted 61 carriage returns in 3.8 s of piped output) prints one 'Solving...' line and one 'Solved in' line instead of a ticker; the overwriting itself on a real Windows console is unchanged and unverified; written in Prompt 21, not yet run on Windows | RISK: LOW | VERIFY: read the T19 rows of the next CI run (piped output has no carriage return and exactly one start and one end line); then run a solve in cmd.exe and in Windows Terminal; the ticker overwrites a single line and the final line clears it
             print(f"\r{progress_line(elapsed)}", end="", flush=True)
             stop_ticking.wait(1.0)
 
+    console = _stdout_is_console()
     ticker = threading.Thread(target=tick, daemon=True)
-    ticker.start()
+    if console:
+        ticker.start()
+    else:
+        # Output is a pipe or a file: a carriage-return ticker would only fill
+        # the log with overwritten lines, so print one plain line instead.
+        print("  Solving...", flush=True)
 
     stdout, stderr = process.communicate()
 
     stop_ticking.set()
-    ticker.join(timeout=2.0)
+    if console:
+        ticker.join(timeout=2.0)
     total = time.monotonic() - start_time
     # Trailing spaces overwrite the last ticked line completely, since it
     # may be longer than either estimate form. 80 columns comfortably
@@ -372,8 +410,11 @@ def _run_with_elapsed_indicator(
     # rough-estimate form, itself under 80 chars including a long project/
     # run description) - 40 was not always enough, leaving a stray tail
     # (e.g. "lapsed") visible after the overwrite on some solves.
-    # WINDOWS-UNTESTED [W-015]: carriage-return overwriting of one console line works on the Windows console; there is no isatty check | RISK: LOW | VERIFY: run a solve in cmd.exe and Windows Terminal; the ticker overwrites a single line and the final line clears it
-    print(f"\r  Solved in {total:.1f}s" + " " * 80)
+    # WINDOWS-UNTESTED [W-015]: the live progress line overwrites one console line with carriage returns, and nothing else is printed in a pipe or a file: _stdout_is_console() now decides, so a redirected run (as in CI, where run 10 counted 61 carriage returns in 3.8 s of piped output) prints one 'Solving...' line and one 'Solved in' line instead of a ticker; the overwriting itself on a real Windows console is unchanged and unverified; written in Prompt 21, not yet run on Windows | RISK: LOW | VERIFY: read the T19 rows of the next CI run (piped output has no carriage return and exactly one start and one end line); then run a solve in cmd.exe and in Windows Terminal; the ticker overwrites a single line and the final line clears it
+    if console:
+        print(f"\r  Solved in {total:.1f}s" + " " * 80)
+    else:
+        print(f"  Solved in {total:.1f}s")
 
     result = subprocess.CompletedProcess(
         args=command, returncode=process.returncode, stdout=stdout, stderr=stderr
@@ -477,7 +518,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     combined = f"{completed.stdout}\n{completed.stderr}"
 
-    # WINDOWS-UNTESTED [W-009]: a negative return code means a POSIX signal (out-of-memory heuristic); on Windows this branch can never run: a process terminated by Python returned 1 and the real CalculiX 2.23 returns 201 for every error it reports (a broken input, a missing input file), so every non-zero exit there gets the generic message 'CalculiX exited with status N' (T09, runs 5 and 6, both Windows versions); which code a ccx killed by the operating system returns on Windows is not known | RISK: MEDIUM | VERIFY: end the ccx process from outside during a long solve on Windows (for example in Task Manager), record the exit code and the message the pipeline prints, and adapt the check only if the message is misleading
+    # WINDOWS-UNTESTED [W-009]: a negative return code means a POSIX signal (out-of-memory heuristic); on Windows that branch can never run, and the status of a solver ended from outside is 1: measured with the real CalculiX 2.23 (T17, run 10, both Windows versions: taskkill /F in the middle of a solve gave exit status 1, the pipeline stopped with exit 1 and showed no results), while CalculiX's own errors return 201 (T09); the pipeline now says so in words for status 1 on win32 (written in Prompt 21, not yet run on Windows); which status a solver that runs out of memory on Windows returns is not known | RISK: MEDIUM | VERIFY: read the T17 and T19 rows of the next CI run (the new message for status 1 on a real killed solver, and the message function for win32); then, on a real machine, end ccx_static.exe in Task Manager during a long solve and read the message
     if completed.returncode < 0:
         # A negative status means the operating system killed the process. On a
         # large model that is almost always memory exhaustion, and reporting it
@@ -491,6 +532,10 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             f"configuration - or solve on a machine with more memory. The model "
             f"that was attempted is described at the top of {solver_log}."
         )
+
+    stopped = _external_stop_message(completed.returncode, sys.platform, solver_log)
+    if stopped is not None:
+        raise PipelineError(stopped)
 
     if completed.returncode != 0:
         raise PipelineError(

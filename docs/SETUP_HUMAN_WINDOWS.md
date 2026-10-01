@@ -317,9 +317,10 @@ explorer projects\my_part\geometry
 ```
 
 The first creates the project folders. The second opens the geometry folder in
-Explorer; put exactly one STEP file there. (After `fea new`, the pipeline may
-print a hint beginning `open projects/...`; that is a macOS command, ignore it.)
-**[not checked]** (`fea new` itself has not been run by the automatic check; the hint is a known cosmetic issue.)
+Explorer; put exactly one STEP file there. (After `fea new` the pipeline prints
+the same `explorer projects\my_part\geometry` line as a hint; the function that
+chooses it is checked by the automatic test **[CI]**, but `fea new` itself, and
+the hint as printed in a real console, are **[not checked]**.)
 
 Then: tagging faces (`.\fea.bat tag my_part`, needs section 6 and a desktop),
 setting up a run (`.\fea.bat setup my_part`), building the mesh, running
@@ -348,6 +349,7 @@ analysis returns a confident wrong number.
 | `Could not delete '...'. N item(s) were blocked` | A Gmsh or ParaView window still shows files from that folder. | Close it and repeat the delete. |
 | `Fingerprint 'X' matched no face` | The geometry changed. | Re-tag the part. Do not widen the tolerances. |
 | `CalculiX exited with status N` | The solver failed. | Open `results\*_solver.log`; the first `*ERROR` line says why. |
+| `CalculiX was stopped before it finished (exit status 1)` | The solver was ended from outside: Task Manager, antivirus software, or the machine ran out of memory. CalculiX reports its own errors with status 201. | Run again; if it repeats, use a larger element size or check the antivirus settings. **[CI]** (the automatic test ends a real solve with `taskkill /F` and sees status 1.) |
 | A result more than 0.5 % from the textbook value for the example | Something is set up wrongly. | Stop and check the tagged faces and the load direction. |
 
 If a run fails, `results\*_solver.log` and the terminal text are what to send
@@ -378,7 +380,14 @@ Advanced system settings, Environment Variables. Nothing else was changed.
 - Paths longer than about 200 characters; the effect of antivirus software on a
   long study; what the pipeline prints if the operating system kills the solver
   (for example when memory runs out).
-- The ParaView export (`.vtu`) and the convergence study on Windows.
+- **Graphics.** The results window (PyVista) and the picture saved for the report
+  need working OpenGL graphics drivers. On a Windows Server without a graphics
+  card the picture step **crashes the viewer process** (`osmesa.dll not found`;
+  seen on both test machines). A normal desktop with the manufacturer's driver
+  should be fine but has not been tried. The `.vtu` file itself is converted and
+  read correctly on both test machines **[CI]**; opening it in ParaView is not
+  checked.
+- The convergence study on Windows.
 
 Everything else in this guide has been run on Windows. The result files of each
 run are kept in `CI_EVIDENCE` in the project documentation.

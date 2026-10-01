@@ -204,8 +204,13 @@ mesh in a copy of the run folder must give 4.14149 mm and a clean peak of
 
 ## Known cosmetic issues - do not "fix" them
 
-- `fea new` prints `open projects/<name>/geometry` (a macOS command). On Windows
-  use `explorer projects\<name>\geometry`.
+- Older versions of `fea new` printed `open projects/<name>/geometry` (a macOS
+  command); it now prints `explorer projects\<name>\geometry` on Windows.
+- The results window needs working OpenGL graphics drivers; on a machine without
+  them (a cloud Windows Server) the render step crashes with `osmesa.dll not
+  found`. Do not try to "fix" that by installing Mesa; report it to the user.
+- When the solver is ended from outside, the pipeline says `CalculiX was stopped
+  before it finished (exit status 1)`. That is the expected message, not a bug.
 - The macOS guide's commands (`mkdir -p`, `cp`, `open`, `source`) do not apply.
 
 ---
