@@ -61,11 +61,11 @@ def make_copy(base: Path, parent_name: str = "Path With Space") -> tuple:
             dst = copy / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)  # bytes preserved, so the CRLF of fea.bat is preserved
-    made = subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(copy / ".venv")], capture_output=True, text=True)
+    made = subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(copy / ".venv")], capture_output=True, text=True, encoding="utf-8", errors="replace", env=make_env(None, utf8=True))
     if made.returncode != 0 or not copy_python(copy).is_file():
         problems.append("venv creation failed: " + (made.stderr or made.stdout)[-300:])
         return copy, problems
-    there = subprocess.run([str(copy_python(copy)), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], capture_output=True, text=True)
+    there = subprocess.run([str(copy_python(copy)), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], capture_output=True, text=True, encoding="utf-8", errors="replace", env=make_env(None, utf8=True))
     if there.returncode != 0 or not there.stdout.strip():
         problems.append("could not ask the new venv for its site-packages: " + there.stderr[-300:])
         return copy, problems
@@ -77,10 +77,19 @@ def copy_python(copy: Path) -> Path:
     return copy / ".venv" / ("Scripts" if IS_WINDOWS else "bin") / ("python.exe" if IS_WINDOWS else "python")
 
 
-def make_env(ccx_path: str | None) -> dict:
+def make_env(ccx_path: str | None, utf8: bool | None = None) -> dict:
+    """Environment for a child process. utf8=True runs Python children in UTF-8 mode (how a Unicode-capable console
+    behaves), utf8=False removes any UTF-8 setting so a piped child uses the platform default text encoding, and
+    utf8=None (the default) leaves the environment as it is."""
     env = {k: v for k, v in os.environ.items() if k not in ("CCX_PATH", "VIRTUAL_ENV", "PYTHONHOME")}
     if ccx_path is not None:
         env["CCX_PATH"] = ccx_path
+    if utf8 is True:
+        env["PYTHONUTF8"] = "1"
+        env.pop("PYTHONIOENCODING", None)
+    elif utf8 is False:
+        env.pop("PYTHONUTF8", None)
+        env.pop("PYTHONIOENCODING", None)
     return env
 
 

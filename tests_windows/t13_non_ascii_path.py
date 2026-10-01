@@ -10,8 +10,11 @@ CalculiX can contain them. Stages, each its own CHECK so a failure shows WHICH s
     .inp, CalculiX started with a working folder that contains the characters, the .frd read back);
   4 the result against the closed-form beam value and the equilibrium verdict, and the proof that the folder name really
     appears in the solver log (so the path was in use).
-The launcher fea.bat from the same folder is tried afterwards as a DIAGNOSTIC (INFO only, not asserted): cmd.exe reads
-a batch file under a code page, so the wrapper is written in UTF-8 after `chcp 65001`.
+All stages run the children in UTF-8 mode (PYTHONUTF8=1), which is how a Unicode-capable console behaves; the first
+version of this test (Prompt 17, run 7) stopped at its own set-up because a child printed the folder name to a PIPE, where
+Python on Windows uses the cp1252 code page that cannot encode the Japanese characters. Two DIAGNOSTICS follow (INFO only,
+not asserted): the same run with output piped in the default Windows encoding, and the launcher fea.bat from the same
+folder (cmd.exe reads a batch file under a code page, so the wrapper is written in UTF-8 after `chcp 65001`).
 """
 
 import json
@@ -55,7 +58,7 @@ rec.check("set-up: the copy sits in a folder whose name contains non-ASCII chara
 if problems:
     shutil.rmtree(tmp, ignore_errors=True)
     sys.exit(rec.finish())
-rc, out, err, secs = _e2e.run_python(copy, ["-c", "import gmsh, numpy, scipy, pygccx; print('packages ok', gmsh.__version__)"], _e2e.make_env(ccx))
+rc, out, err, secs = _e2e.run_python(copy, ["-c", "import gmsh, numpy, scipy, pygccx; print('packages ok', gmsh.__version__)"], _e2e.make_env(ccx, utf8=True))
 rec.check("STAGE 1: the copy's Python starts in that folder and imports gmsh, numpy, scipy and pygccx", rc == 0 and "packages ok" in _e2e.text(out), "rc=%s out=%r err=%r" % (rc, _e2e.text(out)[-200:], _e2e.text(err)[-300:]))
 
 run_dir = copy / "projects" / _e2e.PROJECT / "runs" / _e2e.RUN
@@ -67,12 +70,12 @@ code = (
     "s = mesh_menu.build_run_mesh(Path('projects/beam_cantilever'), 'my_first_run', 'tet', 5.0); "
     "print('STATS_JSON=' + json.dumps({k: s[k] for k in ('nodes', 'tet10_elements', 'mesher_type', 'element_size')}))"
 )
-rc, out, err, secs = _e2e.run_python(copy, ["-c", code], _e2e.make_env(ccx))
+rc, out, err, secs = _e2e.run_python(copy, ["-c", code], _e2e.make_env(ccx, utf8=True))
 m = re.search(r"STATS_JSON=(\{.*\})", _e2e.text(out))
 stats = json.loads(m.group(1)) if m else None
 rec.check("STAGE 2: the pipeline's own tet mesh build (STEP import and mesh writing) works in that folder", rc == 0 and stats is not None and stats["nodes"] > 0 and (run_dir / "mesh.msh").is_file() and (run_dir / "mesh.msh").stat().st_size > 10000, "rc=%s stats=%s err=%r" % (rc, stats, _e2e.text(err)[-500:]))
 
-rc, out, err, secs = _e2e.run_python(copy, ["cli.py", "run", _e2e.PROJECT, _e2e.RUN, "--no-vtu"], _e2e.make_env(ccx))
+rc, out, err, secs = _e2e.run_python(copy, ["cli.py", "run", _e2e.PROJECT, _e2e.RUN, "--no-vtu"], _e2e.make_env(ccx, utf8=True))
 stdout, stderr = _e2e.text(out), _e2e.text(err)
 rec.check("STAGE 3: the run (mesh merge, pygccx .inp, CalculiX, .frd read-back) exits with code 0 and shows no failure text", rc == 0 and not _e2e.has_failure_text(stdout + stderr), "rc=%s stderr=%r stdout tail=%r" % (rc, stderr[-400:], stdout[-400:]))
 res = _e2e.load_results(run_dir)
@@ -86,6 +89,11 @@ rec.check("STAGE 4: equilibrium is BALANCED", "BALANCED" in eq, eq[:200])
 log = _e2e.read_text_or_empty(results_dir / (jobname + "_solver.log"))
 cwd_line = next((l for l in log.splitlines() if l.startswith("cwd:")), "")
 rec.check("STAGE 4: the pipeline's solver log shows exit status 0 and a working folder that contains the non-ASCII characters", "exit status: 0" in log and has_non_ascii(cwd_line), cwd_line)
+
+# ------------------------------------------------------------------ diagnostic: the same run with piped output in the default encoding
+rc, out, err, secs = _e2e.run_python(copy, ["cli.py", "run", _e2e.PROJECT, _e2e.RUN, "--no-vtu"], _e2e.make_env(ccx, utf8=False))
+both = _e2e.text(out) + _e2e.text(err)
+rec.info("DIAGNOSTIC (not an assertion): the same run with output piped in the default Windows encoding (no UTF-8 mode)", "rc=%s ; UnicodeEncodeError in output=%s ; Traceback in output=%s ; tail=%r" % (rc, "UnicodeEncodeError" in both, "Traceback" in both, both[-250:].replace("\n", " | ")))
 
 # ------------------------------------------------------------------ diagnostic: the launcher from the same folder
 if IS_WINDOWS:

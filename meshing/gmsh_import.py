@@ -84,7 +84,7 @@ def import_step(step_path: Path, verbose: bool = False):
     # MUST be set before importShapes. See module docstring.
     gmsh.option.setString("Geometry.OCCTargetUnit", cfg.OCC_TARGET_UNIT)
 
-    # WINDOWS-UNTESTED [W-028]: Gmsh API calls that take a Windows path as a string (gmsh.model.occ.importShapes for the STEP file, gmsh.write for the mesh file) accept backslashes, folders with spaces and short 8.3 names exactly as on macOS, and the millimetre setting applied before the import holds | RISK: HIGH | VERIFY: read the import_step, bounding-box and gmsh.write rows of T08 in the next CI run; then run a real meshing step on Windows through the pipeline
+    # WINDOWS-UNTESTED [W-028]: Gmsh API calls that take a Windows path as a string (gmsh.model.occ.importShapes for the STEP file, gmsh.write for the mesh file) accept backslashes, folders with spaces and short 8.3 names exactly as on macOS, and the millimetre setting applied before the import holds: verified headless on Windows Server 2025 and 2022 (T08, T10 and T12, runs 5 to 7): the pipeline's own import_step gave the 20 x 20 x 400 mm bounding box, its own tet mesh writing (meshing/mesh_config.py) and its own hex mesh writing (meshing/hex_mesher.py) wrote meshes into a folder with a space, and the hex mesh equals the Mac's after CRLF is converted to LF (Gmsh writes CRLF on Windows); paths with non-ASCII characters are first tested by T13 in the next CI run, and very long paths are untested | RISK: HIGH | VERIFY: read the T13 rows of the next CI run (a project folder whose name contains non-ASCII characters); then try a path longer than 200 characters
     gmsh.model.occ.importShapes(str(step_path))
     gmsh.model.occ.synchronize()
 
