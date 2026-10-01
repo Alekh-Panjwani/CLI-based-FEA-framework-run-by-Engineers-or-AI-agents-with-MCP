@@ -201,6 +201,11 @@ jobs:
         shell: pwsh
         run: .\.venv\Scripts\python.exe tests_windows/t14_gmsh_path_lookup.py
 
+      - name: "T15 W-020 the Windows setup documents: every file, command, message and hash they name is checked against the code and the downloads"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t15_windows_docs.py
+
       - name: Upload the result files (evidence)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

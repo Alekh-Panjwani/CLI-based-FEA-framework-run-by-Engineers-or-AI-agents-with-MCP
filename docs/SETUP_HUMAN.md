@@ -1,5 +1,7 @@
 # Setup and Operation Guide
 
+> **Windows?** Use `SETUP_HUMAN_WINDOWS.md` instead.
+
 For running the pipeline on macOS. Written to be followed line by line; no
 programming knowledge is assumed. Everything in a grey box is typed into
 Terminal and followed by Enter.

@@ -1,5 +1,7 @@
 # Agent Setup Instructions
 
+> **Windows?** Use `SETUP_AGENT_WINDOWS.md` instead.
+
 **Audience:** an AI coding agent (Claude VS Code extension or equivalent)
 installing and commissioning this pipeline on the user's machine.
 

@@ -47,6 +47,12 @@ open projects/my_part/geometry
 Drag your STEP file into the Finder window that appears. Then `fea list` should
 show it, marked `[not tagged]`.
 
+> **On Windows** the three lines above are macOS/Linux commands. Run
+> `.\fea.bat new my_part` instead (it creates the same folders and a
+> `project_config.py`), then open `projects\my_part\geometry` with
+> `explorer projects\my_part\geometry` and put your STEP file there. See
+> `SETUP_HUMAN_WINDOWS.md`.
+
 Export STEP from your CAD package with a single solid body. Assemblies, surface
 bodies and wireframe geometry are not supported.
 
