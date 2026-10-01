@@ -206,6 +206,21 @@ jobs:
         shell: pwsh
         run: .\.venv\Scripts\python.exe tests_windows/t15_windows_docs.py
 
+      - name: "T16 W-012 / W-016 / W-018 the small fixes: guarded deletes, the folder hint, relative plot paths, the launcher wording"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t16_small_fixes.py
+
+      - name: "T17 W-009 the solver is ended from outside during a real solve: the pipeline stops clearly and presents no results"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t17_solver_killed.py
+
+      - name: "T18 W-023 / W-022 the .frd to .vtu conversion (asserted) and an offscreen render of the result (recorded)"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t18_vtu_and_render.py
+
       - name: Upload the result files (evidence)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

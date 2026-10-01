@@ -133,7 +133,7 @@ back later, `cd` to the folder and run the `source` line again.
 
 ```
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r docs/requirements.txt
 ```
 
 **3d. Install pygccx**

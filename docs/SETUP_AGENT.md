@@ -123,7 +123,7 @@ From the pipeline root directory:
 /opt/homebrew/bin/python3.12 -m venv .venv    # /usr/local/... on Intel
 source .venv/bin/activate
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r docs/requirements.txt
 ```
 
 **Verification gate:**

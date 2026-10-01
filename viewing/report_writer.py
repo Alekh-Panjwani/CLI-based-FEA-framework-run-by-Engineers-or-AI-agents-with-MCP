@@ -680,6 +680,31 @@ def _apparent_order_note(order: float, expected_range: tuple[float, float],
     )
 
 
+def resolve_manifest_plot(raw: str, run_dir: Path) -> str | None:
+    """
+    A convergence-manifest plot entry as a path relative to the run folder
+    (forward slashes), or None if it does not lie inside that folder.
+
+    Entries written since Prompt 20 are already relative to the run folder;
+    older entries are absolute and still work while they lie inside it.
+    """
+    run_dir = Path(run_dir).resolve()
+    # WINDOWS-UNTESTED [W-018]: the convergence manifest stores each plot path relative to the run folder with forward slashes (it stored an absolute, machine-specific path before Prompt 20), and viewing/report_writer.py resolves a relative entry against the run folder (an old absolute entry inside the run folder still works; one outside it is omitted with a warning, as before); written in Prompt 20 and not yet run on Windows | RISK: MEDIUM | VERIFY: read the T16 rows of the next CI run (a manifest written in one folder and read after the folder is copied elsewhere); then copy a project with a convergence study between macOS and Windows and open its report
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = run_dir / candidate
+    try:
+        return candidate.resolve().relative_to(run_dir).as_posix()
+    except ValueError:
+        # A plot path outside run_dir would be a genuine data problem,
+        # not something to paper over with a guessed relative path.
+        log.warning(
+            "Convergence plot path %s is not inside the run directory %s; "
+            "omitting it from the report.", raw, run_dir,
+        )
+        return None
+
+
 def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     """
     Read back a completed convergence study's own manifest, if one exists
@@ -724,16 +749,7 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         raw = plots.get(key)
         if not raw:
             return None
-        try:
-            return Path(raw).resolve().relative_to(run_dir_resolved).as_posix()
-        except ValueError:
-            # A plot path outside run_dir would be a genuine data problem,
-            # not something to paper over with a guessed relative path.
-            log.warning(
-                "Convergence plot path %s is not inside the run directory %s; "
-                "omitting it from the report.", raw, run_dir_resolved,
-            )
-            return None
+        return resolve_manifest_plot(raw, run_dir_resolved)
 
     max_displacement_values = [record["max_displacement"] for record in records]
     peak_mises_values = [record.get("peak_mises") for record in records]

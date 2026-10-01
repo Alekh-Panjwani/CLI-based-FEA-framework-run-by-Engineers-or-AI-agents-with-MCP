@@ -24,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core.fs_safety import open_files_warning, remove_tree
+from core.fs_safety import open_files_warning, remove_file, remove_tree
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 
@@ -458,13 +458,24 @@ def untag(project: str, names: list[str]) -> int:
     )
 
     # The tagging session file is stale now; it is regenerated on demand.
-    # WINDOWS-UNTESTED [W-012]: unlinking a file that another process may hold open succeeds; on Windows it raises PermissionError | RISK: LOW | VERIFY: on Windows, trigger both code paths with the target file open in another program; confirm a clear outcome
+    # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat); written in Prompt 20 and not yet run on Windows | RISK: LOW | VERIFY: read the T16 rows of the next CI run (a file really held open on Windows: remove_file returns False in best-effort mode and otherwise raises a PipelineError that names the file, and the file is removed once the handle is closed); then with Gmsh open on the tagging file run fea untag on a real desktop
     stale = PROJECTS_DIR / project / "tagging" / "_tagging.geo"
-    stale.unlink(missing_ok=True)
+    if not remove_file(stale, best_effort=True):
+        print(f"\n  Note: {stale.name} is open in another program and was left in place;")
+        print("  it is rebuilt the next time you tag, so nothing is lost.")
 
     print(f"\n  {len(entries)} tag(s) remain: {', '.join(sorted(entries))}")
     print(f"\n  Check them:  fea view {project} --tags\n")
     return 0
+
+
+def geometry_folder_hint(slug: str, platform: str | None = None) -> str:
+    """The command that opens a new project's geometry folder, for the current OS."""
+    platform = sys.platform if platform is None else platform
+    # WINDOWS-UNTESTED [W-016]: the hint printed after fea new used the macOS open command, which does not exist on Windows; it now comes from geometry_folder_hint(), which names explorer with backslashes on win32 and open elsewhere; written in Prompt 20 and not yet run on Windows | RISK: LOW | VERIFY: read the T16 rows of the next CI run (the hint for win32 and for darwin); then run fea new on a real Windows desktop and read the printed hint
+    if platform == "win32":
+        return f"explorer projects\\{slug}\\geometry"
+    return f"open projects/{slug}/geometry"
 
 
 def untag_menu(project: str) -> None:
@@ -1371,8 +1382,8 @@ def new_project(name: str) -> int:
     print(f"  Created projects/{slug}")
     print()
     print("  Next: put ONE STEP file in the geometry folder.")
-    # WINDOWS-UNTESTED [W-016]: the printed hint names the macOS open command, which does not exist on Windows | RISK: LOW | VERIFY: on Windows the hint names a working command (for example explorer) or is omitted
-    print(f"      open projects/{slug}/geometry")
+    # WINDOWS-UNTESTED [W-016]: the hint printed after fea new used the macOS open command, which does not exist on Windows; it now comes from geometry_folder_hint(), which names explorer with backslashes on win32 and open elsewhere; written in Prompt 20 and not yet run on Windows | RISK: LOW | VERIFY: read the T16 rows of the next CI run (the hint for win32 and for darwin); then run fea new on a real Windows desktop and read the printed hint
+    print(f"      {geometry_folder_hint(slug)}")
     print()
 
     pick_and_copy_step_file(project_dir / "geometry")

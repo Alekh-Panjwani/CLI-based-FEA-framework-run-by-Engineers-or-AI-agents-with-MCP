@@ -40,7 +40,7 @@ from typing import Any
 
 import numpy as np
 
-from core.fs_safety import remove_tree
+from core.fs_safety import remove_file, remove_tree
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
@@ -129,8 +129,8 @@ def delete_convergence_study(project_dir: Path, run_name: str) -> None:
         if folder.exists():
             remove_tree(folder, best_effort=True)
 
-    # WINDOWS-UNTESTED [W-012]: unlinking a file that another process may hold open succeeds; on Windows it raises PermissionError | RISK: LOW | VERIFY: on Windows, trigger both code paths with the target file open in another program; confirm a clear outcome
-    manifest_path.unlink()
+    # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat); written in Prompt 20 and not yet run on Windows | RISK: LOW | VERIFY: read the T16 rows of the next CI run (a file really held open on Windows: remove_file returns False in best-effort mode and otherwise raises a PipelineError that names the file, and the file is removed once the handle is closed); then with Gmsh open on the tagging file run fea untag on a real desktop
+    remove_file(manifest_path)
 
 
 def existing_study_sizes(project_dir: Path, run_name: str) -> set[float]:
@@ -772,8 +772,8 @@ def run_convergence_study(
             else datetime.now(timezone.utc).isoformat()
         ),
         "updated_at": datetime.now(timezone.utc).isoformat(),
-        # WINDOWS-UNTESTED [W-018]: an absolute, machine-specific path is stored in the convergence manifest, so a project copied between machines or drive letters carries a wrong path | RISK: MEDIUM | VERIFY: copy a project containing a convergence study between macOS and Windows; the report and manifest still load correctly
-        "plots": {key: str(path) for key, path in plot_paths.items()},
+        # WINDOWS-UNTESTED [W-018]: the convergence manifest stores each plot path relative to the run folder with forward slashes (it stored an absolute, machine-specific path before Prompt 20), and viewing/report_writer.py resolves a relative entry against the run folder (an old absolute entry inside the run folder still works; one outside it is omitted with a warning, as before); written in Prompt 20 and not yet run on Windows | RISK: MEDIUM | VERIFY: read the T16 rows of the next CI run (a manifest written in one folder and read after the folder is copied elsewhere); then copy a project with a convergence study between macOS and Windows and open its report
+        "plots": manifest_plot_entries(plot_paths, project_dir / "runs" / run_name),
         "records": records,
         "displacement_extrapolation": displacement_extrapolation,
         "stress_extrapolation": stress_extrapolation,
@@ -781,6 +781,23 @@ def run_convergence_study(
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     return {"records": records, "report": build_report(records), "plots": plot_paths}
+
+
+def manifest_plot_entries(plot_paths: dict[str, Path], run_dir: Path) -> dict[str, str]:
+    """
+    The "plots" entry of the convergence manifest: each plot's path RELATIVE to
+    the run folder, with forward slashes, so a project copied to another
+    machine or drive letter still finds its plots. A plot outside the run
+    folder (not expected) is stored absolute, as before.
+    """
+    run_dir = Path(run_dir).resolve()
+    entries: dict[str, str] = {}
+    for key, path in plot_paths.items():
+        try:
+            entries[key] = Path(path).resolve().relative_to(run_dir).as_posix()
+        except ValueError:
+            entries[key] = str(path)
+    return entries
 
 
 def build_report(records: list[dict[str, Any]]) -> str:

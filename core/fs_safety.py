@@ -140,3 +140,44 @@ def remove_tree(path, *, allowed_root=None, best_effort: bool = False) -> list:
         "again. Some files may already have been deleted; the folder is still "
         "there, so the delete can simply be repeated."
     )
+
+def remove_file(path, *, best_effort: bool = False) -> bool:
+    """
+    Delete one file, naming the file if something blocks it.
+
+    A missing file is not an error. On Windows a file that another program
+    holds open cannot be deleted; a bare unlink then raises PermissionError.
+
+    Args:
+        path: The file to delete.
+        best_effort: If True, a blocked file is reported by returning False
+            and nothing is raised (for files that are regenerated on demand).
+            If False, a blocked file raises PipelineError naming it.
+
+    Returns:
+        True if the file is gone afterwards, False if it was blocked and
+        best_effort is True.
+
+    Raises:
+        PipelineError: If the file could not be deleted and best_effort is False.
+    """
+    # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat); written in Prompt 20 and not yet run on Windows | RISK: LOW | VERIFY: read the T16 rows of the next CI run (a file really held open on Windows: remove_file returns False in best-effort mode and otherwise raises a PipelineError that names the file, and the file is removed once the handle is closed); then with Gmsh open on the tagging file run fea untag on a real desktop
+    target = Path(path)
+    try:
+        target.unlink(missing_ok=True)
+        return True
+    except OSError as exc:
+        # The read-only flag is the one obstacle that can be cleared safely.
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            target.unlink(missing_ok=True)
+            return True
+        except OSError:
+            pass
+        if best_effort:
+            return False
+        raise PipelineError(
+            f"Could not delete '{target}'  ({type(exc).__name__}: {exc}).\n"
+            f"Close any program that has this file open (Gmsh, ParaView, a text "
+            f"editor, a terminal inside its folder), then repeat the action."
+        ) from exc
