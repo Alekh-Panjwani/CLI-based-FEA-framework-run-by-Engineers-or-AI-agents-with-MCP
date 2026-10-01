@@ -1,5 +1,5 @@
 {
-  "what": "Reference numbers of the tracked project beam_cantilever, run my_first_run, solved on the owner's Mac. Used by tests_windows/t10_end_to_end.py (same-input control) and t11_determinism.py.",
+  "what": "Reference numbers of the tracked project beam_cantilever, run my_first_run, solved on the owner's Mac. Used by tests_windows/t10_end_to_end.py (same-input control), t11_determinism.py, t12_hex_mesh.py and t13_non_ascii_path.py.",
   "solved_on": "macOS arm64 with Homebrew CalculiX 2.23 (the results files on the Mac are dated 2026-09-29)",
   "mesh_file": "mesh.msh",
   "mesh_bytes": 556165,
@@ -7,7 +7,7 @@
   "project": "beam_cantilever",
   "run": "my_first_run",
   "material": "ss304",
-  "element_size_mm": 5.0,
+  "element_size_mm": 4.0,
   "load": "500 N along -y on LOAD_FACE; FIXED_END fully fixed; mm-N-MPa-t",
   "nodes": 13296,
   "max_displacement_mm": 4.141486827973862,
@@ -16,5 +16,15 @@
   "equilibrium_residual_y_n": -0.0014,
   "analytical_tip_deflection_note": "P*L^3/(3*E*I) with P=500 N, L=400 mm, 20x20 mm section, E=193000 MPa gives 4.1451 mm; the Mac value is 0.09 percent lower.",
   "inp_bytes": 985327,
-  "inp_bytes_note": "Size of the CalculiX input deck beam_cantilever_my_first_run.inp on the Mac (ls -la of the results folder). The same mesh solved through the same pipeline code on a Linux machine gave a file of exactly this size; T10 compares the size after converting CRLF to LF."
+  "inp_bytes_note": "Size of the CalculiX input deck beam_cantilever_my_first_run.inp on the Mac (ls -la of the results folder). The same mesh solved through the same pipeline code on a Linux machine gave a file of exactly this size; T10 compares the size after converting CRLF to LF.",
+  "mesh_description": "Guided hex mesh (meshing/hex_mesher.py, transfinite plus recombine), 100 x 5 x 5 divisions, 2500 hex20 elements, 13296 nodes, 4 mm; the state file mesh_state.json beside it is the owner's mesh_state.json for that mesh",
+  "mesher": "hex",
+  "divisions": {
+    "axial": 100,
+    "cross_a": 5,
+    "cross_b": 5
+  },
+  "hex20_elements": 2500,
+  "mesh_state_file": "mesh_state.json",
+  "correction_note": "Prompt 16 recorded this mesh as tetrahedral at 5 mm; that was wrong. The Mac results and every number in this file are unchanged."
 }

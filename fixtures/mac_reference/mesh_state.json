@@ -1,0 +1,30 @@
+{
+  "state_version": 1,
+  "built": true,
+  "mesher_type": "hex",
+  "element_size": 4.0,
+  "stats": {
+    "nodes": 13296,
+    "hex20_elements": 2500,
+    "divisions_axial": 100,
+    "divisions_cross_a": 5,
+    "divisions_cross_b": 5,
+    "axial_element_size": 4.0,
+    "cross_a_element_size": 4.0,
+    "cross_b_element_size": 4.0,
+    "entity_tags": {
+      "FIXED_END": [
+        2,
+        [
+          1
+        ]
+      ],
+      "LOAD_FACE": [
+        2,
+        [
+          2
+        ]
+      ]
+    }
+  }
+}

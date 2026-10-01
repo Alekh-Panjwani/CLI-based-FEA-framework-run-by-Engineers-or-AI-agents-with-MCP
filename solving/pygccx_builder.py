@@ -105,7 +105,7 @@ def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str],
 
     gmsh = model.get_gmsh()
     gmsh.option.setNumber("General.Terminal", 1 if verbose else 0)
-    # WINDOWS-UNTESTED [W-027]: gmsh.merge(str(path)) called with a Windows path (backslashes, folder with a space, short 8.3 temporary name) loads the mesh through the Gmsh Python API: verified headless on Windows Server 2025 and 2022 (350 nodes arrived); the call as made inside the real solve, in solving/pygccx_builder.py with a pygccx model, is untested | RISK: HIGH | VERIFY: run a real solve on Windows with a real CalculiX build; the mesh must load through pygccx_builder and the run must finish
+    # WINDOWS-UNTESTED [W-027]: gmsh.merge(str(path)) called with a Windows path (backslashes, folder with a space, short 8.3 temporary name) loads the mesh through the Gmsh Python API: verified headless on Windows Server 2025 and 2022 (T07: 350 nodes arrived; T10, run 6: the call as made inside the real solve, solving/pygccx_builder.py with a pygccx model, loaded a 13165-node tet mesh and a 13296-node hex mesh and both solves finished); paths with non-ASCII characters are first tested by T13 in the next CI run | RISK: HIGH | VERIFY: read the T13 rows of the next CI run (a project folder whose name contains non-ASCII characters); no other check is open for ordinary paths
     gmsh.merge(str(mesh_path))
 
     # Prove the group names came back before anything depends on them.

@@ -96,7 +96,7 @@ def _write_geo(step_path: Path, geo_path: Path, cap_faces: list[int], axis: list
         f"Color {{40, 160, 70}} {{ Surface{{{listed_caps}}}; }}",
         "",
     ]
-    # WINDOWS-UNTESTED [W-007]: write_text in text mode writes CRLF line endings on Windows (verified: every line CRLF in the files written by the viewer and tagging writers) and Gmsh reads CRLF and LF variants of the same .geo with identical results (Gmsh Python API, Windows Server 2025 and 2022); the official gmsh.exe parsing such a file in batch mode is checked by T08 from the next CI run on, and the .geo written by hex_edge_tagging.py is covered only by sharing the same write call | RISK: LOW | VERIFY: read the application rows of T08 in the next CI run; then open a .geo written on Windows in the native Gmsh window and confirm it loads with no errors
+    # WINDOWS-UNTESTED [W-007]: write_text in text mode writes CRLF line endings on Windows (verified: every line CRLF in the files written by the viewer and tagging writers) and Gmsh reads CRLF and LF variants of the same .geo with identical results (Gmsh Python API, Windows Server 2025 and 2022); the official gmsh.exe 4.15.2 parsed such a CRLF-only file in batch mode (T08, runs 5 and 6, both Windows versions), and the .geo written by hex_edge_tagging.py is covered only by sharing the same write call | RISK: LOW | VERIFY: open a .geo written on Windows in the native Gmsh window and confirm it loads with no errors
     geo_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return geo_path
 

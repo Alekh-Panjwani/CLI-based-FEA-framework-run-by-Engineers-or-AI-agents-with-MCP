@@ -9,13 +9,17 @@ the real pipeline exactly as a person would. Nothing in the repository itself is
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import sysconfig
 import time
 from pathlib import Path
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness import IS_WINDOWS, ROOT  # noqa: E402
@@ -43,10 +47,10 @@ def _tracked_files() -> list:
     return [f for f in out.split("\0") if f]
 
 
-def make_copy(base: Path) -> tuple:
+def make_copy(base: Path, parent_name: str = "Path With Space") -> tuple:
     """Return (copy_dir, problems). problems is a list of strings; empty means the set-up worked."""
     problems = []
-    copy = base / "Path With Space" / "fea copy"
+    copy = base / parent_name / "fea copy"
     copy.mkdir(parents=True)
     names = set(_tracked_files())
     if FIXTURE_DIR.is_dir():
@@ -103,3 +107,61 @@ def run_python(copy: Path, argv: list, env: dict, timeout: int = 1200) -> tuple:
 
 def text(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
+
+
+# ------------------------------------------------------------------ shared helpers for T12 and T13
+def rel_close(value: float, reference: float, tol: float) -> bool:
+    return abs(value - reference) <= tol * abs(reference)
+
+
+def analytical_tip(modulus: float) -> float:
+    """Euler-Bernoulli cantilever: P L^3 / (3 E I), P=500 N, L=400 mm, 20 x 20 mm section."""
+    return 500.0 * 400.0 ** 3 / (3.0 * modulus * (20.0 * 20.0 ** 3 / 12.0))
+
+
+def mesh_group_names(path: Path) -> set:
+    """Physical group names of a Gmsh .msh file; empty when the file is unreadable or has none."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return set()
+    names = set()
+    if "$PhysicalNames" in lines:
+        for line in lines[lines.index("$PhysicalNames") + 2:]:
+            if line.startswith("$"):
+                break
+            m = re.match(r'\s*\d+\s+\d+\s+"([^"]+)"', line)
+            if m:
+                names.add(m.group(1))
+    return names
+
+
+def has_failure_text(text: str) -> bool:
+    return any(s in text for s in ("Traceback (most recent call last)", "PIPELINE ERROR", "UNEXPECTED ERROR", "UnicodeEncodeError", "UnicodeDecodeError"))
+
+
+def peak_clean_stress(summary: str):
+    m = re.search(r"Peak away from constraints\s*:\s*([0-9.eE+-]+)\s*MPa", summary)
+    return float(m.group(1)) if m else None
+
+
+def residual_vector(equilibrium: str):
+    m = re.search(r"Residual\s+\(([^)]*)\)", equilibrium)
+    if not m:
+        return None
+    try:
+        return [float(x) for x in m.group(1).split(",")]
+    except ValueError:
+        return None
+
+
+def load_results(run_dir: Path):
+    npz = run_dir / "results" / "parsed_results.npz"
+    if not npz.is_file():
+        return None
+    data = np.load(str(npz), allow_pickle=True)
+    return {"nodes": int(data["node_ids"].shape[0]), "max_disp": float(data["disp_magnitude"].max()), "max_mises": float(data["mises"].max())}
+
+
+def read_text_or_empty(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""

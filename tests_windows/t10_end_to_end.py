@@ -202,7 +202,7 @@ same_name = "mac_mesh_run"
 same_dir = copy / "projects" / _e2e.PROJECT / "runs" / same_name
 same_dir.mkdir(parents=True)
 shutil.copyfile(run_dir / "run_config.py", same_dir / "run_config.py")
-shutil.copyfile(run_dir / "mesh_state.json", same_dir / "mesh_state.json")
+shutil.copyfile(copy / "fixtures" / "mac_reference" / "mesh_state.json", same_dir / "mesh_state.json")
 shutil.copyfile(copy / "fixtures" / "mac_reference" / "mesh.msh", same_dir / "mesh.msh")
 rc, out, err, secs = _e2e.launch(copy, ["run", _e2e.PROJECT, same_name, "--no-vtu"], _e2e.make_env(ccx), elsewhere)
 stdout, stderr = _e2e.text(out), _e2e.text(err)

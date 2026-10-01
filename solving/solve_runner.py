@@ -416,7 +416,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     ccx = check_solver_available(model.ccx_path)
 
-    # WINDOWS-UNTESTED [W-029]: pygccx (third-party) writes the .inp with open(filename, 'w') and reads the .frd with open(filename), both without encoding=, so on Windows they use the platform default text encoding and text-mode newline translation (CRLF written); the Windows CalculiX build reads that .inp and this pipeline reads the resulting .frd without error and without changed numbers | RISK: MEDIUM | VERIFY: run a real pipeline run on Windows with a real CalculiX build and compare its displacements and stresses with the macOS run (they must agree to solver tolerance); also try a non-ASCII character in a material or run name to see whether writing fails
+    # WINDOWS-UNTESTED [W-029]: pygccx (third-party) writes the .inp with open(filename, 'w') and reads the .frd with open(filename), both without encoding=, so on Windows they use the platform default text encoding and text-mode newline translation: verified headless on Windows Server 2025 and 2022 (T10, run 6): every line of the .inp is written CRLF and the content is ASCII, the Windows CalculiX build solves it, this pipeline parses the .frd, the .inp of the Mac's mesh has exactly the Mac's size (985327 bytes) after CRLF is converted to LF, and the results equal the Mac's; non-ASCII text (a non-ASCII folder name) is first tested by T13 in the next CI run | RISK: MEDIUM | VERIFY: read the T13 rows of the next CI run; also put a non-ASCII character in a material display name and see whether the run still finishes
     model.write_ccx_input_file()
     inp_path = working_dir / f"{jobname}.inp"
     if not inp_path.is_file():
@@ -430,7 +430,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     # Set explicitly rather than inherited. The equation solver is the layer
     # with the known race, so the pipeline controls it on every solve instead
     # of trusting that the right value happens to be exported in this shell.
-    # WINDOWS-UNTESTED [W-019]: the SPOOLES threaded-factorisation race (wrong answer, exit 0, no warning) is avoided by CCX_NPROC_EQUATION_SOLVER=1, measured only on macOS arm64 Homebrew CalculiX 2.23; unverified on any Windows CalculiX build | RISK: HIGH | VERIFY: on the Windows ccx build run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; results must reproduce exactly (tolerance 1e-12) at every thread count the pipeline uses
+    # WINDOWS-UNTESTED [W-019]: the threaded equation-solver race (wrong answer, exit 0, no warning) is avoided by CCX_NPROC_EQUATION_SOLVER=1: measured on macOS arm64 (Homebrew CalculiX 2.23, SPOOLES solver) and on Windows with Guido Dhondt's CalculiX 2.23 build, which solves with PaStiX (T11, run 6, both Windows versions): with the pin the sweep at 1, 2, 4 and 8 threads reproduced exactly (6 trials each) and with the pin removed the same model at 4 threads was NON-DETERMINISTIC (recorded, not asserted); the pipeline pins the variable on every solve; other Windows builds and other or larger models are untested | RISK: HIGH | VERIFY: on any other Windows CalculiX build, or for a larger model, run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; results must reproduce exactly (tolerance 1e-12) at every thread count the pipeline uses
     env["CCX_NPROC_EQUATION_SOLVER"] = str(cfg.CCX_EQUATION_SOLVER_THREADS)
 
     solver_log = working_dir / f"{jobname}_solver.log"
@@ -477,7 +477,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     combined = f"{completed.stdout}\n{completed.stderr}"
 
-    # WINDOWS-UNTESTED [W-009]: a negative return code means a POSIX signal (out-of-memory heuristic); Windows reports large positive codes for OS-terminated processes, so the message would be less specific | RISK: MEDIUM | VERIFY: force ccx to be killed on Windows; confirm the reported message and exit code are accurate, then adapt the check
+    # WINDOWS-UNTESTED [W-009]: a negative return code means a POSIX signal (out-of-memory heuristic); on Windows this branch can never run: a process terminated by Python returned 1 and the real CalculiX 2.23 returns 201 for every error it reports (a broken input, a missing input file), so every non-zero exit there gets the generic message 'CalculiX exited with status N' (T09, runs 5 and 6, both Windows versions); which code a ccx killed by the operating system returns on Windows is not known | RISK: MEDIUM | VERIFY: end the ccx process from outside during a long solve on Windows (for example in Task Manager), record the exit code and the message the pipeline prints, and adapt the check only if the message is misleading
     if completed.returncode < 0:
         # A negative status means the operating system killed the process. On a
         # large model that is almost always memory exhaustion, and reporting it

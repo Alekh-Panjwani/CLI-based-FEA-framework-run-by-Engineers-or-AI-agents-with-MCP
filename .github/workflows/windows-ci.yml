@@ -186,6 +186,21 @@ jobs:
         shell: pwsh
         run: .\.venv\Scripts\python.exe tests_windows/t11_determinism.py
 
+      - name: "T12 W-028 / W-027 / W-029 the guided hex mesher on Windows, then a real solve compared with the Mac"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t12_hex_mesh.py
+
+      - name: "T13 W-027 / W-028 / W-029 the pipeline in a folder whose name contains non-ASCII characters"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t13_non_ascii_path.py
+
+      - name: "T14 W-003 find_native_gmsh looks at every folder on PATH (the official gmsh.exe behind a launcher folder)"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t14_gmsh_path_lookup.py
+
       - name: Upload the result files (evidence)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

@@ -46,6 +46,7 @@ from core import pipeline_config as cfg  # noqa: E402
 from core.fs_safety import remove_tree  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from postprocessing import frd_parser  # noqa: E402
+from solving.solve_runner import check_solver_available  # noqa: E402
 
 log = get_logger(__name__)
 
@@ -64,8 +65,8 @@ def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = Tru
     jobname = inp_path.stem
     shutil.copy(inp_path, work_dir / inp_path.name)
 
-    # WINDOWS-UNTESTED [W-025]: tools/check_solver_determinism.py finds ccx with its own shutil.which of the single CCX_PATH name and does not use the shared discovery function, so on Windows it may fail to find a build that the main solve finds | RISK: MEDIUM | VERIFY: on Windows with only ccx_static.exe on PATH, run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; the tool finds the executable exactly as the main solve does, or it is switched to check_solver_available
-    ccx = shutil.which(cfg.CCX_PATH) or cfg.CCX_PATH
+    # WINDOWS-UNTESTED [W-025]: tools/check_solver_determinism.py now finds ccx with check_solver_available, the discovery function the main solve uses, at both places (it used its own shutil.which of the single CCX_PATH name, which on Windows ended in FileNotFoundError when only the folder of ccx_static.exe was on PATH while the main solve found the build: T11, run 6, both Windows versions); written in Prompt 17 and not yet run on Windows | RISK: MEDIUM | VERIFY: read the T11 rows of the next CI run: the tool started with only the ccx folder on PATH and no CCX_PATH runs and prints the same executable as the main solve, and with no CalculiX anywhere it stops with the clear not-found message
+    ccx = check_solver_available(cfg.CCX_PATH)
     env = dict(os.environ)
     env["OMP_NUM_THREADS"] = str(threads)
     if pin_solver:
@@ -177,8 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     print("SOLVER DETERMINISM SELF-TEST")
     print("=" * 68)
     print(f"Input      : {inp_path.name}")
-    # WINDOWS-UNTESTED [W-025]: tools/check_solver_determinism.py finds ccx with its own shutil.which of the single CCX_PATH name and does not use the shared discovery function, so on Windows it may fail to find a build that the main solve finds | RISK: MEDIUM | VERIFY: on Windows with only ccx_static.exe on PATH, run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; the tool finds the executable exactly as the main solve does, or it is switched to check_solver_available
-    print(f"Solver     : {shutil.which(cfg.CCX_PATH) or cfg.CCX_PATH}")
+    # WINDOWS-UNTESTED [W-025]: tools/check_solver_determinism.py now finds ccx with check_solver_available, the discovery function the main solve uses, at both places (it used its own shutil.which of the single CCX_PATH name, which on Windows ended in FileNotFoundError when only the folder of ccx_static.exe was on PATH while the main solve found the build: T11, run 6, both Windows versions); written in Prompt 17 and not yet run on Windows | RISK: MEDIUM | VERIFY: read the T11 rows of the next CI run: the tool started with only the ccx folder on PATH and no CCX_PATH runs and prints the same executable as the main solve, and with no CalculiX anywhere it stops with the clear not-found message
+    print(f"Solver     : {check_solver_available(cfg.CCX_PATH)}")
     print()
     print("A correct solver reproduces its own result exactly. Any variation")
     print("between identical runs is a data race, and a race produces wrong")

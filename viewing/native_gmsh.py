@@ -66,7 +66,7 @@ MACOS_APP_PATHS = [
 # guesses at common choices, not a confirmed convention - the GMSH_APP
 # override is the more reliable path on Windows specifically, precisely
 # because this list cannot be trusted the way its macOS counterpart can.
-# WINDOWS-UNTESTED [W-003]: the three guessed folders (C:\Program Files\gmsh\gmsh.exe, C:\Program Files\gmsh\bin\gmsh.exe and C:\gmsh\gmsh.exe) are places where the official Gmsh Windows download ends up; a real Windows run showed it does not: the official zip has no install location, it unpacks to a folder named gmsh-<version>-Windows64 holding gmsh.exe, and none of the three guesses matched, so today only the GMSH_APP override finds it | RISK: MEDIUM | VERIFY: after the search is extended to look on PATH as well (and GMSH_APP is kept), unpack the official zip, put its folder on PATH or set GMSH_APP, and confirm find_native_gmsh() finds gmsh.exe without any guessed folder
+# WINDOWS-UNTESTED [W-003]: the three guessed folders (C:\Program Files\gmsh\gmsh.exe, C:\Program Files\gmsh\bin\gmsh.exe and C:\gmsh\gmsh.exe) are places where the official Gmsh Windows download ends up; a real Windows run showed it does not: the official zip has no install location, it unpacks to a folder named gmsh-<version>-Windows64 holding gmsh.exe, and none of the three guesses matched, so before this change only the GMSH_APP override found it; the search now also looks at every folder on PATH for a gmsh.exe that passes the native check (it used shutil.which, which stops at the first match for the bare name gmsh, possibly the pip launcher gmsh.bat in a virtual environment's Scripts folder), so a folder holding the official gmsh.exe on PATH should be found without any guessed folder; written in Prompt 17 and not yet run on Windows | RISK: MEDIUM | VERIFY: read the T14 rows of the next CI run (the folder of the official gmsh.exe on PATH behind a folder holding a pip-style launcher, GMSH_APP unset, find_native_gmsh returns that gmsh.exe); then on a real Windows desktop put the unpacked zip's folder on PATH, choose a tagging action in fea and confirm the Gmsh window opens
 WINDOWS_APP_PATHS = [
     r"C:\Program Files\gmsh\gmsh.exe",
     r"C:\Program Files\gmsh\bin\gmsh.exe",
@@ -111,6 +111,36 @@ def _is_native_windows_executable(path: Path) -> bool:
     return magic == b"MZ"
 
 
+def _find_windows_gmsh_on_path(path_value: str | None = None) -> Path | None:
+    """
+    Search EVERY folder of a PATH string for a native Windows gmsh.exe.
+
+    shutil.which("gmsh") stops at the first match for the bare name, which
+    can be the pip-installed launcher (gmsh.bat or a text script) in a
+    virtual environment's Scripts folder; that match is then rejected and a
+    real gmsh.exe further along PATH would never be looked at. This looks
+    for the file gmsh.exe itself in each folder and applies the same
+    .exe-plus-MZ check, so a launcher script can never be returned.
+
+    Args:
+        path_value: A PATH-style string; defaults to the PATH environment
+            variable. Taking it as an argument lets the tests run on any OS.
+
+    Returns:
+        The first gmsh.exe that passes the native check, or None.
+    """
+    if path_value is None:
+        path_value = os.environ.get("PATH", "")
+    for folder in path_value.split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder:
+            continue
+        candidate = Path(folder) / "gmsh.exe"
+        if candidate.is_file() and _is_native_windows_executable(candidate):
+            return candidate
+    return None
+
+
 def find_native_gmsh() -> Path | None:
     """
     Locate a native Gmsh executable, if one is installed.
@@ -149,6 +179,11 @@ def find_native_gmsh() -> Path | None:
             if candidate.is_file():
                 log.info("Found native Gmsh application: %s", candidate)
                 return candidate
+
+        candidate = _find_windows_gmsh_on_path()
+        if candidate is not None:
+            log.info("Found native Gmsh on PATH: %s", candidate)
+            return candidate
 
         on_path = shutil.which("gmsh")
         if on_path:

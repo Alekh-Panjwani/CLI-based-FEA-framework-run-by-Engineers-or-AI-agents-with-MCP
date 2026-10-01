@@ -7,8 +7,9 @@ is run with CCX_PATH set to the full path of the downloaded ccx_static.exe. The 
 results reproduce exactly at 1, 2, 4 and 8 threads with the equation solver pinned as the pipeline pins it.
 
 Also recorded (INFO only, nothing asserted): the same tool with the equation solver UNPINNED at 4 threads (is the raw
-defect present in this Windows build?), and the tool started with only the ccx folder on PATH and no CCX_PATH
-(W-025: the tool's own lookup is expected to fail while the main solve's discovery succeeds).
+defect present in this Windows build?). Asserted for W-025 (fixed in Prompt 17): the tool started with only the ccx
+folder on PATH and no CCX_PATH finds the same executable as the main solve, and with no CalculiX anywhere it stops
+with the clear not-found message.
 
 CONTROLS: the tool's comparison is shown able to report NON-DETERMINISTIC (results differing in the ninth digit), and the
 output parser is shown able to see a failure.
@@ -93,6 +94,7 @@ if problems:
     sys.exit(rec.finish())
 run_dir = copy / "projects" / _e2e.PROJECT / "runs" / _e2e.RUN
 shutil.copyfile(copy / "fixtures" / "mac_reference" / "mesh.msh", run_dir / "mesh.msh")
+shutil.copyfile(copy / "fixtures" / "mac_reference" / "mesh_state.json", run_dir / "mesh_state.json")
 rc, out, err, secs = _e2e.launch(copy, ["run", _e2e.PROJECT, _e2e.RUN, "--no-vtu"], _e2e.make_env(ccx), elsewhere)
 inp = run_dir / "results" / (_e2e.PROJECT + "_" + _e2e.RUN + ".inp")
 rec.check("set-up: the launcher run on the Mac's mesh exits with code 0 and leaves the .inp the tool needs", rc == 0 and inp.is_file(), "rc=%s stderr=%r stdout tail=%r" % (rc, _e2e.text(err)[-300:], _e2e.text(out)[-300:]))
@@ -125,10 +127,22 @@ rc, out, err, secs = _e2e.run_python(copy, tool + ["--threads", "4", "--trials",
 output = _e2e.text(out)
 rec.info("DIAGNOSTIC (not an assertion): equation solver UNPINNED at 4 threads, 6 trials", "rc=%s ; lines=%s ; tail=%r" % (rc, sweep_lines(output), output[-300:].replace("\n", " | ")))
 
+# ------------------------------------------------------------------ W-025: the tool uses the shared discovery
 env = _e2e.make_env(None)
 env["PATH"] = str(Path(ccx).parent) + os.pathsep + env.get("PATH", "")
 rc, out, err, secs = _e2e.run_python(copy, tool + ["--threads", "1", "--trials", "1"], env, timeout=600)
-rec.info("W-025 RECORDED (not an assertion): the tool started with only the ccx folder on PATH and no CCX_PATH", "rc=%s ; stdout tail=%r ; stderr tail=%r" % (rc, _e2e.text(out)[-250:].replace("\n", " | "), _e2e.text(err)[-300:].replace("\n", " | ")))
+output = _e2e.text(out)
+m = re.search(r"Solver\s*:\s*(.+)", output)
+printed_path = m.group(1).strip() if m else ""
+rec.check("W-025: started with only the ccx folder on PATH and no CCX_PATH, the tool runs (exit 0) and prints the same executable as the main solve", rc == 0 and same_file(printed_path, ccx), "rc=%s printed=%r wanted=%r stderr=%r" % (rc, printed_path, ccx, _e2e.text(err)[-300:]))
+
+empty_dir = tmp / "no ccx here"
+empty_dir.mkdir()
+env = _e2e.make_env(None)
+env["PATH"] = str(empty_dir)
+rc, out, err, secs = _e2e.run_python(copy, tool + ["--threads", "1", "--trials", "1"], env, timeout=600)
+both = _e2e.text(out) + _e2e.text(err)
+rec.check("W-025: with no CalculiX anywhere and no CCX_PATH the tool stops with exit 1 and the clear not-found message (no silent fallback)", rc == 1 and "No CalculiX executable was found" in both and "Traceback" not in both, "rc=%s tail=%r" % (rc, both[-300:]))
 
 shutil.rmtree(tmp, ignore_errors=True)
 sys.exit(rec.finish())
