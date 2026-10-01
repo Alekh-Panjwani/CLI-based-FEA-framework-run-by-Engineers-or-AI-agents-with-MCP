@@ -1212,7 +1212,7 @@ def _ask_for_step_file_macos() -> str | None:
     return path or None
 
 
-# WINDOWS-UNTESTED [W-002]: Windows STEP picker uses tkinter.filedialog.askopenfilename (filetypes, title); tkinter is installed with the Windows Python and returns a usable path | RISK: MEDIUM | VERIFY: on Windows, new-project STEP pick opens a native dialog, returns a path, cancel returns None, and the file is copied into the geometry folder
+# WINDOWS-UNTESTED [W-002]: the Windows STEP picker uses tkinter.filedialog.askopenfilename (filetypes, title); tkinter is installed with the Windows Python and returns a usable path: the logic around the dialog was checked headless on Windows Server 2025 and 2022 (T19, run 11: Cancel copies nothing, a file that is not .step or .stp is skipped with an explanation, a STEP file is copied into the geometry folder, a second STEP file is refused) and a hidden Tk root could be created, updated and destroyed in the CI session (recorded); the native dialog itself opening, accepting a file and cancelling has not been seen | RISK: MEDIUM | VERIFY: on a real Windows desktop, new-project STEP pick opens a native dialog, returns a path, cancel returns None, and the file is copied into the geometry folder (checklist item D4)
 def _ask_for_step_file_windows() -> str | None:
     """
     Ask Windows for a STEP file via tkinter's native file-choosing dialog,
@@ -1253,7 +1253,7 @@ def _ask_for_step_file() -> str | None:
     """
     if sys.platform == "darwin":
         return _ask_for_step_file_macos()
-    # WINDOWS-UNTESTED [W-002]: Windows STEP picker uses tkinter.filedialog.askopenfilename (filetypes, title); tkinter is installed with the Windows Python and returns a usable path | RISK: MEDIUM | VERIFY: on Windows, new-project STEP pick opens a native dialog, returns a path, cancel returns None, and the file is copied into the geometry folder
+    # WINDOWS-UNTESTED [W-002]: the Windows STEP picker uses tkinter.filedialog.askopenfilename (filetypes, title); tkinter is installed with the Windows Python and returns a usable path: the logic around the dialog was checked headless on Windows Server 2025 and 2022 (T19, run 11: Cancel copies nothing, a file that is not .step or .stp is skipped with an explanation, a STEP file is copied into the geometry folder, a second STEP file is refused) and a hidden Tk root could be created, updated and destroyed in the CI session (recorded); the native dialog itself opening, accepting a file and cancelling has not been seen | RISK: MEDIUM | VERIFY: on a real Windows desktop, new-project STEP pick opens a native dialog, returns a path, cancel returns None, and the file is copied into the geometry folder (checklist item D4)
     if sys.platform == "win32":
         return _ask_for_step_file_windows()
     raise PipelineError(

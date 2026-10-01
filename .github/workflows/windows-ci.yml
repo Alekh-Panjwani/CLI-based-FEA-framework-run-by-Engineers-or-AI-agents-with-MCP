@@ -226,6 +226,11 @@ jobs:
         shell: pwsh
         run: .\.venv\Scripts\python.exe tests_windows/t19_progress_message_dialog.py
 
+      - name: "T20 W-018 / W-012 / W-024 a real convergence study on Windows (three sizes), its manifest and plots, then the study is deleted"
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe tests_windows/t20_convergence_study.py
+
       - name: Upload the result files (evidence)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
