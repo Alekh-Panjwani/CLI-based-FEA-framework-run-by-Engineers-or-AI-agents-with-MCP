@@ -435,7 +435,7 @@ and any combination given is ANDed together:
 
 | Key | Shape | Required alongside |
 |---|---|---|
-| `normal` (faces) / `direction` (edges) | list of 3 numbers, a direction vector | `tolerance_deg` |
+| `normal` (faces) / `direction` (edges) | list of 3 numbers, a direction vector; a face `normal` is SIGNED (compared against the face's outward normal), an edge `direction` is unsigned | `tolerance_deg` |
 | `tolerance_deg` | a number, max angular deviation in degrees | only meaningful with `normal`/`direction` present |
 | `size_min` | a number, inclusive lower bound on area (faces) or length (edges) | none - valid alone |
 | `size_max` | a number, inclusive upper bound | none - valid alone |
@@ -453,19 +453,33 @@ If a query unexpectedly matches far more candidates than expected, re-check
 that every criterion is paired correctly before assuming the geometry itself
 is the problem.
 
-`normal`/`direction` matching reuses `fingerprint.py`'s existing
-`_unsigned_angle_deg`, which treats a vector and its exact opposite as
-identical (by original design, for re-matching a re-imported face whose OCC
-parametrisation may have flipped sign - see fingerprint.py's own "WHY
-DIRECTIONS ARE COMPARED UNSIGNED"). `resolve.py` inherited this as-is:
-`{"normal": [0,0,1], "tolerance_deg": 5}` matches a face pointing +Z **and**
-one pointing -Z equally. This is a known, currently-unresolved gap for
-resolve.py's own use case (confirmed on beam_cantilever: tag 5, direction
-`[-0.0, 0.0, -1.0]`, and tag 6, direction `[0.0, -0.0, 1.0]`, both matched
-the same `[0,0,1]` query) - to select one side only, add a second
-distinguishing criterion such as `centroid_near`/`radius` or a `size_min`/
-`size_max` bound that only one candidate satisfies. Do not rely on `normal`
-alone to disambiguate +Z from -Z until this is revisited.
+**Sign of a face `normal` criterion.** For FACES, `normal` is compared SIGNED
+against the face's outward normal (the direction pointing out of the solid):
+`{"normal": [0,0,1], "tolerance_deg": 5}` matches a face pointing +Z and does
+NOT match one pointing -Z. This is deliberately different from
+`fingerprint.py`, whose re-matching compares directions unsigned (see its
+"WHY DIRECTIONS ARE COMPARED UNSIGNED") because it re-identifies one
+already-tagged face on a re-imported copy of the same geometry, where the CAD
+kernel may have flipped the parametrisation. `resolve.py` asks a different
+question - which of several different faces points a given way - so a
+vector and its opposite must be different answers. Gmsh's raw normal is not
+trusted to be outward: for each face that survives the other criteria,
+`resolve.py` probes just off the surface on both sides, asks Gmsh which side
+is inside the solid, and flips the raw normal if necessary. If the outward
+direction cannot be established (no solid volume in the STEP file, or the
+probes disagree) the command raises a `PipelineError` instead of guessing; in
+that case tag the face by its topological tag with `tagging.pick`. When a
+query matches nothing only because of the sign, the error says so and lists
+the faces that lie along the requested axis but point the opposite way -
+negate the vector to select them. An EDGE `direction` has no physical sign
+and remains unsigned (a tangent and its opposite match equally). The stored
+tag manifest is unchanged by this: a tag recorded with `--tag` still stores
+the raw fingerprint direction, and later fingerprint re-matching is unaffected.
+Previously (before this was fixed) `normal` was unsigned and matched +Z and -Z
+faces equally, so a second criterion such as `centroid_near`/`radius` was
+needed to separate them; that workaround still works and is still the way to
+separate two faces with the SAME outward direction (for example the two
+parallel +Z faces of a stepped part).
 
 Real, working examples (run against `projects/beam_cantilever`):
 
@@ -474,16 +488,23 @@ Real, working examples (run against `projects/beam_cantilever`):
 python -m tagging.resolve projects/beam_cantilever --dim face \
     --criteria '{"size_min": 7000, "size_max": 9000}'
 
-# normal + tolerance_deg alone is ambiguous here (matches both Z faces,
-# see the unsigned-comparison note above):
+# normal + tolerance_deg alone selects exactly one face, because a face's
+# normal is compared signed against its outward direction (face 6, the +Z one):
 python -m tagging.resolve projects/beam_cantilever --dim face \
     --criteria '{"normal": [0,0,1], "tolerance_deg": 5}'
+# -> Matched: tag=6  centroid=[200.0, 10.0, 20.0]  size=8000.0000  direction=[0.0, 0.0, 1.0]
 
-# Adding centroid_near narrows it to exactly one match (face 6, the +Z one):
+# The opposite vector selects the opposite face (face 5, the -Z one):
+python -m tagging.resolve projects/beam_cantilever --dim face \
+    --criteria '{"normal": [0,0,-1], "tolerance_deg": 5}'
+# -> Matched: tag=5  centroid=[200.0, 10.0, 0.0]  size=8000.0000  direction=[0.0, 0.0, -1.0]
+
+# Adding centroid_near is still valid, and is how two faces with the SAME
+# outward direction are told apart:
 python -m tagging.resolve projects/beam_cantilever --dim face \
     --criteria '{"normal": [0,0,1], "tolerance_deg": 5,
                  "centroid_near": [200,10,20], "radius": 1}'
-# -> Matched: tag=6  centroid=[200.0, 10.0, 20.0]  size=8000.0000  direction=[0.0, -0.0, 1.0]
+# -> Matched: tag=6  centroid=[200.0, 10.0, 20.0]  size=8000.0000  direction=[0.0, 0.0, 1.0]
 
 # Edges use "direction" instead of "normal", same tolerance_deg pairing:
 python -m tagging.resolve projects/beam_cantilever --dim edge \

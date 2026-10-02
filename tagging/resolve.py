@@ -29,6 +29,26 @@ session gives the person doing it. So an ambiguous match raises, with the
 full fingerprint of every candidate, and the caller either tightens the
 criteria or names a specific candidate directly.
 
+WHY A FACE NORMAL IS COMPARED SIGNED HERE, WHEN FINGERPRINT.PY COMPARES UNSIGNED
+----------------------------------------------------------------------------------
+fingerprint.resolve_tags() re-matches ONE already-tagged face against a
+re-imported copy of the same geometry, where the CAD kernel may have flipped
+the parametrisation, so it compares the normal as an axis (n and -n equal) and
+leans on centroid and size to discriminate. This module asks a different
+question: "which face points +Z", where a +Z face and a -Z face of the same
+part are two genuinely different faces and must not match each other. For a
+FACE, the "normal" criterion is therefore compared against the face's OUTWARD
+normal (pointing out of the solid), signed. Gmsh's raw normal is not
+trusted to be outward: for each face that survives the other criteria, the
+outward direction is established by probing just off the surface on both
+sides and asking Gmsh which side is inside the solid, and the raw normal is
+flipped if necessary. If that cannot be established (no solid volume, or the
+probes disagree) the module raises rather than guessing. An EDGE tangent has
+no physical sign, so edge "direction" criteria remain unsigned. The stored
+manifest is unchanged: tag_by_criteria() still records the raw fingerprint
+direction exactly as before, so every later fingerprint re-match behaves as it
+always has.
+
 WHY THIS MODULE RE-COMPUTES FINGERPRINTS RATHER THAN READING THE MANIFEST
 ---------------------------------------------------------------------------
 The manifest records what was already tagged. Criteria-based resolution is
@@ -38,6 +58,7 @@ current topology rather than trust a stored tag number.
 """
 
 import argparse
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -66,8 +87,108 @@ def _find_step_file(project_dir: Path) -> Path:
     return step_files[0]
 
 
-def _matches_direction(entity: dict[str, Any], criteria: dict[str, Any], key: str) -> bool:
-    """Check a direction criterion (normal for faces, direction for edges)."""
+_OUTWARD_PROBE_FRACTIONS = (0.2, 0.35, 0.5, 0.65, 0.8)
+_OUTWARD_PROBE_EPS_REL = 1e-4
+
+
+def _signed_angle_deg(a: list[float], b: list[float]) -> float:
+    """Angle in degrees between two vectors, keeping their sign: a vector and
+    its exact opposite are 180 degrees apart (unlike
+    fingerprint._unsigned_angle_deg, which reports 0)."""
+    dot = sum(x * y for x, y in zip(a, b))
+    mag_a = math.sqrt(sum(x * x for x in a))
+    mag_b = math.sqrt(sum(x * x for x in b))
+    if mag_a == 0.0 or mag_b == 0.0:
+        return 180.0
+    cos_theta = max(-1.0, min(1.0, dot / (mag_a * mag_b)))
+    return math.degrees(math.acos(cos_theta))
+
+
+def _outward_sign(gmsh, face_tag: int) -> int:
+    """
+    Return +1 if Gmsh's raw normal for this face points out of the solid, or
+    -1 if it points into it.
+
+    The raw normal is probed, not trusted. A grid of points on the face's
+    parametric domain is sampled; at each one, a point a tiny distance along
+    the raw normal and a point the same distance against it are tested with
+    gmsh.model.isInside(). A sample where both points fall on the same side
+    (the grid point landed outside a trimmed face, for example inside a
+    hole's footprint) carries no information and is skipped. The answer is
+    accepted only when every informative sample agrees.
+
+    Raises:
+        PipelineError: If the geometry has no solid volume, or no sample is
+            informative, or the informative samples disagree.
+    """
+    volumes = [tag for _, tag in gmsh.model.getEntities(3)]
+    if not volumes:
+        raise PipelineError(
+            f"Face {face_tag} cannot be given an outward direction: the imported "
+            f"geometry contains no solid volume, so 'inside' is undefined. A "
+            f"'normal' criterion needs a solid; tag this face by its "
+            f"topological tag instead (see tagging/pick.py)."
+        )
+
+    x_min, y_min, z_min, x_max, y_max, z_max = gmsh.model.getBoundingBox(-1, -1)
+    diagonal = math.sqrt(
+        (x_max - x_min) ** 2 + (y_max - y_min) ** 2 + (z_max - z_min) ** 2
+    )
+    eps = _OUTWARD_PROBE_EPS_REL * diagonal
+
+    lower, upper = gmsh.model.getParametrizationBounds(2, face_tag)
+    outward = 0
+    inward = 0
+    for frac_u in _OUTWARD_PROBE_FRACTIONS:
+        for frac_v in _OUTWARD_PROBE_FRACTIONS:
+            uv = [
+                lower[0] + frac_u * (upper[0] - lower[0]),
+                lower[1] + frac_v * (upper[1] - lower[1]),
+            ]
+            point = [float(c) for c in gmsh.model.getValue(2, face_tag, uv)]
+            normal = [float(c) for c in gmsh.model.getNormal(face_tag, uv)]
+            plus = [p + eps * n for p, n in zip(point, normal)]
+            minus = [p - eps * n for p, n in zip(point, normal)]
+            inside_plus = any(gmsh.model.isInside(3, v, plus) == 1 for v in volumes)
+            inside_minus = any(gmsh.model.isInside(3, v, minus) == 1 for v in volumes)
+            if inside_plus == inside_minus:
+                continue
+            if inside_plus:
+                inward += 1
+            else:
+                outward += 1
+
+    if outward and not inward:
+        return 1
+    if inward and not outward:
+        return -1
+    raise PipelineError(
+        f"Could not establish which way face {face_tag} points out of the solid "
+        f"({outward} probe(s) said outward, {inward} said inward). Refusing to "
+        f"guess a signed normal. Tag this face by its topological tag instead "
+        f"(see tagging/pick.py)."
+    )
+
+
+def _add_outward_normals(gmsh, faces: list[dict[str, Any]]) -> None:
+    """Attach an 'outward_normal' (raw direction, flipped if needed) to each
+    face dict, in place."""
+    for face in faces:
+        sign = _outward_sign(gmsh, face["tag"])
+        face["outward_normal"] = [sign * float(v) for v in face["direction"]]
+
+
+def _matches_direction(
+    entity: dict[str, Any], criteria: dict[str, Any], key: str, signed: bool = False
+) -> bool:
+    """
+    Check a direction criterion (normal for faces, direction for edges).
+
+    With signed=False the axis is compared (v and -v match equally), which is
+    the cheap first-pass filter. With signed=True the entity's
+    'outward_normal' is compared and a vector and its opposite do NOT match;
+    this is used for faces only, once outward normals have been attached.
+    """
     if key not in criteria:
         return True
     target = criteria[key]
@@ -76,7 +197,15 @@ def _matches_direction(entity: dict[str, Any], criteria: dict[str, Any], key: st
         raise PipelineError(
             f"Criteria key '{key}' requires 'tolerance_deg' alongside it."
         )
-    angle = fingerprint._unsigned_angle_deg(target, entity["direction"])
+    if signed:
+        if "outward_normal" not in entity:
+            raise PipelineError(
+                f"Internal error: face {entity.get('tag')} reached the signed "
+                f"normal comparison without an outward normal."
+            )
+        angle = _signed_angle_deg(target, entity["outward_normal"])
+    else:
+        angle = fingerprint._unsigned_angle_deg(target, entity["direction"])
     return angle <= float(tolerance)
 
 
@@ -117,18 +246,28 @@ def _direction_key(dim: int) -> str:
     return "normal" if dim == fingerprint.DIM_FACE else "direction"
 
 
-def _entity_matches(entity: dict[str, Any], dim: int, criteria: dict[str, Any]) -> bool:
+def _entity_matches(
+    entity: dict[str, Any], dim: int, criteria: dict[str, Any], signed: bool = False
+) -> bool:
+    """signed applies to a face's normal only; an edge direction is always
+    compared unsigned."""
     return (
-        _matches_direction(entity, criteria, _direction_key(dim))
+        _matches_direction(
+            entity, criteria, _direction_key(dim),
+            signed=(signed and dim == fingerprint.DIM_FACE),
+        )
         and _matches_size(entity, criteria)
         and _matches_centroid_near(entity, criteria)
     )
 
 
 def _format_candidate(entity: dict[str, Any]) -> str:
+    """For a face that has been given an outward normal, the OUTWARD normal is
+    shown, since that is what a 'normal' criterion is compared against."""
+    direction = entity.get("outward_normal", entity["direction"])
     return (
         f"tag={entity['tag']}  centroid={[round(v, 4) for v in entity['centroid']]}  "
-        f"size={entity['size']:.4f}  direction={[round(v, 4) for v in entity['direction']]}"
+        f"size={entity['size']:.4f}  direction={[round(v, 4) + 0.0 for v in direction]}"
     )
 
 
@@ -146,10 +285,12 @@ def resolve_by_criteria(
                 "normal" / "direction": a 3-component vector (use "normal"
                     for faces, "direction" for edges, matching
                     fingerprint.py's own per-dimension field naming), plus
-                    required "tolerance_deg": max angular deviation, degrees,
-                    treating the axis as unsigned (v and -v match equally),
-                    the same comparison fingerprint.resolve_tags() already
-                    uses.
+                    required "tolerance_deg": max angular deviation, degrees.
+                    For faces, "normal" is compared SIGNED against the face's
+                    outward normal (out of the solid): [0,0,1] matches a
+                    +Z-facing face and NOT a -Z-facing one. For edges,
+                    "direction" is compared unsigned (a tangent has no
+                    physical sign): v and -v match equally.
                 "size_min" / "size_max": inclusive bounds on area (faces) or
                     length (edges). Either may be omitted.
                 "centroid_near" + "radius": a 3-component point and a
@@ -179,22 +320,46 @@ def resolve_by_criteria(
     project_dir = Path(project_dir)
     step_path = _find_step_file(project_dir)
     gmsh = gmsh_import.import_step(step_path)
+    signed_faces = dim == fingerprint.DIM_FACE and "normal" in criteria
     try:
         entities = (
             fingerprint.list_faces(gmsh) if dim == fingerprint.DIM_FACE
             else fingerprint.list_edges(gmsh)
         )
+        # First pass: axis only (unsigned) plus every other criterion. This is
+        # a superset of the final answer, so it can only shrink the set of
+        # faces that need the more expensive outward-normal probe.
+        axis_matches = [e for e in entities if _entity_matches(e, dim, criteria)]
+        if signed_faces:
+            _add_outward_normals(gmsh, axis_matches)
     finally:
         gmsh_import.finalize_gmsh()
 
-    matches = [e for e in entities if _entity_matches(e, dim, criteria)]
+    if signed_faces:
+        matches = [
+            e for e in axis_matches if _entity_matches(e, dim, criteria, signed=True)
+        ]
+    else:
+        matches = axis_matches
 
     if not matches:
-        raise PipelineError(
+        message = (
             f"No {fingerprint._DIM_NAMES[dim]} matched criteria {criteria}.\n"
             f"{len(entities)} {fingerprint._DIM_NAMES[dim]}(s) were checked "
             f"in {step_path.name} and none satisfied every given criterion."
         )
+        if signed_faces and axis_matches:
+            lines = [
+                f"  {_format_candidate(entity)}" for entity in axis_matches
+            ]
+            message += (
+                f"\n{len(axis_matches)} face(s) satisfy every other criterion and "
+                f"lie along the requested axis, but their OUTWARD normal points "
+                f"the opposite way (a 'normal' criterion is signed for faces). "
+                f"If the opposite side was intended, negate the vector:\n"
+                + "\n".join(lines)
+            )
+        raise PipelineError(message)
 
     if len(matches) > 1:
         lines = [
