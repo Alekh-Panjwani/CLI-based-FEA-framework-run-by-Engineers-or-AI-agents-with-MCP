@@ -145,10 +145,41 @@ class FieldCatalogueTests(unittest.TestCase):
         self.assertEqual(name, "S_Mises")
 
     def test_principal_components_signed_not_normed(self):
-        for key, column in (("S_1", 0), ("S_2", 1), ("S_3", 2), ("S_worst", 3)):
+        for key, column in (("S_min", 0), ("S_mid", 1), ("S_max", 2), ("S_worst", 3)):
             spec = field_catalogue.get_field(key)
             values, _ = field_catalogue.extract_scalar(self.mesh, spec)
             np.testing.assert_array_equal(values, self.point_data["S_Principal"][:, column])
+
+    def test_principal_stress_mapping_pinned_by_value(self):
+        # S_Principal columns, known values: [Min, Mid, Max, Worst] = [-10, 0, 5, -10].
+        # Pins the mapping by VALUE, not just by column index, so a future
+        # accidental column swap would be caught even if the test above's
+        # column-index assertions were somehow also swapped to match.
+        mesh = _FakeMesh({"S_Principal": np.array([[-10.0, 0.0, 5.0, -10.0]])})
+        s_max, _ = field_catalogue.extract_scalar(mesh, field_catalogue.get_field("S_max"))
+        s_mid, _ = field_catalogue.extract_scalar(mesh, field_catalogue.get_field("S_mid"))
+        s_min, _ = field_catalogue.extract_scalar(mesh, field_catalogue.get_field("S_min"))
+        s_worst, _ = field_catalogue.extract_scalar(mesh, field_catalogue.get_field("S_worst"))
+        self.assertEqual(s_max[0], 5.0)
+        self.assertEqual(s_mid[0], 0.0)
+        self.assertEqual(s_min[0], -10.0)
+        self.assertEqual(s_worst[0], -10.0)
+
+    def test_s_max_never_maps_to_column_0_s_min_never_to_column_2(self):
+        # Guards directly against the exact mistake this field catalogue
+        # once made (S_1 on column 0 - the smallest value - named as if it
+        # were the largest).
+        s_max_spec = field_catalogue.get_field("S_max")
+        s_min_spec = field_catalogue.get_field("S_min")
+        self.assertNotEqual(s_max_spec.component, 0)
+        self.assertEqual(s_max_spec.component, 2)
+        self.assertNotEqual(s_min_spec.component, 2)
+        self.assertEqual(s_min_spec.component, 0)
+
+    def test_no_s1_or_s3_key_remains(self):
+        keys = {spec.key for spec in field_catalogue.FIELD_CATALOGUE}
+        self.assertNotIn("S_1", keys)
+        self.assertNotIn("S_3", keys)
 
     def test_missing_field_raises(self):
         spec = field_catalogue.get_field("ERROR")
@@ -319,6 +350,42 @@ class ViewSettingsTests(unittest.TestCase):
         )
         self.assertIsNone(view_settings.field_settings(self.run_dir, self.frd_path, "S_Mises"))
         self.assertIsNotNone(view_settings.field_settings(self.run_dir, self.frd_path, "U"))
+
+    def test_retired_field_key_ignored_without_error(self):
+        # A saved entry under a field key that no longer exists in the
+        # catalogue (e.g. "S_1", retired when the principal-stress fields
+        # were renamed to S_max/S_mid/S_min) must never raise or warn when
+        # looked up, saved alongside, or read back - it is just inert data
+        # that field_settings()'s plain dict lookup silently returns None
+        # for, exactly like any other field key nobody asked about.
+        path = self.run_dir / view_settings.SETTINGS_FILENAME
+        frd_hash, frd_size = view_settings.frd_fingerprint(self.frd_path)
+        path.write_text(json.dumps({
+            "version": 1, "frd_sha256": frd_hash, "frd_size": frd_size,
+            "fields": {"S_1": {"scale": "true", "increment": "last", "show_undeformed": True}},
+        }), encoding="utf-8")
+
+        # Looking up the retired key itself: returns its own stale-but-not-
+        # removed entry, no crash (it is simply never dereferenced by any
+        # current caller, since no caller ever looks up a key the menu
+        # itself did not just offer).
+        got = view_settings.field_settings(self.run_dir, self.frd_path, "S_1")
+        self.assertEqual(got, {"scale": "true", "increment": "last", "show_undeformed": True})
+
+        # Looking up a CURRENT key: no crash, correctly reports "none saved"
+        # for it, entirely unaffected by the retired key's presence.
+        self.assertIsNone(view_settings.field_settings(self.run_dir, self.frd_path, "S_max"))
+
+        # Saving a new field alongside it must not crash or drop the file -
+        # the retired entry is carried forward untouched (never deleted
+        # silently), exactly like any other field this run never re-saved.
+        view_settings.save_field_settings(
+            self.run_dir, self.frd_path, "S_max",
+            scale="true", increment="last", show_undeformed=True,
+        )
+        data = view_settings.load_settings(self.run_dir)
+        self.assertIn("S_1", data["fields"])
+        self.assertIn("S_max", data["fields"])
 
 
 # --------------------------------------------------------------------------- #

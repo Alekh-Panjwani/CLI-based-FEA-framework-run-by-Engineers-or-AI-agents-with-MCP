@@ -209,7 +209,7 @@ def _load_and_prepare(vtu_path: Path, field: str, scale: Any,
     standalone off-screen render), so the two never compute these numbers
     independently or risk drifting apart.
 
-    `field` is a catalogue key (e.g. "U_y", "S_1") - see viewing/fields.py.
+    `field` is a catalogue key (e.g. "U_y", "S_max") - see viewing/fields.py.
     `scale` is "default", "true", "auto", or a number - see this module's
     own docstring.
     """

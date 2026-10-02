@@ -97,7 +97,7 @@ if vtu:
     png = tmp / "render.png"
     render = (
         "from pathlib import Path; from viewing import quick_view; "
-        "p = quick_view.render_isometric_png(Path(r'%s'), Path(r'%s')); print('PNG=' + str(p))"
+        "p = quick_view.render_isometric_png(Path(r'%s'), Path(r'%s')); print('PNG=' + str(p['png_path']))"
     ) % (vtu["path"], str(png))
     try:
         rc, out, err, secs = _e2e.run_python(copy, ["-c", render], _e2e.make_env(ccx, utf8=True), timeout=240)

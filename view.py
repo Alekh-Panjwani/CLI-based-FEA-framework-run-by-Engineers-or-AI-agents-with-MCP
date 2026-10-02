@@ -52,8 +52,9 @@ POST-PROCESSING
     python view.py projects/beam_cantilever run_01 --export-vtu
         Conversion only, no viewer.
 
-Field keys (viewing/fields.py): S_Mises, U, U_x, U_y, U_z, RF, S_1, S_2, S_3,
-S_worst, ERROR - only those present in a given run's result file are offered.
+Field keys (viewing/fields.py): S_Mises, S_max, S_mid, S_min, S_worst, U, U_x,
+U_y, U_z, RF, ERROR - only those present in a given run's result file are
+offered.
 Scale values: "default" (default), "true", "auto", or a positive number.
 """
 
