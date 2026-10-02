@@ -33,6 +33,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from core import pipeline_config as cfg  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from core.materials import material_loader  # noqa: E402
+from core.names import solver_jobname  # noqa: E402
 from solving.analysis_options import parse_analysis, refuse_unsupported  # noqa: E402
 
 log = get_logger("run")
@@ -221,7 +222,7 @@ def run(
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage ---")
-    jobname = f"{project_dir.name}_{run_name}"
+    jobname = solver_jobname(project_dir, run_name)
 
     with pygccx_builder.create_model(
         ccx_path=cfg.CCX_PATH,

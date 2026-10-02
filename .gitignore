@@ -15,6 +15,7 @@ projects/*/runs/*/pipeline_*.log
 projects/*/runs/*/render_*.png
 projects/*/runs/*/report_data_*.json
 projects/*/runs/*/report_*.html
+projects/*/runs/*/view_settings.json
 
 # Scratch and proof output written by tools/ scripts
 tools/_hex_*

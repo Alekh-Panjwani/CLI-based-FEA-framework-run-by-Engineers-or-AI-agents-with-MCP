@@ -275,6 +275,7 @@ def project_menu(project: str) -> None:
             actions.append(("mesh", "View the mesh"))
         if any(has_results(project, r) for r in list_runs(project)):
             actions.append(("results", "View results"))
+            actions.append(("report", "Generate report"))
             actions.append(("paraview", "Open results in ParaView"))
             actions.append(("converge", "Check mesh convergence  -  is the mesh fine enough?"))
             actions.append(("check", "Check solver determinism"))
@@ -335,7 +336,11 @@ def project_menu(project: str) -> None:
         elif action == "results":
             run = choose_run(project, require_results=True)
             if run:
-                execute("view.py", [f"projects/{project}", run, "--results"])
+                view_results_menu(project, run)
+        elif action == "report":
+            run = choose_run(project, require_results=True)
+            if run:
+                generate_report_menu(project, run)
         elif action == "paraview":
             run = choose_run(project, require_results=True)
             if run:
@@ -538,6 +543,172 @@ def _current_element_size(project: str, run: str) -> float | None:
     run_dir = PROJECTS_DIR / project / "runs" / run
     state = mesh_run_state.load_state(run_dir)
     return float(state["element_size"]) if state else None
+
+
+def _vtu_field_choices(project: str, run: str) -> list[tuple[str, str]]:
+    """
+    (key, label) pairs for every field actually present in this run's own
+    result file - built from the shared catalogue (viewing/fields.py) so
+    the menu never offers a field the real .vtu does not have.
+    """
+    from core.names import solver_jobname
+    from viewing import fields as field_catalogue
+    from viewing import vtu_export
+
+    run_dir = PROJECTS_DIR / project / "runs" / run
+    results_dir = run_dir / "results"
+    jobname = solver_jobname(PROJECTS_DIR / project, run)
+    vtu_path = vtu_export.find_vtu(results_dir, jobname=jobname)
+
+    import pyvista as pv
+    mesh = pv.read(str(vtu_path))
+    specs = field_catalogue.available_fields(mesh.point_data.keys())
+    return [(spec.key, f"{spec.label} ({spec.key})") for spec in specs]
+
+
+def _increment_choices(project: str, run: str) -> list[tuple[str, str]]:
+    from core.names import solver_jobname
+    from viewing import increments, vtu_export
+
+    run_dir = PROJECTS_DIR / project / "runs" / run
+    results_dir = run_dir / "results"
+    jobname = solver_jobname(PROJECTS_DIR / project, run)
+    available = vtu_export.list_increments(results_dir, jobname)
+    choices = [("last", f"Last (increment {available[-1]})" if available else "Last")]
+    for n in available:
+        caption = increments.increment_caption(results_dir, jobname, n)
+        choices.append((str(n), caption.capitalize()))
+    return choices
+
+
+def view_results_menu(project: str, run: str) -> None:
+    """
+    "View results": pick one field, a scale, an increment and whether to
+    show the undeformed outline, then open the interactive PyVista window
+    for that single field. Does not generate the report (see
+    generate_report_menu for that) - the two used to be forced together,
+    which is exactly what this split undoes.
+    """
+    field_choices = _vtu_field_choices(project, run)
+    field_default = 1
+    for index, (key, _label) in enumerate(field_choices, start=1):
+        if key == "S_Mises":
+            field_default = index
+            break
+    field_key = choose_with_default("Which field?", field_choices, field_default)
+
+    from viewing import view_settings as vs
+    from core.names import solver_jobname
+    run_dir = PROJECTS_DIR / project / "runs" / run
+    jobname = solver_jobname(PROJECTS_DIR / project, run)
+    frd_path = run_dir / "results" / f"{jobname}.frd"
+    saved = vs.field_settings(run_dir, frd_path, field_key)
+
+    scale_options = [
+        ("default", "Default - true scale for a large-deflection run, otherwise auto (never shrinks)"),
+        ("true", "True scale (x1)"),
+        ("auto", "Auto - scaled to a fixed fraction of model size (can shrink a large deflection)"),
+        ("custom", "Custom number"),
+    ]
+    use_saved = False
+    if saved is not None:
+        print(f"\n  Saved view for '{field_key}': scale={saved['scale']!r}, "
+              f"increment={saved['increment']!r}, "
+              f"undeformed outline={'yes' if saved['show_undeformed'] else 'no'}.")
+        use_saved = choose_with_default(
+            "Use this saved view?", [("yes", "Yes, use the saved view"), ("no", "No, choose again")], 1,
+        ) == "yes"
+
+    if use_saved:
+        scale_arg = saved["scale"]
+        increment_arg = saved["increment"]
+        show_undeformed = saved["show_undeformed"]
+    else:
+        scale_choice = choose_with_default("Deformation scale?", scale_options, 1)
+        if scale_choice == "custom":
+            while True:
+                raw = input("  Scale factor > ").strip()
+                try:
+                    scale_arg = str(float(raw))
+                    break
+                except ValueError:
+                    print("  That is not a number.")
+        else:
+            scale_arg = scale_choice
+
+        increment_choices = _increment_choices(project, run)
+        increment_arg = choose_with_default("Which increment?", increment_choices, 1)
+
+        undeformed_choice = choose_with_default(
+            "Show the undeformed outline?", [("y", "Yes"), ("n", "No")], 1,
+        )
+        show_undeformed = undeformed_choice == "y"
+
+    arguments = [
+        f"projects/{project}", run, "--results",
+        "--field", field_key, "--scale", scale_arg, "--increment", increment_arg,
+    ]
+    if not show_undeformed:
+        arguments.append("--no-undeformed")
+    execute("view.py", arguments)
+
+
+def generate_report_menu(project: str, run: str) -> None:
+    """
+    "Generate report": pick one or several fields (comma-separated, or
+    "all"), reusing the same parse-with-reprompt pattern already used by
+    the mesh-convergence sizes prompt below, then write the HTML report
+    with one rendered image per field - no PyVista window.
+    """
+    field_choices = _vtu_field_choices(project, run)
+    print()
+    print("Which field(s)? (comma-separated numbers, or 'all')")
+    print("-" * 44)
+    for index, (_, label) in enumerate(field_choices, start=1):
+        print(f"  {index:>2}. {label}")
+    print()
+
+    default_keys = [k for k, _ in field_choices if k in ("S_Mises", "U")]
+    default_display = ",".join(
+        str(i) for i, (k, _) in enumerate(field_choices, start=1) if k in ("S_Mises", "U")
+    ) or "1"
+
+    while True:
+        try:
+            raw = input(f"  > [{default_display}] ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not raw:
+            selected_keys = default_keys or [field_choices[0][0]]
+            break
+        if raw.strip().lower() == "all":
+            selected_keys = [k for k, _ in field_choices]
+            break
+        try:
+            indices = [int(part.strip()) for part in raw.split(",") if part.strip()]
+        except ValueError:
+            print(f"  Could not parse '{raw}' as a comma-separated list of "
+                  f"numbers, or 'all' - try again, e.g. 1,2.")
+            continue
+        if not indices:
+            print("  Enter at least one number, or 'all'.")
+            continue
+        out_of_range = [i for i in indices if not (1 <= i <= len(field_choices))]
+        if out_of_range:
+            print(f"  {', '.join(str(i) for i in out_of_range)} is out of range "
+                  f"(1 to {len(field_choices)}) - try again.")
+            continue
+        if len(set(indices)) != len(indices):
+            print("  The same number was entered more than once - try again.")
+            continue
+        selected_keys = [field_choices[i - 1][0] for i in indices]
+        break
+
+    execute("view.py", [
+        f"projects/{project}", run, "--report",
+        "--fields", ",".join(selected_keys),
+    ])
 
 
 def convergence_menu(project: str, run: str) -> None:

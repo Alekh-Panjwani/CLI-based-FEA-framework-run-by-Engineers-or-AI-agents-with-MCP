@@ -26,13 +26,24 @@ POST-PROCESSING
 ---------------
     python view.py projects/beam_cantilever run_01 --results
         Instant interactive window: deformed shape coloured by von Mises,
-        undeformed outline for reference, deformation scaled automatically.
+        undeformed outline for reference, deformation scaled by the default
+        rule (true scale for a large-deflection run, otherwise auto-scaled
+        but never shrunk - see viewing/quick_view.py). Does NOT generate the
+        HTML report.
 
-    python view.py projects/beam_cantilever run_01 --results --field U --scale 1
-        Colour by displacement magnitude, at true scale.
+    python view.py projects/beam_cantilever run_01 --results --field U_y --scale true
+        Colour by signed Y displacement, at true scale.
+
+    python view.py projects/beam_cantilever run_01 --results --increment 3
+        View a specific increment instead of the last one.
 
     python view.py projects/beam_cantilever run_01 --results --screenshot shot.png
         Render off-screen to an image instead of opening a window.
+
+    python view.py projects/beam_cantilever run_01 --report --fields S_Mises,U,U_y
+        Generate the HTML report with one rendered image per field, no
+        PyVista window. Field keys are from viewing/fields.py; "all" selects
+        every field present in this run's result file.
 
     python view.py projects/beam_cantilever run_01 --paraview
         Convert if needed and print the path to open in ParaView, for clipping,
@@ -40,11 +51,16 @@ POST-PROCESSING
 
     python view.py projects/beam_cantilever run_01 --export-vtu
         Conversion only, no viewer.
+
+Field keys (viewing/fields.py): S_Mises, U, U_x, U_y, U_z, RF, S_1, S_2, S_3,
+S_worst, ERROR - only those present in a given run's result file are offered.
+Scale values: "default" (default), "true", "auto", or a positive number.
 """
 
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
@@ -98,7 +114,23 @@ def load_equilibrium_report(results_dir: Path) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
-def find_frd(results_dir: Path) -> Path:
+def find_frd(results_dir: Path, jobname: str | None = None) -> Path:
+    results_dir = Path(results_dir)
+    if jobname is not None:
+        candidate = results_dir / f"{jobname}.frd"
+        if candidate.is_file():
+            return candidate
+        others = sorted(p.name for p in results_dir.glob("*.frd"))
+        if others:
+            print(
+                f"  Note: ignoring {len(others)} .frd file(s) in this results "
+                f"folder that do not belong to this run's own jobname "
+                f"('{jobname}'): {', '.join(others)}"
+            )
+        raise PipelineError(
+            f"No .frd file named '{jobname}.frd' in {results_dir}. Run the "
+            f"analysis first."
+        )
     candidates = sorted(results_dir.glob("*.frd"))
     if not candidates:
         raise PipelineError(
@@ -124,7 +156,12 @@ def main(argv: list[str] | None = None) -> int:
                       help="Show the solid with manifest faces coloured and named.")
     what.add_argument("--mesh", action="store_true", help="Show the generated mesh.")
     what.add_argument("--results", action="store_true",
-                      help="Interactive deformed-shape and contour window.")
+                      help="Interactive deformed-shape and contour window for ONE "
+                           "field. Does not generate the HTML report - use --report "
+                           "for that.")
+    what.add_argument("--report", action="store_true",
+                      help="Write the HTML/JSON report, with one rendered image per "
+                           "field in --fields, and no interactive window.")
     what.add_argument("--paraview", action="store_true",
                       help="Convert if needed and report the file to open in ParaView.")
     what.add_argument("--export-vtu", action="store_true",
@@ -133,13 +170,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--quality", action="store_true",
                         help="With --mesh: add an element quality colour map.")
     parser.add_argument("--field", type=str, default="S_Mises",
-                        help="With --results: field to colour by. Default S_Mises. "
-                             "Others: U, S_Principal, RF, ERROR.")
-    parser.add_argument("--scale", type=float, default=None,
-                        help="With --results: deformation scale factor. "
-                             "Default auto. Use 1 for true scale.")
+                        help="With --results: field to colour by (viewing/fields.py "
+                             "key). Default S_Mises.")
+    parser.add_argument("--fields", type=str, default=None,
+                        help="With --report: comma-separated field keys, or 'all'. "
+                             "Default: S_Mises,U.")
+    parser.add_argument("--scale", type=str, default=None,
+                        help="With --results/--report: 'default' (default), 'true', "
+                             "'auto', or a positive number.")
+    parser.add_argument("--increment", type=str, default="last",
+                        help="With --results/--report: an increment number, or "
+                             "'last' (default).")
     parser.add_argument("--no-undeformed", action="store_true",
-                        help="With --results: hide the undeformed outline.")
+                        help="With --results/--report: hide the undeformed outline.")
     parser.add_argument("--screenshot", type=Path, default=None,
                         help="With --results: render off-screen to this image.")
     parser.add_argument("--report-only", action="store_true",
@@ -149,7 +192,10 @@ def main(argv: list[str] | None = None) -> int:
                              "convergence study's own 'View results', where "
                              "the base run's single mesh isn't the point - "
                              "the report's own convergence section covers "
-                             "every tested size.")
+                             "every tested size. Deprecated alias for --report "
+                             "--fields <the --field value>, kept so the "
+                             "convergence submenu's existing call keeps working "
+                             "unchanged.")
 
     args = parser.parse_args(argv)
     setup_logging()
@@ -158,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     if not project_dir.is_dir():
         raise PipelineError(f"Project directory does not exist: {project_dir}")
 
-    needs_run = args.mesh or args.results or args.paraview or args.export_vtu
+    needs_run = args.mesh or args.results or args.report or args.paraview or args.export_vtu
     if needs_run and args.run_name is None:
         raise PipelineError(
             "A run name is required for this view, e.g.:\n"
@@ -186,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # ------------------------------------------------------------- results
+    from core.names import solver_jobname
     from viewing import vtu_export
 
     if not results_dir.is_dir():
@@ -199,10 +246,12 @@ def main(argv: list[str] | None = None) -> int:
             f"See {solve_failed_marker} for the error, and re-run the analysis."
         )
 
+    jobname = solver_jobname(project_dir, args.run_name) if args.run_name else None
+
     try:
-        vtu_path = vtu_export.find_vtu(results_dir)
+        vtu_path = vtu_export.find_vtu(results_dir, jobname=jobname)
     except PipelineError:
-        vtu_path = vtu_export.frd_to_vtu(find_frd(results_dir))
+        vtu_path = vtu_export.frd_to_vtu(find_frd(results_dir, jobname=jobname))
 
     if args.export_vtu:
         print(f"\n{vtu_path}\n")
@@ -225,49 +274,149 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     run_name = args.run_name
-    report_render_path = run_dir / f"render_{run_name}.png"
+    from viewing import increments, quick_view, view_settings
 
-    # Report generation (including its own off-screen render) happens
-    # BEFORE the interactive PyVista window below, which blocks until
-    # closed. This way the report is already open in the browser the
-    # moment the window appears, instead of only appearing after the
-    # window is closed - raised directly by Alekh, who wants both visible
-    # together without having to close one to see the other.
-    from viewing import quick_view
-    try:
-        quick_view.render_isometric_png(
-            vtu_path=vtu_path,
-            png_path=report_render_path,
-            field=args.field,
-            scale=args.scale,
-            show_undeformed=not args.no_undeformed,
-        )
-    except Exception as exc:  # noqa: BLE001 - a report render must never block the view
-        from core.logging_setup import get_logger
-        get_logger(__name__).info("Could not render the report's isometric PNG: %s", exc)
+    nlgeom = quick_view.run_is_nlgeom(run_dir)
+    increment = increments.resolve_increment(results_dir, jobname, args.increment)
+    if increment != increments.resolve_increment(results_dir, jobname, "last"):
+        vtu_path = vtu_export.find_vtu_for_increment(results_dir, jobname, increment)
+    caption = increments.increment_caption(results_dir, jobname, increment)
 
-    from viewing import report_writer
-    report_writer.write_report(
-        project=project_dir.name,
-        run_name=run_name,
-        run_dir=run_dir,
-        results_dir=results_dir,
-        material=load_run_material(run_dir),
-    )
-
+    # ------------------------------------------------------- report-only (legacy alias)
     if args.report_only:
+        args.report = True
+        if args.fields is None:
+            args.fields = args.field
+
+    # --------------------------------------------------------------- report
+    if args.report:
+        from viewing import report_writer
+
+        field_keys = _parse_field_list(args.fields or "S_Mises,U", results_dir, vtu_path)
+        field_renders = []
+        for key in field_keys:
+            saved, was_stale = view_settings.field_settings_status(
+                run_dir, _frd_for(results_dir, jobname), key
+            )
+            scale_arg, scale_source = _scale_for_report(args.scale, saved, was_stale)
+            show_undeformed = (
+                saved["show_undeformed"] if (saved and args.scale is None) else not args.no_undeformed
+            )
+            png_path = run_dir / f"render_{run_name}_{key}.png"
+            info = quick_view.render_isometric_png(
+                vtu_path=vtu_path,
+                png_path=png_path,
+                field=key,
+                scale=scale_arg,
+                show_undeformed=show_undeformed,
+                nlgeom=nlgeom,
+                increment_caption=caption,
+            )
+            info["scale_source"] = scale_source
+            info["increment_caption"] = caption
+            info["png_name"] = png_path.name
+            field_renders.append(info)
+
+        report_writer.write_report(
+            project=project_dir.name,
+            run_name=run_name,
+            run_dir=run_dir,
+            results_dir=results_dir,
+            material=load_run_material(run_dir),
+            field_renders=field_renders,
+        )
         return 0
 
-    quick_view.quick_view(
+    # --------------------------------------------------------------- results
+    saved = view_settings.field_settings(run_dir, _frd_for(results_dir, jobname), args.field)
+    if saved is not None and args.scale is None:
+        scale_arg = saved["scale"]
+        show_undeformed = saved["show_undeformed"]
+        print(f"  Using the saved view for '{args.field}': scale={scale_arg!r}.")
+    else:
+        scale_arg = args.scale if args.scale is not None else "default"
+        show_undeformed = not args.no_undeformed
+
+    summary = quick_view.quick_view(
         vtu_path=vtu_path,
         field=args.field,
-        scale=args.scale,
-        show_undeformed=not args.no_undeformed,
+        scale=scale_arg,
+        show_undeformed=show_undeformed,
         screenshot=args.screenshot,
         material=load_run_material(run_dir),
         equilibrium_report=load_equilibrium_report(results_dir),
+        nlgeom=nlgeom,
+        increment_caption=caption,
     )
+
+    # Saved ONLY after an interactive window (no --screenshot) is opened and
+    # closed normally - a headless/off-screen render is not "someone looked
+    # at this and judged the view", so it must not overwrite what the last
+    # real interactive choice was.
+    if args.screenshot is None:
+        view_settings.save_field_settings(
+            run_dir, _frd_for(results_dir, jobname), args.field,
+            scale=scale_arg, increment=args.increment,
+            show_undeformed=show_undeformed,
+        )
+
     return 0
+
+
+def _frd_for(results_dir: Path, jobname: str | None) -> Path:
+    """The .frd this run's own jobname should have, for fingerprinting -
+    does not need to exist yet for the caller's purposes (view_settings
+    treats a missing file as unconditionally stale)."""
+    return Path(results_dir) / f"{jobname}.frd" if jobname else Path(results_dir) / "missing.frd"
+
+
+def _parse_field_list(raw: str, results_dir: Path, vtu_path: Path) -> list[str]:
+    """Comma-separated field keys, or 'all' - validated against the fields
+    actually present in vtu_path. Raises PipelineError naming the problem
+    for an unknown key, matching the convergence-sizes prompt's own
+    reprompt-on-ValueError spirit but as a hard error for a non-interactive
+    CLI argument."""
+    import pyvista as pv
+
+    from viewing import fields as field_catalogue
+
+    mesh = pv.read(str(vtu_path))
+    available = field_catalogue.available_fields(mesh.point_data.keys())
+    available_keys = [spec.key for spec in available]
+
+    if raw.strip().lower() == "all":
+        return available_keys
+
+    keys = [part.strip() for part in raw.split(",") if part.strip()]
+    if not keys:
+        raise PipelineError("--fields was empty.")
+    unknown = [k for k in keys if k not in available_keys]
+    if unknown:
+        raise PipelineError(
+            f"Unknown or unavailable field(s) for this result file: "
+            f"{', '.join(unknown)}. Available: {', '.join(available_keys)}"
+        )
+    return keys
+
+
+def _scale_for_report(cli_scale: str | None, saved: dict | None,
+                      was_stale: bool = False) -> tuple[Any, str]:
+    """
+    The (scale_argument, source_label) to use for one field's report render.
+
+    cli_scale (an explicit --scale) always wins. Otherwise a valid saved
+    setting is used ("your saved view"); a saved-but-stale entry is reported
+    distinctly ("saved view out of date, default used") rather than reading
+    the same as "no saved view at all"; otherwise the default rule
+    ("default").
+    """
+    if cli_scale is not None:
+        return cli_scale, "default"
+    if saved is not None:
+        return saved["scale"], "your saved view"
+    if was_stale:
+        return "default", "saved view out of date, default used"
+    return "default", "default"
 
 
 if __name__ == "__main__":

@@ -194,14 +194,56 @@ def frd_to_vtu(frd_path: Path) -> Path:
     return vtu_path
 
 
-def find_vtu(results_dir: Path) -> Path:
+def find_vtu(results_dir: Path, jobname: str | None = None) -> Path:
     """
     Locate the VTU file in a results directory.
 
+    Args:
+        jobname: When given, only files named exactly "<jobname>.vtu" or
+            "<jobname>.<N>.vtu" are considered - a results/ folder can hold
+            output from more than one jobname (e.g. a copied run folder
+            whose results/ was never cleaned, or an earlier solve under a
+            different run name reusing the same results directory), and
+            without this filter the increment-number sort below would pick
+            whichever file has the globally highest increment number across
+            EVERY jobname present, not necessarily this run's own.
+            When None, behaves exactly as before this parameter existed
+            (every *.vtu in the folder is a candidate) - a pure extension,
+            not a behaviour change for an existing caller that omits it.
+
     Raises:
-        PipelineError: If none is present.
+        PipelineError: If no file of the expected jobname is present (when
+            jobname is given) or none at all (when it is not).
     """
     results_dir = Path(results_dir)
+
+    if jobname is not None:
+        pattern = re.compile(
+            rf"^{re.escape(jobname)}(?:\.(\d+))?\.vtu$"
+        )
+        all_vtu = list(results_dir.glob("*.vtu"))
+        candidates = [p for p in all_vtu if pattern.match(p.name)]
+        others = sorted(p.name for p in all_vtu if not pattern.match(p.name))
+        if others:
+            log.warning(
+                "%s also contains .vtu file(s) from a different jobname, "
+                "ignored (possible leftovers from copying a run folder): %s",
+                results_dir, ", ".join(others),
+            )
+            print(
+                f"  Note: ignoring {len(others)} .vtu file(s) in this results "
+                f"folder that do not belong to this run's own jobname "
+                f"('{jobname}') - possible leftovers from copying a run "
+                f"folder: {', '.join(others)}"
+            )
+        if not candidates:
+            raise PipelineError(
+                f"No .vtu file matching '{jobname}.vtu' or '{jobname}.<N>.vtu' "
+                f"in {results_dir}. Re-run the analysis, or convert an "
+                f"existing result with:  python view.py <project> <run> --export-vtu"
+            )
+        return sorted(candidates, key=vtu_increment_key)[-1]
+
     # Sort by the actual parsed increment number - see vtu_increment_key()'s
     # own docstring for why a plain lexicographic sort is wrong here.
     candidates = sorted(results_dir.glob("*.vtu"), key=vtu_increment_key)
@@ -211,3 +253,43 @@ def find_vtu(results_dir: Path) -> Path:
             f"existing result with:  python view.py <project> <run> --export-vtu"
         )
     return candidates[-1]
+
+
+def find_vtu_for_increment(results_dir: Path, jobname: str,
+                           increment: int) -> Path:
+    """
+    Locate a specific increment's VTU file for a given jobname.
+
+    Raises:
+        PipelineError: naming the increments actually available, if the
+            requested one does not exist.
+    """
+    results_dir = Path(results_dir)
+    pattern = re.compile(rf"^{re.escape(jobname)}(?:\.(\d+))?\.vtu$")
+    found: dict[int, Path] = {}
+    for p in results_dir.glob("*.vtu"):
+        match = pattern.match(p.name)
+        if not match:
+            continue
+        number = int(match.group(1)) if match.group(1) else 1
+        found[number] = p
+
+    if increment not in found:
+        available = ", ".join(str(n) for n in sorted(found)) or "none"
+        raise PipelineError(
+            f"Increment {increment} has no .vtu file for jobname '{jobname}' "
+            f"in {results_dir}. Available increments: {available}"
+        )
+    return found[increment]
+
+
+def list_increments(results_dir: Path, jobname: str) -> list[int]:
+    """Every increment number with a .vtu file for this jobname, ascending."""
+    results_dir = Path(results_dir)
+    pattern = re.compile(rf"^{re.escape(jobname)}(?:\.(\d+))?\.vtu$")
+    numbers = []
+    for p in results_dir.glob("*.vtu"):
+        match = pattern.match(p.name)
+        if match:
+            numbers.append(int(match.group(1)) if match.group(1) else 1)
+    return sorted(numbers)

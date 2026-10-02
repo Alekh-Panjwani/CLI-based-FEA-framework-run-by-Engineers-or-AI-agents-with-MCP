@@ -568,9 +568,60 @@ def _html_key_numbers(section: dict[str, Any]) -> str:
 
 # --------------------------------------------------------------------------- #
 # RENDER
+#
+# Two shapes this section can take:
+#   - field_renders given (view.py's --report path): one image per selected
+#     field, each with its own caption (field, peak value and unit, scale
+#     factor and source, increment and load percentage), plus one plain
+#     warning line if the selected fields do not all share one scale factor.
+#   - field_renders absent (the legacy single-field path: --results without
+#     --report-only, or --report-only itself before field_renders existed):
+#     falls back to the single render_<run_name>.png file-existence check
+#     this section always did, with no per-field caption/scale information -
+#     kept for exact backward compatibility with any caller that has not
+#     been updated to pass field_renders (none remain in this codebase, but
+#     report_data_<run_name>.json's shape for this key is kept recognisable
+#     either way: a single-render caller gets the old "render_path" key
+#     alone, a multi-field caller gets the new "renders" list instead).
 # --------------------------------------------------------------------------- #
 
-def _data_render(run_dir: Path, run_name: str) -> dict[str, Any]:
+def _data_render(run_dir: Path, run_name: str,
+                 field_renders: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    if field_renders:
+        renders = []
+        for info in field_renders:
+            renders.append({
+                "field": info["field"],
+                "field_label": info["field_label"],
+                "png_path": info["png_name"],
+                "peak_value": info["peak_value"],
+                "unit": info["unit"],
+                "max_displacement_mm": info["max_displacement_mm"],
+                "scale_factor": info["scale_factor"],
+                "scale_mode": info["scale_mode"],
+                "scale_source": info["scale_source"],
+                "increment_caption": info.get("increment_caption"),
+            })
+        distinct_factors = {round(r["scale_factor"], 10) for r in renders}
+        scale_warning = None
+        if len(distinct_factors) > 1:
+            parts = ", ".join(
+                f"{r['field']} x{r['scale_factor']:.4g}" for r in renders
+            )
+            scale_warning = (
+                f"These images do not all share one deformation scale factor: "
+                f"{parts}. Comparing their deflections by eye across fields "
+                f"would be misleading."
+            )
+        return {
+            "data": {"renders": renders, "scale_warning": scale_warning},
+            "narrative": {
+                "headline": "Isometric renders" if len(renders) > 1 else "Isometric render",
+                "detail": "A static off-screen render per selected field, using the "
+                         "same camera and colour setup as the interactive viewer.",
+            },
+        }
+
     png_name = f"render_{run_name}.png"
     png_path = Path(run_dir) / png_name
     return {
@@ -584,7 +635,31 @@ def _data_render(run_dir: Path, run_name: str) -> dict[str, Any]:
 
 
 def _html_render(section: dict[str, Any]) -> str:
-    render_path = section["data"].get("render_path")
+    data = section["data"]
+    if "renders" in data:
+        renders = data["renders"]
+        if not renders:
+            return "<p><em>No render was available for this run.</em></p>"
+        parts = []
+        if data.get("scale_warning"):
+            parts.append(f'<p class="narrative"><strong>{html.escape(data["scale_warning"])}</strong></p>')
+        for r in renders:
+            caption_bits = [
+                f"field: {r['field_label']}",
+                f"peak {r['field_label']}: {r['peak_value']:.4g} {r['unit']}",
+                f"scale: x{r['scale_factor']:.4g} ({html.escape(r['scale_source'])})",
+            ]
+            if r.get("increment_caption"):
+                caption_bits.append(r["increment_caption"])
+            parts.append(
+                f'<figure>'
+                f'<img src="{html.escape(r["png_path"])}" alt="{html.escape(r["field_label"])} render" class="render">'
+                f'<figcaption>{html.escape(" | ".join(caption_bits))}</figcaption>'
+                f'</figure>'
+            )
+        return "\n".join(parts)
+
+    render_path = data.get("render_path")
     if not render_path:
         return "<p><em>No render was available for this run.</em></p>"
     return (
@@ -1022,13 +1097,25 @@ p.narrative { color: #444; line-height: 1.55; margin: 0.6rem 0; font-size: 0.98r
 .badge.warn { background: #f9a825; color: #1a1a1a; }
 .render { max-width: 100%; width: 100%; border: 1px solid #e0e2e6; border-radius: 8px;
           display: block; }
+figure { margin: 0 0 1.25rem; }
+figcaption { font-size: 0.85rem; color: #555; margin-top: 0.4rem; }
 """
 
 
 def build_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
-                 material: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+                 material: dict[str, Any] | None = None,
+                 field_renders: list[dict[str, Any]] | None = None,
+                 ) -> tuple[str, dict[str, Any]]:
     """
     Build the HTML report text and the mirrored JSON-serialisable data dict.
+
+    Args:
+        field_renders: Optional list of per-field render info dicts, as
+            produced by viewing.quick_view.render_isometric_png() plus the
+            scale_source/increment_caption/png_name keys view.py adds - one
+            entry per field selected for a multi-field report. None (the
+            default) keeps the single-render behaviour this function always
+            had.
 
     Returns:
         (html_text, data) - data has one key per section (see
@@ -1053,7 +1140,7 @@ def build_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
         elif key == "convergence":
             section = data_fn(run_dir)
         elif key == "render":
-            section = data_fn(run_dir, run_name)
+            section = data_fn(run_dir, run_name, field_renders)
         else:
             section = data_fn()
 
@@ -1084,7 +1171,9 @@ def build_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
 
 def write_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
                  material: dict[str, Any] | None = None,
-                 auto_open: bool = True) -> tuple[Path, Path]:
+                 auto_open: bool = True,
+                 field_renders: list[dict[str, Any]] | None = None,
+                 ) -> tuple[Path, Path]:
     """
     Build and save both the HTML report and its mirrored JSON data file,
     named to match this project's pipeline_<run_name>.log convention:
@@ -1101,7 +1190,9 @@ def write_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
         (html_path, json_path)
     """
     run_dir = Path(run_dir)
-    html_text, data = build_report(project, run_name, run_dir, results_dir, material)
+    html_text, data = build_report(
+        project, run_name, run_dir, results_dir, material, field_renders,
+    )
 
     html_path = run_dir / f"report_{run_name}.html"
     json_path = run_dir / f"report_data_{run_name}.json"
