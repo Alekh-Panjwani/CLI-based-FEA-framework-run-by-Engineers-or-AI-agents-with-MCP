@@ -20,11 +20,31 @@ too coarse for the stress result to be believed - which is exactly the
 information a contour plot alone will not give you.
 """
 
+import re
 from pathlib import Path
 
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
+
+_VTU_INCREMENT_PATTERN = re.compile(r"\.(\d+)\.vtu$")
+
+
+def vtu_increment_key(p) -> tuple[int, str]:
+    """
+    Sort key for a multi-increment ccx2paraview output file.
+
+    ccx2paraview names per-increment files job.1.vtu ... job.N.vtu with NO
+    zero padding, so a plain lexicographic sort picks job.9.vtu over
+    job.12.vtu - wrong by 3 increments on anything past job.9.vtu. This
+    parses the actual increment number out of the filename and sorts on
+    that instead; a name with no "<digits>.vtu" suffix (a single-increment
+    linear run's own un-numbered output) sorts first via -1, which is
+    irrelevant in practice since that case never has more than one
+    candidate to sort among.
+    """
+    match = _VTU_INCREMENT_PATTERN.search(Path(p).name)
+    return (int(match.group(1)) if match else -1, Path(p).name)
 
 
 # --------------------------------------------------------------------------- #
@@ -155,8 +175,15 @@ def frd_to_vtu(frd_path: Path) -> Path:
 
     vtu_path = frd_path.with_suffix(".vtu")
     if not vtu_path.is_file():
-        # Multi-step results are numbered; take the last increment.
-        candidates = sorted(frd_path.parent.glob(f"{frd_path.stem}*.vtu"))
+        # Multi-step results are numbered (job.1.vtu ... job.N.vtu, no zero
+        # padding) - sort by the actual parsed increment number, not
+        # lexicographically, or job.9.vtu would be picked over job.12.vtu.
+        # WINDOWS-UNTESTED [W-030]: .sta/.cvg column layout and ccx2paraview file naming
+        # assumed identical on the Windows CalculiX build | RISK: LOW | VERIFY: run the
+        # large-deflection benchmark on Windows and compare .sta rows and vtu names
+        candidates = sorted(
+            frd_path.parent.glob(f"{frd_path.stem}*.vtu"), key=vtu_increment_key
+        )
         if not candidates:
             raise PipelineError(
                 f"ccx2paraview ran but produced no .vtu file alongside {frd_path}."
@@ -175,7 +202,9 @@ def find_vtu(results_dir: Path) -> Path:
         PipelineError: If none is present.
     """
     results_dir = Path(results_dir)
-    candidates = sorted(results_dir.glob("*.vtu"))
+    # Sort by the actual parsed increment number - see vtu_increment_key()'s
+    # own docstring for why a plain lexicographic sort is wrong here.
+    candidates = sorted(results_dir.glob("*.vtu"), key=vtu_increment_key)
     if not candidates:
         raise PipelineError(
             f"No .vtu file in {results_dir}. Re-run the analysis, or convert an "

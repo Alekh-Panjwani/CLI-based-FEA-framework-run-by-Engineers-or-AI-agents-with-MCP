@@ -1,0 +1,24 @@
+{
+  "state_version": 1,
+  "built": true,
+  "mesher_type": "tet",
+  "element_size": 8.0,
+  "stats": {
+    "nodes": 3820,
+    "tet10_elements": 1811,
+    "entity_tags": {
+      "FIXED": [
+        2,
+        [
+          1
+        ]
+      ],
+      "LOAD": [
+        2,
+        [
+          2
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "benchmark_soft",
+  "display_name": "BENCHMARK-ONLY soft elastic material (not a real engineering material)",
+  "unit_system": "mm-N-MPa-t",
+  "youngs_modulus": 1000.0,
+  "poissons_ratio": 0.0,
+  "density": 1.0e-9,
+  "yield_strength": 100.0,
+  "notes": "Artificial low modulus so a slender beam deflects far while stresses stay elastic. Used only by the large-deflection benchmark. Yield strength is notional."
+}

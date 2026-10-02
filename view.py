@@ -191,6 +191,14 @@ def main(argv: list[str] | None = None) -> int:
     if not results_dir.is_dir():
         raise PipelineError(f"No results directory at {results_dir}. Run the analysis first.")
 
+    solve_failed_marker = results_dir / "SOLVE_FAILED.txt"
+    if solve_failed_marker.is_file():
+        raise PipelineError(
+            f"The last solve for this run failed. The results folder holds only "
+            f"partial output and nothing here is displayed or converted.\n"
+            f"See {solve_failed_marker} for the error, and re-run the analysis."
+        )
+
     try:
         vtu_path = vtu_export.find_vtu(results_dir)
     except PipelineError:

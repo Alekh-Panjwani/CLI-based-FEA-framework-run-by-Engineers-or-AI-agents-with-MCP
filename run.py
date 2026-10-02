@@ -33,6 +33,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from core import pipeline_config as cfg  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from core.materials import material_loader  # noqa: E402
+from solving.analysis_options import parse_analysis, refuse_unsupported  # noqa: E402
 
 log = get_logger("run")
 
@@ -130,6 +131,13 @@ def run(
     results_dir = run_dir / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
 
+    # A failed solve must be unmistakable from outside this process (e.g. to
+    # view.py, run later and separately) - not just absent from a clean exit
+    # code nobody checked. Cleared at the start of every run so a SUCCESSFUL
+    # re-run of a previously-failed one removes the stale marker.
+    solve_failed_marker = results_dir / "SOLVE_FAILED.txt"
+    solve_failed_marker.unlink(missing_ok=True)
+
     import logging as _logging
     pipeline_log = run_dir / f"pipeline_{run_name}.log"
     setup_logging(pipeline_log,
@@ -149,6 +157,7 @@ def run(
 
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
     loads = list(getattr(run_config, "LOADS", []))
+    symmetry_plane = getattr(run_config, "SYMMETRY_PLANE", None)
     required_tags = {str(e["target"]).upper() for e in constraints + loads}
     if not required_tags:
         raise PipelineError("The run configuration defines neither constraints nor loads.")
@@ -163,6 +172,16 @@ def run(
 
     material_name = str(getattr(run_config, "MATERIAL"))
     material = material_loader.load_material(material_name)
+
+    # ANALYSIS is parsed and its v1 scope limits enforced before meshing or
+    # solving - refusing an unsupported combination (nlgeom with an offset
+    # load, a pressure load, or a symmetry plane) is cheap to do early, and
+    # failing before any solver time is spent is strictly better than
+    # failing after. ANALYSIS deliberately does not feed compute_fingerprint()
+    # (see meshing/mesh_state.py) - switching nlgeom on or off, or changing
+    # max_increments, never changes the mesh and must never trigger a remesh.
+    analysis_options = parse_analysis(getattr(run_config, "ANALYSIS", None))
+    refuse_unsupported(analysis_options, loads, symmetry_plane)
 
     # ------------------------------------------------------- mesh precondition
     # Meshing is no longer triggered implicitly here - it happens exclusively
@@ -219,6 +238,7 @@ def run(
             face_centroids=entity_centroids,
             entity_dims={name.upper(): entry["dim"]
                          for name, entry in manifest["tags"].items()},
+            analysis=analysis_options,
         )
 
         # Captured before the model context closes; needed for validation.
@@ -227,7 +247,11 @@ def run(
             for name in required_tags
         }
 
-        frd_path = solve_runner.solve(model, results_dir, jobname, verbose=verbose, quiet=quiet)
+        try:
+            frd_path = solve_runner.solve(model, results_dir, jobname, verbose=verbose, quiet=quiet)
+        except PipelineError as exc:
+            solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
+            raise
 
     # ---------------------------------------------------------- postprocessing
     log.stage("--- Post-processing stage ---")
@@ -241,6 +265,30 @@ def run(
     frd_parser.save_results(parsed, results_dir, material=material,
                              clean_stress_text=clean_stress_text)
 
+    # Nonlinear solve report: nlgeom runs ONLY. A linear run's summary.txt
+    # and console output stay byte-for-byte identical to before this
+    # feature existed - nothing below this guard executes for one.
+    if analysis_options.nlgeom:
+        from solving import solve_status
+
+        sta_rows = solve_status.parse_sta(results_dir / f"{jobname}.sta")
+        cvg_rows = solve_status.parse_cvg(results_dir / f"{jobname}.cvg")
+        solve_report = solve_status.build_solve_report(
+            sta_rows, cvg_rows, cfg.STEP_TIME_PERIOD
+        )
+        (results_dir / "solve_report.json").write_text(
+            json.dumps(solve_report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        solve_report_text = solve_status.solve_report_text(solve_report)
+        with open(results_dir / "summary.txt", "a", encoding="utf-8") as fh:
+            fh.write(solve_report_text.lstrip("\n") + "\n")
+        print(solve_report_text)
+        print(
+            f"  Nonlinear solve: {solve_report['increments']} increment(s), "
+            f"{solve_report['total_iterations']} total iteration(s), "
+            f"{solve_report['final_load_fraction']:.0%} of the load applied."
+        )
+
     if export_vtu:
         from viewing import vtu_export
         vtu_export.frd_to_vtu(frd_path)
@@ -253,7 +301,6 @@ def run(
         manifest_tags={k.upper(): v for k, v in manifest["tags"].items()},
     )
 
-    symmetry_plane = getattr(run_config, "SYMMETRY_PLANE", None)
     symmetry_report_text = ""
     if symmetry_plane:
         symmetry_result = symmetry.check_symmetry(
@@ -286,11 +333,19 @@ def run(
             "cantilever_end_load": validation.validate_cantilever,
             "cantilever_udl": validation.validate_cantilever_udl,
             "nafems_le10": validation.validate_nafems_le10,
+            "cantilever_large_deflection": validation.validate_cantilever_large_deflection,
         }
         if case not in validators:
             raise PipelineError(
                 f"Validation case '{case}' is not implemented. Available cases: "
                 f"{', '.join(sorted(validators))}."
+            )
+        if case == "cantilever_large_deflection" and not analysis_options.nlgeom:
+            raise PipelineError(
+                "Validation case 'cantilever_large_deflection' is only meaningful "
+                "with large deflection switched on. Add ANALYSIS = "
+                '{"nlgeom": True} to this run\'s configuration, or choose a '
+                "different validation case."
             )
         result = validators[case](
             parsed=parsed,

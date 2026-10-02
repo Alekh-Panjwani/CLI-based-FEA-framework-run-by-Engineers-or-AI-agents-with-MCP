@@ -21,6 +21,7 @@ from core import pipeline_config as cfg
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
+from solving import analysis_options
 from tagging import fingerprint
 
 log = get_logger(__name__)
@@ -471,7 +472,8 @@ def suggest_element_size(step_path: Path) -> float | None:
 def render_config(material: str,
                   constraints: list[dict], loads: list[dict],
                   project: str, run_name: str,
-                  symmetry_plane: str | None = None) -> str:
+                  symmetry_plane: str | None = None,
+                  analysis: dict | None = None) -> str:
     """
     Render a run_config.py from the answers given.
 
@@ -480,6 +482,12 @@ def render_config(material: str,
     (meshing/mesh_run_state.py), not by run setup/editing - see
     cli.py's project_menu for that flow. A run's mesh must already
     exist, built through that menu, before this run can be solved.
+
+    Args:
+        analysis: Optional dict with "nlgeom": True to write an ANALYSIS
+            block. None, or a dict with nlgeom not True, writes nothing -
+            the config produced is byte-identical to before this parameter
+            existed.
     """
     lines = [
         '"""',
@@ -554,6 +562,18 @@ def render_config(material: str,
             'asymmetric load must NOT declare this."""',
         ]
 
+    if analysis and analysis.get("nlgeom"):
+        max_increments = analysis.get("max_increments", 100)
+        lines += [
+            "",
+            f'ANALYSIS = {{"nlgeom": True, "max_increments": {max_increments}}}',
+            '"""Large deflection (geometric nonlinearity): the solver accounts for',
+            "the part's changing shape as it deforms, instead of assuming",
+            'displacements stay small. Not yet supported together with an offset',
+            "(eccentric) force load, a pressure load, or a symmetry plane - the run",
+            'is refused rather than risk an unvalidated combination."""',
+        ]
+
     lines += [
         "",
         "# VALIDATION is optional. It compares the result against a known answer and",
@@ -561,6 +581,16 @@ def render_config(material: str,
         "# so it is absent here - see the bundled example projects for how it is used.",
         "",
     ]
+    if analysis and analysis.get("nlgeom"):
+        # Mentioned only on a run that actually wrote an ANALYSIS block above -
+        # a run with none gets a config byte-identical to before this feature
+        # existed, including this trailing comment text.
+        lines += [
+            "# ANALYSIS (above) switches on large deflection for this run. Absent,",
+            "# it means the standard, geometrically linear analysis - see",
+            "# solving/analysis_options.py.",
+            "",
+        ]
     return "\n".join(lines)
 
 
@@ -705,6 +735,33 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     )
     symmetry_plane = symmetry_choice if symmetry_choice != "none" else None
 
+    # ------------------------------------------------------ large deflection
+    existing_analysis = getattr(existing_config, "ANALYSIS", None) if existing_config else None
+    nlgeom_default = 2 if (existing_analysis and existing_analysis.get("nlgeom")) else 1
+    analysis: dict[str, Any] | None = None
+    while True:
+        nlgeom_choice = ask_choice(
+            "Should this analysis allow for large deflection?",
+            [("no", "No - small deflections only (the standard analysis)"),
+             ("yes", "Yes - the part bends or rotates enough that its shape changes noticeably")],
+            default=nlgeom_default,
+        )
+        if nlgeom_choice == "no":
+            analysis = None
+            break
+        candidate = {"nlgeom": True, "max_increments": 100}
+        try:
+            analysis_options.refuse_unsupported(
+                analysis_options.parse_analysis(candidate), loads, symmetry_plane
+            )
+        except PipelineError as exc:
+            print()
+            print(f"  {exc}")
+            nlgeom_default = 1
+            continue
+        analysis = candidate
+        break
+
     # --------------------------------------------------------------- run name
     runs_dir = project_dir / "runs"
     if run_name is None:
@@ -747,6 +804,8 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     print(f"  {'material':<20} {material}")
     if symmetry_plane:
         print(f"  {'symmetry':<20} {symmetry_plane} plane")
+    if analysis and analysis.get("nlgeom"):
+        print(f"  {'large deflection':<20} yes")
     print(f"  {'writing to':<20} {config_path}")
     print("=" * 66)
 
@@ -795,7 +854,7 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     run_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(
         render_config(material, constraints, loads, project, run_name,
-                     symmetry_plane=symmetry_plane),
+                     symmetry_plane=symmetry_plane, analysis=analysis),
         encoding="utf-8",
     )
 

@@ -77,3 +77,32 @@ the benchmark is reproduced exactly as defined. A real analysis needs a material
 whose properties trace to a handbook or supplier datasheet.
 
 **Entered:** 2026-09-11, when the LE10 validation case was added.
+
+---
+
+## benchmark_soft — BENCHMARK-ONLY soft elastic material
+
+| Property | Value | Notes |
+|---|---|---|
+| Young's modulus | 1 000 MPa | Deliberately low - see below |
+| Poisson's ratio | 0.0 | Chosen to simplify the closed-form elastica comparison |
+| Density | 1.0 × 10⁻⁹ t/mm³ | Not used by a static solve |
+| Yield strength | 100 MPa | Notional - chosen only so the material stays elastic |
+
+**This is not a real engineering material.** The low modulus is deliberate: it
+makes a slender beam of ordinary, modest dimensions deflect far enough to
+exercise genuine geometric nonlinearity (large rotation, shortening) while the
+stresses involved stay comfortably within the material's own (also notional)
+elastic range - so the same benchmark proves the large-deflection KINEMATICS
+without separately needing to worry about yielding.
+
+**Do not use this entry for engineering analysis of a real part, under any
+circumstances.** It exists solely so the large-deflection validation case
+(`cantilever_large_deflection`) has a material that makes the elastica's
+nonlinear regime reachable with a simple beam geometry.
+
+**Source:** Invented for benchmark purposes - not derived from any real
+material, handbook, or datasheet.
+
+**Entered:** 2026-10-03, when the geometrically nonlinear static (v1)
+capability and its own large-deflection validation case were added.

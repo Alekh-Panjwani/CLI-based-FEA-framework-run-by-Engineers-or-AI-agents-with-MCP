@@ -42,6 +42,7 @@ from pygccx import step_keywords as sk
 from core import pipeline_config as cfg
 from core.logging_setup import PipelineError, get_logger
 from meshing.physical_groups import BODY_GROUP_NAME
+from solving.analysis_options import AnalysisOptions
 
 log = get_logger(__name__)
 
@@ -131,6 +132,7 @@ def build_model(
     loads: list[dict[str, Any]],
     face_centroids: dict[str, list[float]],
     entity_dims: dict[str, int] | None = None,
+    analysis: AnalysisOptions | None = None,
 ) -> dict[str, Any]:
     """
     Populate a pygccx model with material, constraints, loads and a static step.
@@ -148,6 +150,11 @@ def build_model(
         entity_dims: Mapping of tag name to topological dimension. Used to reject
             pressure on an edge, and a resultant force on an edge, both of which
             are not supported - see the force-load branch below for why.
+        analysis: Optional ANALYSIS options (solving.analysis_options). None or
+            an instance with nlgeom=False is the existing linear-static path,
+            UNCHANGED - the generated .inp is byte-identical to before this
+            parameter existed. nlgeom=True switches the step to geometric
+            nonlinearity (see the step/keyword assembly below).
 
     Returns:
         Metadata about what was applied, for logging and post-processing.
@@ -207,9 +214,18 @@ def build_model(
     if not loads:
         raise PipelineError("The run configuration defines no loads.")
 
-    step = sk.Step(nlgeom=False)  # linear static: geometric nonlinearity off
+    if analysis is not None and analysis.nlgeom:
+        step = sk.Step(nlgeom=True, inc=analysis.max_increments)
+        step_keywords: list[Any] = [sk.Static(
+            init_time_inc=cfg.NL_INITIAL_INCREMENT,
+            time_period=cfg.STEP_TIME_PERIOD,
+            min_time_inc=cfg.NL_MIN_INCREMENT,
+            max_time_inc=cfg.NL_MAX_INCREMENT,
+        )]
+    else:
+        step = sk.Step(nlgeom=False)  # linear static: geometric nonlinearity off
+        step_keywords = [sk.Static()]
     model.add_steps(step)
-    step_keywords: list[Any] = [sk.Static()]
 
     entity_dims = {k.upper(): v for k, v in (entity_dims or {}).items()}
 
@@ -357,7 +373,13 @@ def build_model(
     ])
     step.add_step_keywords(*step_keywords)
 
-    log.info("Model assembled: linear static, nlgeom off, unit system %s", cfg.UNIT_SYSTEM)
+    nlgeom_on = analysis is not None and analysis.nlgeom
+    log.info(
+        "Model assembled: %s, unit system %s",
+        "geometrically nonlinear static, nlgeom on" if nlgeom_on
+        else "linear static, nlgeom off",
+        cfg.UNIT_SYSTEM,
+    )
     return metadata
 
 

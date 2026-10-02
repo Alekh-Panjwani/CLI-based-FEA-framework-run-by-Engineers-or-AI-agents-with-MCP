@@ -593,5 +593,33 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             f"See {solver_log}."
         )
 
+    # Completion gate, applied to EVERY run, linear included. CalculiX can
+    # exit status 0 with no *ERROR text and still have written an .frd whose
+    # step never reached its full time period (e.g. it kept subdividing
+    # increments, ran into its increment budget, and gave up without a
+    # fatal error). Nothing above this point would have caught that - a
+    # clean exit code and a non-empty .frd are necessary, not sufficient.
+    # WINDOWS-UNTESTED [W-030]: .sta/.cvg column layout and ccx2paraview file naming
+    # assumed identical on the Windows CalculiX build | RISK: LOW | VERIFY: run the
+    # large-deflection benchmark on Windows and compare .sta rows and vtu names
+    from solving.solve_status import parse_sta
+
+    sta_path = working_dir / f"{jobname}.sta"
+    sta_rows = parse_sta(sta_path) if sta_path.is_file() else []
+    if not sta_rows:
+        raise PipelineError(
+            f"CalculiX exited cleanly and wrote a result file, but its .sta file "
+            f"({sta_path}) is missing or has no completed increments. 0% of the "
+            f"load was applied. The results are partial and must not be used. "
+            f"See {solver_log}."
+        )
+    final_fraction = sta_rows[-1]["tot_time"] / cfg.STEP_TIME_PERIOD
+    if sta_rows[-1]["tot_time"] < cfg.STEP_TIME_PERIOD - 1e-6:
+        raise PipelineError(
+            f"CalculiX exited cleanly, but the step only reached "
+            f"{final_fraction:.1%} of its full time period ({sta_path}). "
+            f"The results are partial and must not be used. See {solver_log}."
+        )
+
     log.info("Solve complete. Results: %s (%.1f kB)", frd_path, frd_path.stat().st_size / 1024)
     return frd_path

@@ -127,3 +127,26 @@ VALIDATION_REL_TOL = 0.05
 """Relative tolerance used when comparing a solved result against an analytical
 closed-form solution. 5% accommodates the shear deflection that Euler-Bernoulli
 beam theory omits, provided the beam is reasonably slender (L/h >= 20)."""
+
+# --------------------------------------------------------------------------- #
+# Geometric nonlinearity (large deflection), v1
+# --------------------------------------------------------------------------- #
+
+STEP_TIME_PERIOD = 1.0
+"""Duration of the *STATIC step. The full load is always applied over this one
+time period - there is no multi-stage loading in v1."""
+
+NL_INITIAL_INCREMENT = 0.1
+"""Size of the first time increment for a geometrically nonlinear step."""
+
+NL_MIN_INCREMENT = 1e-5
+"""Smallest increment CalculiX may subdivide down to before giving up."""
+
+NL_MAX_INCREMENT = 1.0
+"""Largest increment CalculiX may take in a single step."""
+
+VALIDATION_LARGE_DEFLECTION_REL_TOL = 0.01
+"""Relative tolerance for the large-deflection validation case, against the
+closed-form elastica solution. Provisional - see Gate 5 of the nonlinear v1
+implementation prompt: justified only if the Phase B benchmark runs stay
+inside it, not tuned to make them pass."""

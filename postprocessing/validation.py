@@ -20,6 +20,7 @@ not an error. The Timoshenko value, which includes shear, is computed alongside
 and is the more honest comparison for a stubby beam.
 """
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -532,5 +533,214 @@ def validate_cantilever(
     log.info(
         "Validation: simulated %.6g mm vs Euler-Bernoulli %.6g mm (%+.3f%%) -> %s",
         simulated, euler, error_euler * 100.0, "PASS" if result.passed else "FAIL",
+    )
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# Large deflection (geometric nonlinearity) - closed-form elastica
+# --------------------------------------------------------------------------- #
+
+def elastica_tip(alpha: float, steps: int = 4000) -> tuple[float, float, float]:
+    """
+    Closed-form large-deflection solution for a cantilever under a transverse
+    tip load that keeps a FIXED GLOBAL DIRECTION as the beam deforms (not a
+    follower load) - the elastica.
+
+    Non-dimensionalised by beam length L: alpha = P*L^2/(E*I) is the loading
+    parameter. The beam's own curvature equation (theta' = w, w' = -alpha*cos
+    theta, in arc-length coordinates s/L in [0, 1]) is integrated by RK4 from
+    the tip (s=1, known moment/curvature w=0 there... actually from the free
+    end inward is not how this is set up - see below) using a shooting method
+    on the unknown base curvature c = theta'(0), adjusting c until the
+    integrated curvature reaches zero at the free end (w(1) = 0, the free-end
+    boundary condition: zero bending moment at the tip).
+
+    Args:
+        alpha: Dimensionless load parameter, P*L^2/(E*I). Must be positive.
+        steps: RK4 integration steps along the beam's arc length.
+
+    Returns:
+        Tuple of (v/L, u/L, tip_rotation_rad): transverse tip deflection
+        fraction, axial shortening fraction, and tip rotation in radians.
+
+    Raises:
+        ValueError: If alpha is not positive.
+    """
+    if alpha <= 0:
+        raise ValueError("alpha must be positive")
+
+    def integrate(c):
+        h = 1.0 / steps
+        th, w, x, y = 0.0, c, 0.0, 0.0
+
+        def f(th, w):
+            return w, -alpha * math.cos(th), math.cos(th), math.sin(th)
+
+        for _ in range(steps):
+            k1 = f(th, w)
+            k2 = f(th + 0.5 * h * k1[0], w + 0.5 * h * k1[1])
+            k3 = f(th + 0.5 * h * k2[0], w + 0.5 * h * k2[1])
+            k4 = f(th + h * k3[0], w + h * k3[1])
+            th += h * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]) / 6
+            w += h * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]) / 6
+            x += h * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]) / 6
+            y += h * (k1[3] + 2 * k2[3] + 2 * k3[3] + k4[3]) / 6
+        return th, w, x, y
+
+    lo, hi = 0.0, alpha
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if integrate(mid)[1] > 0.0:
+            hi = mid
+        else:
+            lo = mid
+    th, w, x, y = integrate(0.5 * (lo + hi))
+    return y, 1.0 - x, th
+
+
+@dataclass
+class LargeDeflectionValidationResult:
+    """Outcome of comparing a geometrically nonlinear FE result against the
+    closed-form elastica solution."""
+
+    case: str
+    alpha: float
+    simulated_deflection: float
+    reference_deflection: float
+    relative_error_deflection: float
+    simulated_shortening: float
+    reference_shortening: float
+    relative_error_shortening: float
+    tolerance: float
+    linear_prediction: float
+    linear_relative_error: float
+    passed: bool
+
+    def report(self) -> str:
+        status = "PASS" if self.passed else "FAIL"
+        return "\n".join([
+            "LARGE-DEFLECTION VALIDATION",
+            "=" * 60,
+            f"Case               : {self.case}",
+            f"Loading parameter  : alpha = P*L^2/(E*I) = {self.alpha:.6g}",
+            "",
+            f"Tip deflection (v) : FE {self.simulated_deflection:.6g} mm vs "
+            f"closed-form {self.reference_deflection:.6g} mm   "
+            f"(error {self.relative_error_deflection:+.3%})",
+            f"Shortening (u)     : FE {self.simulated_shortening:.6g} mm vs "
+            f"closed-form {self.reference_shortening:.6g} mm   "
+            f"(error {self.relative_error_shortening:+.3%})",
+            "",
+            f"For context, the SMALL-deflection (linear) prediction P*L^3/(3*E*I) "
+            f"is {self.linear_prediction:.6g} mm,",
+            f"which differs from the closed-form large-deflection value by "
+            f"{self.linear_relative_error:+.3%} - this is exactly the effect",
+            "geometric nonlinearity is meant to capture; it is not an error in",
+            "either calculation.",
+            "",
+            f"Tolerance          : {self.tolerance:.1%}, applied to both deflection "
+            f"and shortening",
+            f"Result             : {status}",
+        ]) + "\n"
+
+
+def validate_cantilever_large_deflection(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    analytical_spec: dict[str, Any],
+    material: dict[str, Any],
+    tolerance: float | None = None,
+) -> LargeDeflectionValidationResult:
+    """
+    Compare a geometrically nonlinear FE result against the closed-form
+    elastica solution for a cantilever under a fixed-direction transverse tip
+    load.
+
+    Reuses validate_cantilever's own conventions exactly (see its docstring
+    and this module's recon notes): E from material["youngs_modulus"], the
+    target face's nodes from node_sets[target], a direction index (0/1/2) for
+    the load/deflection axis, and height as the section dimension PARALLEL to
+    the load (width perpendicular). validate_cantilever itself has no notion
+    of which global axis is the beam's own length axis - it only consumes
+    magnitudes - so this adds an optional "axis" spec key (0/1/2, default 0,
+    matching fixtures/make_test_beam.py's own length-along-x convention) to
+    know which axis to measure shortening along.
+
+    Args:
+        parsed: Output of frd_parser.parse_frd.
+        node_sets: Mapping of tag name to node ids, keyed by the spec's "target".
+        analytical_spec: Dictionary with "target", "direction" (0/1/2), "force",
+            "length", "width", "height", and optionally "axis" (0/1/2, default 0)
+            and "tolerance".
+        material: Material definition dictionary.
+        tolerance: Overrides the spec's tolerance if given.
+
+    Returns:
+        A LargeDeflectionValidationResult.
+    """
+    direction = int(analytical_spec["direction"])
+    axis = int(analytical_spec.get("axis", 0))
+    target = str(analytical_spec["target"]).upper()
+    force = float(analytical_spec["force"])
+    length = float(analytical_spec["length"])
+    width = float(analytical_spec["width"])
+    height = float(analytical_spec["height"])
+    youngs_modulus = float(material["youngs_modulus"])
+    if tolerance is None:
+        tolerance = float(
+            analytical_spec.get("tolerance", cfg.VALIDATION_LARGE_DEFLECTION_REL_TOL)
+        )
+
+    second_moment = width * height ** 3 / 12.0
+    alpha = abs(force) * length ** 2 / (youngs_modulus * second_moment)
+
+    v_over_l, u_over_l, _tip_rotation = elastica_tip(alpha)
+    reference_deflection = length * v_over_l
+    reference_shortening = length * u_over_l
+
+    face_nodes = node_sets[target]
+    simulated_deflection = abs(measure_face_deflection(parsed, face_nodes, direction))
+    # Shortening is the beam getting SHORTER along its own axis as it bends -
+    # the mean axial displacement is negative (moves back toward the fixed
+    # end), so shortening is minus that mean, per the task's own convention.
+    simulated_shortening = -measure_face_deflection(parsed, face_nodes, axis)
+
+    error_deflection = (
+        (simulated_deflection - reference_deflection) / reference_deflection
+        if reference_deflection else 0.0
+    )
+    shortening_floor = max(abs(reference_shortening), 1e-3 * length)
+    error_shortening = (simulated_shortening - reference_shortening) / shortening_floor
+
+    linear_prediction = abs(force) * length ** 3 / (3.0 * youngs_modulus * second_moment)
+    linear_relative_error = (
+        (linear_prediction - reference_deflection) / reference_deflection
+        if reference_deflection else 0.0
+    )
+
+    passed = abs(error_deflection) <= tolerance and abs(error_shortening) <= tolerance
+
+    result = LargeDeflectionValidationResult(
+        case="cantilever_large_deflection",
+        alpha=alpha,
+        simulated_deflection=simulated_deflection,
+        reference_deflection=reference_deflection,
+        relative_error_deflection=error_deflection,
+        simulated_shortening=simulated_shortening,
+        reference_shortening=reference_shortening,
+        relative_error_shortening=error_shortening,
+        tolerance=tolerance,
+        linear_prediction=linear_prediction,
+        linear_relative_error=linear_relative_error,
+        passed=passed,
+    )
+
+    log.info(
+        "Validation: alpha=%.6g, deflection FE %.6g mm vs elastica %.6g mm (%+.3f%%), "
+        "shortening FE %.6g mm vs elastica %.6g mm (%+.3f%%) -> %s",
+        alpha, simulated_deflection, reference_deflection, error_deflection * 100.0,
+        simulated_shortening, reference_shortening, error_shortening * 100.0,
+        "PASS" if passed else "FAIL",
     )
     return result
