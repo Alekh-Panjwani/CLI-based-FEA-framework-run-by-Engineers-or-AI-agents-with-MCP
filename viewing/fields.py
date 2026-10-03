@@ -38,6 +38,12 @@ expects. S_worst is unchanged (column 3).
 STRAIN is out of scope: nothing requests it from the solver (see the
 *EL FILE / *NODE FILE lines in a run's own .inp), so it is never present in
 a .vtu and never appears in this table.
+
+The one strain-like exception is the equivalent plastic strain (PEEQ), which a
+plastic run requests on purpose. CalculiX writes it as a scalar block named
+"PE"; the catalogue entry below reads that array. The array name in the .vtu is
+PROVISIONAL until a real plastic run's .vtu has been inspected (plasticity step
+A3b): if the name is wrong the entry is simply not offered, never wrong.
 """
 
 from dataclasses import dataclass
@@ -71,6 +77,7 @@ FIELD_CATALOGUE: list[FieldSpec] = [
     FieldSpec("U_z", "Displacement Z", "U", 2, "mm"),
     FieldSpec("RF", "Reaction force magnitude", "RF", None, "N", magnitude=True),
     FieldSpec("ERROR", "Solver stress error indicator", "ERROR", None, "%"),
+    FieldSpec("PEEQ", "Equivalent plastic strain (dimensionless)", "PE", None, ""),
 ]
 
 _BY_KEY = {spec.key: spec for spec in FIELD_CATALOGUE}
@@ -126,5 +133,12 @@ def extract_scalar(mesh, field: FieldSpec):
         scalar_name = field.key
         mesh.point_data[scalar_name] = values
         return values, scalar_name
+
+    if raw.ndim == 2 and raw.shape[1] == 1:
+        # A scalar stored as a one-column array (e.g. plastic strain): flatten
+        # it so it contours like any other scalar field.
+        values = raw[:, 0]
+        mesh.point_data[field.key] = values
+        return values, field.key
 
     return raw, field.source

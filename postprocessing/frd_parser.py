@@ -10,6 +10,7 @@ No visualisation is produced. The v1 trust gate is the analytical comparison in
 `validation.py`, not a picture.
 """
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from pygccx.result_reader import FrdResult
 from pygccx.tools import stress_tools
 
 from core.logging_setup import PipelineError, get_logger
+from core.materials import material_loader
 
 log = get_logger(__name__)
 
@@ -94,6 +96,8 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
             stress         (n, 6) float array, MPa, ordered xx yy zz xy yz zx
             mises          (n,)   float array, MPa
         Stress keys are absent if stress output was not requested.
+        peeq           (n,)   float array, equivalent plastic strain - present
+                              only when the run requested it (plastic runs).
 
     Raises:
         PipelineError: If the file has no displacement result set.
@@ -161,6 +165,18 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
     else:
         log.warning("No stress results in %s - displacement only.", frd_path.name)
 
+    # Equivalent plastic strain: present only when the run requested PEEQ on
+    # its element file (plastic runs). CalculiX writes that block under the
+    # name "PE" and aliases a request for PE to PEEQ, so it is a scalar, never
+    # a tensor. Absent for every elastic run, which keeps their parsed results
+    # exactly as they were.
+    pe_sets = result.get_result_sets_by(entity=enums.EFrdEntities.PE)
+    if pe_sets:
+        parsed["peeq"] = (
+            pe_sets[-1].get_values_by_ids(node_ids.tolist())
+            .astype(np.float64).reshape(-1)
+        )
+
     log.info(
         "Parsed %d nodes. Max displacement magnitude %.6g mm%s",
         len(node_ids),
@@ -219,6 +235,158 @@ light, so the margin is worth stating rather than leaving the reader to divide
 two numbers themselves."""
 
 
+PEEQ_YIELDED_THRESHOLD = 1e-6
+"""PROVISIONAL. A maximum equivalent plastic strain at or below this means the
+part did not yield. The solver writes exactly zero for an elastic point, so this
+only absorbs file rounding. Recorded as a placeholder, not derived."""
+
+PEEQ_CURVE_LIMIT_REL_TOL = 1e-3
+"""PROVISIONAL. Plastic strain is extrapolated from integration points to nodes,
+so a nodal value can overshoot slightly. A maximum within this fraction above
+the last strain on the material's curve is not flagged as beyond the curve.
+Recorded as a placeholder, not derived."""
+
+
+def plastic_status(parsed: dict[str, Any],
+                   material: dict[str, Any] | None) -> dict[str, Any] | None:
+    """
+    Structured status of a plastic result, or None when the material has no
+    plasticity curve. PURE DATA: no prose, every value a plain number, bool,
+    string or None, so an automated caller never has to parse a sentence.
+
+    "state" is one of "elastic", "yielded", "beyond_curve", "peeq_unavailable"
+    (see plastic_narrative() for what each means in words). "passed" is True
+    for "elastic" and "yielded" and False otherwise.
+    """
+    if material is None or not material_loader.has_plasticity(material):
+        return None
+
+    curve = material[material_loader.PLASTICITY_KEY]["hardening_curve"]
+    perfectly_plastic = len(curve) == 1
+    initial_yield = float(curve[0]["true_stress"])
+    curve_limit = None if perfectly_plastic else float(curve[-1]["plastic_strain"])
+    peak_mises = float(np.max(parsed["mises"])) if "mises" in parsed else None
+
+    max_peeq = None
+    nodes_yielded = None
+    nodes_total = None
+    peeq = parsed.get("peeq")
+    if peeq is None or np.size(peeq) == 0 or not np.all(np.isfinite(peeq)):
+        state = "peeq_unavailable"
+    else:
+        peeq = np.asarray(peeq, dtype=np.float64)
+        max_peeq = float(np.max(peeq))
+        nodes_total = int(peeq.size)
+        nodes_yielded = int(np.count_nonzero(peeq > PEEQ_YIELDED_THRESHOLD))
+        if max_peeq <= PEEQ_YIELDED_THRESHOLD:
+            state = "elastic"
+        elif (curve_limit is not None
+              and max_peeq > curve_limit * (1.0 + PEEQ_CURVE_LIMIT_REL_TOL)):
+            state = "beyond_curve"
+        else:
+            state = "yielded"
+
+    return {
+        "state": state,
+        "passed": state in ("elastic", "yielded"),
+        "max_peeq": max_peeq,
+        "curve_limit_peeq": curve_limit,
+        "perfectly_plastic": perfectly_plastic,
+        "initial_yield_mpa": initial_yield,
+        "peak_mises_mpa": peak_mises,
+        "nodes_yielded": nodes_yielded,
+        "nodes_total": nodes_total,
+    }
+
+
+def plastic_narrative(status: dict[str, Any]) -> tuple[str, str]:
+    """(headline, detail) in plain English for a plastic_status() dict. Prose
+    assembled FROM the data; never a source of it."""
+    state = status["state"]
+    initial_yield = status["initial_yield_mpa"]
+    peak = status["peak_mises_mpa"]
+    peak_text = f"{peak:.6g} MPa" if peak is not None else "not available"
+
+    if state == "peeq_unavailable":
+        return (
+            "PLASTIC MATERIAL - PLASTIC STRAIN NOT AVAILABLE",
+            "This material has a plasticity curve, but no plastic-strain result "
+            "was found in these results, so it cannot be established whether or "
+            "how far the part has yielded. Treat the result as unverified.",
+        )
+
+    max_peeq = status["max_peeq"]
+    if state == "elastic":
+        return (
+            "No yielding: the part stayed elastic.",
+            f"Peak von Mises stress is {peak_text} against an initial yield of "
+            f"{initial_yield:g} MPa, and the equivalent plastic strain is zero "
+            f"everywhere. The plastic material behaved elastically in this run.",
+        )
+
+    if state == "beyond_curve":
+        return (
+            "*** PAST THE END OF THE HARDENING CURVE ***   RESULT NOT VALID",
+            f"Peak equivalent plastic strain is {max_peeq:.4g}, beyond the last "
+            f"strain the material's curve defines ({status['curve_limit_peeq']:g}). "
+            f"Past that point the solver holds the stress constant instead of "
+            f"following any material data, so stresses and displacements where "
+            f"this happens are not valid. Extend the curve with data, reduce the "
+            f"load, or choose a different material.",
+        )
+
+    coverage = (
+        "The material is perfectly plastic, so stress is capped at the yield and "
+        "plastic strain is not bounded by any curve."
+        if status["perfectly_plastic"]
+        else f"The curve covers plastic strain up to {status['curve_limit_peeq']:g}."
+    )
+    return (
+        "PLASTIC RESULT: the part has yielded.",
+        f"Peak equivalent plastic strain is {max_peeq:.4g} "
+        f"({status['nodes_yielded']} of {status['nodes_total']} nodes yielded); "
+        f"peak von Mises stress is {peak_text} against an initial yield of "
+        f"{initial_yield:g} MPa. {coverage}",
+    )
+
+
+def plastic_banner(status: dict[str, Any]) -> str:
+    """The last-thing-on-screen banner for a plastic result. Empty for the
+    "elastic" state, for the same reason the elastic banner stays quiet when
+    all is well: a banner on every run trains the reader to ignore it."""
+    if status["state"] == "elastic":
+        return ""
+    import textwrap
+
+    headline, detail = plastic_narrative(status)
+    rule = "=" * 70
+    body = "\n".join(
+        textwrap.wrap(detail, width=66, initial_indent="  ", subsequent_indent="  ")
+    )
+    return f"{rule}\n  {headline}\n{body}\n{rule}"
+
+
+def write_plasticity_report(parsed: dict[str, Any], material: dict[str, Any],
+                            results_dir: Path) -> dict[str, Any]:
+    """
+    Write results/plasticity_report.json (structured, machine-readable, the
+    plasticity counterpart of solve_report.json) and return the status dict.
+    Raises PipelineError for a material with no plasticity curve - it is only
+    ever called for a plastic run.
+    """
+    status = plastic_status(parsed, material)
+    if status is None:
+        raise PipelineError(
+            "write_plasticity_report was called for a material with no plasticity curve."
+        )
+    results_dir = Path(results_dir)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    (results_dir / "plasticity_report.json").write_text(
+        json.dumps(status, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return status
+
+
 def check_yield(parsed: dict[str, Any], material: dict[str, Any]) -> str:
     """
     Compare peak von Mises stress against the material's yield strength.
@@ -245,6 +413,14 @@ def check_yield(parsed: dict[str, Any], material: dict[str, Any]) -> str:
     Returns:
         A block of text for the summary. Empty if there is nothing to say.
     """
+    # A material with a plasticity curve is judged on its plastic strain, not
+    # by comparing stress with yield: exceeding the INITIAL yield is the whole
+    # point of a plastic analysis, not a reason to call the result invalid.
+    plastic = plastic_status(parsed, material)
+    if plastic is not None:
+        headline, detail = plastic_narrative(plastic)
+        return _wrap(f"{headline}\n{detail}")
+
     if "mises" not in parsed:
         return ""
 
@@ -305,7 +481,12 @@ def yield_banner(parsed: dict[str, Any], material: dict[str, Any] | None) -> str
     every single run would train the reader to ignore it, which is exactly what
     a warning must not do.
     """
-    if material is None or "mises" not in parsed:
+    if material is None:
+        return ""
+    plastic = plastic_status(parsed, material)
+    if plastic is not None:
+        return plastic_banner(plastic)
+    if "mises" not in parsed:
         return ""
 
     yield_strength = material.get("yield_strength")

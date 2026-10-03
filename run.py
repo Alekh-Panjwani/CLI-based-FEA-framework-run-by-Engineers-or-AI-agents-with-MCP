@@ -349,6 +349,13 @@ def run(
             f"{solve_report['final_load_fraction']:.0%} of the load applied."
         )
 
+    # Plastic runs ONLY: write the structured plastic status next to the
+    # results (the plasticity counterpart of solve_report.json). A run with no
+    # plasticity curve in its material executes nothing here, so its outputs
+    # stay byte-for-byte identical.
+    if material_loader.has_plasticity(material):
+        frd_parser.write_plasticity_report(parsed, material, results_dir)
+
     if export_vtu:
         from viewing import vtu_export
         vtu_export.frd_to_vtu(frd_path)

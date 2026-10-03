@@ -522,7 +522,18 @@ def _data_key_numbers(results_dir: Path, material: dict[str, Any] | None) -> dic
     yield_headline = None
     yield_detail = None
     yield_status = None
+    plastic = None
     if parsed is not None and material is not None:
+        plastic = frd_parser.plastic_status(parsed, material)
+    if plastic is not None:
+        # Plastic material: the structured state is the source of truth, not
+        # the banner text. yield_status is the constant "plastic" so a reader
+        # of an elastic run's vocabulary ("exceeds", "approaching") is never
+        # handed a plastic run's.
+        yield_headline, yield_detail = frd_parser.plastic_narrative(plastic)
+        yield_status = "plastic"
+        data["plasticity"] = plastic
+    elif parsed is not None and material is not None:
         banner = frd_parser.yield_banner(parsed, material)
         if banner:
             yield_status = "exceeds" if "EXCEEDS YIELD" in banner else "approaching"
@@ -551,10 +562,21 @@ def _html_key_numbers(section: dict[str, Any]) -> str:
     if data.get("max_von_mises_clean_mpa") is not None:
         rows.append(f"<tr><th>Max von Mises (clean, away from constraints)</th>"
                     f"<td>{data['max_von_mises_clean_mpa']:.6g} MPa</td></tr>")
+    plasticity = data.get("plasticity")
+    if plasticity is not None and plasticity.get("max_peeq") is not None:
+        rows.append(
+            f"<tr><th>Max equivalent plastic strain</th>"
+            f"<td>{plasticity['max_peeq']:.6g}</td></tr>"
+        )
     if not rows:
         return "<p><em>No key numbers were available for this run.</em></p>"
 
-    cls = {"exceeds": "fail", "approaching": "warn"}.get(data.get("yield_status"), "pass")
+    if plasticity is not None:
+        cls = {"beyond_curve": "fail", "peeq_unavailable": "warn"}.get(
+            plasticity["state"], "pass"
+        )
+    else:
+        cls = {"exceeds": "fail", "approaching": "warn"}.get(data.get("yield_status"), "pass")
     parts = ['<table class="data">', *rows, "</table>"]
     parts.append(
         f'<div class="check {cls}">'

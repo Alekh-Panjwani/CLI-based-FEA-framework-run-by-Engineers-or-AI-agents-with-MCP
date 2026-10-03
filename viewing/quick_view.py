@@ -378,9 +378,11 @@ def quick_view(
     if material is not None and "S_Mises" in mesh.point_data:
         import numpy as np
         from postprocessing import frd_parser
-        banner = frd_parser.yield_banner(
-            {"mises": np.asarray(mesh.point_data["S_Mises"])}, material
-        )
+        banner_input = {"mises": np.asarray(mesh.point_data["S_Mises"])}
+        peeq_source = field_catalogue.get_field("PEEQ").source
+        if peeq_source in mesh.point_data:
+            banner_input["peeq"] = np.asarray(mesh.point_data[peeq_source]).reshape(-1)
+        banner = frd_parser.yield_banner(banner_input, material)
         if banner:
             log.info("Yield banner:\n%s", banner)
 
