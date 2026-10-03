@@ -586,3 +586,84 @@ def check_validation_consistency(loads: list[dict], validation: dict | None) -> 
             f"target '{target}'."
         )
     return None
+
+
+def check_validation_matches_loads(loads: list[dict], validation: dict | None) -> str | None:
+    """
+    Strict, solve-time version of the same idea as check_validation_consistency()
+    above, used by run.py as a hard refusal rather than copy_run_menu's soft
+    "update to match?" prompt. Deliberately a SEPARATE function rather than a
+    change to check_validation_consistency(), because the two have genuinely
+    different contracts that a shared implementation cannot satisfy at once:
+
+      - check_validation_consistency() matches only when exactly ONE force-type
+        LOADS entry targets VALIDATION["target"] (len(matches) != 1: return None,
+        a deliberate no-op for the copy-run UI, which only ever edits a single
+        force) and uses a flat absolute tolerance (1e-9).
+      - This function SUMS the vector component along VALIDATION["direction"]
+        over EVERY force-type entry in LOADS (not filtered by target - a run
+        can validate against the combined effect of multiple loads along one
+        axis) and uses a relative tolerance (1e-3, with an absolute floor of
+        1e-9 for a near-zero comparison), per this feature's own task.
+
+    For the "pressure" key: compares ABSOLUTE MAGNITUDE only against every
+    pressure-type LOADS entry's own "magnitude", never signed. Checked during
+    this task's own P4 read of postprocessing/validation.py: both
+    validate_cantilever_udl's analytical_spec["pressure"] and
+    cantilever_udl_tip_deflection() consume `abs(pressure)` internally, and the
+    validator carries its own SEPARATE "expected_sign" spec key specifically
+    for sign-checking the measured deflection direction - a strong signal that
+    this codebase does not treat a pressure value's sign alone as trustworthy.
+    Comparing magnitude only here is intentionally more lenient on sign than
+    the force rule, not an oversight.
+
+    Returns a plain, failure-ready message (naming both numbers and where each
+    is defined) if they disagree, or None if there is nothing to check (no
+    VALIDATION, VALIDATION has neither "force"+"direction" nor "pressure" - for
+    example nafems_le10 - or VALIDATION has "force" without "direction").
+    """
+    if not validation:
+        return None
+
+    if "force" in validation and "direction" in validation:
+        direction = validation["direction"]
+        if not isinstance(direction, int):
+            return None
+        total = 0.0
+        for entry in loads:
+            if entry.get("type") != "force":
+                continue
+            vector = entry.get("vector", [])
+            if 0 <= direction < len(vector):
+                total += float(vector[direction])
+        validation_force = float(validation["force"])
+        tolerance = max(1e-3 * max(abs(validation_force), abs(total)), 1e-9)
+        if abs(total - validation_force) > tolerance:
+            return (
+                f"VALIDATION force ({validation_force:g}, run_config.py's "
+                f"VALIDATION block) disagrees with the load actually applied "
+                f"({total:g} N, the sum of LOADS' force component(s) along "
+                f"direction {direction}) - the validation would compare "
+                f"against a different load than the one applied."
+            )
+        return None
+
+    if "pressure" in validation:
+        validation_pressure = abs(float(validation["pressure"]))
+        pressure_loads = [e for e in loads if e.get("type") == "pressure"]
+        if not pressure_loads:
+            return None
+        magnitudes = [abs(float(e["magnitude"])) for e in pressure_loads]
+        tolerance = max(1e-3 * max(validation_pressure, max(magnitudes)), 1e-9)
+        if not any(abs(validation_pressure - m) <= tolerance for m in magnitudes):
+            applied = ", ".join(f"{m:g}" for m in magnitudes)
+            return (
+                f"VALIDATION pressure ({validation_pressure:g} MPa magnitude, "
+                f"run_config.py's VALIDATION block) disagrees with the load "
+                f"actually applied ({applied} MPa magnitude, LOADS' pressure "
+                f"entry/entries) - the validation would compare against a "
+                f"different load than the one applied."
+            )
+        return None
+
+    return None

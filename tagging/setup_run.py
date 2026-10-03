@@ -810,8 +810,14 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     print("=" * 66)
 
     if existing_config is not None:
+        old_material = getattr(existing_config, "MATERIAL", None)
+        if not isinstance(old_material, str) or not old_material:
+            raise PipelineError(
+                f"{config_path} defines no MATERIAL (or MATERIAL is not a "
+                f"non-empty string) - fix it by hand before editing this run."
+            )
         change_lines = _build_change_summary(
-            old_material=existing_config.MATERIAL,
+            old_material=old_material,
             old_constraints=list(getattr(existing_config, "CONSTRAINTS", [])),
             old_loads=list(getattr(existing_config, "LOADS", [])),
             new_material=material,

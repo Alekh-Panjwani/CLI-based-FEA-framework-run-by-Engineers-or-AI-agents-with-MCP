@@ -171,7 +171,25 @@ def run(
     if validation_spec and validation_spec.get("target"):
         required_tags.add(str(validation_spec["target"]).upper())
 
-    material_name = str(getattr(run_config, "MATERIAL"))
+    # The load lives in LOADS and, for a case that checks force or pressure,
+    # again in VALIDATION - nothing outside the copy-a-run menu's own soft
+    # warning checks the two agree, so a hand-edit of one without the other
+    # gives a confident but meaningless PASS or FAIL. Refused, never silently
+    # trusted; no override. Load/material/ANALYSIS edits are unaffected - this
+    # only compares LOADS against VALIDATION's own "force"/"direction" or
+    # "pressure" keys.
+    from tagging import config_patch
+
+    validation_mismatch = config_patch.check_validation_matches_loads(loads, validation_spec)
+    if validation_mismatch:
+        raise PipelineError(validation_mismatch)
+
+    material_name = getattr(run_config, "MATERIAL", None)
+    if not isinstance(material_name, str) or not material_name:
+        raise PipelineError(
+            "run_config.py defines no MATERIAL (or MATERIAL is not a non-empty "
+            "string) - add a line such as MATERIAL = \"ss304\"."
+        )
     material = material_loader.load_material(material_name)
 
     # ANALYSIS is parsed and its v1 scope limits enforced before meshing or
