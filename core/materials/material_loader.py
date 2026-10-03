@@ -10,6 +10,7 @@ See `sources.md` for the provenance of every value in the library.
 """
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,132 @@ REQUIRED_FIELDS = (
     "youngs_modulus",
     "poissons_ratio",
 )
+
+# Optional plasticity block. A material that carries this key declares a
+# von Mises isotropic hardening curve. The block is validated strictly: a
+# malformed curve would otherwise reach the solver and produce a confident,
+# incorrect result.
+PLASTICITY_KEY = "plasticity"
+PLASTICITY_BLOCK_KEYS = ("model", "stress_measure", "strain_measure", "hardening_curve")
+PLASTICITY_MODEL = "von_mises_isotropic"
+PLASTICITY_STRESS_MEASURE = "true"
+PLASTICITY_STRAIN_MEASURE = "equivalent_plastic_logarithmic"
+CURVE_POINT_KEYS = ("plastic_strain", "true_stress")
+
+
+def has_plasticity(material: dict[str, Any]) -> bool:
+    """Return True when a loaded material declares a plasticity block."""
+    return PLASTICITY_KEY in material
+
+
+def _is_real_number(value: Any) -> bool:
+    """True for a finite int or float. A bool is rejected explicitly, since
+    bool is a subclass of int in Python."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _validate_plasticity(name: str, data: dict[str, Any]) -> None:
+    """
+    Validate the plasticity block of material `name`. Called only when the
+    block is present. Raises PipelineError on the first problem found.
+
+    The curve is the von Mises TRUE stress against EQUIVALENT PLASTIC
+    LOGARITHMIC strain, first point at exactly zero plastic strain (first
+    yielding). A single-point curve is legal and means perfect plasticity.
+    """
+    block = data[PLASTICITY_KEY]
+    if not isinstance(block, dict):
+        raise PipelineError(
+            f"Material '{name}': the '{PLASTICITY_KEY}' block must be a JSON object."
+        )
+
+    unknown = sorted(set(block) - set(PLASTICITY_BLOCK_KEYS))
+    if unknown:
+        raise PipelineError(
+            f"Material '{name}': the '{PLASTICITY_KEY}' block has unknown key(s): "
+            f"{', '.join(unknown)}. Allowed keys: {', '.join(PLASTICITY_BLOCK_KEYS)}."
+        )
+    missing = [key for key in PLASTICITY_BLOCK_KEYS if key not in block]
+    if missing:
+        raise PipelineError(
+            f"Material '{name}': the '{PLASTICITY_KEY}' block is missing key(s): "
+            f"{', '.join(missing)}."
+        )
+
+    for key, expected in (
+        ("model", PLASTICITY_MODEL),
+        ("stress_measure", PLASTICITY_STRESS_MEASURE),
+        ("strain_measure", PLASTICITY_STRAIN_MEASURE),
+    ):
+        if block[key] != expected:
+            raise PipelineError(
+                f"Material '{name}': '{key}' must be '{expected}' (the only "
+                f"supported value), got {block[key]!r}."
+            )
+
+    curve = block["hardening_curve"]
+    if not isinstance(curve, list) or not curve:
+        raise PipelineError(
+            f"Material '{name}': 'hardening_curve' must be a non-empty list of points."
+        )
+
+    strains: list[float] = []
+    stresses: list[float] = []
+    for index, point in enumerate(curve, start=1):
+        label = f"Material '{name}': hardening_curve point {index}"
+        if not isinstance(point, dict):
+            raise PipelineError(f"{label} must be an object.")
+        if set(point) != set(CURVE_POINT_KEYS):
+            raise PipelineError(
+                f"{label} must have exactly the keys "
+                f"{', '.join(CURVE_POINT_KEYS)}, got {', '.join(sorted(point)) or 'none'}."
+            )
+        for key in CURVE_POINT_KEYS:
+            if not _is_real_number(point[key]):
+                raise PipelineError(
+                    f"{label}: '{key}' must be a finite number, got {point[key]!r}."
+                )
+        strains.append(float(point["plastic_strain"]))
+        stresses.append(float(point["true_stress"]))
+
+    if strains[0] != 0.0:
+        raise PipelineError(
+            f"Material '{name}': the hardening curve must start at a plastic_strain "
+            f"of exactly 0.0 (first yielding), got {strains[0]!r}. If the strain and "
+            f"stress columns are swapped, swap them back."
+        )
+    for index in range(1, len(strains)):
+        if not strains[index] > strains[index - 1]:
+            raise PipelineError(
+                f"Material '{name}': plastic_strain must be strictly increasing, but "
+                f"point {index + 1} ({strains[index]!r}) does not exceed point {index} "
+                f"({strains[index - 1]!r})."
+            )
+        if stresses[index] < stresses[index - 1]:
+            raise PipelineError(
+                f"Material '{name}': true_stress must not decrease along the curve "
+                f"(softening is not supported), but point {index + 1} "
+                f"({stresses[index]!r}) is below point {index} ({stresses[index - 1]!r})."
+            )
+    if not all(stress > 0.0 for stress in stresses):
+        raise PipelineError(
+            f"Material '{name}': every true_stress must be positive."
+        )
+
+    yield_strength = data.get("yield_strength")
+    if yield_strength is not None:
+        if not _is_real_number(yield_strength) or not math.isclose(
+            float(yield_strength), stresses[0], rel_tol=1e-9, abs_tol=0.0
+        ):
+            raise PipelineError(
+                f"Material '{name}': yield_strength ({yield_strength!r}) does not "
+                f"equal the first hardening_curve point's true_stress ({stresses[0]!r}). "
+                f"The two must agree, or remove yield_strength."
+            )
 
 
 def available_materials() -> list[str]:
@@ -92,6 +219,9 @@ def load_material(name: str) -> dict[str, Any]:
             f"admissible range for an isotropic solid (-1.0 < nu < 0.5)."
         )
 
+    if PLASTICITY_KEY in data:
+        _validate_plasticity(name, data)
+
     log.info(
         "Loaded material '%s' (%s): E = %.4g MPa, nu = %.4g",
         name,
@@ -99,4 +229,12 @@ def load_material(name: str) -> dict[str, Any]:
         data["youngs_modulus"],
         poisson,
     )
+    if PLASTICITY_KEY in data:
+        curve = data[PLASTICITY_KEY]["hardening_curve"]
+        log.info(
+            "Material '%s' declares plasticity: %d hardening point(s)%s",
+            name,
+            len(curve),
+            " (perfectly plastic)" if len(curve) == 1 else "",
+        )
     return data
