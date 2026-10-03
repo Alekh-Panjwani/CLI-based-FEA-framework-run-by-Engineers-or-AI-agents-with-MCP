@@ -41,9 +41,10 @@ a .vtu and never appears in this table.
 
 The one strain-like exception is the equivalent plastic strain (PEEQ), which a
 plastic run requests on purpose. CalculiX writes it as a scalar block named
-"PE"; the catalogue entry below reads that array. The array name in the .vtu is
-PROVISIONAL until a real plastic run's .vtu has been inspected (plasticity step
-A3b): if the name is wrong the entry is simply not offered, never wrong.
+"PE" in the .frd, but ccx2paraview's own conversion writes the .vtu point-data
+array under the name "PEEQ" (confirmed by inspecting a real plastic run's .vtu,
+plasticity step A3b), so the catalogue entry below reads that array name, not
+"PE".
 """
 
 from dataclasses import dataclass
@@ -77,7 +78,7 @@ FIELD_CATALOGUE: list[FieldSpec] = [
     FieldSpec("U_z", "Displacement Z", "U", 2, "mm"),
     FieldSpec("RF", "Reaction force magnitude", "RF", None, "N", magnitude=True),
     FieldSpec("ERROR", "Solver stress error indicator", "ERROR", None, "%"),
-    FieldSpec("PEEQ", "Equivalent plastic strain (dimensionless)", "PE", None, ""),
+    FieldSpec("PEEQ", "Equivalent plastic strain (dimensionless)", "PEEQ", None, ""),
 ]
 
 _BY_KEY = {spec.key: spec for spec in FIELD_CATALOGUE}

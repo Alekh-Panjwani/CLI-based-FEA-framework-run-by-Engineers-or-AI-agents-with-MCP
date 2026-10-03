@@ -224,22 +224,22 @@ class FakeMesh:
 class PlasticStrainFieldTests(unittest.TestCase):
     def test_catalogue_entry(self):
         spec = fields.get_field("PEEQ")
-        self.assertEqual(spec.source, "PE")
+        self.assertEqual(spec.source, "PEEQ")
         self.assertIsNone(spec.component)
 
     def test_offered_only_when_present(self):
-        keys = [s.key for s in fields.available_fields(["U", "PE"])]
+        keys = [s.key for s in fields.available_fields(["U", "PEEQ"])]
         self.assertIn("PEEQ", keys)
         self.assertNotIn("PEEQ", [s.key for s in fields.available_fields(["U"])])
 
     def test_one_column_array_is_flattened(self):
-        mesh = FakeMesh(PE=np.full((4, 1), 0.01))
+        mesh = FakeMesh(PEEQ=np.full((4, 1), 0.01))
         values, name = fields.extract_scalar(mesh, fields.get_field("PEEQ"))
         self.assertEqual(values.shape, (4,))
         self.assertIn(name, mesh.point_data)
 
     def test_flat_array_is_unchanged(self):
-        mesh = FakeMesh(PE=np.full(4, 0.01))
+        mesh = FakeMesh(PEEQ=np.full(4, 0.01))
         values, name = fields.extract_scalar(mesh, fields.get_field("PEEQ"))
         self.assertEqual(values.shape, (4,))
 

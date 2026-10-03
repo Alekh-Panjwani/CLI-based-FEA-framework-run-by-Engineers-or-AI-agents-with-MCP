@@ -211,20 +211,6 @@ def run(
     )
     refuse_unsupported(analysis_options, loads, symmetry_plane)
 
-    # TEMPORARY (plasticity step A2): the ANALYSIS key, its refusals and the
-    # material cross-check above are in place, but the solver side (the
-    # *PLASTIC card, the incremental step, plastic-strain output and a
-    # run-aware yield banner) is built in step A3. Until then a plastic run
-    # must stop rather than be solved as if purely elastic. STEP A3 REMOVES
-    # THIS BLOCK.
-    if analysis_options.plasticity:
-        raise PipelineError(
-            "Plasticity is configured correctly for this run (material curve, "
-            "ANALYSIS key and combinations all check out), but the solver side "
-            "of plasticity is not built yet, so the run is stopped rather than "
-            "solved as if purely elastic."
-        )
-
     # ------------------------------------------------------- mesh precondition
     # Meshing is no longer triggered implicitly here - it happens exclusively
     # through the "Mesh (Create/Edit)" menu (cli.py's project_menu), tracked
@@ -325,10 +311,11 @@ def run(
     frd_parser.save_results(parsed, results_dir, material=material,
                              clean_stress_text=clean_stress_text)
 
-    # Nonlinear solve report: nlgeom runs ONLY. A linear run's summary.txt
-    # and console output stay byte-for-byte identical to before this
-    # feature existed - nothing below this guard executes for one.
-    if analysis_options.nlgeom:
+    # Nonlinear solve report: nlgeom runs and plastic runs ONLY (both are
+    # solved incrementally). A linear run's summary.txt and console output
+    # stay byte-for-byte identical to before these features existed -
+    # nothing below this guard executes for one.
+    if analysis_options.nlgeom or analysis_options.plasticity:
         from solving import solve_status
 
         sta_rows = solve_status.parse_sta(results_dir / f"{jobname}.sta")
@@ -353,8 +340,9 @@ def run(
     # results (the plasticity counterpart of solve_report.json). A run with no
     # plasticity curve in its material executes nothing here, so its outputs
     # stay byte-for-byte identical.
+    plastic_result = None
     if material_loader.has_plasticity(material):
-        frd_parser.write_plasticity_report(parsed, material, results_dir)
+        plastic_result = frd_parser.write_plasticity_report(parsed, material, results_dir)
 
     if export_vtu:
         from viewing import vtu_export
@@ -393,6 +381,16 @@ def run(
     # ------------------------------------------------------------- validation
     spec = validation_spec
     exit_code = 0
+    if plastic_result is not None and not plastic_result["passed"]:
+        # A plastic result that is not valid (past the end of the hardening
+        # curve, or with no plastic strain to judge by) is reported loudly,
+        # written in full so it can be inspected, and signalled structurally
+        # through the exit code, exactly like a failed validation.
+        log.error(
+            "The plastic result is not valid (state: %s). The pipeline ran but "
+            "the result is not trusted.", plastic_result["state"],
+        )
+        exit_code = 2
     if spec:
         log.stage("--- Validation stage ---")
         case = str(spec.get("case", "")).lower()

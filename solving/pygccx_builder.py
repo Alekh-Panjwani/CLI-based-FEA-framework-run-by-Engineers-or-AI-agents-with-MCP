@@ -41,8 +41,13 @@ from pygccx import step_keywords as sk
 
 from core import pipeline_config as cfg
 from core.logging_setup import PipelineError, get_logger
+from core.materials import material_loader
 from meshing.physical_groups import BODY_GROUP_NAME
-from solving.analysis_options import AnalysisOptions
+from solving.analysis_options import (
+    AnalysisOptions,
+    check_material_matches_analysis,
+    refuse_unsupported,
+)
 
 log = get_logger(__name__)
 
@@ -154,7 +159,11 @@ def build_model(
             an instance with nlgeom=False is the existing linear-static path,
             UNCHANGED - the generated .inp is byte-identical to before this
             parameter existed. nlgeom=True switches the step to geometric
-            nonlinearity (see the step/keyword assembly below).
+            nonlinearity (see the step/keyword assembly below). plasticity=True
+            adds the material's *PLASTIC card, uses the incremental step even
+            with nlgeom off, and requests PEEQ; it is refused here for a
+            material with no plasticity curve, and for a material that has one
+            when plasticity is off.
 
     Returns:
         Metadata about what was applied, for logging and post-processing.
@@ -162,7 +171,22 @@ def build_model(
     mesh = model.mesh
     metadata: dict[str, Any] = {"constraints": [], "loads": [], "pilot_nodes": {}}
 
-    model.add_model_keywords(mk.Heading("FEA_pipeline_linear_static"))
+    # Plasticity: the pairing of material and ANALYSIS is re-checked here, not
+    # only in run.py, because this is a second entry point. A material with a
+    # plasticity curve must never be built without its *PLASTIC card, and
+    # plasticity must never be requested for a material that has no curve.
+    options = analysis if analysis is not None else AnalysisOptions()
+    plastic = options.plasticity
+    check_material_matches_analysis(
+        options, material["name"], material_loader.has_plasticity(material)
+    )
+    if plastic:
+        refuse_unsupported(options, loads, None)
+
+    model.add_model_keywords(
+        mk.Heading("FEA_pipeline_plastic_static" if plastic
+                   else "FEA_pipeline_linear_static")
+    )
 
     # ---------------------------------------------------------------- material
     ccx_material = mk.Material(material["name"].upper())
@@ -171,7 +195,21 @@ def build_model(
         elset=mesh.get_el_set_by_name(BODY_GROUP_NAME),
         material=ccx_material,
     )
-    model.add_model_keywords(ccx_material, elastic, solid_section)
+    material_keywords: list[Any] = [ccx_material, elastic]
+    if plastic:
+        # Von Mises isotropic hardening: true stress against equivalent plastic
+        # strain, stress first (the order CalculiX and pygccx expect). A
+        # one-point curve is perfect plasticity. The curve was validated by
+        # material_loader.load_material().
+        curve = material[material_loader.PLASTICITY_KEY]["hardening_curve"]
+        material_keywords.append(
+            mk.Plastic(
+                stress=[float(point["true_stress"]) for point in curve],
+                strain=[float(point["plastic_strain"]) for point in curve],
+            )
+        )
+    material_keywords.append(solid_section)
+    model.add_model_keywords(*material_keywords)
 
     # ------------------------------------------------------------- constraints
     if not constraints:
@@ -214,8 +252,11 @@ def build_model(
     if not loads:
         raise PipelineError("The run configuration defines no loads.")
 
-    if analysis is not None and analysis.nlgeom:
-        step = sk.Step(nlgeom=True, inc=analysis.max_increments)
+    # A plastic run always uses the incremental step, even with nlgeom off:
+    # plasticity is path dependent, so the load is applied in increments the
+    # solver may cut back. nlgeom stays exactly as the ANALYSIS says.
+    if analysis is not None and (analysis.nlgeom or analysis.plasticity):
+        step = sk.Step(nlgeom=analysis.nlgeom, inc=analysis.max_increments)
         step_keywords: list[Any] = [sk.Static(
             init_time_inc=cfg.NL_INITIAL_INCREMENT,
             time_period=cfg.STEP_TIME_PERIOD,
@@ -367,16 +408,23 @@ def build_model(
         metadata["loads"].append(load_metadata)
 
     # ------------------------------------------------------------ result output
+    element_results = [enums.EElFileResults.S]
+    if plastic:
+        # Equivalent plastic strain. CalculiX aliases a request for PE to PEEQ
+        # (Phase 0, confirmed by a real solver warning), so this is a scalar;
+        # no plastic-strain tensor is available through *EL FILE.
+        element_results.append(enums.EElFileResults.PEEQ)
     step_keywords.extend([
         sk.NodeFile([enums.ENodeFileResults.U, enums.ENodeFileResults.RF]),
-        sk.ElFile([enums.EElFileResults.S]),
+        sk.ElFile(element_results),
     ])
     step.add_step_keywords(*step_keywords)
 
     nlgeom_on = analysis is not None and analysis.nlgeom
     log.info(
         "Model assembled: %s, unit system %s",
-        "geometrically nonlinear static, nlgeom on" if nlgeom_on
+        "plastic static (incremental step, PEEQ requested), nlgeom off" if plastic
+        else "geometrically nonlinear static, nlgeom on" if nlgeom_on
         else "linear static, nlgeom off",
         cfg.UNIT_SYSTEM,
     )

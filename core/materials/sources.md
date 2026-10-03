@@ -106,3 +106,38 @@ material, handbook, or datasheet.
 
 **Entered:** 2026-10-03, when the geometrically nonlinear static (v1)
 capability and its own large-deflection validation case were added.
+
+---
+
+## benchmark_plastic — BENCHMARK-ONLY bilinear elastic-plastic material
+
+| Property | Value | Notes |
+|---|---|---|
+| Young's modulus | 21 000 MPa | Specified by the benchmark |
+| Poisson's ratio | 0.3 | Specified by the benchmark |
+| Density | 7.8 × 10⁻⁹ t/mm³ | Not used by a static solve |
+| Yield strength (initial) | 24 MPa | Specified; equals the first curve point |
+| Tangent modulus | 4 200 MPa | Specified; gives the plastic slope below |
+| Plastic slope H | 5 250 MPa | H = E·Et/(E − Et) = 21000·4200/16800 |
+
+Hardening curve (true stress against equivalent plastic logarithmic strain):
+(0, 24), (0.01, 76.5), (0.02, 129.0), (0.05, 286.5) MPa. Each point is
+24 + 5250 × strain.
+
+**This is not a real engineering material.** The values define a benchmark
+problem; they are not a claim about any real steel. The curve is a bilinear
+material written out as a four-point table so that the pipeline's multilinear
+solver path is what gets tested. Past the last point CalculiX holds the stress
+constant (observed on CalculiX 2.23), so the curve is only meaningful up to a
+plastic strain of 0.05; the results side flags any result beyond it.
+
+**Do not use this entry for engineering analysis of a real part, under any
+circumstances.**
+
+**Source:** the NAFEMS R0049 PL-5 benchmark values (E, nu, yield, tangent
+modulus) as recorded in this project's plasticity design record, which cites
+the Ansys verification manual's reproduction of that benchmark. They were NOT
+transcribed from the NAFEMS publication itself in this pipeline; confirm
+against it before citing them externally.
+
+**Entered:** 2026-10-03, when the plasticity solver side was added.

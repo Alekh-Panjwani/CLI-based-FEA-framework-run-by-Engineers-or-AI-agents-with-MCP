@@ -1,0 +1,21 @@
+{
+  "name": "benchmark_plastic",
+  "display_name": "BENCHMARK-ONLY bilinear elastic-plastic material (not a real engineering material)",
+  "unit_system": "mm-N-MPa-t",
+  "youngs_modulus": 21000.0,
+  "poissons_ratio": 0.3,
+  "density": 7.8e-9,
+  "yield_strength": 24.0,
+  "plasticity": {
+    "model": "von_mises_isotropic",
+    "stress_measure": "true",
+    "strain_measure": "equivalent_plastic_logarithmic",
+    "hardening_curve": [
+      {"plastic_strain": 0.0, "true_stress": 24.0},
+      {"plastic_strain": 0.01, "true_stress": 76.5},
+      {"plastic_strain": 0.02, "true_stress": 129.0},
+      {"plastic_strain": 0.05, "true_stress": 286.5}
+    ]
+  },
+  "notes": "Specified values for the plasticity benchmark, not measured: E 21000 MPa, nu 0.3, yield 24 MPa, tangent modulus 4200 MPa (plastic slope 5250 MPa), following the NAFEMS R0049 PL-5 benchmark as reproduced in the Ansys verification manual. Do not use for engineering analysis of an actual part."
+}
