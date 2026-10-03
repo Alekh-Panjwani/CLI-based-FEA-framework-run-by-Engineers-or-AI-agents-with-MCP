@@ -24,6 +24,23 @@ import subprocess
 import sys
 from pathlib import Path
 
+# WINDOWS-UNTESTED [W-033]: importing readline here is assumed to fix backspace
+# across a wrapped line in every interactive prompt (ask_text, choose,
+# choose_with_default) by giving input() GNU readline's own line editing - the
+# standard, well-known Python behaviour of "importing readline anywhere makes
+# every later input() call in the process use it automatically" - confirmed only
+# by reading CPython's own documented behaviour, not by comparing a terminal
+# session with and without this import side by side on a real Windows console
+# (there is none here) | RISK: LOW | VERIFY: on a real Windows console, type a
+# line long enough to wrap and confirm backspace behaves the same with this
+# import present as pyreadline3-free Windows always has (readline is simply
+# absent there, so behaviour is unchanged by design - the guard exists so the
+# import never raises, not to add editing on Windows)
+try:
+    import readline  # noqa: F401  (line editing on macOS/Linux)
+except ImportError:
+    pass  # Windows has no readline; behaviour unchanged there
+
 from core.fs_safety import open_files_warning, remove_file, remove_tree
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input

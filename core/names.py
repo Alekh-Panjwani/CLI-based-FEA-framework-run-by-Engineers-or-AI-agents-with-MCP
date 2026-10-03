@@ -125,8 +125,9 @@ def ask_valid_name(
 ) -> str:
     """Ask until a valid name is given; return it.
 
-    `ask` is called as ask(question, default=default) and must return the typed
-    text (the menu's ask_text has this shape).
+    `ask` is called as ask(question, default=current_default) and must return
+    the typed text (the menu's ask_text has this shape: pressing Enter on an
+    empty line returns `current_default` unchanged, not an empty string).
 
     `raw_check`, if given, is called on the TYPED text first; it returns None if
     the text is acceptable, else the reason it is not. `transform`, if given,
@@ -138,9 +139,27 @@ def ask_valid_name(
     A `transform` WITHOUT a `raw_check` is refused with ValueError: cleaning typed
     text before checking it is exactly how "../x" once became "x" unnoticed.
 
-    A bad name is REJECTED with its reason and the question is asked again. After
-    `max_attempts` bad answers a PipelineError is raised, so a non-interactive
-    caller can never loop forever.
+    A bad name is REJECTED WITH ITS REASON and the question is asked again -
+    never silently replaced by the default. CORRECTED 2026-10-03: `ask_text`
+    itself substitutes the default for an empty line BEFORE this function ever
+    sees the answer, so a straightforward re-ask loop could not tell "the user
+    typed the default on purpose" apart from "the user typed nothing, and the
+    one invalid attempt before it got silently discarded" - exactly the
+    sequence that created run 0_1_2 unannounced (typed "01 copy run tes",
+    rejected correctly for its spaces, then Enter on the re-ask silently
+    reused the same bracketed default with no further confirmation). Fixed:
+    on a REJECTED attempt, the default offered for the next ask is changed
+    (never left as the same value, so Enter can never silently repeat the
+    previous situation) - to the cleaned name (spaces turned to underscores)
+    when spaces were the ONLY problem, announced explicitly ("Use '...'? Press
+    Enter to accept, or type another name."), so accepting it via Enter is a
+    real, visible choice; or to the EMPTY string for any other problem (bad
+    characters, a reserved name, a duplicate), so Enter asks again rather than
+    accepting anything. The name actually used is NEVER one the user did not
+    see offered and accept.
+
+    After `max_attempts` bad answers a PipelineError is raised, so a
+    non-interactive caller can never loop forever.
     """
     if transform is not None and raw_check is None:
         raise ValueError(
@@ -149,8 +168,9 @@ def ask_valid_name(
         )
     existing = list(existing)
     problem = ""
+    current_default = default
     for _ in range(max_attempts):
-        answer = ask(question, default=default)
+        answer = ask(question, default=current_default)
         problem = None
         if raw_check is not None:
             problem = raw_check(answer)
@@ -161,8 +181,27 @@ def ask_valid_name(
                 if candidate != answer.strip():
                     print("  Using the folder name '" + candidate + "'.")
                 return candidate
+
+        allowed = "ASCII letters, digits, underscore and hyphen"
         print("  That name cannot be used: " + problem + ".")
+        print("  Allowed characters: " + allowed + ".")
+
+        spaces_only = " " in answer and not any(
+            c for c in answer if not (c.isalnum() or c in "_- ")
+        )
+        if spaces_only:
+            cleaned = answer.strip().replace(" ", "_")
+            cleaned_problem = check_directory_name(cleaned, existing=existing)
+            if cleaned_problem is None:
+                print(
+                    "  Names cannot contain spaces. Use '" + cleaned + "'? "
+                    "Press Enter to accept, or type another name."
+                )
+                current_default = cleaned
+                continue
+
         print("  Please try another name.")
+        current_default = ""
     raise PipelineError(
         "No valid name was given after " + str(max_attempts)
         + " attempts (last problem: " + problem + ")."
