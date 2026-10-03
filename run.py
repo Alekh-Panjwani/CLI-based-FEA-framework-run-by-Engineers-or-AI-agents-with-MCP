@@ -34,7 +34,11 @@ from core import pipeline_config as cfg  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from core.materials import material_loader  # noqa: E402
 from core.names import solver_jobname  # noqa: E402
-from solving.analysis_options import parse_analysis, refuse_unsupported  # noqa: E402
+from solving.analysis_options import (  # noqa: E402
+    check_material_matches_analysis,
+    parse_analysis,
+    refuse_unsupported,
+)
 
 log = get_logger("run")
 
@@ -200,7 +204,26 @@ def run(
     # (see meshing/mesh_state.py) - switching nlgeom on or off, or changing
     # max_increments, never changes the mesh and must never trigger a remesh.
     analysis_options = parse_analysis(getattr(run_config, "ANALYSIS", None))
+    # A material with a plasticity curve must never be solved as if elastic,
+    # and plasticity must never be switched on without a curve to apply.
+    check_material_matches_analysis(
+        analysis_options, material_name, material_loader.has_plasticity(material)
+    )
     refuse_unsupported(analysis_options, loads, symmetry_plane)
+
+    # TEMPORARY (plasticity step A2): the ANALYSIS key, its refusals and the
+    # material cross-check above are in place, but the solver side (the
+    # *PLASTIC card, the incremental step, plastic-strain output and a
+    # run-aware yield banner) is built in step A3. Until then a plastic run
+    # must stop rather than be solved as if purely elastic. STEP A3 REMOVES
+    # THIS BLOCK.
+    if analysis_options.plasticity:
+        raise PipelineError(
+            "Plasticity is configured correctly for this run (material curve, "
+            "ANALYSIS key and combinations all check out), but the solver side "
+            "of plasticity is not built yet, so the run is stopped rather than "
+            "solved as if purely elastic."
+        )
 
     # ------------------------------------------------------- mesh precondition
     # Meshing is no longer triggered implicitly here - it happens exclusively

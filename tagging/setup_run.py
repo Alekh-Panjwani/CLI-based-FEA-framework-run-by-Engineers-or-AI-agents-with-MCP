@@ -562,7 +562,24 @@ def render_config(material: str,
             'asymmetric load must NOT declare this."""',
         ]
 
-    if analysis and analysis.get("nlgeom"):
+    if analysis and analysis.get("plasticity") and analysis.get("nlgeom"):
+        raise PipelineError(
+            "Plasticity together with large deflection is not supported, so no "
+            "configuration is written for it."
+        )
+    if analysis and analysis.get("plasticity"):
+        max_increments = analysis.get("max_increments", 100)
+        lines += [
+            "",
+            f'ANALYSIS = {{"plasticity": True, "max_increments": {max_increments}}}',
+            '"""Plasticity: the material yields and then hardens along the stress-strain',
+            "curve in its own definition (core/materials/library), instead of staying",
+            "purely elastic. Required when the material has a plasticity curve, and",
+            "refused when it has none. Not yet supported together with large deflection,",
+            "an offset (eccentric) force load, a pressure load, or a symmetry plane -",
+            'the run is refused rather than risk an unvalidated combination."""',
+        ]
+    elif analysis and analysis.get("nlgeom"):
         max_increments = analysis.get("max_increments", 100)
         lines += [
             "",
@@ -739,7 +756,31 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     existing_analysis = getattr(existing_config, "ANALYSIS", None) if existing_config else None
     nlgeom_default = 2 if (existing_analysis and existing_analysis.get("nlgeom")) else 1
     analysis: dict[str, Any] | None = None
-    while True:
+    # A material with a plasticity curve is solved as plastic, always: it must
+    # never be solved as if elastic, so there is no option to decline. Large
+    # deflection is not offered for it either (plasticity with large deflection
+    # is refused in this version). Loading the material here also refuses a
+    # broken or unit-mismatched material file at setup instead of at run time.
+    material_is_plastic = material_loader.has_plasticity(
+        material_loader.load_material(material)
+    )
+    if material_is_plastic:
+        print()
+        print(f"      Material '{material}' has a plasticity curve, so this run is set up")
+        print("      as a plastic analysis (the material yields and hardens). Large")
+        print("      deflection is not offered together with plasticity yet.")
+        candidate = {"plasticity": True,
+                     "max_increments": analysis_options.DEFAULT_MAX_INCREMENTS}
+        try:
+            plastic_options = analysis_options.parse_analysis(candidate)
+            analysis_options.check_material_matches_analysis(
+                plastic_options, material, True
+            )
+            analysis_options.refuse_unsupported(plastic_options, loads, symmetry_plane)
+        except PipelineError as exc:
+            raise PipelineError(f"{exc} Nothing was written.") from exc
+        analysis = candidate
+    while not material_is_plastic:
         nlgeom_choice = ask_choice(
             "Should this analysis allow for large deflection?",
             [("no", "No - small deflections only (the standard analysis)"),
@@ -804,6 +845,8 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     print(f"  {'material':<20} {material}")
     if symmetry_plane:
         print(f"  {'symmetry':<20} {symmetry_plane} plane")
+    if analysis and analysis.get("plasticity"):
+        print(f"  {'plasticity':<20} yes (curve from the material)")
     if analysis and analysis.get("nlgeom"):
         print(f"  {'large deflection':<20} yes")
     print(f"  {'writing to':<20} {config_path}")

@@ -927,6 +927,12 @@ def copy_run_menu(project: str) -> None:
             if problem:
                 print(f"\n  {problem}\n")
                 continue
+            pair_problem = copy_run.validate_material_analysis(choice, snapshot.analysis)
+            if pair_problem:
+                print(f"\n  {pair_problem}")
+                print("  Changing between a plastic and a non-plastic material needs a "
+                      "new run: use 'Set up a new run'.\n")
+                continue
             result = config_patch.patch_material(current_text, choice)
             if not result.ok:
                 print(f"\n  {result.reason}\n")
@@ -936,6 +942,12 @@ def copy_run_menu(project: str) -> None:
             snapshot = copy_run.read_snapshot_from_text(current_text)
 
         elif action == "nlgeom":
+            if snapshot.analysis and snapshot.analysis.get("plasticity"):
+                print("\n  This run is a plastic analysis. Large deflection is not "
+                      "supported together with plasticity yet, and a plastic run's "
+                      "analysis settings are not edited here - use 'Set up a new "
+                      "run'.\n")
+                continue
             currently_on = bool(snapshot.analysis and snapshot.analysis.get("nlgeom"))
             turn_on = choose_with_default(
                 "Large deflection?",
@@ -968,6 +980,10 @@ def copy_run_menu(project: str) -> None:
             problem = copy_run.validate_new_analysis(
                 snapshot.loads, snapshot.symmetry_plane, new_analysis,
             )
+            if not problem:
+                problem = copy_run.validate_material_analysis(
+                    snapshot.material, new_analysis
+                )
             if problem:
                 print(f"\n  {problem}\n")
                 continue

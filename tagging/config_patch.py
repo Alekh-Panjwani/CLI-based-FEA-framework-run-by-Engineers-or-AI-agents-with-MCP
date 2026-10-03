@@ -325,6 +325,21 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     """
     tree = ast.parse(source)
     node = _find_assignment(tree, "ANALYSIS")
+    # This patcher only knows large-deflection blocks. A plasticity setting is
+    # never edited or silently dropped here: it is tied to the material, so
+    # changing it is done by setting up a new run.
+    if analysis and analysis.get("plasticity"):
+        return PatchResult(
+            False,
+            reason="Writing a plasticity ANALYSIS block is not supported here - "
+                   "use 'Set up a new run'.",
+        )
+    if node is not None and _analysis_declares_plasticity(node):
+        return PatchResult(
+            False,
+            reason="This run's ANALYSIS carries a plasticity setting, which is tied "
+                   "to its material and is not edited here - use 'Set up a new run'.",
+        )
     wants_block = bool(analysis and analysis.get("nlgeom"))
 
     if node is None:
@@ -378,6 +393,17 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     new_source = _splice(source, block_start, block_end, new_block)
     new_source = _ensure_analysis_trailer_comment(new_source)
     return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
+
+
+def _analysis_declares_plasticity(node: ast.Assign) -> bool:
+    """True when an ANALYSIS assignment is a dict literal carrying a
+    "plasticity" key."""
+    if not isinstance(node.value, ast.Dict):
+        return False
+    return any(
+        isinstance(key, ast.Constant) and key.value == "plasticity"
+        for key in node.value.keys
+    )
 
 
 def _find_following_docstring(tree: ast.Module, node: ast.Assign) -> tuple[int | None, int | None]:

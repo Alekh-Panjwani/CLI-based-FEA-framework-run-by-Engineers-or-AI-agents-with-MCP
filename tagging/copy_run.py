@@ -206,6 +206,8 @@ def summarize(snapshot: RunSnapshot) -> list[str]:
         )
     else:
         lines.append("Large deflection: off")
+    if snapshot.analysis and snapshot.analysis.get("plasticity"):
+        lines.append("Plasticity: ON (curve from the material)")
     if snapshot.validation:
         case = snapshot.validation.get("case", "?")
         force = snapshot.validation.get("force")
@@ -256,6 +258,25 @@ def validate_new_analysis(loads: list[dict[str, Any]], symmetry_plane: str | Non
     try:
         options = analysis_options.parse_analysis(candidate)
         analysis_options.refuse_unsupported(options, loads, symmetry_plane)
+    except PipelineError as exc:
+        return str(exc)
+    return None
+
+
+def validate_material_analysis(material_name: Any,
+                               analysis: dict[str, Any] | None) -> str | None:
+    """None if this material and this ANALYSIS (a dict or None) belong
+    together - a material with a plasticity curve needs plasticity on, and
+    plasticity needs a material with a curve - using the exact check run.py
+    applies; else the reason."""
+    if not isinstance(material_name, str):
+        return "This run's MATERIAL cannot be read - edit it by hand."
+    try:
+        material = material_loader.load_material(material_name)
+        options = analysis_options.parse_analysis(analysis)
+        analysis_options.check_material_matches_analysis(
+            options, material_name, material_loader.has_plasticity(material)
+        )
     except PipelineError as exc:
         return str(exc)
     return None

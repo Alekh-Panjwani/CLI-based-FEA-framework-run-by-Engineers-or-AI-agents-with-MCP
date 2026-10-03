@@ -18,7 +18,7 @@ from typing import Any
 
 from core.logging_setup import PipelineError
 
-ALLOWED_KEYS = {"nlgeom", "max_increments"}
+ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity"}
 DEFAULT_MAX_INCREMENTS = 100
 MAX_INCREMENTS_LIMIT = 10000
 
@@ -29,6 +29,7 @@ class AnalysisOptions:
 
     nlgeom: bool = False
     max_increments: int = DEFAULT_MAX_INCREMENTS
+    plasticity: bool = False
 
 
 def parse_analysis(spec: Any) -> AnalysisOptions:
@@ -59,6 +60,9 @@ def parse_analysis(spec: Any) -> AnalysisOptions:
     nlgeom = spec.get("nlgeom", False)
     if not isinstance(nlgeom, bool):
         raise PipelineError("ANALYSIS 'nlgeom' must be True or False.")
+    plasticity = spec.get("plasticity", False)
+    if not isinstance(plasticity, bool):
+        raise PipelineError("ANALYSIS 'plasticity' must be True or False.")
     inc = spec.get("max_increments", DEFAULT_MAX_INCREMENTS)
     if isinstance(inc, bool) or not isinstance(inc, int) \
             or not 1 <= inc <= MAX_INCREMENTS_LIMIT:
@@ -66,14 +70,13 @@ def parse_analysis(spec: Any) -> AnalysisOptions:
             f"ANALYSIS 'max_increments' must be a whole number from 1 to "
             f"{MAX_INCREMENTS_LIMIT}."
         )
-    return AnalysisOptions(nlgeom=nlgeom, max_increments=inc)
+    return AnalysisOptions(nlgeom=nlgeom, max_increments=inc, plasticity=plasticity)
 
 
-def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
-                       symmetry_plane: str | None) -> None:
-    """Version 1 scope limit: validated or refused, never silently wrong."""
-    if not options.nlgeom:
-        return
+def _unsupported_combinations(loads: list[dict[str, Any]],
+                              symmetry_plane: str | None) -> list[str]:
+    """Plain descriptions of the load and symmetry features that neither
+    large deflection nor plasticity has been validated with."""
     problems = []
     for entry in loads:
         name = str(entry.get("target", "?"))
@@ -86,11 +89,62 @@ def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
                 problems.append(f"the offset (eccentric) force on '{name}'")
     if symmetry_plane:
         problems.append("the symmetry plane")
-    if problems:
+    return problems
+
+
+def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
+                       symmetry_plane: str | None) -> None:
+    """Version 1 scope limits: validated or refused, never silently wrong.
+
+    Large deflection and plasticity are each validated on their own, narrow
+    scope only. Their combination, and each with an offset force, a pressure
+    load or a symmetry plane, has not been checked at all, so it is refused.
+    """
+    if options.nlgeom and options.plasticity:
+        raise PipelineError(
+            "Plasticity together with large deflection is not yet supported. "
+            "Each has been validated on its own scope only; the combination has "
+            "not, so the run is refused rather than risk a wrong answer. Turn "
+            "large deflection off (a material with a plasticity curve needs "
+            "plasticity on), or choose a material without a plasticity curve."
+        )
+    if not (options.nlgeom or options.plasticity):
+        return
+    problems = _unsupported_combinations(loads, symmetry_plane)
+    if not problems:
+        return
+    if options.nlgeom:
         raise PipelineError(
             "Large-deflection analysis does not yet support: "
             + "; ".join(problems)
             + ". These have not been validated for geometric nonlinearity, so "
             "the run is refused rather than risk a wrong answer. Remove them, "
             "or turn large deflection off."
+        )
+    raise PipelineError(
+        "Plasticity analysis does not yet support: "
+        + "; ".join(problems)
+        + ". These have not been validated for plasticity, so the run is "
+        "refused rather than risk a wrong answer. Remove them, or choose a "
+        "material without a plasticity curve."
+    )
+
+
+def check_material_matches_analysis(options: AnalysisOptions, material_name: str,
+                                    material_is_plastic: bool) -> None:
+    """A material with a plasticity curve must never be solved as if elastic,
+    and plasticity must never be switched on for a material that has no curve."""
+    if material_is_plastic and not options.plasticity:
+        raise PipelineError(
+            f"Material '{material_name}' has a plasticity curve, but this run's "
+            f"ANALYSIS does not switch plasticity on. Solving it would treat the "
+            f"material as purely elastic and report stresses beyond yield as if "
+            f"they were valid, so the run is refused. Add \"plasticity\": True to "
+            f"ANALYSIS, or choose a material without a plasticity curve."
+        )
+    if options.plasticity and not material_is_plastic:
+        raise PipelineError(
+            f"ANALYSIS switches plasticity on, but material '{material_name}' has "
+            f"no plasticity curve, so there is nothing to apply. Choose a material "
+            f"with a plasticity curve, or remove \"plasticity\" from ANALYSIS."
         )
