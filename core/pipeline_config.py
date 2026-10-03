@@ -150,3 +150,22 @@ VALIDATION_LARGE_DEFLECTION_REL_TOL = 0.01
 closed-form elastica solution. Provisional - see Gate 5 of the nonlinear v1
 implementation prompt: justified only if the Phase B benchmark runs stay
 inside it, not tuned to make them pass."""
+
+# --------------------------------------------------------------------------- #
+# Plasticity validation (force-driven uniaxial bar), v1
+# --------------------------------------------------------------------------- #
+
+VALIDATION_PLASTIC_CONTROL_REL_TOL = 0.005
+"""PROVISIONAL, a placeholder not derived. Relative tolerance on the loaded-face
+displacement of the plastic bar's ELASTIC CONTROL (applied stress at or below
+yield): it sizes any boundary-condition or coupling error before a plasticity
+result is believed. If the control misses this, the boundary conditions are
+fixed before any plastic result is read. Chosen before the runs; to be justified
+only by the control's real error, never tuned to make a run pass."""
+
+VALIDATION_PLASTIC_REL_TOL = 0.01
+"""PROVISIONAL, a placeholder not derived. Relative tolerance on the loaded-face
+displacement of the plastic bar's plastic cases (applied stress above yield).
+It matches the large-deflection benchmark's recorded provisional value. Chosen
+before the runs; to be justified only by the real errors, never tuned to make a
+run pass."""

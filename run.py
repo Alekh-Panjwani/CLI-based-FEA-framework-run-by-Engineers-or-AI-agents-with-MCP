@@ -399,6 +399,7 @@ def run(
             "cantilever_udl": validation.validate_cantilever_udl,
             "nafems_le10": validation.validate_nafems_le10,
             "cantilever_large_deflection": validation.validate_cantilever_large_deflection,
+            "bar_bilinear_plastic": validation.validate_bar_bilinear_plastic,
         }
         if case not in validators:
             raise PipelineError(
@@ -412,6 +413,14 @@ def run(
                 '{"nlgeom": True} to this run\'s configuration, or choose a '
                 "different validation case."
             )
+        if case == "bar_bilinear_plastic" and not analysis_options.plasticity:
+            raise PipelineError(
+                "Validation case 'bar_bilinear_plastic' is only meaningful with "
+                "plasticity switched on. Add ANALYSIS = "
+                '{"plasticity": True} to this run\'s configuration, with a '
+                "material that has a plasticity curve, or choose a different "
+                "validation case."
+            )
         result = validators[case](
             parsed=parsed,
             node_sets=node_sets,
@@ -420,6 +429,14 @@ def run(
         )
         report = result.report()
         (results_dir / "validation.txt").write_text(report, encoding="utf-8")
+        if hasattr(result, "as_data"):
+            # Structured, machine-readable result. Only the newer validators
+            # provide as_data(); an existing validator writes nothing extra, so
+            # its outputs stay byte-for-byte unchanged.
+            (results_dir / "validation_report.json").write_text(
+                json.dumps(result.as_data(), indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
         print(report)
         if not result.passed:
             log.error("Validation FAILED. The pipeline ran but the result is not trusted.")

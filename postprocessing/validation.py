@@ -28,6 +28,7 @@ import numpy as np
 
 from core import pipeline_config as cfg
 from core.logging_setup import PipelineError, get_logger
+from core.materials import material_loader
 
 log = get_logger(__name__)
 
@@ -742,5 +743,280 @@ def validate_cantilever_large_deflection(
         alpha, simulated_deflection, reference_deflection, error_deflection * 100.0,
         simulated_shortening, reference_shortening, error_shortening * 100.0,
         "PASS" if passed else "FAIL",
+    )
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# Plastic bar: force-driven uniaxial bar, multilinear isotropic hardening
+# --------------------------------------------------------------------------- #
+
+def plastic_strain_at_stress(curve: list[dict[str, Any]], stress: float) -> float:
+    """
+    Equivalent plastic strain a force-driven bar reaches at a given uniaxial
+    stress: the piecewise-linear INVERSE of a material's hardening curve
+    (true stress against plastic strain, as validated by
+    material_loader.load_material).
+
+    Returns 0.0 at or below the initial yield (the first stress on the curve).
+
+    Raises:
+        PipelineError: if the stress is above what the curve can carry (above
+            its largest stress, or above the yield of a perfectly plastic
+            one-point curve) - a force-driven bar has no equilibrium there, so
+            there is no answer to compare with - or if it equals a stress level
+            on a flat segment, where the strain is indeterminate.
+    """
+    stresses = [float(point["true_stress"]) for point in curve]
+    strains = [float(point["plastic_strain"]) for point in curve]
+    if stress < 0.0:
+        raise PipelineError("plastic_strain_at_stress needs a stress magnitude, not a negative value.")
+
+    for index in range(len(curve) - 1):
+        if stresses[index] == stresses[index + 1] and stress == stresses[index]:
+            raise PipelineError(
+                f"The applied stress {stress:.6g} MPa equals a flat stretch of the "
+                f"material's hardening curve (perfectly plastic over a range of "
+                f"strain), where the plastic strain of a force-driven bar is "
+                f"indeterminate. Choose a different load."
+            )
+    if stress <= stresses[0]:
+        return 0.0
+    if len(curve) == 1 or stress > stresses[-1]:
+        raise PipelineError(
+            f"The applied stress {stress:.6g} MPa is above what the material's "
+            f"hardening curve can carry ({stresses[-1]:.6g} MPa). A force-driven bar "
+            f"has no equilibrium there, so there is no closed-form answer to "
+            f"compare with. Choose a smaller load."
+        )
+    for index in range(len(curve) - 1):
+        lower, upper = stresses[index], stresses[index + 1]
+        if upper > lower and lower <= stress <= upper:
+            fraction = (stress - lower) / (upper - lower)
+            return strains[index] + fraction * (strains[index + 1] - strains[index])
+    raise PipelineError("Internal error: the hardening curve could not be inverted.")
+
+
+def plastic_bar_reference(material: dict[str, Any], stress: float,
+                          length: float) -> tuple[float, float]:
+    """
+    Closed-form (small strain, linear geometry) elongation of a force-driven
+    uniaxial bar at a given stress, from the material's own curve.
+
+    Returns:
+        (elongation in mm, equivalent plastic strain).
+    """
+    curve = material[material_loader.PLASTICITY_KEY]["hardening_curve"]
+    plastic_strain = plastic_strain_at_stress(curve, stress)
+    total_strain = stress / float(material["youngs_modulus"]) + plastic_strain
+    return total_strain * length, plastic_strain
+
+
+@dataclass
+class PlasticBarValidationResult:
+    """Outcome of comparing a plastic uniaxial-bar solve against the closed form
+    derived from the material's own hardening curve."""
+
+    case: str
+    regime: str
+    applied_stress: float
+    expected_plastic_strain: float
+    simulated_elongation: float
+    reference_elongation: float
+    relative_error: float
+    tolerance: float
+    passed: bool
+    max_peeq: float | None = None
+    central_region_nodes: int = 0
+    central_mean_peeq: float | None = None
+    central_peeq_difference: float | None = None
+    central_mean_axial_stress: float | None = None
+    central_stress_relative_error: float | None = None
+
+    def report(self) -> str:
+        status = "PASS" if self.passed else "FAIL"
+        regime_text = (
+            "elastic control (applied stress at or below the initial yield)"
+            if self.regime == "elastic_control"
+            else "plastic (applied stress above the initial yield)"
+        )
+        lines = [
+            "PLASTIC BAR VALIDATION",
+            "=" * 60,
+            f"Case               : {self.case}",
+            f"Regime             : {regime_text}",
+            f"Applied stress     : {self.applied_stress:.6g} MPa (force / cross-section area)",
+            f"Expected plastic strain : {self.expected_plastic_strain:.6g}   "
+            f"(from the material's own curve)",
+            "",
+            f"Loaded face mean displacement : FE {self.simulated_elongation:.6g} mm vs "
+            f"closed-form {self.reference_elongation:.6g} mm   "
+            f"(error {self.relative_error:+.3%})",
+            "",
+            f"Tolerance          : {self.tolerance:.2%} (provisional placeholder, "
+            f"fixed before the runs)",
+            f"Result             : {status}",
+            "",
+            "Secondary evidence (reported, not part of the pass/fail):",
+        ]
+        if self.max_peeq is None and self.central_mean_peeq is None \
+                and self.central_mean_axial_stress is None:
+            lines.append("  not available (the results carry no plastic strain, "
+                         "node coordinates or stress)")
+        if self.max_peeq is not None:
+            lines.append(f"  Max plastic strain (whole model)   : {self.max_peeq:.6g}")
+        if self.central_mean_peeq is not None:
+            lines.append(
+                f"  Mean plastic strain, central half  : {self.central_mean_peeq:.6g} "
+                f"vs expected {self.expected_plastic_strain:.6g}   "
+                f"(difference {self.central_peeq_difference:+.3g}, "
+                f"{self.central_region_nodes} nodes)"
+            )
+        if self.central_mean_axial_stress is not None:
+            lines.append(
+                f"  Mean axial stress, central half    : "
+                f"{self.central_mean_axial_stress:.6g} MPa vs applied "
+                f"{self.applied_stress:.6g} MPa   "
+                f"(error {self.central_stress_relative_error:+.3%})"
+            )
+        lines += [
+            "",
+            "The closed form is derived from this material's own hardening curve, so",
+            "this checks the pipeline's solve (the plasticity card, the incremental",
+            "step and the output), not the curve data.",
+        ]
+        return "\n".join(lines) + "\n"
+
+    def as_data(self) -> dict[str, Any]:
+        """Plain numbers, strings and booleans for results/validation_report.json."""
+        return {
+            "case": self.case,
+            "passed": bool(self.passed),
+            "regime": self.regime,
+            "tolerance": float(self.tolerance),
+            "applied_stress_mpa": float(self.applied_stress),
+            "expected_plastic_strain": float(self.expected_plastic_strain),
+            "simulated_displacement_mm": float(self.simulated_elongation),
+            "reference_displacement_mm": float(self.reference_elongation),
+            "relative_error": float(self.relative_error),
+            "max_peeq": self.max_peeq,
+            "central_region_nodes": int(self.central_region_nodes),
+            "central_mean_peeq": self.central_mean_peeq,
+            "central_peeq_difference": self.central_peeq_difference,
+            "central_mean_axial_stress_mpa": self.central_mean_axial_stress,
+            "central_stress_relative_error": self.central_stress_relative_error,
+        }
+
+
+def validate_bar_bilinear_plastic(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    analytical_spec: dict[str, Any],
+    material: dict[str, Any],
+    tolerance: float | None = None,
+) -> PlasticBarValidationResult:
+    """
+    Compare a plastic uniaxial-bar solve against the closed form derived from
+    the material's own hardening curve (see plastic_bar_reference).
+
+    Args:
+        parsed: Output of frd_parser.parse_frd.
+        node_sets: Mapping of tag name to node ids, keyed by the spec's "target".
+        analytical_spec: Dictionary with "target" (the loaded end face),
+            "direction" (0/1/2, the bar's axis and the load direction), "force"
+            (N, signed), "length", "width", "height" (mm), and optionally
+            "tolerance", which overrides the regime default.
+        material: Material definition; it must carry a plasticity block.
+        tolerance: Overrides the spec's tolerance if given.
+
+    Returns:
+        A PlasticBarValidationResult.
+
+    Raises:
+        PipelineError: for a material with no plasticity curve, non-positive
+            dimensions, or a stress the curve cannot carry.
+    """
+    if not material_loader.has_plasticity(material):
+        raise PipelineError(
+            "Validation case 'bar_bilinear_plastic' needs a material with a "
+            "plasticity curve."
+        )
+    direction = int(analytical_spec["direction"])
+    target = str(analytical_spec["target"]).upper()
+    force = float(analytical_spec["force"])
+    length = float(analytical_spec["length"])
+    width = float(analytical_spec["width"])
+    height = float(analytical_spec["height"])
+    if length <= 0.0 or width <= 0.0 or height <= 0.0:
+        raise PipelineError(
+            "Validation case 'bar_bilinear_plastic' needs a positive length, "
+            "width and height."
+        )
+
+    applied_stress = abs(force) / (width * height)
+    reference, expected_plastic_strain = plastic_bar_reference(
+        material, applied_stress, length
+    )
+    regime = "plastic" if expected_plastic_strain > 0.0 else "elastic_control"
+    if tolerance is None:
+        tolerance = float(analytical_spec.get(
+            "tolerance",
+            cfg.VALIDATION_PLASTIC_REL_TOL if regime == "plastic"
+            else cfg.VALIDATION_PLASTIC_CONTROL_REL_TOL,
+        ))
+
+    simulated = abs(measure_face_deflection(parsed, node_sets[target], direction))
+    relative_error = (simulated - reference) / reference if reference else 0.0
+    passed = abs(relative_error) <= tolerance
+
+    max_peeq = None
+    central_nodes = 0
+    central_mean_peeq = None
+    central_peeq_difference = None
+    central_mean_stress = None
+    central_stress_error = None
+
+    peeq = parsed.get("peeq")
+    if peeq is not None and np.size(peeq) > 0:
+        max_peeq = float(np.max(peeq))
+    coordinates = parsed.get("coordinates")
+    if coordinates is not None:
+        positions = np.asarray(coordinates, dtype=float)[:, direction]
+        finite = np.isfinite(positions)
+        if finite.any():
+            relative = positions - np.min(positions[finite])
+            mask = finite & (relative >= 0.25 * length) & (relative <= 0.75 * length)
+            central_nodes = int(np.count_nonzero(mask))
+            if central_nodes:
+                if peeq is not None and np.size(peeq) == mask.size:
+                    central_mean_peeq = float(np.mean(np.asarray(peeq)[mask]))
+                    central_peeq_difference = central_mean_peeq - expected_plastic_strain
+                stress = parsed.get("stress")
+                if stress is not None:
+                    central_mean_stress = abs(float(np.mean(np.asarray(stress)[mask, direction])))
+                    central_stress_error = (central_mean_stress - applied_stress) / applied_stress
+
+    result = PlasticBarValidationResult(
+        case="bar_bilinear_plastic",
+        regime=regime,
+        applied_stress=applied_stress,
+        expected_plastic_strain=expected_plastic_strain,
+        simulated_elongation=simulated,
+        reference_elongation=reference,
+        relative_error=relative_error,
+        tolerance=tolerance,
+        passed=passed,
+        max_peeq=max_peeq,
+        central_region_nodes=central_nodes,
+        central_mean_peeq=central_mean_peeq,
+        central_peeq_difference=central_peeq_difference,
+        central_mean_axial_stress=central_mean_stress,
+        central_stress_relative_error=central_stress_error,
+    )
+    log.info(
+        "Validation: plastic bar (%s), sigma=%.6g MPa, ep=%.6g, displacement FE %.6g mm "
+        "vs closed-form %.6g mm (%+.3f%%), tolerance %.2f%% -> %s",
+        regime, applied_stress, expected_plastic_strain, simulated, reference,
+        relative_error * 100.0, tolerance * 100.0, "PASS" if passed else "FAIL",
     )
     return result
