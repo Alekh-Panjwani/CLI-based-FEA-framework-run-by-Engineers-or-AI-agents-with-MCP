@@ -204,6 +204,26 @@ same_dir.mkdir(parents=True)
 shutil.copyfile(run_dir / "run_config.py", same_dir / "run_config.py")
 shutil.copyfile(copy / "fixtures" / "mac_reference" / "mesh_state.json", same_dir / "mesh_state.json")
 shutil.copyfile(copy / "fixtures" / "mac_reference" / "mesh.msh", same_dir / "mesh.msh")
+# The fixture predates the stale-mesh check (meshing/mesh_state.py's
+# check_mesh_current, called by run.py before every solve) and carries no
+# mesh.mesh_inputs.json of its own ("Nothing in the pipeline reads this
+# folder" - fixtures/mac_reference/README.txt - true until this check
+# existed). Without one the check would refuse this run with "rebuild once
+# to record the mesh inputs", which is correct in general but wrong here:
+# this run's mesh.msh genuinely matches the current geometry/manifest/tags
+# (see the README: hex, 4 mm, FIXED_END + LOAD_FACE). Computed in the copy
+# itself, from its own current geometry and manifest, not hand-written.
+fp_code = (
+    "from pathlib import Path; from meshing import mesh_state; import json; "
+    "fp = mesh_state.compute_fingerprint("
+    "step_path=Path('projects/beam_cantilever/geometry/beam_400x20x20.step'), "
+    "manifest_path=Path('projects/beam_cantilever/tagging/tag_manifest.json'), "
+    "element_size=4.0, curvature_elements=0, "
+    "required_tags={'FIXED_END', 'LOAD_FACE'}); "
+    "mesh_state.save_fingerprint(Path('projects/beam_cantilever/runs/mac_mesh_run/mesh.msh'), fp)"
+)
+rc_fp, out_fp, err_fp, _ = _e2e.run_python(copy, ["-c", fp_code], _e2e.make_env(ccx, utf8=True))
+rec.check("PART 4 set-up: the Mac mesh's stale-mesh fingerprint was computed and written", rc_fp == 0, "rc=%s err=%r" % (rc_fp, _e2e.text(err_fp)[-300:]))
 rc, out, err, secs = _e2e.launch(copy, ["run", _e2e.PROJECT, same_name, "--no-vtu"], _e2e.make_env(ccx), elsewhere)
 stdout, stderr = _e2e.text(out), _e2e.text(err)
 rec.check("PART 4: the launcher run on the Mac's mesh exits with code 0 and shows no failure text", rc == 0 and not has_failure_text(stdout + stderr), "rc=%s stderr=%r stdout tail=%r" % (rc, stderr[-300:], stdout[-300:]))

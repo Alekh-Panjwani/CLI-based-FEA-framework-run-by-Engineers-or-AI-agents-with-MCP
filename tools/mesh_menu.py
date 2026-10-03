@@ -128,9 +128,13 @@ def build_run_mesh(
     project_config = load_config_module(project_dir / "project_config.py", "project_config")
     run_config = load_config_module(run_config_path, "run_config")
 
-    step_path = _find_step_file(project_dir)
+    from meshing import mesh_state
+
+    inputs = mesh_state.current_fingerprint_for_run(project_dir, run_name)
+    step_path = inputs["step_path"]
+    manifest_path = inputs["manifest_path"]
+    required_tags = inputs["required_tags"]
     mesh_path = run_dir / "mesh.msh"
-    required_tags = _required_tags(run_config)
     if not required_tags:
         raise PipelineError(
             f"{run_config_path} defines neither constraints nor loads - "
@@ -153,14 +157,16 @@ def build_run_mesh(
         verbose=verbose,
     )
 
-    # Keep meshing/mesh_state.py's own staleness fingerprint in sync too,
-    # so run.py's existing "reuse or rebuild" logic does not immediately
-    # consider this fresh mesh stale the next time a normal run touches
-    # it - reuses that module's own function, does not reimplement it.
-    from meshing import mesh_state
+    # Keep meshing/mesh_state.py's own staleness fingerprint in sync too.
+    # run.py calls meshing.mesh_state.check_mesh_current() before every
+    # solve, which compares this fingerprint against the run's live
+    # inputs and refuses the solve if they disagree - writing it here,
+    # via the same current_fingerprint_for_run() derivation that check
+    # uses, is what keeps a fresh build from being flagged stale the
+    # moment it is written.
     fingerprint_now = mesh_state.compute_fingerprint(
         step_path=step_path,
-        manifest_path=project_dir / "tagging" / "tag_manifest.json",
+        manifest_path=manifest_path,
         element_size=element_size,
         curvature_elements=curvature_elements,
         required_tags=required_tags,
@@ -192,10 +198,15 @@ def build_run_hex_mesh(
     parameter shapes are genuinely different, not a variant of the same
     call.
 
-    Does not update meshing/mesh_state.py's staleness fingerprint (unlike
-    build_run_mesh above) - that mechanism is tet/run.py-specific
-    (element_size + curvature_elements as its own inputs) and hex is not
-    wired into the solve flow yet regardless (Part 3b).
+    Writes meshing/mesh_state.py's staleness fingerprint the same way
+    build_run_mesh does above, so the stale-mesh check (run.py calls
+    meshing.mesh_state.check_mesh_current() before every solve,
+    regardless of mesher type) also covers hex-built meshes. Hex has no
+    single element_size/curvature_elements input the way tet does, so
+    the fingerprint records the representative average size (the same
+    value mesh_state.json itself stores - see save_state's own
+    docstring) and curvature_elements=0 as a fixed sentinel, consistent
+    for every hex build.
 
     Args:
         project_dir: Project root.
@@ -212,24 +223,16 @@ def build_run_hex_mesh(
         mesher_type/element_size (a representative average, see
         mesh_run_state.save_state's own docstring).
     """
-    import importlib.util
-    from types import ModuleType
-
-    from meshing import hex_mesher
+    from meshing import hex_mesher, mesh_state
 
     run_dir = _resolve_run_dir(project_dir, run_name)
     project_dir = Path(project_dir).resolve()
-    step_path = _find_step_file(project_dir)
     mesh_path = run_dir / "mesh.msh"
 
-    def load_config_module(path: Path, name: str) -> ModuleType:
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    run_config = load_config_module(run_dir / "run_config.py", "run_config")
-    required_tags = _required_tags(run_config)
+    inputs = mesh_state.current_fingerprint_for_run(project_dir, run_name)
+    step_path = inputs["step_path"]
+    manifest_path = inputs["manifest_path"]
+    required_tags = inputs["required_tags"]
     if not required_tags:
         raise PipelineError(
             f"{run_dir / 'run_config.py'} defines neither constraints nor loads - "
@@ -257,6 +260,15 @@ def build_run_hex_mesh(
     representative_size = (
         stats["axial_element_size"] + stats["cross_a_element_size"] + stats["cross_b_element_size"]
     ) / 3.0
+
+    fingerprint_now = mesh_state.compute_fingerprint(
+        step_path=step_path,
+        manifest_path=manifest_path,
+        element_size=representative_size,
+        curvature_elements=0,
+        required_tags=required_tags,
+    )
+    mesh_state.save_fingerprint(mesh_path, fingerprint_now)
 
     mesh_run_state.save_state(run_dir, mesh_run_state.MESHER_HEX, representative_size, stats)
 

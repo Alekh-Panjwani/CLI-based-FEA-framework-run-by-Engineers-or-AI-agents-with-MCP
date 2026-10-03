@@ -87,6 +87,67 @@ def compute_fingerprint(
     }
 
 
+def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, Any]:
+    """
+    Build the "current" fingerprint for a run from its live inputs: the
+    project's geometry file, its tag manifest, and the run's own
+    required tags (constraints + loads + validation target, the same
+    derivation run.py and tools/mesh_menu.py each use).
+
+    Build-time element_size/curvature_elements are NOT known to this
+    function - it only reads run_config.py and the project's own files,
+    never mesh_state.json (which records what was actually built, not
+    what the run currently asks for). Callers that need to COMPARE
+    against a build pass the build's own element_size/curvature_elements
+    separately; this function exists so every caller derives step_path,
+    manifest_path and required_tags identically, never reimplementing
+    that derivation.
+
+    Raises:
+        PipelineError: if the project's geometry file cannot be found
+            (same condition tools/mesh_menu.py and run.py already raise
+            on), via _find_step_file.
+    """
+    from core.logging_setup import PipelineError
+    import importlib.util
+    from types import ModuleType
+
+    project_dir = Path(project_dir).resolve()
+    run_dir = project_dir / "runs" / run_name
+    run_config_path = run_dir / "run_config.py"
+
+    def load_config_module(path: Path, name: str) -> ModuleType:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    run_config = load_config_module(run_config_path, f"run_config_{project_dir.name}_{run_name}")
+
+    geom_dir = project_dir / "geometry"
+    step_candidates = sorted(
+        p for p in geom_dir.glob("*") if p.suffix.lower() in (".step", ".stp")
+    )
+    if not step_candidates:
+        raise PipelineError(f"No STEP geometry file found in {geom_dir}")
+    step_path = step_candidates[0]
+
+    manifest_path = project_dir / "tagging" / "tag_manifest.json"
+
+    constraints = list(getattr(run_config, "CONSTRAINTS", []))
+    loads = list(getattr(run_config, "LOADS", []))
+    required_tags = {str(e["target"]).upper() for e in constraints + loads}
+    validation_spec = getattr(run_config, "VALIDATION", None)
+    if validation_spec and validation_spec.get("target"):
+        required_tags.add(str(validation_spec["target"]).upper())
+
+    return {
+        "step_path": step_path,
+        "manifest_path": manifest_path,
+        "required_tags": required_tags,
+    }
+
+
 def fingerprint_path(mesh_path: Path) -> Path:
     return Path(mesh_path).with_suffix(".mesh_inputs.json")
 
@@ -168,3 +229,98 @@ def mesh_needs_rebuilding(
     if change is None:
         return False, "the mesh is current"
     return True, change
+
+
+def check_mesh_current(project_dir: Path, run_name: str) -> tuple[bool, str]:
+    """
+    Read-only: is this run's mesh still valid for its current inputs?
+
+    Reuses mesh_needs_rebuilding()/describe_change() for geometry,
+    manifest, element_size and curvature_elements. Does NOT delegate the
+    "tags" comparison to describe_change(), because that compares the
+    tag list for equality - any load/constraint/validation edit that
+    merely changes WHICH tags a run refers to (without needing a tag the
+    mesh was never built with) would wrongly be flagged stale. The rule
+    here instead: refused only if the run now requires a tag that is not
+    among the tags the mesh was actually built with (mesh.mesh_inputs.json's
+    own "tags" list, which is also what the mesh's own physical groups
+    were restricted to at build time - see tools/mesh_menu.py and
+    meshing/mesher.py). A manifest edit is still caught separately by the
+    manifest_hash comparison above, since the manifest's own content
+    changed regardless of which tags a given run names.
+
+    Also cross-checks mesh_state.json's own "element_size" field against
+    the fingerprint's stored "element_size" - these are written by two
+    different call sites (mesh_run_state.save_state and
+    mesh_state.save_fingerprint) from the same build, so if they ever
+    disagree, mesh_state.json was hand-edited or corrupted independently
+    of the mesh that was actually built.
+
+    This function never writes or repairs anything. There is no override.
+
+    Returns:
+        (ok, message). message is a plain reason when ok is False,
+        "the mesh is current" when ok is True.
+    """
+    from meshing import mesh_run_state
+
+    run_dir = Path(project_dir) / "runs" / run_name
+    mesh_path = run_dir / "mesh.msh"
+
+    state = mesh_run_state.load_state(run_dir)
+    if state is None:
+        return False, "no mesh has been built yet"
+    if not mesh_path.is_file():
+        return False, "mesh state exists but mesh.msh is missing"
+
+    record_path = fingerprint_path(mesh_path)
+    if not record_path.is_file():
+        return False, "rebuild once to record the mesh inputs"
+
+    try:
+        stored = json.loads(record_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False, "the mesh's input record is unreadable - rebuild once to record it"
+
+    if stored.get("fingerprint_version") != FINGERPRINT_VERSION:
+        return False, "the mesh was built by an older version of the pipeline - rebuild once to record it"
+
+    inputs = current_fingerprint_for_run(project_dir, run_name)
+    current = compute_fingerprint(
+        step_path=inputs["step_path"],
+        manifest_path=inputs["manifest_path"],
+        element_size=stored.get("element_size", 0.0),
+        curvature_elements=stored.get("curvature_elements", 0),
+        required_tags=set(stored.get("tags", [])),
+    )
+
+    if stored.get("geometry_file") != current["geometry_file"]:
+        return False, (
+            f"the geometry file changed from {stored.get('geometry_file')} "
+            f"to {current['geometry_file']}"
+        )
+    if stored.get("geometry_hash") != current["geometry_hash"]:
+        return False, "the geometry file's contents changed"
+    if stored.get("manifest_hash") != current["manifest_hash"]:
+        return False, "the tagged faces and edges changed"
+
+    stored_fp_size = stored.get("element_size")
+    state_size = state.get("element_size")
+    if stored_fp_size is not None and state_size is not None:
+        if abs(float(stored_fp_size) - float(state_size)) > 1e-9:
+            return False, (
+                f"mesh_state.json's element_size ({state_size:g}) disagrees with "
+                f"the recorded mesh inputs ({float(stored_fp_size):g}) - rebuild "
+                f"once to record it"
+            )
+
+    required_tags = inputs["required_tags"]
+    stored_tags = set(stored.get("tags", []))
+    missing = required_tags - stored_tags
+    if missing:
+        return False, (
+            f"this run now needs tag(s) the mesh was not built with: "
+            f"{sorted(missing)}"
+        )
+
+    return True, "the mesh is current"

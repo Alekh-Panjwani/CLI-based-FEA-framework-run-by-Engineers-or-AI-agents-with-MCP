@@ -321,7 +321,22 @@ def project_menu(project: str) -> None:
             # above), and here the individual-run choice is restricted the
             # same way, so an unmeshed run can never be selected to solve.
             meshed_runs = [r for r in list_runs(project) if has_built_mesh(project, r)]
-            run = choose_run_from(project, meshed_runs)
+            stale_runs = set()
+            if len(meshed_runs) > 1:
+                from meshing import mesh_state as mesh_state_module
+
+                for r in meshed_runs:
+                    ok, _reason = mesh_state_module.check_mesh_current(PROJECTS_DIR / project, r)
+                    if not ok:
+                        stale_runs.add(r)
+            if stale_runs:
+                labels = [
+                    (r, f"{r}" + ("   (OUT OF DATE)" if r in stale_runs else ""))
+                    for r in meshed_runs
+                ]
+                run = choose(f"Which run of {project}?", labels) if len(labels) > 1 else labels[0][0]
+            else:
+                run = choose_run_from(project, meshed_runs)
             if run:
                 verbosity = choose(
                     "Terminal output?",
@@ -1206,7 +1221,26 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
 
     while True:
         state = mesh_run_state.load_state(run_dir)
-        print(f"\n  {project} / {run}  -  mesh state: {mesh_run_state.describe(state)}\n")
+        print(f"\n  {project} / {run}  -  mesh state: {mesh_run_state.describe(state)}")
+
+        if state is not None:
+            from meshing import mesh_state as mesh_state_module
+
+            current_ok, current_reason = mesh_state_module.check_mesh_current(
+                PROJECTS_DIR / project, run
+            )
+            if not current_ok:
+                if current_reason in (
+                    "no mesh has been built yet",
+                    "rebuild once to record the mesh inputs",
+                    "the mesh's input record is unreadable - rebuild once to record it",
+                    "the mesh was built by an older version of the pipeline - rebuild once to record it",
+                ):
+                    print(f"  NO INPUT RECORD: {current_reason}")
+                else:
+                    print(f"  OUT OF DATE: {current_reason}")
+
+        print()
 
         if state is None:
             actions = [("build", "Build the mesh")]

@@ -95,6 +95,22 @@ if problems:
 run_dir = copy / "projects" / _e2e.PROJECT / "runs" / _e2e.RUN
 shutil.copyfile(copy / "fixtures" / "mac_reference" / "mesh.msh", run_dir / "mesh.msh")
 shutil.copyfile(copy / "fixtures" / "mac_reference" / "mesh_state.json", run_dir / "mesh_state.json")
+# Same reasoning as t10_end_to_end.py's PART 4: the fixture predates the
+# stale-mesh check and carries no mesh.mesh_inputs.json, so without this
+# the launcher run below would be correctly-but-wrongly refused - this
+# mesh genuinely matches the current geometry/manifest/tags (see
+# fixtures/mac_reference/README.txt: hex, 4 mm, FIXED_END + LOAD_FACE).
+fp_code = (
+    "from pathlib import Path; from meshing import mesh_state; "
+    "fp = mesh_state.compute_fingerprint("
+    "step_path=Path('projects/beam_cantilever/geometry/beam_400x20x20.step'), "
+    "manifest_path=Path('projects/beam_cantilever/tagging/tag_manifest.json'), "
+    "element_size=4.0, curvature_elements=0, "
+    "required_tags={'FIXED_END', 'LOAD_FACE'}); "
+    "mesh_state.save_fingerprint(Path('projects/beam_cantilever/runs/my_first_run/mesh.msh'), fp)"
+)
+rc_fp, out_fp, err_fp, _ = _e2e.run_python(copy, ["-c", fp_code], _e2e.make_env(ccx, utf8=True))
+rec.check("set-up: the Mac mesh's stale-mesh fingerprint was computed and written", rc_fp == 0, "rc=%s err=%r" % (rc_fp, _e2e.text(err_fp)[-300:]))
 rc, out, err, secs = _e2e.launch(copy, ["run", _e2e.PROJECT, _e2e.RUN, "--no-vtu"], _e2e.make_env(ccx), elsewhere)
 inp = run_dir / "results" / (_e2e.PROJECT + "_" + _e2e.RUN + ".inp")
 rec.check("set-up: the launcher run on the Mac's mesh exits with code 0 and leaves the .inp the tool needs", rc == 0 and inp.is_file(), "rc=%s stderr=%r stdout tail=%r" % (rc, _e2e.text(err)[-300:], _e2e.text(out)[-300:]))

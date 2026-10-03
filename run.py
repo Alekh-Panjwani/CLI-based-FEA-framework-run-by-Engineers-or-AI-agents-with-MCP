@@ -209,6 +209,24 @@ def run(
             f"but {mesh_path} is missing. Rebuild it via 'Mesh (Create/Edit)'."
         )
 
+    # A mesh record and mesh.msh existing is not enough: the geometry, tag
+    # manifest, element size or required tags may have changed since this
+    # mesh was built, and the design rule for this project is validated or
+    # refused, never a quiet wrong answer (see meshing/mesh_state.py's own
+    # module docstring). Load/material/ANALYSIS edits never fail this check
+    # (compute_fingerprint() deliberately does not hash them).
+    from meshing import mesh_state
+
+    mesh_ok, mesh_reason = mesh_state.check_mesh_current(project_dir, run_name)
+    if not mesh_ok:
+        raise PipelineError(
+            f"The mesh for {project_dir.name}/{run_name} is out of date: {mesh_reason}.\n"
+            f"Results would describe a different part than the mesh that was actually "
+            f"built.\n"
+            f"Rebuild the mesh: fea -> project -> Mesh (Create/Edit) -> this run; "
+            f"or copy the run with 'build a different mesh'."
+        )
+
     from tagging import fingerprint
 
     manifest = fingerprint.load_manifest(project_dir / "tagging" / "tag_manifest.json")
