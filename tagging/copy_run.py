@@ -1,0 +1,261 @@
+"""
+Copy an existing run's configuration (and, optionally, its mesh) into a new
+run, with an on-the-spot edit loop - the menu-driven alternative to copying
+a run folder by hand in Finder, which drags along results/ and any other
+run's leftover jobname files (the stray-file problem viewing/vtu_export.py's
+jobname-aware find_vtu() already has to work around).
+
+WHITELIST, NOT A DIRECTORY COPY
+--------------------------------
+Exactly four possible source files are ever copied, named explicitly, never
+discovered by globbing the source folder:
+    run_config.py                           - always
+    mesh.msh, mesh.mesh_inputs.json,
+    mesh_state.json                         - only when keeping the mesh
+
+Nothing else is ever copied, regardless of what sits in the source run's
+folder - not results/, not render_*.png, report_*.html, report_data_*.json,
+pipeline_*.log, view_settings.json, run_log.txt, __pycache__/, or any file
+this module has never heard of. The source run is never written to.
+"""
+
+from __future__ import annotations
+
+import ast
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from core.fs_safety import remove_tree
+from core.logging_setup import PipelineError, get_logger
+from core.materials import material_loader
+from core.names import ask_valid_name, check_directory_name
+from solving import analysis_options
+from tagging import config_patch
+
+log = get_logger(__name__)
+
+MESH_FILES = ("mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json")
+"""The exact, complete whitelist of a run's own mesh files - see
+P3a of the task that introduced this module: neither file's own content
+names the run, the run folder path, or the jobname, so a byte-for-byte
+copy of all three is accepted by run.py's mesh precondition unconditionally."""
+
+
+def source_run_dir(project_dir: Path, run_name: str) -> Path:
+    return Path(project_dir) / "runs" / run_name
+
+
+def has_built_mesh(project_dir: Path, run_name: str) -> bool:
+    run_dir = source_run_dir(project_dir, run_name)
+    return all((run_dir / name).is_file() for name in MESH_FILES)
+
+
+@dataclass
+class CopyResult:
+    ok: bool
+    new_run_dir: Path | None = None
+    reason: str | None = None
+
+
+def copy_run_files(project_dir: Path, source_run: str, new_run: str,
+                   keep_mesh: bool) -> CopyResult:
+    """
+    Create the new run folder and copy exactly the whitelisted files into
+    it - run_config.py always, the three mesh files only if keep_mesh and
+    the source actually has a built mesh (all three files present).
+
+    The new run folder is created fresh (must not already exist - callers
+    are expected to have validated the name first via ask_valid_name/
+    check_directory_name). If anything fails partway through, the new
+    folder (and only the new folder) is removed via fs_safety.remove_tree,
+    and a CopyResult(ok=False, reason=...) is returned - the source run is
+    never touched by this function in any way.
+    """
+    project_dir = Path(project_dir)
+    src_dir = source_run_dir(project_dir, source_run)
+    dst_dir = source_run_dir(project_dir, new_run)
+    runs_dir = project_dir / "runs"
+
+    if not (src_dir / "run_config.py").is_file():
+        return CopyResult(False, reason=f"Source run '{source_run}' has no run_config.py.")
+    if dst_dir.exists():
+        return CopyResult(False, reason=f"'{new_run}' already exists.")
+    if keep_mesh and not has_built_mesh(project_dir, source_run):
+        return CopyResult(
+            False,
+            reason=f"Source run '{source_run}' has no built mesh (all of "
+                   f"{', '.join(MESH_FILES)} must be present) - 'keep the same mesh' "
+                   f"is unavailable.",
+        )
+
+    try:
+        dst_dir.mkdir(parents=True, exist_ok=False)
+        shutil.copy2(src_dir / "run_config.py", dst_dir / "run_config.py")
+        if keep_mesh:
+            for name in MESH_FILES:
+                shutil.copy2(src_dir / name, dst_dir / name)
+    except OSError as exc:
+        # WINDOWS-UNTESTED [W-032]: cleanup after a failed partial copy uses
+        # core.fs_safety.remove_tree exactly as the existing "delete a run"
+        # menu action does - assumed, not confirmed, to behave the same on
+        # Windows as the already-verified remove_tree itself (W-011/W-012)
+        # when the failure happens mid-copy rather than mid-delete | RISK:
+        # LOW | VERIFY: on a real Windows machine, interrupt a run copy
+        # (e.g. remove write permission on the destination mid-copy) and
+        # confirm only the new, half-made run folder is removed
+        if dst_dir.exists():
+            remove_tree(dst_dir, allowed_root=runs_dir, best_effort=True)
+        return CopyResult(False, reason=f"Copy failed: {exc}")
+
+    return CopyResult(True, new_run_dir=dst_dir)
+
+
+# --------------------------------------------------------------------------- #
+# Reading a run's current values for the summary / edit loop
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class RunSnapshot:
+    """A plain read of a run_config.py's current values - never written
+    back directly; every change goes through tagging/config_patch.py's
+    span-precise patch functions instead."""
+    material: str
+    loads: list[dict[str, Any]]
+    analysis: dict[str, Any] | None
+    validation: dict[str, Any] | None
+    symmetry_plane: str | None
+    constraints: list[dict[str, Any]] = field(default_factory=list)
+
+
+def read_snapshot(run_config_path: Path) -> RunSnapshot:
+    """Parse (not exec) a run_config.py file for its current top-level
+    values - see read_snapshot_from_text() for the actual parsing."""
+    return read_snapshot_from_text(Path(run_config_path).read_text(encoding="utf-8"))
+
+
+def read_snapshot_from_text(source: str) -> RunSnapshot:
+    """Parse (not exec) run_config.py SOURCE TEXT for its current top-level
+    values - ast.literal_eval on each assignment's own value, never
+    importlib, since this is read for DISPLAY and for computing a patch's
+    new values, not to execute the file. Used directly on in-memory
+    patched text, between edit-loop steps, without writing to disk first."""
+    tree = ast.parse(source)
+    values: dict[str, Any] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            name = stmt.targets[0].id
+            try:
+                values[name] = ast.literal_eval(stmt.value)
+            except (ValueError, TypeError):
+                values[name] = _UNREADABLE
+
+    return RunSnapshot(
+        material=values.get("MATERIAL", _UNREADABLE),
+        loads=values.get("LOADS", []),
+        analysis=values.get("ANALYSIS"),
+        validation=values.get("VALIDATION"),
+        symmetry_plane=values.get("SYMMETRY_PLANE"),
+        constraints=values.get("CONSTRAINTS", []),
+    )
+
+
+_UNREADABLE = object()
+"""Sentinel for a top-level value this module's plain ast.literal_eval
+read could not evaluate (a computed expression) - distinct from a
+genuinely absent value (None/default), so a caller can tell "this run's
+MATERIAL is some computed expression I cannot show" from "there is no
+MATERIAL"."""
+
+
+AXIS_NAMES = {0: "x", 1: "y", 2: "z"}
+
+
+def describe_force(entry: dict[str, Any]) -> str:
+    if entry.get("type") != "force":
+        return f'{entry.get("target")}: {entry.get("type")} (not a force - not editable here)'
+    vector = entry["vector"]
+    axis_index = next((i for i, v in enumerate(vector) if v), None)
+    if axis_index is None:
+        return f'{entry.get("target")}: force, zero vector'
+    value = vector[axis_index]
+    offset_note = ""
+    offset = entry.get("offset")
+    if offset and any(float(v) != 0.0 for v in offset):
+        offset_note = f", offset {offset}"
+    return (
+        f'{entry["target"]}: {abs(value):g} N along '
+        f'{"-" if value < 0 else "+"}{AXIS_NAMES[axis_index]}{offset_note}'
+    )
+
+
+def summarize(snapshot: RunSnapshot) -> list[str]:
+    """Plain lines describing a run's current configuration, for the
+    "print a plain summary" step of the edit loop."""
+    lines = [f"Material: {snapshot.material}"]
+    force_entries = [e for e in snapshot.loads if e.get("type") == "force"]
+    if not force_entries:
+        lines.append("Loads: none (or none editable here)")
+    for entry in snapshot.loads:
+        lines.append(f"Load - {describe_force(entry)}")
+    if snapshot.analysis and snapshot.analysis.get("nlgeom"):
+        lines.append(
+            f"Large deflection: ON (max_increments="
+            f"{snapshot.analysis.get('max_increments', 100)})"
+        )
+    else:
+        lines.append("Large deflection: off")
+    if snapshot.validation:
+        case = snapshot.validation.get("case", "?")
+        force = snapshot.validation.get("force")
+        direction = snapshot.validation.get("direction")
+        if force is not None:
+            lines.append(
+                f"Validation: {case} (force={force}, "
+                f"direction={direction} = {AXIS_NAMES.get(direction, '?')})"
+            )
+        else:
+            lines.append(f"Validation: {case}")
+    return lines
+
+
+def editable_force_targets(snapshot: RunSnapshot) -> list[str]:
+    """Targets of LOADS entries that are plain, editable force loads (not
+    pressure, offset is allowed and carried over but not itself editable
+    here - per the task's own "pressure loads, offsets... are NOT editable
+    here" rule)."""
+    return [e["target"] for e in snapshot.loads if e.get("type") == "force"]
+
+
+def force_axis_and_value(snapshot: RunSnapshot, target: str) -> tuple[int, float]:
+    for entry in snapshot.loads:
+        if entry.get("target") == target and entry.get("type") == "force":
+            vector = entry["vector"]
+            axis = next((i for i, v in enumerate(vector) if v), 0)
+            return axis, vector[axis]
+    raise KeyError(target)
+
+
+def validate_new_material(name: str) -> str | None:
+    """None if `name` is a usable material (same unit-system check
+    material_loader.load_material() already enforces); else the reason."""
+    try:
+        material_loader.load_material(name)
+    except PipelineError as exc:
+        return str(exc)
+    return None
+
+
+def validate_new_analysis(loads: list[dict[str, Any]], symmetry_plane: str | None,
+                          candidate: dict[str, Any] | None) -> str | None:
+    """None if `candidate` (an ANALYSIS dict or None) is acceptable for
+    these loads/symmetry_plane, applying the exact same
+    solving.analysis_options checks run.py itself applies; else the
+    PipelineError's own message, never silently downgraded."""
+    try:
+        options = analysis_options.parse_analysis(candidate)
+        analysis_options.refuse_unsupported(options, loads, symmetry_plane)
+    except PipelineError as exc:
+        return str(exc)
+    return None

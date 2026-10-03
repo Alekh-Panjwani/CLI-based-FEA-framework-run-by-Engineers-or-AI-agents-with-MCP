@@ -1,0 +1,588 @@
+"""
+Surgical, span-precise edits to an existing run_config.py.
+
+tagging/setup_run.py's render_config() regenerates a whole file from
+scratch - correct for a brand-new run, wrong for editing one that may
+already carry a user's own hand-written comments or formatting elsewhere in
+the file. This module instead finds the exact source span of just the one
+assignment being changed (via the standard `ast` module's line/column
+positions) and replaces only that span, leaving every other line - other
+assignments, comments, blank lines, docstrings - untouched, byte for byte.
+
+SAFETY MODEL
+------------
+Every patch function here:
+  1. Parses the ORIGINAL source with ast, locates the target top-level
+     assignment by name, and raises PatchRefused (never guesses or edits
+     the nearest-looking thing) if the assignment is missing, is not a
+     plain top-level `NAME = <literal>` assignment with a literal value in
+     the shape this module knows how to patch (a multi-line value, a
+     computed expression such as a function call or a name reference, or
+     an unexpected dict/list shape all refuse rather than risk writing
+     something that silently does not mean what it looks like).
+  2. Builds the NEW line(s) using exactly the text render_config() itself
+     would write for that value (reusing render_config()'s own per-entry
+     formatting helpers where one exists, so a patched file is never
+     distinguishable in style from a freshly generated one).
+  3. Splices the new line(s) in at the exact byte span the old assignment
+     occupied (end of the previous line's newline to the end of the
+     assignment's own last line, inclusive of its own newline), leaving
+     every byte before and after untouched.
+  4. VERIFIES the result before ever returning it as something a caller
+     should write: re-parses the new text with ast (must still be valid
+     Python), re-imports it with the same importlib.util mechanism run.py
+     itself uses, and checks that every intended value equals what was
+     asked for AND every OTHER top-level assignment's own repr equals the
+     original module's repr for that same name (nothing else moved).
+
+Every patch function returns a PatchResult. A refused patch is a
+PatchResult with ok=False and a human `reason` - never an exception the
+caller has to remember to catch, since "I cannot safely patch this" is an
+expected, not exceptional, outcome a caller must always handle by telling
+the user which value to edit by hand.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+AXES = {0: "x", 1: "y", 2: "z"}
+"""Vector-component index to axis letter - 0-based, matching a LOADS
+vector's own [vx, vy, vz] indexing (distinct from tagging/setup_run.py's
+AXES, which is keyed 1-3 to match CONSTRAINTS' dof numbers)."""
+
+
+@dataclass
+class PatchResult:
+    ok: bool
+    new_text: str | None = None
+    reason: str | None = None
+
+
+class _TopLevelAssignments(ast.NodeVisitor):
+    """Collects every top-level `NAME = <value>` assignment node, by name.
+    Deliberately does not recurse into anything - the config files this
+    module edits only ever assign at module level."""
+
+    def __init__(self) -> None:
+        self.by_name: dict[str, ast.Assign] = {}
+
+    def visit_Module(self, node: ast.Module) -> None:
+        for stmt in node.body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                target = stmt.targets[0]
+                if isinstance(target, ast.Name):
+                    self.by_name[target.id] = stmt
+
+
+def _find_assignment(tree: ast.Module, name: str) -> ast.Assign | None:
+    finder = _TopLevelAssignments()
+    finder.visit(tree)
+    return finder.by_name.get(name)
+
+
+def _load_config_module(path: Path, module_name: str = "_patch_check") -> ModuleType:
+    """Same importlib.util mechanism run.py/view.py/report_writer.py all
+    use to load a run_config.py - used here only to VERIFY a patch, never
+    to decide what to write."""
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _splice(source: str, start_line: int, end_line: int, new_lines: list[str]) -> str:
+    """
+    Replace source lines [start_line, end_line] (1-indexed, inclusive, as
+    ast gives them) with new_lines, keeping every other line identical
+    including its own original line ending. The file is kept LF throughout
+    (render_config() itself never writes anything else), so new_lines are
+    joined and terminated with "\\n".
+    """
+    lines = source.splitlines(keepends=True)
+    before = lines[: start_line - 1]
+    after = lines[end_line:]
+    replacement = [line + "\n" for line in new_lines]
+    return "".join(before) + "".join(replacement) + "".join(after)
+
+
+def _format_load_entry(entry: dict[str, Any]) -> str:
+    """Exactly tagging/setup_run.py's render_config() own per-LOADS-entry
+    formatting for a force entry (the only type this module ever patches -
+    a pressure entry is refused upstream, before this function is called)."""
+    vector = entry["vector"]
+    axis = next((AXES[i] for i, v in enumerate(vector) if v), "?")
+    magnitude = next((v for v in vector if v), 0.0)
+    offset = entry.get("offset")
+    if offset and any(float(v) != 0.0 for v in offset):
+        return (
+            f'    {{"target": "{entry["target"]}", "type": "force", '
+            f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}], '
+            f'"offset": [{offset[0]:g}, {offset[1]:g}, {offset[2]:g}]}},'
+            f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}, "
+            f"offset {[round(v, 4) for v in offset]} mm from centroid"
+        )
+    return (
+        f'    {{"target": "{entry["target"]}", "type": "force", '
+        f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}]}},'
+        f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
+    )
+
+
+def _literal_eval_dict_entries(node: ast.List) -> list[dict[str, Any]] | None:
+    """ast.literal_eval the LOADS list if every element is a plain dict
+    literal with only literal values - None (refuse) for anything else
+    (a computed entry, a non-dict element, a comprehension)."""
+    try:
+        value = ast.literal_eval(node)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        return None
+    return value
+
+
+def patch_load_force(source: str, target: str, new_vector_component: float,
+                     new_axis_index: int) -> PatchResult:
+    """
+    Replace ONE LOADS entry's force vector - identified by its own
+    "target" key - with a new signed value along new_axis_index (0=x,
+    1=y, 2=z), carrying every other field of that entry (including an
+    "offset", if present) across unchanged.
+
+    Refuses (PatchResult(ok=False, reason=...)) rather than guessing, if:
+      - LOADS is missing or not a plain top-level list-literal assignment
+      - no entry has this target, or more than one does
+      - the matching entry is not type "force", or is not a plain dict
+        literal (a computed vector, a variable reference, etc.)
+    """
+    tree = ast.parse(source)
+    node = _find_assignment(tree, "LOADS")
+    if node is None:
+        return PatchResult(False, reason="LOADS is not defined in this file.")
+    if not isinstance(node.value, ast.List):
+        return PatchResult(
+            False,
+            reason="LOADS is not a plain list literal - edit the force value by hand.",
+        )
+
+    entries = _literal_eval_dict_entries(node.value)
+    if entries is None:
+        return PatchResult(
+            False,
+            reason="LOADS contains a computed or non-literal entry - edit the force "
+                   "value by hand.",
+        )
+
+    matches = [i for i, e in enumerate(entries) if e.get("target") == target]
+    if len(matches) != 1:
+        return PatchResult(
+            False,
+            reason=f"Expected exactly one LOADS entry with target '{target}', found "
+                   f"{len(matches)} - edit the force value by hand.",
+        )
+    index = matches[0]
+    entry = entries[index]
+    if entry.get("type") != "force":
+        return PatchResult(
+            False, reason=f"LOADS entry '{target}' is not a force load - edit it by hand.",
+        )
+
+    new_vector = [0.0, 0.0, 0.0]
+    new_vector[new_axis_index] = new_vector_component
+    new_entry = dict(entry)
+    new_entry["vector"] = new_vector
+
+    new_lines_for_list = ["LOADS = ["]
+    for i, e in enumerate(entries):
+        new_lines_for_list.append(_format_load_entry(new_entry if i == index else e))
+    new_lines_for_list.append("]")
+
+    new_source = _splice(source, node.lineno, node.end_lineno, new_lines_for_list)
+    return _verify_and_wrap(source, new_source, {}, allow_changed={"LOADS"})
+
+
+def patch_validation_literal(source: str, key: str, new_value: Any) -> PatchResult:
+    """
+    Replace exactly the key's own literal value inside the VALIDATION
+    dict - e.g. VALIDATION["force"] or VALIDATION["direction"] - without
+    touching any other key, comment, or the dict's own formatting.
+
+    Refuses if VALIDATION is missing, is not a plain dict literal, has no
+    such key, or that key's current value is not a plain literal (int,
+    float, str, bool, None).
+    """
+    tree = ast.parse(source)
+    node = _find_assignment(tree, "VALIDATION")
+    if node is None:
+        return PatchResult(False, reason="VALIDATION is not defined in this file.")
+    if not isinstance(node.value, ast.Dict):
+        return PatchResult(
+            False,
+            reason="VALIDATION is not a plain dict literal - edit it by hand.",
+        )
+
+    key_node = None
+    value_node = None
+    for k_node, v_node in zip(node.value.keys, node.value.values):
+        if isinstance(k_node, ast.Constant) and k_node.value == key:
+            key_node, value_node = k_node, v_node
+            break
+    if value_node is None:
+        return PatchResult(
+            False, reason=f"VALIDATION has no key '{key}' - edit it by hand.",
+        )
+    # A negative number literal parses as UnaryOp(USub, Constant(positive)),
+    # not a plain Constant - unwrap it so e.g. "force": -250 is recognised
+    # as the plain numeric literal it visually is, not refused as "computed".
+    patch_node = value_node
+    if (isinstance(value_node, ast.UnaryOp) and isinstance(value_node.op, ast.USub)
+            and isinstance(value_node.operand, ast.Constant)
+            and isinstance(value_node.operand.value, (int, float))
+            and not isinstance(value_node.operand.value, bool)):
+        pass  # recognised negative-literal shape; patch_node stays the UnaryOp span
+    elif not isinstance(value_node, ast.Constant):
+        return PatchResult(
+            False,
+            reason=f"VALIDATION['{key}'] is not a plain literal value - edit it by hand.",
+        )
+    if patch_node.lineno != patch_node.end_lineno:
+        return PatchResult(
+            False,
+            reason=f"VALIDATION['{key}'] spans multiple lines - edit it by hand.",
+        )
+
+    lines = source.splitlines(keepends=True)
+    line = lines[patch_node.lineno - 1]
+    new_repr = repr(new_value) if isinstance(new_value, str) else _number_repr(new_value)
+    new_line = (
+        line[: patch_node.col_offset] + new_repr + line[patch_node.end_col_offset:]
+    )
+    lines[patch_node.lineno - 1] = new_line
+    new_source = "".join(lines)
+    return _verify_and_wrap(source, new_source, {}, allow_changed={"VALIDATION"})
+
+
+def _number_repr(value: Any) -> str:
+    """Matches render_config()'s own :g formatting for a plain number, so a
+    patched numeric literal reads the same way a freshly generated one
+    would (e.g. -100 not -100.0, -8.33333 not -8.333330000000001)."""
+    if isinstance(value, bool):
+        return repr(value)
+    if isinstance(value, int):
+        return str(value)
+    return f"{value:g}"
+
+
+def patch_material(source: str, new_material: str) -> PatchResult:
+    """Replace MATERIAL's own string literal, nothing else."""
+    tree = ast.parse(source)
+    node = _find_assignment(tree, "MATERIAL")
+    if node is None:
+        return PatchResult(False, reason="MATERIAL is not defined in this file.")
+    if not isinstance(node.value, ast.Constant) or not isinstance(node.value.value, str):
+        return PatchResult(
+            False, reason="MATERIAL is not a plain string literal - edit it by hand.",
+        )
+    if node.value.lineno != node.value.end_lineno:
+        return PatchResult(False, reason="MATERIAL's value spans multiple lines.")
+
+    lines = source.splitlines(keepends=True)
+    line = lines[node.value.lineno - 1]
+    # Double-quoted, matching render_config()'s own f'MATERIAL = "{material}"'
+    # exactly - repr() would use single quotes, a cosmetic style mismatch
+    # against every freshly-generated run_config.py.
+    new_line = (
+        line[: node.value.col_offset] + f'"{new_material}"'
+        + line[node.value.end_col_offset:]
+    )
+    lines[node.value.lineno - 1] = new_line
+    new_source = "".join(lines)
+    return _verify_and_wrap(source, new_source, {"MATERIAL": new_material})
+
+
+def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
+    """
+    Set, replace, or remove the whole ANALYSIS statement (its assignment
+    line plus its own docstring-comment block, exactly as render_config()
+    writes it) to match a new large-deflection on/off choice.
+
+    `analysis`: None or {"nlgeom": False, ...} removes ANALYSIS entirely
+    (a linear run has no ANALYSIS line, matching render_config()'s own
+    behaviour exactly). {"nlgeom": True, "max_increments": N} writes or
+    replaces the block with that content.
+
+    Refuses if an existing ANALYSIS statement is not in the exact
+    three-part shape render_config() itself always writes (the assignment
+    line, immediately followed by its own triple-quoted docstring comment)
+    - a hand-edited ANALYSIS the patcher cannot recognise safely.
+    """
+    tree = ast.parse(source)
+    node = _find_assignment(tree, "ANALYSIS")
+    wants_block = bool(analysis and analysis.get("nlgeom"))
+
+    if node is None:
+        if not wants_block:
+            return PatchResult(True, new_text=source)
+        return _insert_analysis_block(source, tree, analysis)
+
+    # An ANALYSIS statement exists - it must be followed immediately by its
+    # own docstring comment (render_config()'s own fixed three-line text)
+    # for this function to recognise and safely replace/remove it.
+    lines = source.splitlines(keepends=True)
+    doc_start, doc_end = _find_following_docstring(tree, node)
+    if doc_start is None:
+        return PatchResult(
+            False,
+            reason="ANALYSIS is not followed by its own usual docstring comment - "
+                   "edit it by hand.",
+        )
+    if not isinstance(node.value, ast.Dict):
+        return PatchResult(
+            False, reason="ANALYSIS is not a plain dict literal - edit it by hand.",
+        )
+
+    block_start = node.lineno
+    block_end = doc_end
+    # Also consume the blank line immediately before the ANALYSIS assignment
+    # and the blank line immediately after its docstring, so removal leaves
+    # no double-blank gap and insertion matches render_config()'s own
+    # spacing exactly.
+    start = block_start - 1 if lines[block_start - 2].strip() == "" else block_start
+    end = block_end + 1 if (block_end < len(lines) and lines[block_end].strip() == "") else block_end
+
+    if not wants_block:
+        new_source = _splice(source, start, end, [])
+        # render_config() never leaves the "ANALYSIS (above) switches on..."
+        # trailing comment for a run with no ANALYSIS block - remove it too
+        # if present, by re-reading the result and looking for that exact
+        # fixed text immediately after the VALIDATION preamble comment.
+        new_source = _remove_analysis_trailer_comment(new_source)
+        return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
+
+    max_increments = analysis.get("max_increments", 100)
+    new_block = [
+        f'ANALYSIS = {{"nlgeom": True, "max_increments": {max_increments}}}',
+        '"""Large deflection (geometric nonlinearity): the solver accounts for',
+        "the part's changing shape as it deforms, instead of assuming",
+        'displacements stay small. Not yet supported together with an offset',
+        "(eccentric) force load, a pressure load, or a symmetry plane - the run",
+        'is refused rather than risk an unvalidated combination."""',
+    ]
+    new_source = _splice(source, block_start, block_end, new_block)
+    new_source = _ensure_analysis_trailer_comment(new_source)
+    return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
+
+
+def _find_following_docstring(tree: ast.Module, node: ast.Assign) -> tuple[int | None, int | None]:
+    """The (start, end) 1-indexed line span of the bare string-literal
+    expression statement immediately following `node` in the module body,
+    or (None, None) if the next statement is not exactly that shape."""
+    body = tree.body
+    for i, stmt in enumerate(body):
+        if stmt is node:
+            if i + 1 < len(body):
+                nxt = body[i + 1]
+                if (isinstance(nxt, ast.Expr) and isinstance(nxt.value, ast.Constant)
+                        and isinstance(nxt.value.value, str)):
+                    return nxt.lineno, nxt.end_lineno
+            return None, None
+    return None, None
+
+
+def _remove_analysis_trailer_comment(source: str) -> str:
+    """
+    Remove ONLY the fixed 3-line "# ANALYSIS (above) switches on..." trailer
+    comment block itself - no surrounding blank line, since whatever blank
+    line precedes or follows it belongs to the VALIDATION preamble comment
+    or to VALIDATION/EOF either side, not to this trailer, and must be left
+    exactly as it already is (render_config() itself never emits this
+    trailer without also having just emitted the ANALYSIS block whose own
+    removal, in patch_analysis(), already normalised the blank line before
+    the preamble comment - this function only ever needs to delete three
+    specific comment lines, nothing more).
+    """
+    marker = "# ANALYSIS (above) switches on large deflection for this run. Absent,"
+    lines = source.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.rstrip("\n") == marker:
+            del lines[i:i + 3]
+            # If this left a double blank line behind (the trailer's own
+            # routine is the only thing that used to separate two blank
+            # lines that now sit adjacent), collapse it to one - this is
+            # the one case genuinely specific to removing an interior
+            # block rather than belonging to either neighbour.
+            if (i < len(lines) and i > 0
+                    and lines[i - 1].strip() == "" and lines[i].strip() == ""):
+                del lines[i]
+            break
+    return "".join(lines)
+
+
+def _ensure_analysis_trailer_comment(source: str) -> str:
+    """
+    Insert the fixed 3-line "# ANALYSIS (above) switches on..." trailer
+    comment, with a blank line on each side, immediately after the
+    VALIDATION preamble comment's own fixed 3-line block - exactly where
+    render_config() places it when ANALYSIS is present. A no-op if that
+    exact trailer text is already present right there.
+    """
+    preamble_last_line = (
+        "# so it is absent here - see the bundled example projects for how it is used.\n"
+    )
+    trailer = [
+        "# ANALYSIS (above) switches on large deflection for this run. Absent,\n",
+        "# it means the standard, geometrically linear analysis - see\n",
+        "# solving/analysis_options.py.\n",
+    ]
+    lines = source.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line == preamble_last_line:
+            insert_at = i + 1
+            # Already present immediately here (possibly after one blank
+            # line) - nothing to do.
+            probe = insert_at + 1 if (insert_at < len(lines) and lines[insert_at].strip() == "") else insert_at
+            if "".join(lines[probe:probe + len(trailer)]) == "".join(trailer):
+                return source
+            leading_blank_exists = insert_at < len(lines) and lines[insert_at].strip() == ""
+            after_trailer_index = insert_at + (1 if leading_blank_exists else 0)
+            trailing_blank_exists = (
+                after_trailer_index < len(lines) and lines[after_trailer_index].strip() == ""
+            )
+            to_insert = list(trailer)
+            if not leading_blank_exists:
+                to_insert = ["\n"] + to_insert
+            if not trailing_blank_exists:
+                to_insert = to_insert + ["\n"]
+            lines[insert_at:insert_at] = to_insert
+            break
+    return "".join(lines)
+
+
+def _insert_analysis_block(source: str, tree: ast.Module, analysis: dict) -> PatchResult:
+    """Insert a brand-new ANALYSIS block where render_config() would put
+    one for a run that previously had none - immediately after LOADS'
+    own closing bracket, before the VALIDATION preamble comment."""
+    loads_node = _find_assignment(tree, "LOADS")
+    if loads_node is None:
+        return PatchResult(
+            False, reason="LOADS is not defined in this file - cannot place ANALYSIS.",
+        )
+    max_increments = analysis.get("max_increments", 100)
+    block = [
+        "",
+        f'ANALYSIS = {{"nlgeom": True, "max_increments": {max_increments}}}',
+        '"""Large deflection (geometric nonlinearity): the solver accounts for',
+        "the part's changing shape as it deforms, instead of assuming",
+        'displacements stay small. Not yet supported together with an offset',
+        "(eccentric) force load, a pressure load, or a symmetry plane - the run",
+        'is refused rather than risk an unvalidated combination."""',
+    ]
+    lines = source.splitlines(keepends=True)
+    insert_at = loads_node.end_lineno  # 0-indexed slice point = after this line
+    new_lines = [line + "\n" for line in block]
+    lines[insert_at:insert_at] = new_lines
+    new_source = "".join(lines)
+    new_source = _ensure_analysis_trailer_comment(new_source)
+    return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
+
+
+def _verify_and_wrap(original_source: str, new_source: str,
+                     expected: dict[str, Any],
+                     allow_changed: set[str] = frozenset()) -> PatchResult:
+    """
+    The mandatory safety gate every patch function above routes its
+    candidate text through before it is ever handed back as something a
+    caller should write: re-parse (must still be syntactically valid),
+    re-import with the same mechanism run.py uses, confirm every
+    `expected` value (where given - None means "just confirm it loads and
+    nothing else broke") matches, and confirm every OTHER top-level
+    assignment's own repr is unchanged from the original module.
+
+    `allow_changed`: names this specific patch is deliberately allowed to
+    have changed, beyond what `expected` already names explicitly (used
+    for e.g. a VALIDATION literal edit, where the whole VALIDATION dict's
+    repr legitimately differs but no single top-level NAME is being
+    cross-checked against a plain expected value the way MATERIAL is).
+    """
+    try:
+        ast.parse(new_source)
+    except SyntaxError as exc:
+        return PatchResult(False, reason=f"Internal error: patch produced invalid Python ({exc}).")
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        old_path = Path(tmp) / "_old.py"
+        new_path = Path(tmp) / "_new.py"
+        old_path.write_text(original_source, encoding="utf-8")
+        new_path.write_text(new_source, encoding="utf-8")
+        try:
+            old_module = _load_config_module(old_path, "_patch_check_old")
+            new_module = _load_config_module(new_path, "_patch_check_new")
+        except Exception as exc:  # noqa: BLE001 - any load failure is a refusal, not a crash
+            return PatchResult(False, reason=f"Internal error: patched file failed to load ({exc}).")
+
+        for name, value in expected.items():
+            if value is None:
+                continue
+            if getattr(new_module, name, None) != value:
+                return PatchResult(
+                    False,
+                    reason=f"Internal error: patched {name} does not equal the intended value.",
+                )
+
+        old_names = {n for n in dir(old_module) if not n.startswith("_")}
+        new_names = {n for n in dir(new_module) if not n.startswith("_")}
+        # Names allowed to differ: only those this specific patch intended
+        # to change - named explicitly in `expected` or `allow_changed`.
+        intended_names = set(expected) | set(allow_changed)
+        for name in (old_names | new_names) - intended_names:
+            old_value = getattr(old_module, name, _MISSING)
+            new_value = getattr(new_module, name, _MISSING)
+            if repr(old_value) != repr(new_value):
+                return PatchResult(
+                    False,
+                    reason=f"Internal error: patch unexpectedly changed '{name}'.",
+                )
+
+    return PatchResult(True, new_text=new_source)
+
+
+_MISSING = object()
+
+
+def check_validation_consistency(loads: list[dict], validation: dict | None) -> str | None:
+    """
+    Compare VALIDATION's own "force"/"direction" against the LOADS entry
+    named by VALIDATION["target"], if both are present.
+
+    Returns a plain warning string if they disagree in sign or magnitude,
+    or in axis, else None (nothing to warn about - this includes the
+    common case of no VALIDATION, or a VALIDATION with no "force" key,
+    neither of which is an inconsistency to report).
+    """
+    if not validation or "force" not in validation:
+        return None
+    target = validation.get("target")
+    direction = validation.get("direction")
+    matches = [e for e in loads if e.get("target") == target and e.get("type") == "force"]
+    if len(matches) != 1:
+        return None
+    vector = matches[0]["vector"]
+    if direction is None or not (0 <= direction < len(vector)):
+        return None
+    load_component = vector[direction]
+    validation_force = validation["force"]
+    if abs(load_component - validation_force) > 1e-9:
+        return (
+            f"VALIDATION force ({validation_force:g}) disagrees with the LOADS "
+            f"component along direction {direction} ({load_component:g}) for "
+            f"target '{target}'."
+        )
+    return None

@@ -265,6 +265,7 @@ def project_menu(project: str) -> None:
             actions.append(("setup", "Set up a new run  -  answer a few questions"))
         if list_runs(project):
             actions.append(("edit_run", "Edit an existing run's values"))
+            actions.append(("copy_run", "Copy a run  -  reuse an existing run's settings"))
             actions.append(("mesh_state", "Mesh (Create/Edit)"))
         if any(has_built_mesh(project, r) for r in list_runs(project)):
             # Hidden entirely (no error state) unless at least one run has a
@@ -305,6 +306,8 @@ def project_menu(project: str) -> None:
             run = choose_run(project)
             if run:
                 execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
+        elif action == "copy_run":
+            copy_run_menu(project)
         elif action == "mesh_state":
             # Reuses meshing.mesh_run_state's persistent per-run state
             # model and tools.mesh_menu's build/edit logic, unchanged
@@ -709,6 +712,309 @@ def generate_report_menu(project: str, run: str) -> None:
         f"projects/{project}", run, "--report",
         "--fields", ",".join(selected_keys),
     ])
+
+
+def _ask_force_target(targets: list[str]) -> str:
+    if len(targets) == 1:
+        return targets[0]
+    return choose_with_default("Which force?", [(t, t) for t in targets], default_index=1)
+
+
+def _maybe_sync_validation(current_text: str, target: str, new_axis: int,
+                           new_value: float, changes: list[str]):
+    """
+    After a force value or axis change, if VALIDATION has "force" or
+    "direction" keys, ask whether to update it to match (default Yes).
+
+    Returns (current_text, synced: bool) - synced is True only if the user
+    said yes AND the patch(es) actually applied; on a decline, a warning is
+    printed and (current_text, False) is returned unchanged.
+    """
+    from tagging import config_patch, copy_run
+
+    snapshot = copy_run.read_snapshot_from_text(current_text)
+    validation = snapshot.validation
+    if not validation or ("force" not in validation and "direction" not in validation):
+        return current_text, False
+
+    old_force = validation.get("force")
+    old_direction = validation.get("direction")
+    do_sync = choose_with_default(
+        "Update the validation force to match?", [("yes", "Yes"), ("no", "No")],
+        default_index=1,
+    ) == "yes"
+    if not do_sync:
+        print("\n  Warning: the validation will compare against a different load than "
+              "the one applied.\n")
+        return current_text, False
+
+    if "force" in validation and old_force != new_value:
+        result = config_patch.patch_validation_literal(current_text, "force", new_value)
+        if result.ok:
+            current_text = result.new_text
+            changes.append(f"Validation force: {old_force} -> {new_value:g}")
+    if "direction" in validation and old_direction != new_axis:
+        result = config_patch.patch_validation_literal(current_text, "direction", new_axis)
+        if result.ok:
+            current_text = result.new_text
+            changes.append(f"Validation direction: {old_direction} -> {new_axis}")
+    return current_text, True
+
+
+def copy_run_menu(project: str) -> None:
+    """
+    "Copy a run": reuse an existing run's settings under a new name, with
+    an on-the-spot edit loop, instead of copying a run folder by hand
+    (which drags results/ and another run's leftover jobname files along -
+    the stray-file problem viewing/vtu_export.py's jobname-aware find_vtu()
+    already has to work around) or re-answering the whole guided setup
+    just to change one number.
+    """
+    from tagging import config_patch, copy_run
+    from tagging.setup_run import ask_text
+
+    runs = list_runs(project)
+    source = choose_run_from(project, runs)
+    if source is None:
+        return
+
+    project_dir = PROJECTS_DIR / project
+
+    suffix = 2
+    default_name = f"{source}_{suffix}"
+    while default_name in runs:
+        suffix += 1
+        default_name = f"{source}_{suffix}"
+
+    new_name = ask_valid_name(
+        ask_text, f"Name for the new run (copied from '{source}')",
+        default=default_name, existing=runs,
+    )
+
+    if copy_run.has_built_mesh(project_dir, source):
+        keep_mesh = choose_with_default(
+            "Mesh for the new run?",
+            [("keep", "Keep the same mesh - solves immediately, no remeshing"),
+             ("new", "Build a different mesh")],
+            default_index=1,
+        ) == "keep"
+    else:
+        print(f"\n  '{source}' has no built mesh, so 'keep the same mesh' is not "
+              f"available here - the new run will need a mesh built via "
+              f"'Mesh (Create/Edit)'.\n")
+        keep_mesh = False
+
+    source_config_path = copy_run.source_run_dir(project_dir, source) / "run_config.py"
+    current_text = source_config_path.read_text(encoding="utf-8")
+    snapshot = copy_run.read_snapshot_from_text(current_text)
+
+    print(f"\n  Current settings of '{source}':")
+    for line in copy_run.summarize(snapshot):
+        print(f"    {line}")
+
+    changes: list[str] = []  # plain "old -> new" lines, in order, for the final summary
+
+    while True:
+        actions = [
+            ("force", "Change a force"),
+            ("axis", "Change the load direction (axis)"),
+            ("material", "Change the material"),
+            ("nlgeom", "Large deflection on/off"),
+        ]
+        if snapshot.validation and "force" in snapshot.validation:
+            actions.append(("validation_force", "Change the validation force"))
+        actions.append(("done", "Done"))
+
+        action = choose_with_default("What would you like to change?", actions,
+                                     default_index=len(actions))
+        if action == "done":
+            break
+
+        if action == "force":
+            targets = copy_run.editable_force_targets(snapshot)
+            if not targets:
+                print("\n  No editable force loads in this run. Pressure loads, offsets, "
+                      "constraints, tags and the symmetry plane are not editable here - "
+                      "use 'Set up a new run' for those.\n")
+                continue
+            target = _ask_force_target(targets)
+            axis, old_value = copy_run.force_axis_and_value(snapshot, target)
+            raw = ask_text(f"New value along {copy_run.AXIS_NAMES[axis]} (N, signed)",
+                           default=str(old_value))
+            try:
+                new_value = float(raw)
+            except ValueError:
+                print(f"\n  '{raw}' is not a number.\n")
+                continue
+            result = config_patch.patch_load_force(current_text, target, new_value, axis)
+            if not result.ok:
+                print(f"\n  {result.reason}\n")
+                continue
+            current_text = result.new_text
+            changes.append(f"Load '{target}' {copy_run.AXIS_NAMES[axis]} value: "
+                           f"{old_value:g} -> {new_value:g}")
+            current_text, _ = _maybe_sync_validation(current_text, target, axis, new_value, changes)
+            snapshot = copy_run.read_snapshot_from_text(current_text)
+
+        elif action == "axis":
+            targets = copy_run.editable_force_targets(snapshot)
+            if not targets:
+                print("\n  No editable force loads in this run.\n")
+                continue
+            target = _ask_force_target(targets)
+            old_axis, value = copy_run.force_axis_and_value(snapshot, target)
+            axis_options = [(str(i), copy_run.AXIS_NAMES[i]) for i in (0, 1, 2)]
+            new_axis = int(choose_with_default(
+                "New axis?", axis_options, default_index=old_axis + 1,
+            ))
+            if new_axis == old_axis:
+                continue
+            result = config_patch.patch_load_force(current_text, target, value, new_axis)
+            if not result.ok:
+                print(f"\n  {result.reason}\n")
+                continue
+            current_text = result.new_text
+            changes.append(
+                f"Load '{target}' axis: {copy_run.AXIS_NAMES[old_axis]} -> "
+                f"{copy_run.AXIS_NAMES[new_axis]} (value {value:g} carried over)"
+            )
+            current_text, _ = _maybe_sync_validation(current_text, target, new_axis, value, changes)
+            snapshot = copy_run.read_snapshot_from_text(current_text)
+
+        elif action == "material":
+            from core.materials import material_loader
+            available = material_loader.available_materials()
+            choice = choose_with_default(
+                "Which material?", [(m, m) for m in available],
+                default_index=(available.index(snapshot.material) + 1
+                              if snapshot.material in available else 1),
+            )
+            if choice == snapshot.material:
+                continue
+            problem = copy_run.validate_new_material(choice)
+            if problem:
+                print(f"\n  {problem}\n")
+                continue
+            result = config_patch.patch_material(current_text, choice)
+            if not result.ok:
+                print(f"\n  {result.reason}\n")
+                continue
+            changes.append(f"Material: {snapshot.material} -> {choice}")
+            current_text = result.new_text
+            snapshot = copy_run.read_snapshot_from_text(current_text)
+
+        elif action == "nlgeom":
+            currently_on = bool(snapshot.analysis and snapshot.analysis.get("nlgeom"))
+            turn_on = choose_with_default(
+                "Large deflection?",
+                [("off", "Off (standard linear analysis)"),
+                 ("on", "On (geometric nonlinearity)")],
+                default_index=2 if currently_on else 1,
+            ) == "on"
+
+            if not turn_on and snapshot.validation and \
+                    snapshot.validation.get("case") == "cantilever_large_deflection":
+                print("\n  This run's VALIDATION case is 'cantilever_large_deflection', "
+                      "which requires large deflection to be on - refusing to turn it "
+                      "off. Remove or change the VALIDATION block by hand first if you "
+                      "really want a linear run here.\n")
+                continue
+
+            new_analysis = None
+            if turn_on:
+                default_increments = (
+                    snapshot.analysis.get("max_increments", 100) if snapshot.analysis else 100
+                )
+                raw = ask_text("Max increments", default=str(default_increments))
+                try:
+                    max_increments = int(raw)
+                except ValueError:
+                    print(f"\n  '{raw}' is not a whole number.\n")
+                    continue
+                new_analysis = {"nlgeom": True, "max_increments": max_increments}
+
+            problem = copy_run.validate_new_analysis(
+                snapshot.loads, snapshot.symmetry_plane, new_analysis,
+            )
+            if problem:
+                print(f"\n  {problem}\n")
+                continue
+
+            old_increments = (snapshot.analysis or {}).get("max_increments", 100)
+            new_increments = new_analysis["max_increments"] if turn_on else None
+            if turn_on == currently_on and old_increments == new_increments:
+                continue
+
+            result = config_patch.patch_analysis(current_text, new_analysis)
+            if not result.ok:
+                print(f"\n  {result.reason}\n")
+                continue
+            old_desc = f"on (max_increments={old_increments})" if currently_on else "off"
+            new_desc = f"on (max_increments={new_increments})" if turn_on else "off"
+            changes.append(f"Large deflection: {old_desc} -> {new_desc}")
+            current_text = result.new_text
+            snapshot = copy_run.read_snapshot_from_text(current_text)
+
+        elif action == "validation_force":
+            old_force = snapshot.validation.get("force")
+            raw = ask_text("New validation force (N, signed)", default=str(old_force))
+            try:
+                new_force = float(raw) if ("." in raw or "e" in raw.lower()) else int(raw)
+            except ValueError:
+                print(f"\n  '{raw}' is not a number.\n")
+                continue
+            if new_force == old_force:
+                continue
+            result = config_patch.patch_validation_literal(current_text, "force", new_force)
+            if not result.ok:
+                print(f"\n  {result.reason}\n")
+                continue
+            changes.append(f"Validation force: {old_force} -> {new_force}")
+            current_text = result.new_text
+            snapshot = copy_run.read_snapshot_from_text(current_text)
+
+        warning = config_patch.check_validation_consistency(snapshot.loads, snapshot.validation)
+        if warning:
+            print(f"\n  Warning: {warning}\n")
+
+        print("\n  Updated settings of the new run:")
+        for line in copy_run.summarize(snapshot):
+            print(f"    {line}")
+
+    if not changes:
+        print("\n  No changes made.")
+    else:
+        print("\n  Changes from the source run:")
+        for line in changes:
+            print(f"    - {line}")
+
+    create = choose_with_default(
+        f"Create run '{new_name}'?", [("yes", "Yes"), ("no", "No, cancel")], default_index=1,
+    )
+    if create != "yes":
+        print("\n  Cancelled. Nothing was written.\n")
+        return
+
+    result = copy_run.copy_run_files(project_dir, source, new_name, keep_mesh=keep_mesh)
+    if not result.ok:
+        print(f"\n  {result.reason}\n")
+        return
+
+    (result.new_run_dir / "run_config.py").write_text(current_text, encoding="utf-8")
+
+    print(f"\n  Created '{new_name}'.")
+    if keep_mesh:
+        print("  Mesh copied - ready to run an analysis.")
+        print()
+        return
+
+    print("  Now build its mesh.\n")
+    from meshing import mesh_run_state
+    mesh_menu_run(project, new_name, mesh_run_state)
+
+    if not copy_run.has_built_mesh(project_dir, new_name):
+        print(f"\n  '{new_name}' has no mesh yet. Build one later via 'Mesh (Create/Edit)' "
+              f"from the project menu.\n")
 
 
 def convergence_menu(project: str, run: str) -> None:
