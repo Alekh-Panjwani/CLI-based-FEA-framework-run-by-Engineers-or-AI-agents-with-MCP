@@ -1345,6 +1345,12 @@ class CantileverPlasticIncrementResult:
     case) alone - never both at once, since a single run is either the
     control or a plastic case, not both. `state` is "pass", "fail" or
     "inconclusive"; INCONCLUSIVE never counts as passed.
+
+    The comparison is against the POINT reference (beam theory evaluated
+    exactly at x1), which itself carries a small, measured slab-averaging
+    bias at the pinned 1x slab half-width - see
+    validate_cantilever_plastic_increment's own docstring for the measured
+    values and why the slab width is pinned rather than widened.
     """
 
     case: str
@@ -1406,6 +1412,12 @@ class CantileverPlasticIncrementResult:
                 f"Mesh element size  : {self.mesh_element_size:.6g} mm   "
                 f"(slab half-width matches: {self.slab_width_matches_mesh})"
             )
+        lines.append(
+            "Slab half-width is pinned to the mesh element size (1x); the "
+            "point reference it is compared against carries a measured "
+            "slab-averaging bias of about 0.14 to 0.87 percent of the "
+            "increment at this width (larger at 2x - see the docstring)."
+        )
         lines.append("")
 
         if self.role == "control":
@@ -1512,6 +1524,26 @@ def validate_cantilever_plastic_increment(
     station x1 - never on the whole-tip increment, which the clamp's own
     boundary layer (about one element wide) pulls 17 to 43 percent below
     beam theory on every mesh tried.
+
+    SLAB-AVERAGING BIAS (measured during this benchmark's own design, before
+    any committed code - see the D11 task's step0b measurements)
+    Averaging a curved field (w, theta) over a slab of half-width s, rather
+    than reading it at the exact point x1, is itself a biased estimator: the
+    measured rotation theta is multiplied by (L - x1) in D_FE, so any bias in
+    the slab-averaged theta is amplified by that lever arm. This is why the
+    "point reference" (beam theory evaluated at the exact station) and a
+    "like-for-like reference" (beam theory passed through the SAME slab
+    averaging the FE measurement uses) do not coincide. Measured bias
+    (like-for-like minus point reference), at the slab half-width this
+    benchmark actually uses (1x the mesh element size), x1=20mm: about 0.14
+    to 0.17 percent of the increment on the 4.0mm mesh, 0.76 to 0.87 percent
+    on 3.5mm, 0.35 to 0.40 percent on 2.5mm. At 2x the element size the bias
+    was measured larger on every mesh tried (by a factor that varied between
+    about 2 and 9 across these unstructured meshes - NOT a clean s-squared
+    scaling in practice, even though that is the bias's continuum-limit
+    origin), which is why the slab half-width is PINNED to the mesh element
+    size (1x) rather than left free or widened for a smoother average: a
+    wider slab does not reduce this bias here, it measurably increases it.
 
     Args:
         parsed: Output of frd_parser.parse_frd for THIS run.

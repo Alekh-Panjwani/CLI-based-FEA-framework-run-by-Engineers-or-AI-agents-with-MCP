@@ -503,6 +503,27 @@ class OutputTests(unittest.TestCase):
         )
         self.assertIn("CANTILEVER PLASTIC INCREMENT VALIDATION", result.report())
 
+    def test_report_states_the_slab_averaging_bias(self):
+        parsed, face_ids = _dense_slab_parsed(20.0, -104.0)
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        project_dir = tmp / "proj"
+        (project_dir / "runs" / "control_40N" / "results").mkdir(parents=True)
+        parsed_control, _ = _dense_slab_parsed(20.0, -40.0)
+        np.savez_compressed(
+            project_dir / "runs" / "control_40N" / "results" / "parsed_results.npz",
+            **{k: v for k, v in parsed_control.items() if isinstance(v, np.ndarray)}
+        )
+        result = validation.validate_cantilever_plastic_increment(
+            parsed, {"LOAD_FACE": face_ids},
+            _spec("plastic", control_force_n=-40.0, plastic_force_n=-104.0), material(),
+            tolerance=cfg.VALIDATION_PLASTIC_CANTILEVER_INCREMENT_REL_TOL,
+            project_dir=project_dir,
+        )
+        report = result.report()
+        self.assertIn("slab half-width is pinned to the mesh element size", report.lower())
+        self.assertIn("slab-averaging bias", report)
+
     def test_inconclusive_report_text(self):
         parsed, face_ids = _dense_slab_parsed(20.0, -104.0)
         result = validation.validate_cantilever_plastic_increment(

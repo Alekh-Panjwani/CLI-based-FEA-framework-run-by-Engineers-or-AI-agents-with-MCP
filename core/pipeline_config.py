@@ -217,12 +217,22 @@ rectangular-section curvature law), for the plasticity_cantilever benchmark's
 Measured during this benchmark's own design (Phase 1c measurements, before
 any committed code): on the 4.0, 3.5 and 2.5mm meshes, at x1=20mm, 1x slab
 half-width (slab half-width = mesh element size, the width this benchmark
-uses), the worst observed relative error at 104N and 112N was about 1.64
-percent (the 5mm mesh is noisier - up to 4.6 percent - and is deliberately
-not part of this benchmark's gated mesh). This tolerance (0.05, 5 percent) is
-about 3 times that worst observed error on the meshes this benchmark actually
-uses - tolerant of another solver build or mesh, while not three or more
-times looser than what was actually measured. The whole-tip plastic
+uses), the worst observed relative error against the POINT reference (beam
+theory evaluated exactly at x1) at 104N and 112N was about 1.64 percent (the
+5mm mesh is noisier - up to 4.6 percent - and is deliberately not part of
+this benchmark's gated mesh). This tolerance (0.05, 5 percent) is about 3
+times that worst observed error on the meshes this benchmark actually uses -
+tolerant of another solver build or mesh, while not three or more times
+looser than what was actually measured.
+
+The point reference itself carries a small, measured slab-averaging bias
+(see validate_cantilever_plastic_increment's own docstring). Checked against
+a LIKE-FOR-LIKE reference (beam theory passed through the same slab
+averaging the FE measurement uses, removing that bias), the worst observed
+error over the same three meshes and both slab widths (1x and 2x) was about
+1.9451 percent - a margin of about 2.6 times under this same 5 percent
+tolerance, close to but slightly tighter than the roughly 3x point-reference
+margin above. The whole-tip plastic
 increment (no station exclusion) is 17 to 43 percent below beam theory on
 every mesh tried, because the clamp constrains a boundary layer of material
 near the root; that quantity is reported, never gated. Mesh-specific
