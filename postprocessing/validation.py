@@ -22,6 +22,7 @@ and is the more honest comparison for a stubby beam.
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -322,6 +323,8 @@ def validate_nafems_le10(
     analytical_spec: dict[str, Any],
     material: dict[str, Any],
     tolerance: float | None = None,
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
 ) -> BenchmarkValidationResult:
     """
     Compare a point stress against the NAFEMS LE10 published reference.
@@ -402,6 +405,8 @@ def validate_cantilever_udl(
     analytical_spec: dict[str, Any],
     material: dict[str, Any],
     tolerance: float = cfg.VALIDATION_REL_TOL,
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
 ) -> ValidationResult:
     """
     Compare simulated tip deflection against the cantilever UDL closed-form
@@ -479,6 +484,8 @@ def validate_cantilever(
     analytical_spec: dict[str, Any],
     material: dict[str, Any],
     tolerance: float = cfg.VALIDATION_REL_TOL,
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
 ) -> ValidationResult:
     """
     Compare simulated tip deflection against the cantilever closed-form solution.
@@ -652,6 +659,8 @@ def validate_cantilever_large_deflection(
     analytical_spec: dict[str, Any],
     material: dict[str, Any],
     tolerance: float | None = None,
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
 ) -> LargeDeflectionValidationResult:
     """
     Compare a geometrically nonlinear FE result against the closed-form
@@ -914,6 +923,8 @@ def validate_bar_bilinear_plastic(
     analytical_spec: dict[str, Any],
     material: dict[str, Any],
     tolerance: float | None = None,
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
 ) -> PlasticBarValidationResult:
     """
     Compare a plastic uniaxial-bar solve against the closed form derived from
@@ -1018,5 +1029,752 @@ def validate_bar_bilinear_plastic(
         "vs closed-form %.6g mm (%+.3f%%), tolerance %.2f%% -> %s",
         regime, applied_stress, expected_plastic_strain, simulated, reference,
         relative_error * 100.0, tolerance * 100.0, "PASS" if passed else "FAIL",
+    )
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# Cantilever perfect plasticity, beyond-clamp increment (decision D11)
+# --------------------------------------------------------------------------- #
+#
+# A cantilever under a transverse tip load develops a plastic zone that grows
+# from the fixed end, where curvature (and so stress) is largest. The clamp
+# itself constrains a boundary layer of material near the root - roughly one
+# element wide - whose kinematics a rigid-clamp beam-theory idealisation does
+# not capture, so the WHOLE-TIP plastic increment is not a fair comparison
+# (it is 17 to 43 percent below beam theory on every mesh tried; see the
+# project's own measurement notes). The quantity validated here instead
+# excludes that layer: it measures the plastic increment of tip deflection
+# BEYOND a station x1, using the mesh's own node positions and a station-based
+# slab average (not a single node) to read the local displacement and
+# rotation there, so the comparison never depends on which exact node sits
+# closest to x1.
+
+
+def cantilever_plastic_curvature(
+    moment: float,
+    youngs_modulus: float,
+    yield_strength: float,
+    width: float,
+    height: float,
+) -> float:
+    """
+    Curvature of a rectangular beam section under bending moment `moment`,
+    for a PERFECTLY PLASTIC material (one-point hardening curve, no further
+    hardening past first yield).
+
+        I  = width * height**3 / 12          second moment of area
+        c  = height / 2                       extreme fibre distance
+        My = yield_strength * I / c           moment at first yield
+        Mp = 1.5 * My                         fully plastic moment (rectangle)
+
+    For |moment| <= My the section is elastic: kappa = moment / (E I).
+    For My < |moment| < Mp, the section has an elastic core of half-depth
+    ye = c * sqrt(3 * (1 - moment/Mp)) and
+
+        kappa = kappa_y / sqrt(3 * (1 - moment/Mp)),   kappa_y = yield/(E c)
+
+    (standard elastic-perfectly-plastic rectangular section result). At or
+    above Mp the section is a fully plastic hinge, where curvature is
+    unbounded under this idealisation - raises PipelineError rather than
+    returning an infinite or meaningless number.
+    """
+    second_moment = width * height ** 3 / 12.0
+    half_depth = height / 2.0
+    my = yield_strength * second_moment / half_depth
+    mp = 1.5 * my
+    m = abs(moment)
+    if m <= my:
+        return moment / (youngs_modulus * second_moment)
+    if m >= mp:
+        raise PipelineError(
+            f"Bending moment {moment:.6g} has reached or passed the fully "
+            f"plastic moment Mp={mp:.6g} for this section; curvature is "
+            f"unbounded under the perfectly-plastic rectangular-section "
+            f"idealisation. Choose a smaller load."
+        )
+    kappa_y = yield_strength / (youngs_modulus * half_depth)
+    sign = 1.0 if moment >= 0.0 else -1.0
+    return sign * kappa_y / math.sqrt(3.0 * (1.0 - m / mp))
+
+
+def cantilever_plastic_increment_beyond_station(
+    x1: float,
+    force: float,
+    length: float,
+    width: float,
+    height: float,
+    youngs_modulus: float,
+    yield_strength: float,
+    n_steps: int = 4000,
+) -> float:
+    """
+    Closed-form plastic increment of tip deflection beyond a station x1, for
+    a cantilever of length `length` under a transverse tip load `force`
+    (magnitude; measured from the fixed end at x=0), perfectly plastic
+    rectangular section, following the D11 benchmark design.
+
+    The bending moment at a section x (0 <= x <= length) from the fixed end
+    is M(x) = force * (length - x). Curvature kappa(x) follows
+    cantilever_plastic_curvature(M(x), ...). The theory deflection beyond x1
+    (i.e. ignoring the span from 0 to x1 and the material inside it) is
+
+        D_theory(x1) = integral_{x1}^{length} kappa(x) * (length - x) dx
+
+    (a standard double-integration-of-curvature result, rewritten as the
+    moment-area theorem applied from the tip). The purely elastic part of
+    the same quantity is
+
+        D_elastic(x1) = force * (length - x1)**3 / (3 E I)
+
+    and the PLASTIC increment reported here is D_theory(x1) - D_elastic(x1):
+    the excess deflection beyond x1 attributable to plasticity, with the
+    elastic (always-present) part subtracted out. Integrated by Simpson's
+    rule with n_steps even subdivisions (n_steps=4000 gives better than
+    1e-6 relative accuracy against a step doubling, for every case this
+    benchmark uses).
+
+    Returns:
+        D_theory(x1) - D_elastic(x1), mm. Zero if x1 >= length.
+    """
+    if x1 >= length:
+        return 0.0
+    if n_steps % 2 != 0:
+        n_steps += 1
+    second_moment = width * height ** 3 / 12.0
+
+    def curvature_times_lever(x: float) -> float:
+        moment = force * (length - x)
+        kappa = cantilever_plastic_curvature(
+            moment, youngs_modulus, yield_strength, width, height
+        )
+        return kappa * (length - x)
+
+    xs = np.linspace(x1, length, n_steps + 1)
+    ys = np.array([curvature_times_lever(x) for x in xs])
+    h = (length - x1) / n_steps
+    d_theory = (h / 3.0) * (
+        ys[0] + ys[-1] + 4.0 * np.sum(ys[1:-1:2]) + 2.0 * np.sum(ys[2:-1:2])
+    )
+    d_elastic = force * (length - x1) ** 3 / (3.0 * youngs_modulus * second_moment)
+    return float(d_theory - d_elastic)
+
+
+def cantilever_elastic_deflection_beyond_station(
+    x1: float,
+    force: float,
+    length: float,
+    width: float,
+    height: float,
+    youngs_modulus: float,
+    poissons_ratio: float,
+) -> float:
+    """
+    Closed-form ELASTIC tip deflection beyond a station x1 (bending plus the
+    Timoshenko shear term), for the control run's own comparison.
+
+        bending  delta = force * (length - x1)**3 / (3 E I)
+        shear    delta = force * (length - x1) / (k G A),  k = 5/6
+
+    Returns mm.
+    """
+    second_moment = width * height ** 3 / 12.0
+    bending = force * (length - x1) ** 3 / (3.0 * youngs_modulus * second_moment)
+    shear_modulus = youngs_modulus / (2.0 * (1.0 + poissons_ratio))
+    area = width * height
+    shear = force * (length - x1) / (
+        TIMOSHENKO_SHEAR_COEFF_RECTANGLE * area * shear_modulus
+    )
+    return bending + shear
+
+
+def slab_station_kinematics(
+    parsed: dict[str, Any],
+    x1: float,
+    half_width: float,
+    yc: float,
+    zc: float,
+) -> dict[str, float]:
+    """
+    Station-based kinematics at x1, averaged over the slab of mesh nodes
+    |x - x1| <= half_width, following the D11 benchmark's reference
+    implementation (reproduced exactly from the measurement scripts used in
+    Phase 1b/1c of this benchmark's design).
+
+    Sign convention: the load is along -y, so a raw mean u_y is negative;
+    every quantity returned here is sign-flipped so that POSITIVE means
+    "in the direction the tip actually moves" - the same convention
+    measure_face_deflection's callers already use via abs(), made explicit
+    here because this function returns a signed rotation as well as a
+    displacement.
+
+        w(x1)     = -mean(u_y) over the slab
+        theta(x1) = -a1, where u_x = a0 + a1*(y - yc) + a2*(z - zc) is a
+                    least-squares fit over the slab (plane-section bending
+                    rotation; theta grows toward the tip for a tip-loaded
+                    cantilever deflecting in -y)
+
+    Raises:
+        PipelineError: fewer than 4 nodes fall in the slab (the plane fit is
+            under-determined).
+    """
+    x = parsed["coordinates"][:, 0]
+    y = parsed["coordinates"][:, 1]
+    z = parsed["coordinates"][:, 2]
+    ux = parsed["displacement"][:, 0]
+    uy = parsed["displacement"][:, 1]
+
+    mask = np.abs(x - x1) <= half_width
+    n = int(np.count_nonzero(mask))
+    if n < 4:
+        raise PipelineError(
+            f"Only {n} mesh nodes fall in the slab |x-{x1:.6g}|<={half_width:.6g}; "
+            f"at least 4 are needed for the plane-section fit. Use a wider slab "
+            f"or a finer mesh."
+        )
+
+    xs, ys, zs = x[mask], y[mask], z[mask]
+    uxs, uys = ux[mask], uy[mask]
+
+    w = -float(np.mean(uys))
+
+    design = np.column_stack([np.ones(n), ys - yc, zs - zc])
+    coeffs, *_ = np.linalg.lstsq(design, uxs, rcond=None)
+    _, a1, _ = coeffs
+    theta = -(-a1)
+
+    return {"w": w, "theta": theta, "n_nodes": n}
+
+
+def station_plastic_increment(
+    parsed: dict[str, Any],
+    load_face_node_ids: list[int],
+    x1: float,
+    half_width: float,
+    yc: float,
+    zc: float,
+    direction: int = 1,
+) -> tuple[float, float]:
+    """
+    FE measurement of the tip deflection beyond station x1:
+
+        D_FE(x1) = delta_tip - w(x1) - theta(x1) * (length - x1)
+
+    where delta_tip is the loaded face's own mean displacement (the same
+    quantity measure_face_deflection reads elsewhere, but computed directly
+    here with the sign convention slab_station_kinematics uses, so the two
+    stay consistent) and w(x1), theta(x1) come from slab_station_kinematics.
+    `length` is read as the maximum x-coordinate over the model (the tip).
+
+    Returns:
+        (D_FE(x1) in mm, delta_tip in mm).
+    """
+    node_ids = parsed["node_ids"]
+    lookup = {int(nid): i for i, nid in enumerate(node_ids)}
+    indices = [lookup[int(n)] for n in load_face_node_ids if int(n) in lookup]
+    delta_tip = -float(np.mean(parsed["displacement"][indices, direction]))
+
+    kin = slab_station_kinematics(parsed, x1, half_width, yc, zc)
+    length = float(np.max(parsed["coordinates"][:, 0]))
+    d_fe = delta_tip - kin["w"] - kin["theta"] * (length - x1)
+    return d_fe, delta_tip
+
+
+def _load_control_run_results(
+    project_dir: Path, control_run_name: str
+) -> dict[str, Any] | None:
+    """
+    Read a sibling run's own saved parsed_results.npz, for the cross-run
+    comparison a plastic run's increment needs against its elastic control.
+
+    This is the first cross-run read in this module - every other validator
+    here takes a single run's in-memory `parsed` dict only (confirmed by
+    inspection: none of validate_nafems_le10, validate_cantilever_udl,
+    validate_cantilever, validate_cantilever_large_deflection or
+    validate_bar_bilinear_plastic reads another run's files). It is kept to
+    the smallest possible mechanism: read-only, by run name within the same
+    project, returning None (never raising) if anything about the control
+    run is missing or unreadable, so the caller can report INCONCLUSIVE
+    rather than crash.
+
+    Returns:
+        The control run's parsed results dict (same shape as
+        frd_parser.parse_frd's return value, restricted to array entries -
+        see frd_parser.save_results), or None if project_dir/control_run_name
+        is not given or the file does not exist or fails to load.
+    """
+    if project_dir is None or not control_run_name:
+        return None
+    npz_path = Path(project_dir) / "runs" / control_run_name / "results" / "parsed_results.npz"
+    if not npz_path.is_file():
+        return None
+    try:
+        with np.load(npz_path) as data:
+            return {k: data[k] for k in data.files}
+    except Exception:
+        return None
+
+
+def _load_control_run_element_size(
+    project_dir: Path, control_run_name: str
+) -> float | None:
+    """Element size the control run was actually built with, or None if
+    unreadable (mirrors run.py's own mesh_run_state.load_state read)."""
+    if project_dir is None or not control_run_name:
+        return None
+    try:
+        from meshing import mesh_run_state
+        control_run_dir = Path(project_dir) / "runs" / control_run_name
+        state = mesh_run_state.load_state(control_run_dir)
+        if state is None:
+            return None
+        return float(state["element_size"])
+    except Exception:
+        return None
+
+
+@dataclass
+class CantileverPlasticIncrementResult:
+    """
+    Outcome of comparing a cantilever's plastic increment of tip deflection,
+    measured BEYOND a station x1 (excluding the clamp's boundary layer),
+    against beam theory (decision D11).
+
+    `passed` reflects Gate A (the elastic control, if this run IS the
+    control) or Gate B (the plastic increment, if this run is a plastic
+    case) alone - never both at once, since a single run is either the
+    control or a plastic case, not both. `state` is "pass", "fail" or
+    "inconclusive"; INCONCLUSIVE never counts as passed.
+    """
+
+    case: str
+    role: str
+    state: str
+    passed: bool
+    tolerance: float
+    reason: str = ""
+
+    station: float = 0.0
+    slab_half_width: float = 0.0
+    mesh_element_size: float | None = None
+    slab_width_matches_mesh: bool | None = None
+
+    control_force: float | None = None
+    control_d_fe: float | None = None
+    control_d_elastic_with_shear: float | None = None
+    control_relative_error: float | None = None
+
+    plastic_force: float | None = None
+    fe_increment: float | None = None
+    beam_increment: float | None = None
+    increment_relative_error: float | None = None
+
+    whole_tip_fe_increment: float | None = None
+    whole_tip_beam_increment: float | None = None
+    whole_tip_relative_error: float | None = None
+
+    control_tip_deflection: float | None = None
+    control_tip_vs_timoshenko_error: float | None = None
+    max_peeq: float | None = None
+    top_bottom_peeq_ratio: float | None = None
+    max_mises: float | None = None
+    mesh_element_size_mm: float | None = None
+
+    def report(self) -> str:
+        if self.state == "inconclusive":
+            return "\n".join([
+                "CANTILEVER PLASTIC INCREMENT VALIDATION",
+                "=" * 60,
+                f"Case               : {self.case}",
+                f"Role               : {self.role}",
+                "",
+                f"Result             : INCONCLUSIVE",
+                f"Reason             : {self.reason}",
+            ]) + "\n"
+
+        status = "PASS" if self.passed else "FAIL"
+        lines = [
+            "CANTILEVER PLASTIC INCREMENT VALIDATION",
+            "=" * 60,
+            f"Case               : {self.case}",
+            f"Role               : {self.role}",
+            f"Station x1         : {self.station:.6g} mm   "
+            f"(slab half-width {self.slab_half_width:.6g} mm)",
+        ]
+        if self.mesh_element_size is not None:
+            lines.append(
+                f"Mesh element size  : {self.mesh_element_size:.6g} mm   "
+                f"(slab half-width matches: {self.slab_width_matches_mesh})"
+            )
+        lines.append("")
+
+        if self.role == "control":
+            lines += [
+                f"Control force      : {self.control_force:.6g} N",
+                f"D_FE(x1)           : {self.control_d_fe:.6g} mm   vs   "
+                f"beam+shear {self.control_d_elastic_with_shear:.6g} mm   "
+                f"(error {self.control_relative_error:+.3%})",
+                "",
+                f"Tolerance (Gate A) : {self.tolerance:.2%} (PROVISIONAL)",
+                f"Result             : {status}",
+            ]
+        else:
+            lines += [
+                f"Plastic force      : {self.plastic_force:.6g} N",
+                f"FE increment beyond x1   : {self.fe_increment:.6g} mm",
+                f"Beam-theory increment    : {self.beam_increment:.6g} mm",
+                f"Relative error           : {self.increment_relative_error:+.3%}",
+                "",
+                f"Tolerance (Gate B) : {self.tolerance:.2%} (PROVISIONAL)",
+                f"Result             : {status}",
+            ]
+
+        lines += [
+            "",
+            "Reported, not gated:",
+        ]
+        if self.whole_tip_relative_error is not None:
+            lines.append(
+                f"  Whole-tip plastic increment error (vs beam theory) : "
+                f"{self.whole_tip_relative_error:+.3%}   (expected strongly "
+                f"negative - the clamp's boundary layer is excluded from the "
+                f"gated quantity, not from this one)"
+            )
+        if self.control_tip_vs_timoshenko_error is not None:
+            lines.append(
+                f"  Control tip deflection vs Timoshenko                : "
+                f"{self.control_tip_deflection:.6g} mm "
+                f"(error {self.control_tip_vs_timoshenko_error:+.3%})"
+            )
+        if self.max_peeq is not None:
+            lines.append(f"  Maximum nodal PEEQ                                  : {self.max_peeq:.6g}")
+        if self.top_bottom_peeq_ratio is not None:
+            lines.append(
+                f"  Top/bottom PEEQ symmetry ratio (within 30mm of root) : "
+                f"{self.top_bottom_peeq_ratio:.4g}"
+            )
+        if self.max_mises is not None:
+            lines.append(
+                f"  Maximum nodal von Mises                             : "
+                f"{self.max_mises:.6g} MPa (nodal values are extrapolated "
+                f"from integration points and may exceed yield for a "
+                f"perfectly plastic material - this is not itself a fault)"
+            )
+        if self.mesh_element_size_mm is not None:
+            lines.append(f"  Mesh element size                                   : {self.mesh_element_size_mm:.6g} mm")
+
+        return "\n".join(lines) + "\n"
+
+    def as_data(self) -> dict[str, Any]:
+        """Plain numbers, strings and booleans for results/validation_report.json."""
+        return {
+            "case": self.case,
+            "role": self.role,
+            "state": self.state,
+            "passed": bool(self.passed),
+            "tolerance": float(self.tolerance),
+            "reason": self.reason,
+            "station_mm": float(self.station),
+            "slab_half_width_mm": float(self.slab_half_width),
+            "mesh_element_size_mm": self.mesh_element_size,
+            "slab_width_matches_mesh": self.slab_width_matches_mesh,
+            "control_force_n": self.control_force,
+            "control_d_fe_mm": self.control_d_fe,
+            "control_d_elastic_with_shear_mm": self.control_d_elastic_with_shear,
+            "control_relative_error": self.control_relative_error,
+            "plastic_force_n": self.plastic_force,
+            "fe_increment_mm": self.fe_increment,
+            "beam_increment_mm": self.beam_increment,
+            "increment_relative_error": self.increment_relative_error,
+            "whole_tip_fe_increment_mm": self.whole_tip_fe_increment,
+            "whole_tip_beam_increment_mm": self.whole_tip_beam_increment,
+            "whole_tip_relative_error": self.whole_tip_relative_error,
+            "control_tip_deflection_mm": self.control_tip_deflection,
+            "control_tip_vs_timoshenko_error": self.control_tip_vs_timoshenko_error,
+            "max_peeq": self.max_peeq,
+            "top_bottom_peeq_ratio": self.top_bottom_peeq_ratio,
+            "max_mises_mpa": self.max_mises,
+        }
+
+
+def validate_cantilever_plastic_increment(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    analytical_spec: dict[str, Any],
+    material: dict[str, Any],
+    tolerance: float | None = None,
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
+) -> CantileverPlasticIncrementResult:
+    """
+    Validate a cantilever perfect-plasticity run (decision D11) against beam
+    theory, gated on the plastic increment of tip deflection BEYOND a
+    station x1 - never on the whole-tip increment, which the clamp's own
+    boundary layer (about one element wide) pulls 17 to 43 percent below
+    beam theory on every mesh tried.
+
+    Args:
+        parsed: Output of frd_parser.parse_frd for THIS run.
+        node_sets: Mapping of tag name to node ids; must carry
+            analytical_spec["target"] (the loaded/measured face).
+        analytical_spec: Dictionary with "target" (the tip face), "length",
+            "width", "height" (mm, section b x h), "station" (x1, mm),
+            "slab_half_width" (mm), "role" ("control" or "plastic"), and
+            "control_run" (the control run's folder name within this same
+            project - required when role is "plastic").
+        material: This run's own loaded material; E, nu and yield are read
+            from it (never from analytical_spec).
+        tolerance: Overrides the role default
+            (cfg.VALIDATION_PLASTIC_CANTILEVER_CONTROL_REL_TOL for the
+            control, cfg.VALIDATION_PLASTIC_CANTILEVER_INCREMENT_REL_TOL for
+            a plastic case) if given.
+        project_dir: This run's project directory, needed to locate the
+            control run's own saved results for a plastic-role run.
+        run_dir: This run's own run directory, needed to read its actual
+            built mesh element size for the slab-width consistency check.
+
+    Returns:
+        A CantileverPlasticIncrementResult. state is "inconclusive" (never
+        "pass") when the control run's results are missing, the control and
+        this run differ in mesh (element size) or material, or the slab
+        half-width does not match the mesh's actual element size and that
+        element size is readable.
+    """
+    role = str(analytical_spec.get("role", "")).lower()
+    if role not in ("control", "plastic"):
+        raise PipelineError(
+            "Validation case 'cantilever_plastic_increment' needs "
+            "analytical_spec['role'] to be 'control' or 'plastic'."
+        )
+    if not material_loader.has_plasticity(material):
+        raise PipelineError(
+            "Validation case 'cantilever_plastic_increment' needs a material "
+            "with a plasticity curve."
+        )
+
+    target = str(analytical_spec["target"]).upper()
+    length = float(analytical_spec["length"])
+    width = float(analytical_spec["width"])
+    height = float(analytical_spec["height"])
+    x1 = float(analytical_spec["station"])
+    slab_half_width = float(analytical_spec["slab_half_width"])
+    if length <= 0.0 or width <= 0.0 or height <= 0.0:
+        raise PipelineError(
+            "Validation case 'cantilever_plastic_increment' needs a positive "
+            "length, width and height."
+        )
+
+    youngs_modulus = float(material["youngs_modulus"])
+    poissons_ratio = float(material["poissons_ratio"])
+    yield_strength = float(material["yield_strength"])
+    yc, zc = height / 2.0, width / 2.0
+
+    # the slab half-width should equal the mesh's own element size; checked
+    # when that size is readable, never assumed.
+    this_element_size = None
+    if run_dir is not None:
+        try:
+            from meshing import mesh_run_state
+            state = mesh_run_state.load_state(Path(run_dir))
+            if state is not None:
+                this_element_size = float(state["element_size"])
+        except Exception:
+            this_element_size = None
+    slab_matches_mesh = None
+    if this_element_size is not None:
+        slab_matches_mesh = math.isclose(
+            slab_half_width, this_element_size, rel_tol=1e-6, abs_tol=1e-9
+        )
+        if not slab_matches_mesh:
+            return CantileverPlasticIncrementResult(
+                case="cantilever_plastic_increment", role=role,
+                state="inconclusive", passed=False, tolerance=float("nan"),
+                reason=(
+                    f"The slab half-width ({slab_half_width:.6g} mm) does not "
+                    f"match this run's actual built mesh element size "
+                    f"({this_element_size:.6g} mm). A result here would "
+                    f"compare apples to oranges with the benchmark's own "
+                    f"design (slab half-width = mesh element size); fix the "
+                    f"mismatch rather than trust a PASS."
+                ),
+                station=x1, slab_half_width=slab_half_width,
+                mesh_element_size=this_element_size,
+                slab_width_matches_mesh=slab_matches_mesh,
+            )
+
+    load_face_ids = node_sets[target]
+    d_fe, delta_tip = station_plastic_increment(
+        parsed, load_face_ids, x1, slab_half_width, yc, zc, direction=1
+    )
+
+    # reported-only quantities common to both roles
+    peeq = parsed.get("peeq")
+    max_peeq = float(np.max(peeq)) if peeq is not None and np.size(peeq) > 0 else None
+    mises = parsed.get("mises")
+    max_mises = float(np.max(mises)) if mises is not None and np.size(mises) > 0 else None
+
+    top_bottom_ratio = None
+    if peeq is not None and np.size(peeq) > 0:
+        coords = parsed.get("coordinates")
+        if coords is not None:
+            near_root = coords[:, 0] <= 30.0
+            top_mask = near_root & (coords[:, 1] >= yc)
+            bottom_mask = near_root & (coords[:, 1] < yc)
+            top_peeq = np.asarray(peeq)[top_mask]
+            bottom_peeq = np.asarray(peeq)[bottom_mask]
+            if top_peeq.size and bottom_peeq.size:
+                top_max, bottom_max = float(np.max(top_peeq)), float(np.max(bottom_peeq))
+                if bottom_max > 0.0:
+                    top_bottom_ratio = top_max / bottom_max
+
+    if role == "control":
+        # the control force is read from this run's own LOADS, not hard-coded
+        # (see run.py's dispatch, which resolves analytical_spec
+        # ["control_force_n"] from the run's own LOADS before calling here).
+        # Magnitude only: the beam-theory functions below assume a force
+        # magnitude, matching D_FE's own sign convention (positive = the
+        # direction the tip actually moves), not the raw signed LOADS vector
+        # component (which is negative here, since the load is along -y).
+        force = abs(float(analytical_spec["control_force_n"]))
+
+        d_elastic_with_shear = cantilever_elastic_deflection_beyond_station(
+            x1, force, length, width, height, youngs_modulus, poissons_ratio
+        )
+        relative_error = (d_fe - d_elastic_with_shear) / d_elastic_with_shear
+        if tolerance is None:
+            tolerance = float(analytical_spec.get(
+                "tolerance", cfg.VALIDATION_PLASTIC_CANTILEVER_CONTROL_REL_TOL
+            ))
+        passed = abs(relative_error) <= tolerance
+
+        tip_timoshenko = cantilever_elastic_deflection_beyond_station(
+            0.0, force, length, width, height, youngs_modulus, poissons_ratio
+        )
+        tip_error = (delta_tip - tip_timoshenko) / tip_timoshenko
+
+        result = CantileverPlasticIncrementResult(
+            case="cantilever_plastic_increment", role=role, state="pass" if passed else "fail",
+            passed=passed, tolerance=tolerance,
+            station=x1, slab_half_width=slab_half_width,
+            mesh_element_size=this_element_size, slab_width_matches_mesh=slab_matches_mesh,
+            control_force=force, control_d_fe=d_fe,
+            control_d_elastic_with_shear=d_elastic_with_shear,
+            control_relative_error=relative_error,
+            control_tip_deflection=delta_tip,
+            control_tip_vs_timoshenko_error=tip_error,
+            max_peeq=max_peeq, top_bottom_peeq_ratio=top_bottom_ratio,
+            max_mises=max_mises, mesh_element_size_mm=this_element_size,
+        )
+        log.info(
+            "Validation: cantilever plastic increment (control), D_FE(x1)=%.6g mm vs "
+            "beam+shear %.6g mm (%+.3f%%), tolerance %.2f%% -> %s",
+            d_fe, d_elastic_with_shear, relative_error * 100.0, tolerance * 100.0,
+            "PASS" if passed else "FAIL",
+        )
+        return result
+
+    # role == "plastic"
+    control_run_name = analytical_spec.get("control_run")
+    if not control_run_name:
+        raise PipelineError(
+            "Validation case 'cantilever_plastic_increment' with role='plastic' "
+            "needs analytical_spec['control_run'] naming the control run folder."
+        )
+    control_parsed = _load_control_run_results(project_dir, control_run_name)
+    if control_parsed is None:
+        return CantileverPlasticIncrementResult(
+            case="cantilever_plastic_increment", role=role,
+            state="inconclusive", passed=False, tolerance=float("nan"),
+            reason=(
+                f"The control run '{control_run_name}' has no readable saved "
+                f"results (results/parsed_results.npz missing or unreadable). "
+                f"Solve the control run first."
+            ),
+            station=x1, slab_half_width=slab_half_width,
+            mesh_element_size=this_element_size, slab_width_matches_mesh=slab_matches_mesh,
+        )
+
+    control_element_size = _load_control_run_element_size(project_dir, control_run_name)
+    if (this_element_size is not None and control_element_size is not None
+            and not math.isclose(this_element_size, control_element_size,
+                                  rel_tol=1e-6, abs_tol=1e-9)):
+        return CantileverPlasticIncrementResult(
+            case="cantilever_plastic_increment", role=role,
+            state="inconclusive", passed=False, tolerance=float("nan"),
+            reason=(
+                f"This run's mesh element size ({this_element_size:.6g} mm) "
+                f"differs from the control run's ({control_element_size:.6g} "
+                f"mm). The increment compares this run against "
+                f"(force ratio) * the control's own D_FE(x1); a different "
+                f"mesh makes that comparison meaningless."
+            ),
+            station=x1, slab_half_width=slab_half_width,
+            mesh_element_size=this_element_size, slab_width_matches_mesh=slab_matches_mesh,
+        )
+
+    control_force = float(analytical_spec["control_force_n"])
+    plastic_force = float(analytical_spec["plastic_force_n"])
+    if (plastic_force > 0) != (control_force > 0):
+        return CantileverPlasticIncrementResult(
+            case="cantilever_plastic_increment", role=role,
+            state="inconclusive", passed=False, tolerance=float("nan"),
+            reason=(
+                f"The plastic run's force ({plastic_force:.6g} N) and the "
+                f"control's force ({control_force:.6g} N) do not share a "
+                f"sign - the scaled-control comparison assumes the same load "
+                f"direction."
+            ),
+            station=x1, slab_half_width=slab_half_width,
+            mesh_element_size=this_element_size, slab_width_matches_mesh=slab_matches_mesh,
+        )
+
+    control_load_face_ids = node_sets[target]
+    d_fe_control, delta_tip_control = station_plastic_increment(
+        control_parsed, control_load_face_ids, x1, slab_half_width, yc, zc, direction=1
+    )
+    # The scaling ratio (plastic_force / control_force) is positive for any
+    # two same-signed forces (confirmed above), so it is correct whether
+    # computed from signed or magnitude values; the beam-theory functions
+    # below assume a force MAGNITUDE (matching D_FE's own sign convention),
+    # so plastic_force is converted to abs() only where passed into them.
+    plastic_force_magnitude = abs(plastic_force)
+    fe_increment = d_fe - (plastic_force / control_force) * d_fe_control
+    beam_increment = cantilever_plastic_increment_beyond_station(
+        x1, plastic_force_magnitude, length, width, height, youngs_modulus, yield_strength
+    )
+    relative_error = fe_increment / beam_increment if beam_increment else float("nan")
+    if tolerance is None:
+        tolerance = float(analytical_spec.get(
+            "tolerance", cfg.VALIDATION_PLASTIC_CANTILEVER_INCREMENT_REL_TOL
+        ))
+    passed = abs(relative_error - 1.0) <= tolerance if beam_increment else False
+    # relative_error above is fe_increment / beam_increment; the pass/fail
+    # test is on (fe_increment - beam_increment)/beam_increment, equivalent
+    # to relative_error - 1.
+    relative_error_vs_beam = relative_error - 1.0 if beam_increment else float("nan")
+
+    whole_tip_fe = delta_tip - (plastic_force / control_force) * delta_tip_control
+    whole_tip_beam = cantilever_plastic_increment_beyond_station(
+        0.0, plastic_force_magnitude, length, width, height, youngs_modulus, yield_strength
+    )
+    whole_tip_error = whole_tip_fe / whole_tip_beam - 1.0 if whole_tip_beam else None
+
+    result = CantileverPlasticIncrementResult(
+        case="cantilever_plastic_increment", role=role,
+        state="pass" if passed else "fail", passed=passed, tolerance=tolerance,
+        station=x1, slab_half_width=slab_half_width,
+        mesh_element_size=this_element_size, slab_width_matches_mesh=slab_matches_mesh,
+        plastic_force=plastic_force, fe_increment=fe_increment,
+        beam_increment=beam_increment, increment_relative_error=relative_error_vs_beam,
+        whole_tip_fe_increment=whole_tip_fe, whole_tip_beam_increment=whole_tip_beam,
+        whole_tip_relative_error=whole_tip_error,
+        max_peeq=max_peeq, top_bottom_peeq_ratio=top_bottom_ratio,
+        max_mises=max_mises, mesh_element_size_mm=this_element_size,
+    )
+    log.info(
+        "Validation: cantilever plastic increment (plastic, F=%.6g N), FE_inc=%.6g mm "
+        "vs beam_inc=%.6g mm (%+.3f%%), tolerance %.2f%% -> %s",
+        plastic_force, fe_increment, beam_increment, relative_error_vs_beam * 100.0,
+        tolerance * 100.0, "PASS" if passed else "FAIL",
     )
     return result

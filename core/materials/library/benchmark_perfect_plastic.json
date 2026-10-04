@@ -1,0 +1,18 @@
+{
+  "name": "benchmark_perfect_plastic",
+  "display_name": "BENCHMARK-ONLY perfectly plastic material (not a real engineering material)",
+  "unit_system": "mm-N-MPa-t",
+  "youngs_modulus": 21000.0,
+  "poissons_ratio": 0.3,
+  "density": 7.8e-9,
+  "yield_strength": 24.0,
+  "plasticity": {
+    "model": "von_mises_isotropic",
+    "stress_measure": "true",
+    "strain_measure": "equivalent_plastic_logarithmic",
+    "hardening_curve": [
+      {"plastic_strain": 0.0, "true_stress": 24.0}
+    ]
+  },
+  "notes": "Benchmark-only, perfectly plastic (a one-point hardening curve, same E, nu and yield as benchmark_plastic). Values specified, as for benchmark_plastic, not measured. Do not use for engineering analysis of an actual part."
+}

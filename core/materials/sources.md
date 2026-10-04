@@ -141,3 +141,32 @@ transcribed from the NAFEMS publication itself in this pipeline; confirm
 against it before citing them externally.
 
 **Entered:** 2026-10-03, when the plasticity solver side was added.
+
+## benchmark_perfect_plastic — BENCHMARK-ONLY perfectly plastic material
+
+| Property | Value | Notes |
+|---|---|---|
+| Young's modulus | 21 000 MPa | Same as benchmark_plastic |
+| Poisson's ratio | 0.3 | Same as benchmark_plastic |
+| Density | 7.8 × 10⁻⁹ t/mm³ | Not used by a static solve |
+| Yield strength (initial) | 24 MPa | Equals the curve's only point |
+
+Hardening curve (true stress against equivalent plastic logarithmic strain):
+a single point, (0, 24) MPa - perfectly plastic, no hardening slope.
+
+**This is not a real engineering material.** Same values as benchmark_plastic
+at the first curve point, reduced to one point so the pipeline's PERFECTLY
+PLASTIC path (a one-point curve, 06_LOCKED_DECISIONS.txt / material_loader.py)
+is exercised by a real benchmark: the cantilever perfect-plasticity benchmark
+(plasticity_cantilever), where a one-point curve lets the elastic-plastic
+boundary be computed in closed form (My, Mp = 1.5 My) without a hardening
+slope to carry through the beam-theory derivation.
+
+**Do not use this entry for engineering analysis of a real part, under any
+circumstances.**
+
+**Source:** same values as benchmark_plastic (E, nu, yield), reduced to a
+single curve point - not independently derived.
+
+**Entered:** 2026-10-04, when the plasticity_cantilever benchmark (decision
+D11) was added.

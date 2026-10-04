@@ -184,3 +184,46 @@ between about -1.2e-6 and -4.1e-6 (worst case: p129); this tolerance (0.001,
 another solver build or mesh, while no longer three to four orders of
 magnitude looser than what was actually measured. Still provisional until the
 benchmark has run on a second platform and a different mesh."""
+
+# --------------------------------------------------------------------------- #
+# Plasticity validation (cantilever under a transverse tip load), v1
+# --------------------------------------------------------------------------- #
+
+VALIDATION_PLASTIC_CANTILEVER_CONTROL_REL_TOL = 0.01
+"""PROVISIONAL, calibrated from observed errors (decision D11, 2026-10-04), not
+tuned to make a run pass. Relative tolerance on the elastic control's own
+D_FE(x1) (loaded-face deflection minus the slab-measured w(x1) and
+theta(x1)*(L-x1), i.e. the deflection beyond a station x1=20mm) against beam
+theory with the Timoshenko shear term, for the plasticity_cantilever
+benchmark's 3.5mm tetrahedral mesh.
+
+Measured during this benchmark's own design (Phase 1c measurements, before
+any committed code): the slab-averaged elastic control's error against beam
+theory with shear, at x1=20/30/40mm on the 3.5mm mesh, stayed within about
++0.19 / -0.12 percent (worst observed magnitude about 0.19 percent, slab
+half-width = element size). This tolerance (0.01, 1 percent) is about 5 times
+that worst observed magnitude - tolerant of another solver build or mesh,
+while much tighter than an untested guess would be. Mesh-specific (3.5mm);
+still provisional until the benchmark has run on a second platform."""
+
+VALIDATION_PLASTIC_CANTILEVER_INCREMENT_REL_TOL = 0.05
+"""PROVISIONAL, calibrated from observed errors (decision D11, 2026-10-04), not
+tuned to make a run pass. Relative tolerance on the plastic increment of tip
+deflection BEYOND a station x1=20mm (FE increment, scaled-control-subtracted,
+against the beam-theory plastic increment derived from a perfectly-plastic
+rectangular-section curvature law), for the plasticity_cantilever benchmark's
+3.5mm tetrahedral mesh.
+
+Measured during this benchmark's own design (Phase 1c measurements, before
+any committed code): on the 4.0, 3.5 and 2.5mm meshes, at x1=20mm, 1x slab
+half-width (slab half-width = mesh element size, the width this benchmark
+uses), the worst observed relative error at 104N and 112N was about 1.64
+percent (the 5mm mesh is noisier - up to 4.6 percent - and is deliberately
+not part of this benchmark's gated mesh). This tolerance (0.05, 5 percent) is
+about 3 times that worst observed error on the meshes this benchmark actually
+uses - tolerant of another solver build or mesh, while not three or more
+times looser than what was actually measured. The whole-tip plastic
+increment (no station exclusion) is 17 to 43 percent below beam theory on
+every mesh tried, because the clamp constrains a boundary layer of material
+near the root; that quantity is reported, never gated. Mesh-specific
+(3.5mm); still provisional until the benchmark has run on a second platform."""

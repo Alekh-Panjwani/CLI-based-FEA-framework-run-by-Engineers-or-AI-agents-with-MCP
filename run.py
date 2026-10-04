@@ -400,6 +400,7 @@ def run(
             "nafems_le10": validation.validate_nafems_le10,
             "cantilever_large_deflection": validation.validate_cantilever_large_deflection,
             "bar_bilinear_plastic": validation.validate_bar_bilinear_plastic,
+            "cantilever_plastic_increment": validation.validate_cantilever_plastic_increment,
         }
         if case not in validators:
             raise PipelineError(
@@ -421,11 +422,56 @@ def run(
                 "material that has a plasticity curve, or choose a different "
                 "validation case."
             )
+        if case == "cantilever_plastic_increment" and not analysis_options.plasticity:
+            raise PipelineError(
+                "Validation case 'cantilever_plastic_increment' is only "
+                "meaningful with plasticity switched on. Add ANALYSIS = "
+                '{"plasticity": True} to this run\'s configuration, with a '
+                "material that has a plasticity curve, or choose a different "
+                "validation case."
+            )
+        if case == "cantilever_plastic_increment":
+            # The control force (always needed) and this run's own plastic
+            # force (needed only for role="plastic") are read from THIS run's
+            # own LOADS targeting the validation target - never hard-coded in
+            # the VALIDATION block - by summing the y-component (direction 1,
+            # the load axis this benchmark's station_plastic_increment uses)
+            # of every force-type LOADS entry aimed at spec["target"].
+            target_tag = str(spec["target"]).upper()
+            this_force_y = sum(
+                float(entry["vector"][1])
+                for entry in loads
+                if str(entry.get("target", "")).upper() == target_tag
+                and str(entry.get("type", "")).lower() == "force"
+            )
+            spec = dict(spec)
+            if spec.get("role") == "control":
+                spec["control_force_n"] = this_force_y
+            else:
+                spec["plastic_force_n"] = this_force_y
+                control_run_name = spec.get("control_run")
+                if control_run_name:
+                    control_run_config_path = (
+                        project_dir / "runs" / str(control_run_name) / "run_config.py"
+                    )
+                    if control_run_config_path.is_file():
+                        control_config = load_config_module(
+                            control_run_config_path, "control_run_config"
+                        )
+                        control_loads = list(getattr(control_config, "LOADS", []))
+                        spec["control_force_n"] = sum(
+                            float(entry["vector"][1])
+                            for entry in control_loads
+                            if str(entry.get("target", "")).upper() == target_tag
+                            and str(entry.get("type", "")).lower() == "force"
+                        )
         result = validators[case](
             parsed=parsed,
             node_sets=node_sets,
             analytical_spec=spec,
             material=material,
+            project_dir=project_dir,
+            run_dir=run_dir,
         )
         report = result.report()
         (results_dir / "validation.txt").write_text(report, encoding="utf-8")
@@ -439,7 +485,10 @@ def run(
             )
         print(report)
         if not result.passed:
-            log.error("Validation FAILED. The pipeline ran but the result is not trusted.")
+            if getattr(result, "state", None) == "inconclusive":
+                log.error("Validation INCONCLUSIVE. The pipeline ran but the result is not trusted.")
+            else:
+                log.error("Validation FAILED. The pipeline ran but the result is not trusted.")
             exit_code = 2
     else:
         log.info("No VALIDATION block in the run configuration; skipping validation.")
