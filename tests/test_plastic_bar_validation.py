@@ -144,9 +144,25 @@ class ValidatorTests(unittest.TestCase):
         self.assertLess(cfg.VALIDATION_PLASTIC_CONTROL_REL_TOL, cfg.VALIDATION_PLASTIC_REL_TOL)
 
     def test_elastic_control_uses_the_tighter_tolerance(self):
-        # 0.7 percent off: outside 0.5 percent, inside 1 percent.
-        self.assertFalse(run(20.0, scale=1.007).passed)
-        self.assertTrue(run(40.0, scale=1.007).passed)
+        # 0.07 percent off: outside the control tolerance (0.05 percent),
+        # inside the plastic tolerance (0.1 percent).
+        self.assertFalse(run(20.0, scale=1.0007).passed)
+        self.assertTrue(run(40.0, scale=1.0007).passed)
+
+    def test_scale_straddles_both_gates(self):
+        # 0.03 percent off: inside both the control tolerance (0.05 percent)
+        # and the plastic tolerance (0.1 percent).
+        self.assertTrue(run(20.0, scale=1.0003).passed)
+        self.assertTrue(run(40.0, scale=1.0003).passed)
+        # 0.15 percent off: outside both.
+        self.assertFalse(run(20.0, scale=1.0015).passed)
+        self.assertFalse(run(40.0, scale=1.0015).passed)
+
+    def test_provisional_tolerance_constants(self):
+        self.assertEqual(cfg.VALIDATION_PLASTIC_CONTROL_REL_TOL, 0.0005)
+        self.assertEqual(cfg.VALIDATION_PLASTIC_REL_TOL, 0.001)
+        self.assertLess(cfg.VALIDATION_PLASTIC_CONTROL_REL_TOL,
+                        cfg.VALIDATION_PLASTIC_REL_TOL)
 
     def test_plastic_case_fails_beyond_one_percent(self):
         self.assertFalse(run(40.0, scale=1.02).passed)

@@ -155,17 +155,32 @@ inside it, not tuned to make them pass."""
 # Plasticity validation (force-driven uniaxial bar), v1
 # --------------------------------------------------------------------------- #
 
-VALIDATION_PLASTIC_CONTROL_REL_TOL = 0.005
-"""PROVISIONAL, a placeholder not derived. Relative tolerance on the loaded-face
-displacement of the plastic bar's ELASTIC CONTROL (applied stress at or below
-yield): it sizes any boundary-condition or coupling error before a plasticity
-result is believed. If the control misses this, the boundary conditions are
-fixed before any plastic result is read. Chosen before the runs; to be justified
-only by the control's real error, never tuned to make a run pass."""
+VALIDATION_PLASTIC_CONTROL_REL_TOL = 0.0005
+"""PROVISIONAL, calibrated from observed errors (decision D10, 2026-10-04), not
+tuned to make a run pass. Relative tolerance on the loaded-face displacement of
+the plastic bar's ELASTIC CONTROL (applied stress at or below yield): it sizes
+any boundary-condition or coupling error before a plasticity result is
+believed. If the control misses this, the boundary conditions are fixed before
+any plastic result is read.
 
-VALIDATION_PLASTIC_REL_TOL = 0.01
-"""PROVISIONAL, a placeholder not derived. Relative tolerance on the loaded-face
-displacement of the plastic bar's plastic cases (applied stress above yield).
-It matches the large-deflection benchmark's recorded provisional value. Chosen
-before the runs; to be justified only by the real errors, never tuned to make a
-run pass."""
+The original placeholder was 0.005 (0.5 percent), chosen before any run with no
+derivation. The plasticity_bar benchmark's elastic_control run measured a real
+relative error of about -1.0e-6; this tolerance (0.0005, 0.05 percent) is about
+500 times that observed error - tolerant of another solver build or mesh, while
+no longer three orders of magnitude looser than what was actually measured.
+Still provisional until the benchmark has run on a second platform and a
+different mesh."""
+
+VALIDATION_PLASTIC_REL_TOL = 0.001
+"""PROVISIONAL, calibrated from observed errors (decision D10, 2026-10-04), not
+tuned to make a run pass. Relative tolerance on the loaded-face displacement of
+the plastic bar's plastic cases (applied stress above yield).
+
+The original placeholder was 0.01 (1 percent), matching the large-deflection
+benchmark's own provisional value with no derivation of its own. The
+plasticity_bar benchmark's three plastic runs measured real relative errors
+between about -1.2e-6 and -4.1e-6 (worst case: p129); this tolerance (0.001,
+0.1 percent) is about 244 times that worst observed error - tolerant of
+another solver build or mesh, while no longer three to four orders of
+magnitude looser than what was actually measured. Still provisional until the
+benchmark has run on a second platform and a different mesh."""
