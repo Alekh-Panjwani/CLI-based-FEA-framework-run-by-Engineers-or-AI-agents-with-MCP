@@ -469,11 +469,114 @@ def suggest_element_size(step_path: Path) -> float | None:
 # File generation
 # --------------------------------------------------------------------------- #
 
+def _extract_validation(config_path: Path) -> tuple[str, Any] | None:
+    """
+    Source text and value of an existing run's top-level VALIDATION
+    assignment, or None when the run has none.
+
+    The text is taken by AST span (comments inside the block survive), the
+    same technique tagging/config_patch.py uses. Raises PipelineError when
+    the block cannot be carried safely - the file does not parse, VALIDATION
+    is assigned more than once, or its value is not a plain literal dict -
+    so the caller can stop before anything is written.
+    """
+    import ast
+
+    source = config_path.read_text(encoding="utf-8")
+    manual = (f"{config_path} was NOT changed. Its VALIDATION block must be "
+              f"restored by hand after editing.")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise PipelineError(
+            f"Cannot read {config_path} to carry its VALIDATION block ({exc}). {manual}"
+        ) from exc
+    found = [
+        node for node in tree.body
+        if (isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "VALIDATION" for t in node.targets))
+        or (isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name) and node.target.id == "VALIDATION")
+    ]
+    if not found:
+        return None
+    if len(found) > 1:
+        raise PipelineError(
+            f"VALIDATION is assigned {len(found)} times in {config_path}, so it "
+            f"cannot be carried safely. {manual}"
+        )
+    node = found[0]
+    try:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            raise ValueError("not a plain assignment")
+        value = ast.literal_eval(node.value)
+        if not isinstance(value, dict):
+            raise ValueError("not a dict")
+    except ValueError as exc:
+        raise PipelineError(
+            f"VALIDATION in {config_path} is not a plain literal dict ({exc}), so "
+            f"it cannot be carried safely. {manual}"
+        ) from exc
+    text = "\n".join(source.splitlines()[node.lineno - 1:node.end_lineno])
+    return text, value
+
+
+def _verify_rendered(text: str, expected: dict[str, Any], validation_value: Any) -> None:
+    """
+    Re-import the text about to be written (the importlib mechanism run.py
+    uses, via config_patch) and confirm VALIDATION equals the original, every
+    other assignment equals what the edit intended, and no other top-level
+    name appeared. Raises PipelineError on any difference.
+    """
+    import ast
+    import math
+    import tempfile
+    from tagging import config_patch
+
+    def same(a, b):
+        if isinstance(a, bool) or isinstance(b, bool):
+            return a is b
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-9)
+        if isinstance(a, dict) and isinstance(b, dict):
+            return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+            return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        return a == b
+
+    names = {
+        t.id for node in ast.parse(text).body if isinstance(node, ast.Assign)
+        for t in node.targets if isinstance(t, ast.Name)
+    }
+    if names != set(expected) | {"VALIDATION"}:
+        raise PipelineError(
+            f"Verification of the rewritten configuration failed: top-level "
+            f"names {sorted(names)} differ from the expected "
+            f"{sorted(set(expected) | {'VALIDATION'})}. Nothing was written."
+        )
+    with tempfile.TemporaryDirectory() as tmp:
+        candidate = Path(tmp) / "run_config.py"
+        candidate.write_text(text, encoding="utf-8")
+        module = config_patch._load_config_module(candidate, "_edit_verify")
+    if getattr(module, "VALIDATION", None) != validation_value:
+        raise PipelineError(
+            "Verification of the rewritten configuration failed: VALIDATION "
+            "differs from the original. Nothing was written."
+        )
+    for key, value in expected.items():
+        if not same(getattr(module, key, None), value):
+            raise PipelineError(
+                f"Verification of the rewritten configuration failed: {key} "
+                f"differs from what the edit intended. Nothing was written."
+            )
+
+
 def render_config(material: str,
                   constraints: list[dict], loads: list[dict],
                   project: str, run_name: str,
                   symmetry_plane: str | None = None,
-                  analysis: dict | None = None) -> str:
+                  analysis: dict | None = None,
+                  validation_source: str | None = None) -> str:
     """
     Render a run_config.py from the answers given.
 
@@ -488,6 +591,10 @@ def render_config(material: str,
             block. None, or a dict with nlgeom not True, writes nothing -
             the config produced is byte-identical to before this parameter
             existed.
+        validation_source: Optional source text of an existing run's
+            VALIDATION assignment, carried across an edit unchanged. None
+            writes the explanatory "absent" comment, byte-identical to before
+            this parameter existed.
     """
     lines = [
         '"""',
@@ -606,13 +713,16 @@ def render_config(material: str,
             'is refused rather than risk an unvalidated combination."""',
         ]
 
-    lines += [
-        "",
-        "# VALIDATION is optional. It compares the result against a known answer and",
-        "# fails the run if they disagree. There is no known answer for a real part,",
-        "# so it is absent here - see the bundled example projects for how it is used.",
-        "",
-    ]
+    if validation_source is not None:
+        lines += ["", validation_source, ""]
+    else:
+        lines += [
+            "",
+            "# VALIDATION is optional. It compares the result against a known answer and",
+            "# fails the run if they disagree. There is no known answer for a real part,",
+            "# so it is absent here - see the bundled example projects for how it is used.",
+            "",
+        ]
     if analysis and analysis.get("nlgeom"):
         # Mentioned only on a run that actually wrote an ANALYSIS block above -
         # a run with none gets a config byte-identical to before this feature
@@ -655,6 +765,7 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     entries = manifest["tags"]
 
     existing_config = None
+    carried = None
     if edit:
         if not run_name:
             raise PipelineError(
@@ -671,6 +782,9 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         spec = importlib.util.spec_from_file_location("existing_run_config", existing_path)
         existing_config = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(existing_config)
+        # Read BEFORE any question is asked: an unsafe block stops the edit
+        # here, with the file untouched, rather than after a full session.
+        carried = _extract_validation(existing_path)
 
     print()
     print("=" * 66)
@@ -902,6 +1016,14 @@ def setup_run(project_dir: Path, run_name: str | None = None,
             print("  " + "-" * 62)
         else:
             print("  No values were actually changed from the current run.")
+        if carried is not None:
+            print("  VALIDATION block kept unchanged.")
+            from tagging import config_patch
+            warning = config_patch.check_validation_consistency(loads, carried[1])
+            if warning and loads != list(getattr(existing_config, "LOADS", [])):
+                print(f"  WARNING: {warning}")
+                print("  The VALIDATION block was not changed; edit it by hand if the")
+                print("  new load is intended.")
 
     if config_path.is_file():
         print()
@@ -924,12 +1046,21 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         if problem is not None:
             raise PipelineError(f"Invalid run name {run_name!r}: {problem}.")
 
-    run_dir.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        render_config(material, constraints, loads, project, run_name,
-                     symmetry_plane=symmetry_plane, analysis=analysis),
-        encoding="utf-8",
+    rendered = render_config(
+        material, constraints, loads, project, run_name,
+        symmetry_plane=symmetry_plane, analysis=analysis,
+        validation_source=carried[0] if carried else None,
     )
+    if carried is not None:
+        expected = {"MATERIAL": material, "CONSTRAINTS": constraints, "LOADS": loads}
+        if symmetry_plane:
+            expected["SYMMETRY_PLANE"] = symmetry_plane
+        if analysis and (analysis.get("nlgeom") or analysis.get("plasticity")):
+            expected["ANALYSIS"] = analysis
+        _verify_rendered(rendered, expected, carried[1])
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(rendered, encoding="utf-8")
 
     print()
     print(f"  Written: {config_path}")
