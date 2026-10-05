@@ -51,8 +51,19 @@ class _SyntheticProject:
         self.run_config_path = self.run_dir / "run_config.py"
         self._write_run_config()
 
+        self.project_config_path = self.project_dir / "project_config.py"
+        self.write_project_config(12)
+
         self.mesh_path = self.run_dir / "mesh.msh"
         self.mesh_path.write_bytes(b"FAKE MESH BYTES")
+
+    def write_project_config(self, curvature_elements: int | None) -> None:
+        """The project-level settings file the curvature check reads live.
+        None writes a file without the CURVATURE_ELEMENTS key."""
+        text = 'PROJECT_NAME = "proj"\n'
+        if curvature_elements is not None:
+            text += f"CURVATURE_ELEMENTS = {curvature_elements}\n"
+        self.project_config_path.write_text(text)
 
     def _write_manifest(self) -> None:
         self.manifest_path.write_text(json.dumps({"tags": self.manifest_tags}, indent=2))
@@ -70,7 +81,8 @@ class _SyntheticProject:
         )
 
     def build(self, element_size: float = 5.0, curvature_elements: int = 12,
-              required_tags: set | None = None) -> None:
+              required_tags: set | None = None,
+              mesher_type: str = mesh_run_state.MESHER_TET) -> None:
         """Simulate a real build: write mesh_state.json AND the fingerprint,
         exactly as tools/mesh_menu.py's build_run_mesh does."""
         if required_tags is None:
@@ -84,7 +96,7 @@ class _SyntheticProject:
         )
         mesh_state.save_fingerprint(self.mesh_path, fingerprint)
         mesh_run_state.save_state(
-            self.run_dir, mesh_run_state.MESHER_TET, element_size,
+            self.run_dir, mesher_type, element_size,
             {"nodes": 100, "tet10_elements": 50},
         )
 
@@ -357,6 +369,100 @@ class ErrorTextTests(unittest.TestCase):
         self.assertIn(reason, message)
         self.assertIn("Rebuild the mesh", message)
         self.assertIn("build a different mesh", message)
+
+
+class CurvatureSettingTests(unittest.TestCase):
+    """The live CURVATURE_ELEMENTS in project_config.py against the value a
+    tet mesh was built with. Before this check existed, both sides of the
+    comparison came from the stored record, so an edit was never seen."""
+
+    def test_edit_after_build_refused_naming_both_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _SyntheticProject(Path(tmp))
+            proj.build(curvature_elements=12)
+            self.assertEqual(proj.check(), (True, "the mesh is current"))
+            proj.write_project_config(30)
+            ok, reason = proj.check()
+            self.assertFalse(ok)
+            self.assertIn("12", reason)
+            self.assertIn("30", reason)
+            self.assertEqual(
+                reason,
+                "curvature refinement changed from 12 (when this mesh was built) "
+                "to 30 (project_config.py now)",
+            )
+
+    def test_unchanged_setting_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _SyntheticProject(Path(tmp))
+            proj.write_project_config(24)
+            proj.build(curvature_elements=24)
+            self.assertEqual(proj.check(), (True, "the mesh is current"))
+
+    def test_hex_mesh_ignores_edited_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _SyntheticProject(Path(tmp))
+            proj.build(curvature_elements=0, mesher_type=mesh_run_state.MESHER_HEX)
+            proj.write_project_config(30)
+            self.assertEqual(proj.check(), (True, "the mesh is current"))
+
+    def test_record_without_the_field_is_not_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _SyntheticProject(Path(tmp))
+            proj.build(curvature_elements=12)
+            record_path = mesh_state.fingerprint_path(proj.mesh_path)
+            record = json.loads(record_path.read_text())
+            del record["curvature_elements"]
+            record_path.write_text(json.dumps(record))
+            proj.write_project_config(30)
+            self.assertEqual(proj.check(), (True, "the mesh is current"))
+
+    def test_missing_key_falls_back_to_the_build_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _SyntheticProject(Path(tmp))
+            proj.write_project_config(None)
+            self.assertEqual(
+                mesh_state.live_curvature_elements(proj.project_dir),
+                mesh_state.DEFAULT_CURVATURE_ELEMENTS,
+            )
+            self.assertEqual(mesh_state.DEFAULT_CURVATURE_ELEMENTS, 12)
+            proj.build(curvature_elements=mesh_state.DEFAULT_CURVATURE_ELEMENTS)
+            self.assertEqual(proj.check(), (True, "the mesh is current"))
+
+    def test_unreadable_project_config_raises_a_clear_error(self):
+        from core.logging_setup import PipelineError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _SyntheticProject(Path(tmp))
+            proj.build(curvature_elements=12)
+            proj.project_config_path.write_text("CURVATURE_ELEMENTS = (\n")
+            with self.assertRaises(PipelineError) as ctx:
+                proj.check()
+            self.assertIn("project_config.py", str(ctx.exception))
+            self.assertIn("not a stale mesh", str(ctx.exception))
+            proj.project_config_path.unlink()
+            with self.assertRaises(PipelineError):
+                proj.check()
+
+    def test_build_side_and_check_side_use_the_same_helper(self):
+        """tools/mesh_menu.py must read the setting through
+        mesh_state.live_curvature_elements, not its own getattr."""
+        from unittest import mock
+        from tools import mesh_menu
+
+        source = Path(mesh_menu.__file__).read_text(encoding="utf-8")
+        self.assertIn("mesh_state.live_curvature_elements(", source)
+        self.assertNotIn('getattr(project_config, "CURVATURE_ELEMENTS"', source)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _SyntheticProject(Path(tmp))
+            proj.build(curvature_elements=12)
+            proj.write_project_config(30)
+            with mock.patch.object(
+                mesh_state, "live_curvature_elements", return_value=12
+            ) as helper:
+                self.assertEqual(proj.check(), (True, "the mesh is current"))
+            helper.assert_called_once_with(proj.project_dir)
 
 
 if __name__ == "__main__":

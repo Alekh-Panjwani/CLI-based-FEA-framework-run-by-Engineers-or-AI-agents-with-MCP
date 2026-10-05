@@ -125,7 +125,6 @@ def build_run_mesh(
         spec.loader.exec_module(module)
         return module
 
-    project_config = load_config_module(project_dir / "project_config.py", "project_config")
     run_config = load_config_module(run_config_path, "run_config")
 
     from meshing import mesh_state
@@ -140,7 +139,7 @@ def build_run_mesh(
             f"{run_config_path} defines neither constraints nor loads - "
             f"nothing to tag/mesh against."
         )
-    curvature_elements = int(getattr(project_config, "CURVATURE_ELEMENTS", 12))
+    curvature_elements = mesh_state.live_curvature_elements(project_dir)
 
     log.info(
         "Building %s mesh for %s/%s: element size %g mm",

@@ -44,6 +44,50 @@ log = get_logger(__name__)
 
 FINGERPRINT_VERSION = 1
 
+DEFAULT_CURVATURE_ELEMENTS = 12
+"""The curvature setting used when project_config.py does not define
+CURVATURE_ELEMENTS. One value, shared by the mesh build
+(tools/mesh_menu.py) and the stale-mesh check, so the two cannot disagree."""
+
+
+def live_curvature_elements(project_dir: Path) -> int:
+    """
+    The project's CURVATURE_ELEMENTS as project_config.py states it NOW.
+
+    The single reader of this setting: tools/mesh_menu.py calls it to decide
+    what to build with, and check_mesh_current() calls it to decide whether a
+    tet mesh was built with the same value. A project_config.py without the
+    key gives DEFAULT_CURVATURE_ELEMENTS.
+
+    Raises:
+        PipelineError: if project_config.py cannot be read or run, or the
+            value is not an integer. Never swallowed into "stale" - an
+            unreadable configuration is a different problem from a changed
+            one and the message says so.
+    """
+    from core.logging_setup import PipelineError
+
+    config_path = Path(project_dir) / "project_config.py"
+    try:
+        # The file is read and executed as source text, not imported: an
+        # import goes through Python's bytecode cache, which is keyed on the
+        # file's modification time (whole seconds) and size, so an edit of
+        # the same length made within the same second as an earlier import
+        # (12 -> 30) could be served from the stale cache. Executing the text
+        # also writes no __pycache__ into the project.
+        # WINDOWS-UNTESTED [W-034]: project_config.py is located by a Path join and read as UTF-8 text, then executed as Python source, so the path (folder with a space, non-ASCII folder name) and the UTF-8 decoding must behave as on macOS | RISK: LOW | VERIFY: on a real Windows machine, with the project folder name containing a space and an accented letter, change CURVATURE_ELEMENTS and confirm the stale-mesh check reports the old and new values, and with it unchanged confirm the mesh is reported current
+        source = config_path.read_text(encoding="utf-8")
+        namespace: dict = {"__file__": str(config_path)}
+        exec(compile(source, str(config_path), "exec"), namespace)
+        return int(namespace.get("CURVATURE_ELEMENTS", DEFAULT_CURVATURE_ELEMENTS))
+    except Exception as exc:
+        raise PipelineError(
+            f"Could not read CURVATURE_ELEMENTS from {config_path}: "
+            f"{type(exc).__name__}: {exc}. This is a problem with the "
+            f"project configuration file itself, not a stale mesh; fix or "
+            f"restore it."
+        ) from exc
+
 
 def _hash_file(path: Path) -> str:
     """SHA-256 of a file's contents, so identical exports compare equal."""
@@ -322,5 +366,21 @@ def check_mesh_current(project_dir: Path, run_name: str) -> tuple[bool, str]:
             f"this run now needs tag(s) the mesh was not built with: "
             f"{sorted(missing)}"
         )
+
+    # Curvature refinement: the stored value is what the tet mesh was built
+    # with; the live value is what project_config.py asks for now. They were
+    # once both seeded from the stored record above, which made this
+    # comparison always equal. Skipped for a hex mesh (its stored value is the
+    # sentinel 0, not a setting) and for a record without the field (an old
+    # record: nothing to compare against).
+    stored_curvature = stored.get("curvature_elements")
+    if state.get("mesher_type") != mesh_run_state.MESHER_HEX and stored_curvature is not None:
+        live_curvature = live_curvature_elements(project_dir)
+        if int(stored_curvature) != live_curvature:
+            return False, (
+                f"curvature refinement changed from {stored_curvature} "
+                f"(when this mesh was built) to {live_curvature} "
+                f"(project_config.py now)"
+            )
 
     return True, "the mesh is current"
