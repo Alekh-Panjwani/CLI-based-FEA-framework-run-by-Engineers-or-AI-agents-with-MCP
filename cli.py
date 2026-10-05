@@ -580,20 +580,68 @@ def _current_element_size(project: str, run: str) -> float | None:
     return float(state["element_size"]) if state else None
 
 
-def _vtu_field_choices(project: str, run: str) -> list[tuple[str, str]]:
+def _ensure_vtu(project: str, run: str) -> Path | None:
     """
-    (key, label) pairs for every field actually present in this run's own
-    result file - built from the shared catalogue (viewing/fields.py) so
-    the menu never offers a field the real .vtu does not have.
+    The run's own result .vtu, creating it from the .frd when it is missing.
+
+    A solved run whose .vtu conversion was never run used to crash the
+    results menus with an uncaught PipelineError. The conversion is the same
+    one view.py --export-vtu calls (vtu_export.frd_to_vtu). Returns None
+    after printing a plain message (with the manual command) when the view
+    file cannot be made: the last solve failed, there is no .frd, or the
+    conversion itself raised.
     """
     from core.names import solver_jobname
-    from viewing import fields as field_catalogue
     from viewing import vtu_export
 
     run_dir = PROJECTS_DIR / project / "runs" / run
     results_dir = run_dir / "results"
     jobname = solver_jobname(PROJECTS_DIR / project, run)
-    vtu_path = vtu_export.find_vtu(results_dir, jobname=jobname)
+    manual = f"python view.py projects/{project} {run} --export-vtu"
+
+    if vtu_export.list_increments(results_dir, jobname):
+        return vtu_export.find_vtu(results_dir, jobname=jobname)
+
+    marker = results_dir / "SOLVE_FAILED.txt"
+    if marker.is_file():
+        print(
+            f"\n  The last solve for this run failed. The results folder holds "
+            f"only partial output and nothing here is displayed or converted.\n"
+            f"  See {marker} for the error, and re-run the analysis."
+        )
+        return None
+
+    frd_path = results_dir / f"{jobname}.frd"
+    if not frd_path.is_file():
+        print(
+            f"\n  This run has no result file ({frd_path.name}). Run the "
+            f"analysis first.\n  If the result exists elsewhere, convert it "
+            f"with:  {manual}"
+        )
+        return None
+
+    print("  The view file for this run is missing - creating it from the result file.")
+    try:
+        vtu_export.frd_to_vtu(frd_path)
+        return vtu_export.find_vtu(results_dir, jobname=jobname)
+    except PipelineError as exc:
+        print(f"\n  Could not create the view file: {exc}\n  Try it by hand:  {manual}")
+        return None
+
+
+def _vtu_field_choices(project: str, run: str) -> list[tuple[str, str]]:
+    """
+    (key, label) pairs for every field actually present in this run's own
+    result file - built from the shared catalogue (viewing/fields.py) so
+    the menu never offers a field the real .vtu does not have. Returns an
+    empty list (after a plain message) when the view file cannot be made;
+    callers return to their menu on an empty list.
+    """
+    from viewing import fields as field_catalogue
+
+    vtu_path = _ensure_vtu(project, run)
+    if vtu_path is None:
+        return []
 
     import pyvista as pv
     mesh = pv.read(str(vtu_path))
@@ -625,6 +673,8 @@ def view_results_menu(project: str, run: str) -> None:
     which is exactly what this split undoes.
     """
     field_choices = _vtu_field_choices(project, run)
+    if not field_choices:
+        return
     field_default = 1
     for index, (key, _label) in enumerate(field_choices, start=1):
         if key == "S_Mises":
@@ -696,6 +746,8 @@ def generate_report_menu(project: str, run: str) -> None:
     with one rendered image per field - no PyVista window.
     """
     field_choices = _vtu_field_choices(project, run)
+    if not field_choices:
+        return
     print()
     print("Which field(s)? (comma-separated numbers, or 'all')")
     print("-" * 44)

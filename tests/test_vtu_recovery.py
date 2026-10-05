@@ -1,0 +1,100 @@
+"""
+Unit tests for cli._ensure_vtu() / cli._vtu_field_choices(): the results
+menus create a missing .vtu from the .frd instead of crashing.
+
+Run with:
+    python -m unittest tests.test_vtu_recovery -v
+"""
+
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import cli
+from core.logging_setup import PipelineError
+
+JOB = "proj_r1"
+
+
+class VtuRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.results = self.root / "proj" / "runs" / "r1" / "results"
+        self.results.mkdir(parents=True)
+        for patcher in (
+            mock.patch.object(cli, "PROJECTS_DIR", self.root),
+            mock.patch("core.names.solver_jobname", return_value=JOB),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _call(self, fn=None):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = (fn or cli._ensure_vtu)("proj", "r1")
+        return result, out.getvalue()
+
+    def _fake_convert(self, frd_path):
+        vtu = Path(frd_path).with_suffix(".6.vtu")
+        vtu.write_text("x")
+        return vtu
+
+    def test_missing_vtu_is_created_and_field_choices_returned(self):
+        (self.results / f"{JOB}.frd").write_text("frd")
+        spec = mock.Mock(key="PEEQ", label="Plastic strain")
+        mesh = mock.Mock()
+        mesh.point_data.keys.return_value = ["PEEQ"]
+        with mock.patch("viewing.vtu_export.frd_to_vtu", side_effect=self._fake_convert) as conv, \
+             mock.patch("pyvista.read", return_value=mesh), \
+             mock.patch("viewing.fields.available_fields", return_value=[spec]):
+            choices, text = self._call(cli._vtu_field_choices)
+        conv.assert_called_once()
+        self.assertTrue((self.results / f"{JOB}.6.vtu").is_file())
+        self.assertEqual([k for k, _ in choices], ["PEEQ"])
+        self.assertEqual(text.count("view file for this run is missing"), 1)
+        self.assertNotIn("Traceback", text)
+
+    def test_existing_vtu_does_not_convert(self):
+        existing = self.results / f"{JOB}.6.vtu"
+        existing.write_text("x")
+        with mock.patch("viewing.vtu_export.frd_to_vtu") as conv:
+            path, text = self._call()
+        conv.assert_not_called()
+        self.assertEqual(path, existing)
+        self.assertEqual(text, "")
+
+    def test_no_frd_gives_manual_command_without_traceback(self):
+        with mock.patch("viewing.vtu_export.frd_to_vtu") as conv:
+            path, text = self._call(cli._vtu_field_choices)
+        conv.assert_not_called()
+        self.assertEqual(path, [])
+        self.assertIn("python view.py projects/proj r1 --export-vtu", text)
+        self.assertNotIn("Traceback", text)
+
+    def test_solve_failed_marker_blocks_conversion(self):
+        (self.results / f"{JOB}.frd").write_text("frd")
+        (self.results / "SOLVE_FAILED.txt").write_text("boom")
+        with mock.patch("viewing.vtu_export.frd_to_vtu") as conv:
+            path, text = self._call()
+        conv.assert_not_called()
+        self.assertIsNone(path)
+        self.assertIn("last solve for this run failed", text)
+        self.assertEqual(list(self.results.glob("*.vtu")), [])
+
+    def test_conversion_error_is_plain_message(self):
+        (self.results / f"{JOB}.frd").write_text("frd")
+        with mock.patch("viewing.vtu_export.frd_to_vtu", side_effect=PipelineError("no converter")):
+            path, text = self._call(cli._vtu_field_choices)
+        self.assertEqual(path, [])
+        self.assertIn("no converter", text)
+        self.assertIn("python view.py projects/proj r1 --export-vtu", text)
+        self.assertNotIn("Traceback", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
