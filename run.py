@@ -401,6 +401,7 @@ def run(
             "cantilever_large_deflection": validation.validate_cantilever_large_deflection,
             "bar_bilinear_plastic": validation.validate_bar_bilinear_plastic,
             "cantilever_plastic_increment": validation.validate_cantilever_plastic_increment,
+            "bar_plastic_finite_strain": validation.validate_bar_plastic_finite_strain,
         }
         if case not in validators:
             raise PipelineError(
@@ -430,6 +431,30 @@ def run(
                 "material that has a plasticity curve, or choose a different "
                 "validation case."
             )
+        if case == "bar_plastic_finite_strain" and not (
+            analysis_options.plasticity and analysis_options.nlgeom
+        ):
+            raise PipelineError(
+                "Validation case 'bar_plastic_finite_strain' is only meaningful "
+                "with BOTH plasticity and large deflection switched on. Add "
+                'ANALYSIS = {"plasticity": True, "nlgeom": True} to this run\'s '
+                "configuration, with a material that has a plasticity curve, or "
+                "choose a different validation case."
+            )
+        # D12 (2026-10-05): the two EXISTING plastic validators (bar
+        # bilinear and cantilever increment) compare against a
+        # linear-geometry reference. A run with nlgeom on makes that
+        # reference inapplicable - the validator itself reports
+        # INCONCLUSIVE rather than being refused outright here, since the
+        # run still solved and its other reported-only quantities remain
+        # informative (D12.3). nlgeom is passed through analytical_spec
+        # because these validator signatures take no AnalysisOptions
+        # parameter of their own (see postprocessing/validation.py).
+        if case in ("bar_bilinear_plastic", "cantilever_plastic_increment",
+                    "bar_plastic_finite_strain"):
+            spec = dict(spec)
+            spec["nlgeom"] = bool(analysis_options.nlgeom)
+            spec["plasticity"] = bool(analysis_options.plasticity)
         if case == "cantilever_plastic_increment":
             # The control force (always needed) and this run's own plastic
             # force (needed only for role="plastic") are read from THIS run's

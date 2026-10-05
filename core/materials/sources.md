@@ -170,3 +170,51 @@ single curve point - not independently derived.
 
 **Entered:** 2026-10-04, when the plasticity_cantilever benchmark (decision
 D11) was added.
+
+---
+
+## benchmark_plastic_finite_strain — BENCHMARK-ONLY finite-strain elastic-plastic material
+
+| Property | Value | Notes |
+|---|---|---|
+| Young's modulus | 21 000 MPa | Same as benchmark_plastic |
+| Poisson's ratio | 0.3 | Same as benchmark_plastic |
+| Density | 7.8 × 10⁻⁹ t/mm³ | Same as benchmark_plastic, not used by a static solve |
+| Yield strength (initial) | 24 MPa | Equals the first curve point |
+| Plastic slope H | 5 250 MPa | Same slope as benchmark_plastic: stress = 24 + 5250 × plastic strain |
+
+Hardening curve (true stress against equivalent plastic logarithmic strain):
+(0, 24), (0.01, 76.5), (0.02, 129.0), (0.05, 286.5), (0.10, 549.0),
+(0.20, 1074.0), (0.30, 1599.0), (0.40, 2124.0) MPa. Each point is
+24 + 5250 × strain, the same uniform slope as benchmark_plastic, extended out
+to a plastic strain of 0.40 instead of stopping at 0.05.
+
+**This is not a real engineering material. Specified, not measured.** Same E,
+nu, density and plastic slope as benchmark_plastic; the curve is extended
+further (to plastic strain 0.40) so that the finite-strain bar benchmark
+(plasticity_bar_finite_strain, decision D12) stays strictly inside the table
+at every increment of its loading path up to an applied engineering strain of
+e=0.20, with headroom beyond it, rather than running off the end of a
+shorter curve the way benchmark_plastic's own 0.05 limit would for this
+benchmark's loads.
+
+**Stresses in this table are TRUE (Cauchy) stresses and strains are
+LOGARITHMIC (true, equivalent) plastic strains** - this is the same
+convention benchmark_plastic and benchmark_perfect_plastic already use, but it
+is restated here because this material is specifically exercised with
+geometric nonlinearity on (D12), where the distinction between true/Cauchy
+and engineering/nominal stress-strain is no longer a formality: CalculiX's own
+finite-strain plasticity formulation reads this table directly as the
+true-stress/logarithmic-plastic-strain curve it is. Reading it as an
+engineering stress-strain curve would be a measurable, not merely cosmetic,
+error at the strains this benchmark reaches.
+
+**Do not use this entry for engineering analysis of a real part, under any
+circumstances.**
+
+**Source:** same values as benchmark_plastic (E, nu, density, yield, plastic
+slope), extended to more curve points at the same slope - not independently
+derived.
+
+**Entered:** 2026-10-05, when the plasticity_bar_finite_strain benchmark
+(decision D12) was added.

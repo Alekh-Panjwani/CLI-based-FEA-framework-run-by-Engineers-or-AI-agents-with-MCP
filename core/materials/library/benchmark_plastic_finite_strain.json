@@ -1,0 +1,25 @@
+{
+  "name": "benchmark_plastic_finite_strain",
+  "display_name": "BENCHMARK-ONLY finite-strain elastic-plastic material (not a real engineering material)",
+  "unit_system": "mm-N-MPa-t",
+  "youngs_modulus": 21000.0,
+  "poissons_ratio": 0.3,
+  "density": 7.8e-9,
+  "yield_strength": 24.0,
+  "plasticity": {
+    "model": "von_mises_isotropic",
+    "stress_measure": "true",
+    "strain_measure": "equivalent_plastic_logarithmic",
+    "hardening_curve": [
+      {"plastic_strain": 0.0, "true_stress": 24.0},
+      {"plastic_strain": 0.01, "true_stress": 76.5},
+      {"plastic_strain": 0.02, "true_stress": 129.0},
+      {"plastic_strain": 0.05, "true_stress": 286.5},
+      {"plastic_strain": 0.10, "true_stress": 549.0},
+      {"plastic_strain": 0.20, "true_stress": 1074.0},
+      {"plastic_strain": 0.30, "true_stress": 1599.0},
+      {"plastic_strain": 0.40, "true_stress": 2124.0}
+    ]
+  },
+  "notes": "BENCHMARK ONLY - specified values, not measured: E 21000 MPa, nu 0.3, density and yield as the other benchmark materials (benchmark_plastic, benchmark_plastic_perfect), yield 24 MPa, uniform plastic slope H=5250 MPa/unit strain (stress = 24 + 5250 * plastic_strain), same slope as benchmark_plastic, extended out to a plastic strain of 0.40 (benchmark_plastic stops at 0.05) so that the finite-strain bar benchmark's e=0.20 engineering-strain case stays inside the table at every increment of its loading path, with headroom beyond it. Stresses in this table are TRUE (Cauchy) stresses and strains are LOGARITHMIC (true, equivalent) plastic strains - the table is read directly by CalculiX's own finite-strain plasticity formulation when ANALYSIS switches on both nlgeom and plasticity (D12); it is NOT an engineering stress-strain curve and must never be read as one. Not for engineering analysis of any real part."
+}

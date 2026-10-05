@@ -20,7 +20,9 @@ not an error. The Timoshenko value, which includes shear, is computed alongside
 and is the more honest comparison for a stubby beam.
 """
 
+import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -824,7 +826,13 @@ def plastic_bar_reference(material: dict[str, Any], stress: float,
 @dataclass
 class PlasticBarValidationResult:
     """Outcome of comparing a plastic uniaxial-bar solve against the closed form
-    derived from the material's own hardening curve."""
+    derived from the material's own hardening curve.
+
+    D12 (2026-10-05): this validator's reference (plastic_bar_reference) is a
+    SMALL-STRAIN, LINEAR-GEOMETRY closed form. A run with nlgeom on makes that
+    reference inapplicable - state is "inconclusive" (never "pass") in that
+    case; see validate_bar_plastic_finite_strain for the large-deflection
+    counterpart this benchmark gets instead."""
 
     case: str
     regime: str
@@ -835,6 +843,8 @@ class PlasticBarValidationResult:
     relative_error: float
     tolerance: float
     passed: bool
+    state: str = "pass"
+    reason: str = ""
     max_peeq: float | None = None
     central_region_nodes: int = 0
     central_mean_peeq: float | None = None
@@ -843,6 +853,15 @@ class PlasticBarValidationResult:
     central_stress_relative_error: float | None = None
 
     def report(self) -> str:
+        if self.state == "inconclusive":
+            return "\n".join([
+                "PLASTIC BAR VALIDATION",
+                "=" * 60,
+                f"Case               : {self.case}",
+                "",
+                "Result             : INCONCLUSIVE",
+                f"Reason             : {self.reason}",
+            ]) + "\n"
         status = "PASS" if self.passed else "FAIL"
         regime_text = (
             "elastic control (applied stress at or below the initial yield)"
@@ -900,7 +919,9 @@ class PlasticBarValidationResult:
         """Plain numbers, strings and booleans for results/validation_report.json."""
         return {
             "case": self.case,
+            "state": self.state,
             "passed": bool(self.passed),
+            "reason": self.reason,
             "regime": self.regime,
             "tolerance": float(self.tolerance),
             "applied_stress_mpa": float(self.applied_stress),
@@ -935,13 +956,20 @@ def validate_bar_bilinear_plastic(
         node_sets: Mapping of tag name to node ids, keyed by the spec's "target".
         analytical_spec: Dictionary with "target" (the loaded end face),
             "direction" (0/1/2, the bar's axis and the load direction), "force"
-            (N, signed), "length", "width", "height" (mm), and optionally
-            "tolerance", which overrides the regime default.
+            (N, signed), "length", "width", "height" (mm), optionally
+            "tolerance" (overrides the regime default), and optionally
+            "nlgeom" (bool, injected by run.py from this run's own ANALYSIS -
+            see below).
         material: Material definition; it must carry a plasticity block.
         tolerance: Overrides the spec's tolerance if given.
 
     Returns:
-        A PlasticBarValidationResult.
+        A PlasticBarValidationResult. state is "inconclusive" (never "pass")
+        when analytical_spec["nlgeom"] is True (D12, 2026-10-05): this
+        validator's closed form (plastic_bar_reference) is small-strain and
+        linear-geometry, so it is not a fair comparison for a run solved with
+        large deflection on. Use validate_bar_plastic_finite_strain instead
+        for an nlgeom+plasticity run.
 
     Raises:
         PipelineError: for a material with no plasticity curve, non-positive
@@ -951,6 +979,21 @@ def validate_bar_bilinear_plastic(
         raise PipelineError(
             "Validation case 'bar_bilinear_plastic' needs a material with a "
             "plasticity curve."
+        )
+    if analytical_spec.get("nlgeom"):
+        return PlasticBarValidationResult(
+            case="bar_bilinear_plastic", regime="", applied_stress=0.0,
+            expected_plastic_strain=0.0, simulated_elongation=0.0,
+            reference_elongation=0.0, relative_error=0.0, tolerance=float("nan"),
+            passed=False, state="inconclusive",
+            reason=(
+                "This run has large deflection (nlgeom) switched on. "
+                "bar_bilinear_plastic's closed form (plastic_bar_reference) is "
+                "small-strain and linear-geometry, so it is not a fair "
+                "comparison here - use validation case "
+                "'bar_plastic_finite_strain' instead, which compares against "
+                "the Hencky finite-strain closed form H1."
+            ),
         )
     direction = int(analytical_spec["direction"])
     target = str(analytical_spec["target"]).upper()
@@ -1568,9 +1611,15 @@ def validate_cantilever_plastic_increment(
     Returns:
         A CantileverPlasticIncrementResult. state is "inconclusive" (never
         "pass") when the control run's results are missing, the control and
-        this run differ in mesh (element size) or material, or the slab
+        this run differ in mesh (element size) or material, the slab
         half-width does not match the mesh's actual element size and that
-        element size is readable.
+        element size is readable, OR when analytical_spec["nlgeom"] is True
+        (D12, 2026-10-05): this validator's beam-theory reference is
+        linear-geometry, so it is not a fair comparison for a run solved
+        with large deflection on - the nlgeom shift of the increment beyond
+        x1 was measured (N1/N2) at about -3.22/-3.27 micrometres (104N) and
+        -5.70/-5.79 (112N) on the 3.5/2.5mm meshes, roughly 1.5 to 2.7
+        percent of the increment; nlgeom cantilever runs stay report-only.
     """
     role = str(analytical_spec.get("role", "")).lower()
     if role not in ("control", "plastic"):
@@ -1582,6 +1631,21 @@ def validate_cantilever_plastic_increment(
         raise PipelineError(
             "Validation case 'cantilever_plastic_increment' needs a material "
             "with a plasticity curve."
+        )
+    if analytical_spec.get("nlgeom"):
+        return CantileverPlasticIncrementResult(
+            case="cantilever_plastic_increment", role=role,
+            state="inconclusive", passed=False, tolerance=float("nan"),
+            reason=(
+                "This run has large deflection (nlgeom) switched on. "
+                "cantilever_plastic_increment's reference (beam theory, "
+                "linear geometry) is not a fair comparison here - the nlgeom "
+                "shift of the increment beyond x1 was measured at about "
+                "1.5 to 2.7 percent of the increment (N1/N2). This run's "
+                "result is report-only; see validate_bar_plastic_finite_"
+                "strain for the gated nlgeom+plasticity comparison (bar "
+                "benchmark only, no cantilever equivalent in v1 - D12.3)."
+            ),
         )
 
     target = str(analytical_spec["target"]).upper()
@@ -1810,3 +1874,625 @@ def validate_cantilever_plastic_increment(
         tolerance * 100.0, "PASS" if passed else "FAIL",
     )
     return result
+
+
+# --------------------------------------------------------------------------- #
+# Finite-strain bar: plasticity together with geometric nonlinearity (D12)
+# --------------------------------------------------------------------------- #
+#
+# H1 is a closed form of the HENCKY finite-strain law for a uniform uniaxial
+# bar (true stress, logarithmic strain, isotropic hardening, incompressible
+# plastic flow with elastic volume change only):
+#
+#     ln(lambda)           = sigma/E + ep              (axial log strain)
+#     lateral log strain   = -nu*sigma/E - ep/2         (transverse log strain)
+#     sigma                = table(ep)                  (the material's own
+#                                                         true-stress/log-
+#                                                         plastic-strain curve)
+#     F                    = sigma * A_current
+#     A_current            = A0 * exp(2 * lateral log strain)
+#
+# Given a force F, this is solved for sigma (hence ep, lambda) by a fixed-
+# point iteration sigma <- F / A_current(sigma), which converges quickly
+# because A_current varies slowly with sigma at the strains this benchmark
+# uses (confirmed to 1e-12 relative residual within a few iterations during
+# this task's own re-derivation - see the acceptance report).
+#
+# CalculiX's own finite-strain plasticity formulation does NOT exactly follow
+# H1: N1/N2 measured a stable (increment-converged, not noise) stress
+# deviation of about +0.16/+0.72/+1.37 percent at e=0.02/0.10/0.20 (single
+# element). This is a real, measured model difference - not a bug in H1 or
+# in CalculiX - and the strain-deviation gate below (identity v) is
+# deliberately loose enough to pass it, while still catching a gross error.
+
+def hencky_h1_strain_for_force(
+    force: float, length: float, width: float, height: float,
+    youngs_modulus: float, poissons_ratio: float,
+    hardening_curve: list[dict[str, Any]] | None,
+    max_iterations: int = 200, tol: float = 1e-14,
+) -> dict[str, float]:
+    """
+    Solve H1 (the closed-form Hencky finite-strain law) for the engineering
+    strain reached under a given applied force, by fixed-point iteration on
+    the true stress sigma.
+
+    Args:
+        force: Applied force magnitude, N.
+        length, width, height: Undeformed bar dimensions, mm (length along
+            the load axis; width, height the cross-section).
+        youngs_modulus, poissons_ratio: From the run's own material.
+        hardening_curve: The material's plasticity hardening curve (list of
+            {"plastic_strain", "true_stress"} points), or None/empty for the
+            ELASTIC form (ep fixed at 0.0 throughout - used for an unyielded
+            control run, where there is no plastic strain to invert a table
+            for).
+
+    Returns:
+        Dict with sigma (true stress, MPa), ep (equivalent plastic strain),
+        lam (axial stretch, 1+e), e (engineering strain, lam - 1),
+        area_ratio (A_current / A0).
+
+    Raises:
+        PipelineError: if the applied force is at or above what the material
+            can carry (sigma would run off the end of the curve) or the
+            fixed-point iteration fails to converge.
+    """
+    area0 = width * height
+    if area0 <= 0.0:
+        raise PipelineError("hencky_h1_strain_for_force needs a positive cross-section.")
+    if force <= 0.0:
+        raise PipelineError("hencky_h1_strain_for_force needs a positive force magnitude.")
+
+    def table_ep_at_stress(sigma: float) -> float:
+        if not hardening_curve:
+            return 0.0
+        return plastic_strain_at_stress(hardening_curve, sigma)
+
+    sigma = force / area0  # nominal stress, a reasonable starting guess
+    for _ in range(max_iterations):
+        ep = table_ep_at_stress(sigma)
+        lateral_log_strain = -poissons_ratio * sigma / youngs_modulus - ep / 2.0
+        area_current = area0 * math.exp(2.0 * lateral_log_strain)
+        sigma_next = force / area_current
+        if abs(sigma_next - sigma) <= tol * max(1.0, abs(sigma)):
+            sigma = sigma_next
+            break
+        sigma = sigma_next
+    else:
+        raise PipelineError(
+            f"H1's fixed-point iteration for sigma did not converge within "
+            f"{max_iterations} iterations at force={force:.6g} N."
+        )
+
+    ep = table_ep_at_stress(sigma)
+    lam = math.exp(sigma / youngs_modulus + ep)
+    lateral_log_strain = -poissons_ratio * sigma / youngs_modulus - ep / 2.0
+    area_ratio = math.exp(2.0 * lateral_log_strain)
+    return {
+        "sigma": sigma, "ep": ep, "lam": lam, "e": lam - 1.0,
+        "area_ratio": area_ratio,
+    }
+
+
+def bar_section_area_ratio(
+    coordinates: np.ndarray, displacement: np.ndarray,
+    length: float, width: float, height: float,
+    load_axis: int = 0,
+) -> float:
+    """
+    Current/undeformed cross-section area ratio from the extreme displaced
+    node coordinates of the bar's lateral faces (the N1 step4 method, reused
+    exactly): area_ratio = (1 + mean(u_lateral_1)/width) *
+    (1 + mean(u_lateral_2)/height), using nodes on the mid-span, outermost
+    (lateral_1=+width and lateral_2=+height) faces - this benchmark's own
+    geometry spans [0, width] x [0, height] in cross-section, not
+    [-width/2, +width/2], matching plasticity_bar's own tag_manifest.json
+    (FIXED_END/LOAD_FACE centroids at y=10, z=10 for a 20x20 section).
+
+    Args:
+        coordinates: parsed["coordinates"], undeformed nodal positions.
+        displacement: parsed["displacement"], same node ordering.
+        length, width, height: Undeformed bar dimensions, mm.
+        load_axis: 0/1/2 - the bar's long axis (load direction).
+
+    Returns:
+        area_ratio, A_current / A0.
+
+    Raises:
+        PipelineError: if no nodes are found on either lateral face at
+            mid-span (a tolerance band around the span is used, 2.6mm,
+            matching the N1 script, scaled to this bar's own element size
+            assumption - callers with a markedly different mesh density
+            should widen the mask themselves before calling this).
+    """
+    lateral_axes = [a for a in (0, 1, 2) if a != load_axis]
+    a1, a2 = lateral_axes
+    mid = length / 2.0
+    x = coordinates[:, load_axis]
+    near_mid = np.abs(x - mid) < max(2.6, 0.05 * length)
+
+    face1_mask = near_mid & (np.abs(coordinates[:, a1] - width) < 1e-6)
+    face2_mask = near_mid & (np.abs(coordinates[:, a2] - height) < 1e-6)
+    if not np.any(face1_mask) or not np.any(face2_mask):
+        raise PipelineError(
+            "bar_section_area_ratio found no mid-span nodes on one or both "
+            "lateral faces - check load_axis and the bar's cross-section "
+            "dimensions against this run's actual geometry."
+        )
+    u1_mean = float(np.mean(displacement[face1_mask, a1]))
+    u2_mean = float(np.mean(displacement[face2_mask, a2]))
+    return (1.0 + u1_mean / width) * (1.0 + u2_mean / height)
+
+
+@dataclass
+class BarFiniteStrainValidationResult:
+    """
+    Outcome of validating a finite-strain plastic bar run (nlgeom AND
+    plasticity both on, D12) against the five identities/deviation described
+    in validate_bar_plastic_finite_strain's own docstring.
+
+    `passed` is True only when EVERY gated identity (i, ii except for the
+    elastic control, iii, iv, v) is within its tolerance. state is "pass",
+    "fail" or "inconclusive" (never "pass" unless both nlgeom and plasticity
+    are on and the run actually solved)."""
+
+    case: str
+    state: str
+    passed: bool
+    reason: str = ""
+    regime: str = ""
+
+    applied_force: float = 0.0
+    force_identity_rel: float | None = None
+    force_identity_tol: float = 0.0
+
+    mean_s11: float | None = None
+    mean_peeq: float | None = None
+    table_sigma_at_mean_peeq: float | None = None
+    table_identity_rel: float | None = None
+    table_identity_tol: float = 0.0
+
+    area_ratio: float | None = None
+    j_kinematic: float | None = None
+    j_elastic_check: float | None = None
+    volume_identity_rel: float | None = None
+    volume_identity_tol: float = 0.0
+
+    s11_spread_rel: float | None = None
+    peeq_spread_rel: float | None = None
+    uniformity_tol: float = 0.0
+
+    e_fe: float | None = None
+    e_h1: float | None = None
+    strain_deviation_rel: float | None = None
+    strain_deviation_tol: float = 0.0
+
+    # Reported, NOT gated
+    increments_used: int | None = None
+    used_nl_plastic_schedule: bool | None = None
+    plastic_state: str | None = None
+    equilibrium_residual_rel: float | None = None
+    h1_stress_deviation_pct: float | None = None
+    svk_vs_hencky_note: str = (
+        "Elastic-only nlgeom follows St. Venant-Kirchhoff (within about "
+        "2.3e-4 percent, N1); nlgeom WITH a *PLASTIC card present (even "
+        "inactive/unyielded) follows Hencky instead (within about 0.03 "
+        "percent, N1) - a model-selection effect of the *PLASTIC card, not "
+        "of whether the material actually yields."
+    )
+
+    def report(self) -> str:
+        if self.state == "inconclusive":
+            return "\n".join([
+                "FINITE-STRAIN BAR VALIDATION",
+                "=" * 60,
+                f"Case               : {self.case}",
+                "",
+                "Result             : INCONCLUSIVE",
+                f"Reason             : {self.reason}",
+            ]) + "\n"
+
+        status = "PASS" if self.passed else "FAIL"
+        lines = [
+            "FINITE-STRAIN BAR VALIDATION",
+            "=" * 60,
+            f"Case               : {self.case}",
+            f"Regime             : {self.regime}",
+            f"Applied force      : {self.applied_force:.6g} N",
+            "",
+            "Gated identities:",
+            f"  (i)   force vs mean(S11)*A_current : "
+            f"{self.force_identity_rel:+.3e}   (tol {self.force_identity_tol:.1e})",
+        ]
+        if self.table_identity_rel is not None:
+            lines.append(
+                f"  (ii)  mean S11 vs table(mean PEEQ)  : "
+                f"{self.table_identity_rel:+.3e}   (tol {self.table_identity_tol:.1e})"
+            )
+        else:
+            lines.append("  (ii)  mean S11 vs table(mean PEEQ)  : skipped (elastic control)")
+        lines += [
+            f"  (iii) volume: J vs exp((1-2nu)S11/E) : "
+            f"{self.volume_identity_rel:+.3e}   (tol {self.volume_identity_tol:.1e})",
+            f"  (iv)  uniformity S11 spread/mean      : "
+            f"{self.s11_spread_rel:+.3e}   (tol {self.uniformity_tol:.1e})",
+            f"        uniformity PEEQ spread/mean      : "
+            f"{(self.peeq_spread_rel if self.peeq_spread_rel is not None else 0.0):+.3e}",
+            f"  (v)   strain deviation e_FE/e_H1 - 1 : "
+            f"{self.strain_deviation_rel:+.3%}   (tol {self.strain_deviation_tol:.1%})",
+            "",
+            f"Result             : {status}",
+            "",
+            "Reported, not gated:",
+            f"  Mean S11 / mean PEEQ                : "
+            f"{self.mean_s11:.6g} MPa / {self.mean_peeq:.6g}" if self.mean_s11 is not None
+            else "  Mean S11 / mean PEEQ                : n/a",
+            f"  Area ratio (current/undeformed)      : {self.area_ratio:.6g}"
+            if self.area_ratio is not None else "  Area ratio                           : n/a",
+            f"  Increments used                      : {self.increments_used}"
+            f"   (NL_PLASTIC schedule: {self.used_nl_plastic_schedule})",
+            f"  Plastic status                       : {self.plastic_state}",
+        ]
+        if self.equilibrium_residual_rel is not None:
+            lines.append(
+                f"  Equilibrium residual (relative)      : "
+                f"{self.equilibrium_residual_rel:.3e}"
+            )
+        if self.h1_stress_deviation_pct is not None:
+            lines.append(
+                f"  CalculiX vs H1 stress deviation       : "
+                f"{self.h1_stress_deviation_pct:+.3f}% at this run's strain"
+            )
+        lines.append(f"  {self.svk_vs_hencky_note}")
+        return "\n".join(lines) + "\n"
+
+    def as_data(self) -> dict[str, Any]:
+        """Plain numbers, strings and booleans for results/validation_report.json."""
+        return {
+            "case": self.case, "state": self.state, "passed": bool(self.passed),
+            "reason": self.reason, "regime": self.regime,
+            "applied_force_n": float(self.applied_force),
+            "force_identity_rel": self.force_identity_rel,
+            "force_identity_tol": float(self.force_identity_tol),
+            "mean_s11_mpa": self.mean_s11, "mean_peeq": self.mean_peeq,
+            "table_sigma_at_mean_peeq_mpa": self.table_sigma_at_mean_peeq,
+            "table_identity_rel": self.table_identity_rel,
+            "table_identity_tol": float(self.table_identity_tol),
+            "area_ratio": self.area_ratio,
+            "j_kinematic": self.j_kinematic, "j_elastic_check": self.j_elastic_check,
+            "volume_identity_rel": self.volume_identity_rel,
+            "volume_identity_tol": float(self.volume_identity_tol),
+            "s11_spread_rel": self.s11_spread_rel, "peeq_spread_rel": self.peeq_spread_rel,
+            "uniformity_tol": float(self.uniformity_tol),
+            "e_fe": self.e_fe, "e_h1": self.e_h1,
+            "strain_deviation_rel": self.strain_deviation_rel,
+            "strain_deviation_tol": float(self.strain_deviation_tol),
+            "increments_used": self.increments_used,
+            "used_nl_plastic_schedule": self.used_nl_plastic_schedule,
+            "plastic_state": self.plastic_state,
+            "equilibrium_residual_rel": self.equilibrium_residual_rel,
+            "h1_stress_deviation_pct": self.h1_stress_deviation_pct,
+        }
+
+
+def validate_bar_plastic_finite_strain(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    analytical_spec: dict[str, Any],
+    material: dict[str, Any],
+    tolerance: float | None = None,
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
+) -> BarFiniteStrainValidationResult:
+    """
+    Validate a finite-strain plastic bar run (D12: nlgeom AND plasticity both
+    on) against five identities, computed from this run's own saved results:
+
+      (i)   force identity: |F_applied - mean(S11) * A_current| / F_applied,
+            A_current from the extreme displaced node coordinates of the
+            section (bar_section_area_ratio - the N1 step4 method, reused
+            exactly).
+      (ii)  table identity: |mean S11 - table(mean PEEQ)| / table(mean PEEQ).
+            Skipped (not gated, reported as n/a) for an UNYIELDED (elastic
+            control) run - there is no meaningful table value below yield.
+      (iii) volume identity: |J - exp((1 - 2*nu) * mean S11 / E)| / J,
+            J = (1 + e) * area_ratio (e the loaded-face engineering strain).
+      (iv)  uniformity: (max - min) of S11, and separately of PEEQ, over the
+            body's nodes, relative to their own means. See
+            cfg.VALIDATION_FINITE_STRAIN_UNIFORMITY_REL_TOL's own docstring
+            for why this tolerance is NOT simply "ten times the observed
+            worst value" - the observed worst value was exactly 0.0 in every
+            N1/N2 bar run, a genuine finding (uniform uniaxial stress state),
+            not an oversight.
+      (v)   strain deviation: |e_FE / e_H1 - 1|, e_H1 from H1
+            (hencky_h1_strain_for_force) solved for the APPLIED FORCE using
+            E, nu and the hardening curve read from THIS RUN's own material
+            and A0/L0 from analytical_spec's geometry - NEVER from the
+            VALIDATION block's own numbers, which would make this a
+            circular check of whatever was typed there rather than an
+            independent one.
+
+    An UNYIELDED (elastic) control run is checked on (i), (iii), (iv) and (v)
+    only - (ii) is skipped (no table value exists below yield) - with H1
+    reduced to its ELASTIC form (hardening_curve=None: ep fixed at 0.0,
+    lambda = exp(sigma/E) exactly, the classical finite-strain uniaxial
+    elastic law).
+
+    Reported, NOT gated: mean S11, mean PEEQ, area ratio, the number of
+    increments actually used and whether they came from the NL_PLASTIC
+    schedule (read from this run's own results/solve_report.json and
+    run_config.py - never assumed), plastic status (from the run's own
+    plasticity report), the equilibrium residual (from this run's own
+    equilibrium.txt/equilibrium check, if available), the stress deviation
+    of this run's own mean S11 from H1's sigma at the same force (the known,
+    measured CalculiX-vs-Hencky model difference - see
+    cfg.VALIDATION_FINITE_STRAIN_DEVIATION_REL_TOL's docstring), and a
+    one-line statement of the St. Venant-Kirchhoff-vs-Hencky elastic-law
+    difference (see BarFiniteStrainValidationResult.svk_vs_hencky_note).
+
+    Args:
+        parsed: Output of frd_parser.parse_frd for THIS run.
+        node_sets: Mapping of tag name to node ids; must carry
+            analytical_spec["target"] (the loaded/measured face) and a body
+            set (analytical_spec.get("body_target", "BODY")).
+        analytical_spec: Dictionary with "target" (loaded face), "direction"
+            (0/1/2, the bar's load/length axis), "force" (N, the applied
+            load magnitude - used only as a fallback if this run's own LOADS
+            cannot be resummed by the caller; run.py always resolves and
+            injects the true value), "length", "width", "height" (mm), and
+            "nlgeom"/"plasticity" (bool, injected by run.py from this run's
+            own ANALYSIS - never read from a hand-written VALIDATION block).
+        material: This run's own loaded material; E, nu, and the hardening
+            curve are read from it (never from analytical_spec).
+        tolerance: Unused directly (this validator has five independent
+            tolerances, each read from core/pipeline_config.py - a single
+            override tolerance would not say which one it replaces).
+
+    Returns:
+        A BarFiniteStrainValidationResult. state is "inconclusive" (never
+        "pass"/"fail") unless BOTH analytical_spec["nlgeom"] and
+        analytical_spec["plasticity"] are True.
+
+    Raises:
+        PipelineError: for a material with no plasticity curve, non-positive
+            dimensions, or a force the material's curve cannot carry at all
+            (H1 has no equilibrium).
+    """
+    if not (analytical_spec.get("nlgeom") and analytical_spec.get("plasticity")):
+        return BarFiniteStrainValidationResult(
+            case="bar_plastic_finite_strain", state="inconclusive", passed=False,
+            reason=(
+                "This validation case applies only to a run with BOTH "
+                "large deflection (nlgeom) and plasticity switched on. Add "
+                'ANALYSIS = {"plasticity": True, "nlgeom": True} to this '
+                "run's configuration, or choose a different validation case."
+            ),
+        )
+    if not material_loader.has_plasticity(material):
+        raise PipelineError(
+            "Validation case 'bar_plastic_finite_strain' needs a material "
+            "with a plasticity curve."
+        )
+
+    direction = int(analytical_spec["direction"])
+    target = str(analytical_spec["target"]).upper()
+    body_target = str(analytical_spec.get("body_target", "BODY")).upper()
+    length = float(analytical_spec["length"])
+    width = float(analytical_spec["width"])
+    height = float(analytical_spec["height"])
+    if length <= 0.0 or width <= 0.0 or height <= 0.0:
+        raise PipelineError(
+            "Validation case 'bar_plastic_finite_strain' needs a positive "
+            "length, width and height."
+        )
+    area0 = width * height
+    youngs_modulus = float(material["youngs_modulus"])
+    poissons_ratio = float(material["poissons_ratio"])
+    curve = material[material_loader.PLASTICITY_KEY]["hardening_curve"]
+
+    force = abs(float(analytical_spec["force"]))
+
+    # --------------------------------------------------------- FE measurement
+    coordinates = np.asarray(parsed["coordinates"], dtype=float)
+    displacement = np.asarray(parsed["displacement"], dtype=float)
+    node_ids = parsed["node_ids"]
+    lookup = {int(nid): i for i, nid in enumerate(node_ids)}
+
+    load_face_ids = node_sets[target]
+    face_idx = [lookup[int(n)] for n in load_face_ids if int(n) in lookup]
+    if not face_idx:
+        raise PipelineError(
+            f"None of the requested load-face nodes ('{target}') appear in "
+            f"the results."
+        )
+    mean_ux = float(np.mean(displacement[face_idx, direction]))
+    e_fe = mean_ux / length
+
+    area_ratio = bar_section_area_ratio(
+        coordinates, displacement, length, width, height, load_axis=direction
+    )
+
+    body_ids = node_sets.get(body_target)
+    if body_ids:
+        body_idx = [lookup[int(n)] for n in body_ids if int(n) in lookup]
+    else:
+        # run.py only populates node_sets for tags that LOADS/CONSTRAINTS/
+        # VALIDATION["target"] actually reference, which never includes the
+        # whole-body set by name (it is not a constraint or load target) -
+        # fall back to every node in this run's own results, which for a
+        # uniaxial bar IS the body (including the loaded and fixed faces,
+        # whose S11/PEEQ are no different from the interior for a uniform
+        # uniaxial stress state - this is the same field the uniformity
+        # identity (iv) is checking).
+        body_idx = list(range(len(node_ids)))
+    if not body_idx:
+        raise PipelineError(
+            f"No body nodes found (node_sets['{body_target}'] was empty and "
+            f"the results carry no nodes at all) - needed for the "
+            f"uniformity and table identities."
+        )
+    stress = np.asarray(parsed["stress"], dtype=float)
+    s11 = stress[body_idx, direction]
+    peeq_full = parsed.get("peeq")
+    peeq = np.asarray(peeq_full, dtype=float)[body_idx] if peeq_full is not None else None
+
+    mean_s11 = float(np.mean(s11))
+    mean_peeq = float(np.mean(peeq)) if peeq is not None else None
+    regime = "plastic" if (mean_peeq is not None and mean_peeq > 0.0) else "elastic_control"
+
+    # ------------------------------------------------------------- identities
+    area_current = area0 * area_ratio
+    force_from_stress_area = mean_s11 * area_current
+    force_identity_rel = (force_from_stress_area - force) / force if force else 0.0
+    force_tol = cfg.VALIDATION_FINITE_STRAIN_FORCE_REL_TOL
+    force_ok = abs(force_identity_rel) <= force_tol
+
+    table_identity_rel = None
+    table_tol = cfg.VALIDATION_FINITE_STRAIN_TABLE_REL_TOL
+    table_ok = True  # vacuously true when skipped (elastic control)
+    table_sigma = None
+    if regime == "plastic":
+        # plastic_strain_at_stress inverts stress->strain; here the table is
+        # read FORWARD (strain->stress), by linear interpolation on the same
+        # piecewise points - a small local helper rather than re-using the
+        # inverse function under a confusing name.
+        table_sigma = _table_stress_at_plastic_strain(curve, mean_peeq)
+        table_identity_rel = (mean_s11 - table_sigma) / table_sigma if table_sigma else 0.0
+        table_ok = abs(table_identity_rel) <= table_tol
+
+    lam = 1.0 + e_fe
+    j_kinematic = lam * area_ratio
+    j_elastic_check = math.exp((1.0 - 2.0 * poissons_ratio) * mean_s11 / youngs_modulus)
+    volume_identity_rel = (
+        (j_kinematic - j_elastic_check) / j_elastic_check if j_elastic_check else 0.0
+    )
+    volume_tol = cfg.VALIDATION_FINITE_STRAIN_VOLUME_REL_TOL
+    volume_ok = abs(volume_identity_rel) <= volume_tol
+
+    s11_mean_abs = abs(mean_s11) if mean_s11 else 1.0
+    s11_spread_rel = float(np.max(s11) - np.min(s11)) / s11_mean_abs
+    peeq_spread_rel = None
+    if peeq is not None and mean_peeq:
+        peeq_spread_rel = float(np.max(peeq) - np.min(peeq)) / abs(mean_peeq)
+    uniformity_tol = cfg.VALIDATION_FINITE_STRAIN_UNIFORMITY_REL_TOL
+    uniformity_ok = (s11_spread_rel <= uniformity_tol) and (
+        peeq_spread_rel is None or peeq_spread_rel <= uniformity_tol
+    )
+
+    h1 = hencky_h1_strain_for_force(
+        force, length, width, height, youngs_modulus, poissons_ratio,
+        hardening_curve=curve if regime == "plastic" else None,
+    )
+    e_h1 = h1["e"]
+    strain_deviation_rel = e_fe / e_h1 - 1.0 if e_h1 else 0.0
+    strain_tol = (
+        cfg.VALIDATION_FINITE_STRAIN_DEVIATION_REL_TOL if regime == "plastic"
+        else cfg.VALIDATION_FINITE_STRAIN_UNYIELDED_DEVIATION_REL_TOL
+    )
+    strain_ok = abs(strain_deviation_rel) <= strain_tol
+
+    passed = force_ok and table_ok and volume_ok and uniformity_ok and strain_ok
+
+    # ------------------------------------------------------- reported-only
+    increments_used = None
+    used_nl_plastic_schedule = None
+    if run_dir is not None:
+        try:
+            solve_report_path = Path(run_dir) / "results" / "solve_report.json"
+            if solve_report_path.is_file():
+                solve_report = json.loads(solve_report_path.read_text(encoding="utf-8"))
+                increments_used = solve_report.get("increments")
+                if increments_used is not None:
+                    used_nl_plastic_schedule = bool(
+                        increments_used == round(
+                            cfg.STEP_TIME_PERIOD / cfg.NL_PLASTIC_MAX_INCREMENT
+                        )
+                    )
+        except Exception:  # noqa: BLE001 - reported-only, never load-bearing
+            pass
+
+    plastic_state = None
+    try:
+        plastic_report_path = (
+            Path(run_dir) / "results" / "plasticity_report.json" if run_dir else None
+        )
+        if plastic_report_path is not None and plastic_report_path.is_file():
+            plastic_state = json.loads(
+                plastic_report_path.read_text(encoding="utf-8")
+            ).get("state")
+    except Exception:  # noqa: BLE001 - reported-only
+        pass
+
+    equilibrium_residual_rel = None
+    try:
+        equilibrium_path = Path(run_dir) / "equilibrium.txt" if run_dir else None
+        if equilibrium_path is not None and equilibrium_path.is_file():
+            match = re.search(
+                r"residual is ([0-9.eE+-]+)%",
+                equilibrium_path.read_text(encoding="utf-8"),
+            )
+            if match:
+                equilibrium_residual_rel = float(match.group(1)) / 100.0
+    except Exception:  # noqa: BLE001 - reported-only
+        pass
+
+    h1_stress_deviation_pct = None
+    if h1["sigma"]:
+        h1_stress_deviation_pct = (mean_s11 - h1["sigma"]) / h1["sigma"] * 100.0
+
+    result = BarFiniteStrainValidationResult(
+        case="bar_plastic_finite_strain", state="pass" if passed else "fail",
+        passed=passed, regime=regime,
+        applied_force=force,
+        force_identity_rel=force_identity_rel, force_identity_tol=force_tol,
+        mean_s11=mean_s11, mean_peeq=mean_peeq,
+        table_sigma_at_mean_peeq=table_sigma,
+        table_identity_rel=table_identity_rel, table_identity_tol=table_tol,
+        area_ratio=area_ratio, j_kinematic=j_kinematic, j_elastic_check=j_elastic_check,
+        volume_identity_rel=volume_identity_rel, volume_identity_tol=volume_tol,
+        s11_spread_rel=s11_spread_rel, peeq_spread_rel=peeq_spread_rel,
+        uniformity_tol=uniformity_tol,
+        e_fe=e_fe, e_h1=e_h1, strain_deviation_rel=strain_deviation_rel,
+        strain_deviation_tol=strain_tol,
+        increments_used=increments_used,
+        used_nl_plastic_schedule=used_nl_plastic_schedule,
+        plastic_state=plastic_state,
+        equilibrium_residual_rel=equilibrium_residual_rel,
+        h1_stress_deviation_pct=h1_stress_deviation_pct,
+    )
+    log.info(
+        "Validation: bar plastic finite strain (%s), F=%.6g N, e_FE=%.6g vs e_H1=%.6g "
+        "(%+.3f%%), identities i/iii/iv/v tol %s -> %s",
+        regime, force, e_fe, e_h1, strain_deviation_rel * 100.0,
+        [force_tol, volume_tol, uniformity_tol, strain_tol],
+        "PASS" if passed else "FAIL",
+    )
+    return result
+
+
+def _table_stress_at_plastic_strain(
+    curve: list[dict[str, Any]], plastic_strain: float
+) -> float:
+    """
+    Forward lookup of a material's hardening curve: true stress at a given
+    equivalent plastic strain, by piecewise-linear interpolation (the
+    opposite direction of plastic_strain_at_stress's own inversion).
+
+    Clamped at the curve's own endpoints (constant stress beyond the last
+    point, matching CalculiX's own observed behaviour past the end of a
+    multilinear curve - see benchmark_plastic's sources.md entry).
+    """
+    strains = [float(point["plastic_strain"]) for point in curve]
+    stresses = [float(point["true_stress"]) for point in curve]
+    if plastic_strain <= strains[0]:
+        return stresses[0]
+    if plastic_strain >= strains[-1]:
+        return stresses[-1]
+    for index in range(len(curve) - 1):
+        lower, upper = strains[index], strains[index + 1]
+        if lower <= plastic_strain <= upper:
+            if upper == lower:
+                return stresses[index]
+            fraction = (plastic_strain - lower) / (upper - lower)
+            return stresses[index] + fraction * (stresses[index + 1] - stresses[index])
+    raise PipelineError("Internal error: the hardening curve could not be read forward.")
