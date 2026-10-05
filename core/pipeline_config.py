@@ -145,6 +145,56 @@ NL_MIN_INCREMENT = 1e-5
 NL_MAX_INCREMENT = 1.0
 """Largest increment CalculiX may take in a single step."""
 
+# --------------------------------------------------------------------------- #
+# Plasticity together with geometric nonlinearity (D12), v1
+# --------------------------------------------------------------------------- #
+
+NL_PLASTIC_INITIAL_INCREMENT = 0.05
+"""PROVISIONAL (D12, 2026-10-05). Size of the first time increment, used ONLY
+when ANALYSIS switches on both nlgeom and plasticity (solving/pygccx_builder.py
+selects this schedule exclusively for that combination; the nlgeom-only,
+plasticity-only and linear schedules are untouched).
+
+WHY A DEDICATED SCHEDULE: measured on the plasticity_bar finite-strain
+benchmark (N1/N2, CalculiX 2.23), the DEFAULT schedule (NL_INITIAL_INCREMENT
+above, which settles at 6 increments for this combination) leaves the
+loaded-face engineering strain about 0.9 percent low at an applied e=0.10 and
+about 1.9 percent low at e=0.20, against the increment-converged limit (the
+same bar re-solved at 6, 20, 50 and 200 increments). 20 increments (this
+schedule) leave about 0.2 and 0.45 percent low at the same two strain levels -
+roughly 4x tighter than the default - while 50 increments narrow that further
+to about 0.09 and 0.33 percent, and 200 (fully converged, for reference only)
+to about 0.08 and 0.31 percent.
+
+Equal to NL_PLASTIC_MAX_INCREMENT so the step takes a FIXED increment size
+(1.0 / 0.05 = 20 increments over STEP_TIME_PERIOD, no cutback needed for the
+N1/N2 benchmark loads) rather than ramping up from a smaller first increment -
+deliberately simpler than the nlgeom-only schedule's adaptive start, because
+the combined physics (path-dependent plasticity AND a changing shape) was
+measured to need every increment roughly equally sized, not a small first step
+that then grows.
+
+COST TRADE-OFF: 50 increments would cost roughly 2.5x the solve time of 20
+for about 0.1 to 0.15 percentage points less strain error (e.g. 0.2% to 0.09%
+at e=0.10); 200 increments cost roughly 10x for a further ~0.02 points. 20 was
+chosen as the schedule default because it brings the deficit from "visible at
+the second significant figure" (default, 6 increments) to "sub-0.5 percent",
+without the much larger wall-clock cost of 50 or 200 - see the plasticity_bar
+_finite_strain benchmark's own run notes for the per-run solve times measured
+during N2.
+
+PROVISIONAL: calibrated from these observed deficits, not tuned to make any
+gate pass - the gates compare against the independent closed form H1, not
+against the increment-converged FE limit used only to justify this choice."""
+
+NL_PLASTIC_MAX_INCREMENT = 0.05
+"""PROVISIONAL (D12, 2026-10-05). Equal to NL_PLASTIC_INITIAL_INCREMENT so the
+combined nlgeom+plasticity step takes a fixed 20 increments
+(1.0 / 0.05) over STEP_TIME_PERIOD. See NL_PLASTIC_INITIAL_INCREMENT's
+docstring for the measured justification. NL_MIN_INCREMENT (unchanged) still
+bounds how far CalculiX may subdivide a cutback, if one ever occurs."""
+
+
 VALIDATION_LARGE_DEFLECTION_REL_TOL = 0.01
 """Relative tolerance for the large-deflection validation case, against the
 closed-form elastica solution. Provisional - see Gate 5 of the nonlinear v1

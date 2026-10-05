@@ -72,10 +72,14 @@ class BuilderGuardTests(unittest.TestCase):
             build(plain_material(), AnalysisOptions(plasticity=True))
         self.assertIn("has no plasticity curve", str(ctx.exception))
 
-    def test_plasticity_with_nlgeom_refused(self):
-        with self.assertRaises(PipelineError) as ctx:
+    def test_plasticity_with_nlgeom_now_allowed(self):
+        # D12 (2026-10-05): lifted - the builder's own guard (which re-checks
+        # refuse_unsupported independently of run.py, see build_model's own
+        # docstring) must now let nlgeom+plasticity THROUGH to
+        # add_model_keywords rather than raise before it.
+        with self.assertRaises(AssertionError) as ctx:
             build(plastic_material(), AnalysisOptions(nlgeom=True, plasticity=True))
-        self.assertIn("Plasticity together with large deflection", str(ctx.exception))
+        self.assertIn("the guard should have raised before this", str(ctx.exception))
 
     def test_plasticity_with_offset_refused(self):
         loads = [{"target": "LOAD_FACE", "type": "force", "vector": [0, -5.0, 0],

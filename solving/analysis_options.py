@@ -97,17 +97,17 @@ def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
     """Version 1 scope limits: validated or refused, never silently wrong.
 
     Large deflection and plasticity are each validated on their own, narrow
-    scope only. Their combination, and each with an offset force, a pressure
-    load or a symmetry plane, has not been checked at all, so it is refused.
+    scope only. D12 (2026-10-05) lifts the refusal of their COMBINATION: N1/N2
+    measured, on CalculiX 2.23, that nlgeom + plasticity converges cleanly on
+    the finite-strain bar (uniform strain up to e=0.20, identities within
+    1.4e-5 to 5e-6) and on the plasticity_cantilever (0 cutbacks); see
+    validate_bar_plastic_finite_strain for the gated comparison and D12.3 for
+    why the two EXISTING plastic validators (whose own reference is
+    linear-geometry) return INCONCLUSIVE, never PASS/FAIL, under nlgeom.
+    Each of nlgeom and plasticity, alone or combined, with an offset force, a
+    pressure load or a symmetry plane remains refused (D12.4): none of those
+    three has been checked at all, under either flag.
     """
-    if options.nlgeom and options.plasticity:
-        raise PipelineError(
-            "Plasticity together with large deflection is not yet supported. "
-            "Each has been validated on its own scope only; the combination has "
-            "not, so the run is refused rather than risk a wrong answer. Turn "
-            "large deflection off (a material with a plasticity curve needs "
-            "plasticity on), or choose a material without a plasticity curve."
-        )
     if not (options.nlgeom or options.plasticity):
         return
     problems = _unsupported_combinations(loads, symmetry_plane)

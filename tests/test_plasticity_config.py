@@ -73,10 +73,24 @@ class ParseAnalysisPlasticityTests(unittest.TestCase):
 
 
 class RefuseUnsupportedPlasticityTests(unittest.TestCase):
-    def test_plasticity_with_nlgeom_refused(self):
+    def test_plasticity_with_nlgeom_now_allowed(self):
+        # D12 (2026-10-05): lifted - nlgeom and plasticity together no longer
+        # raise, with ordinary loads and no symmetry plane. See
+        # tests/test_bar_finite_strain_validation.py for the new validation
+        # case this combination is checked against.
+        refuse_unsupported(AnalysisOptions(nlgeom=True, plasticity=True), LOADS, None)
+
+    def test_plasticity_with_nlgeom_and_offset_still_refused(self):
+        # D12.4: each of nlgeom/plasticity, alone or combined, with an
+        # offset force, a pressure load or a symmetry plane stays refused.
         with self.assertRaises(PipelineError) as ctx:
-            refuse_unsupported(AnalysisOptions(nlgeom=True, plasticity=True), LOADS, None)
-        self.assertIn("Plasticity together with large deflection", str(ctx.exception))
+            refuse_unsupported(AnalysisOptions(nlgeom=True, plasticity=True), OFFSET, None)
+        self.assertIn("offset", str(ctx.exception))
+
+    def test_plasticity_with_nlgeom_and_symmetry_still_refused(self):
+        with self.assertRaises(PipelineError) as ctx:
+            refuse_unsupported(AnalysisOptions(nlgeom=True, plasticity=True), LOADS, "XY")
+        self.assertIn("symmetry plane", str(ctx.exception))
 
     def test_plasticity_with_offset_refused(self):
         with self.assertRaises(PipelineError) as ctx:
@@ -154,9 +168,22 @@ class RenderConfigPlasticityTests(unittest.TestCase):
         text = render({"plasticity": True, "max_increments": 100})
         self.assertNotIn("switches on large deflection", text)
 
-    def test_both_flags_refused(self):
-        with self.assertRaises(PipelineError):
-            render({"plasticity": True, "nlgeom": True, "max_increments": 100})
+    def test_both_flags_now_render_a_combined_block(self):
+        # D12 (2026-10-05): lifted - both flags together now render ONE
+        # ANALYSIS block carrying both, instead of raising.
+        text = render({"plasticity": True, "nlgeom": True, "max_increments": 100})
+        namespace = run_text(text)
+        self.assertEqual(
+            namespace["ANALYSIS"],
+            {"plasticity": True, "nlgeom": True, "max_increments": 100},
+        )
+        options = parse_analysis(namespace["ANALYSIS"])
+        self.assertTrue(options.plasticity)
+        self.assertTrue(options.nlgeom)
+
+    def test_combined_block_mentions_the_dedicated_schedule(self):
+        text = render({"plasticity": True, "nlgeom": True, "max_increments": 100})
+        self.assertIn("NL_PLASTIC_INITIAL_INCREMENT", text)
 
     def test_no_analysis_writes_nothing(self):
         self.assertNotIn("ANALYSIS", render(None))

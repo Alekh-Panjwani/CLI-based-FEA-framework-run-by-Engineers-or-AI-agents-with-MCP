@@ -563,11 +563,24 @@ def render_config(material: str,
         ]
 
     if analysis and analysis.get("plasticity") and analysis.get("nlgeom"):
-        raise PipelineError(
-            "Plasticity together with large deflection is not supported, so no "
-            "configuration is written for it."
-        )
-    if analysis and analysis.get("plasticity"):
+        # D12 (2026-10-05): lifted. Both flags together use the dedicated
+        # NL_PLASTIC_* increment schedule (solving/pygccx_builder.py,
+        # core/pipeline_config.py) - see validate_bar_plastic_finite_strain.
+        max_increments = analysis.get("max_increments", 100)
+        lines += [
+            "",
+            f'ANALYSIS = {{"plasticity": True, "nlgeom": True, '
+            f'"max_increments": {max_increments}}}',
+            '"""Plasticity together with large deflection (geometric nonlinearity):',
+            "the material yields and hardens along its own stress-strain curve AND",
+            "the solver accounts for the part's changing shape as it deforms (D12).",
+            "Uses a dedicated increment schedule, tighter than plasticity alone -",
+            "see core/pipeline_config.py's NL_PLASTIC_INITIAL_INCREMENT. Still not",
+            "supported together with an offset (eccentric) force load, a pressure",
+            "load, or a symmetry plane - the run is refused rather than risk an",
+            'unvalidated combination."""',
+        ]
+    elif analysis and analysis.get("plasticity"):
         max_increments = analysis.get("max_increments", 100)
         lines += [
             "",
@@ -575,9 +588,11 @@ def render_config(material: str,
             '"""Plasticity: the material yields and then hardens along the stress-strain',
             "curve in its own definition (core/materials/library), instead of staying",
             "purely elastic. Required when the material has a plasticity curve, and",
-            "refused when it has none. Not yet supported together with large deflection,",
-            "an offset (eccentric) force load, a pressure load, or a symmetry plane -",
-            'the run is refused rather than risk an unvalidated combination."""',
+            "refused when it has none. Combined with large deflection, this uses a",
+            "dedicated increment schedule - see core/pipeline_config.py. Not yet",
+            "supported together with an offset (eccentric) force load, a pressure",
+            "load, or a symmetry plane - the run is refused rather than risk an",
+            'unvalidated combination."""',
         ]
     elif analysis and analysis.get("nlgeom"):
         max_increments = analysis.get("max_increments", 100)
@@ -758,19 +773,28 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     analysis: dict[str, Any] | None = None
     # A material with a plasticity curve is solved as plastic, always: it must
     # never be solved as if elastic, so there is no option to decline. Large
-    # deflection is not offered for it either (plasticity with large deflection
-    # is refused in this version). Loading the material here also refuses a
-    # broken or unit-mismatched material file at setup instead of at run time.
+    # deflection IS now offered together with plasticity (D12, 2026-10-05) -
+    # the combination converges on the finite-strain bar and the plasticity
+    # cantilever (N1/N2 measurements); see solving/analysis_options.py. Loading
+    # the material here also refuses a broken or unit-mismatched material file
+    # at setup instead of at run time.
     material_is_plastic = material_loader.has_plasticity(
         material_loader.load_material(material)
     )
     if material_is_plastic:
         print()
         print(f"      Material '{material}' has a plasticity curve, so this run is set up")
-        print("      as a plastic analysis (the material yields and hardens). Large")
-        print("      deflection is not offered together with plasticity yet.")
+        print("      as a plastic analysis (the material yields and hardens).")
+        nlgeom_choice = ask_choice(
+            "Should this analysis also allow for large deflection?",
+            [("no", "No - plasticity only (small deflections)"),
+             ("yes", "Yes - plasticity together with large deflection (D12)")],
+            default=nlgeom_default,
+        )
         candidate = {"plasticity": True,
                      "max_increments": analysis_options.DEFAULT_MAX_INCREMENTS}
+        if nlgeom_choice == "yes":
+            candidate["nlgeom"] = True
         try:
             plastic_options = analysis_options.parse_analysis(candidate)
             analysis_options.check_material_matches_analysis(

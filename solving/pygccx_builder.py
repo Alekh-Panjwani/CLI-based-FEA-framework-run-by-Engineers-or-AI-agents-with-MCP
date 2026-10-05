@@ -255,9 +255,25 @@ def build_model(
     # A plastic run always uses the incremental step, even with nlgeom off:
     # plasticity is path dependent, so the load is applied in increments the
     # solver may cut back. nlgeom stays exactly as the ANALYSIS says.
-    if analysis is not None and (analysis.nlgeom or analysis.plasticity):
+    #
+    # D12 (2026-10-05): nlgeom and plasticity BOTH on uses a dedicated,
+    # tighter increment schedule (NL_PLASTIC_INITIAL_INCREMENT /
+    # NL_PLASTIC_MAX_INCREMENT, core/pipeline_config.py) - measured to leave
+    # a materially smaller strain deficit against the increment-converged
+    # limit than the nlgeom-only/plasticity-only schedule leaves for this
+    # combination. The nlgeom-only, plasticity-only and linear schedules
+    # below are UNCHANGED - this branch is taken only when both flags are on.
+    if analysis is not None and analysis.nlgeom and analysis.plasticity:
         step = sk.Step(nlgeom=analysis.nlgeom, inc=analysis.max_increments)
         step_keywords: list[Any] = [sk.Static(
+            init_time_inc=cfg.NL_PLASTIC_INITIAL_INCREMENT,
+            time_period=cfg.STEP_TIME_PERIOD,
+            min_time_inc=cfg.NL_MIN_INCREMENT,
+            max_time_inc=cfg.NL_PLASTIC_MAX_INCREMENT,
+        )]
+    elif analysis is not None and (analysis.nlgeom or analysis.plasticity):
+        step = sk.Step(nlgeom=analysis.nlgeom, inc=analysis.max_increments)
+        step_keywords = [sk.Static(
             init_time_inc=cfg.NL_INITIAL_INCREMENT,
             time_period=cfg.STEP_TIME_PERIOD,
             min_time_inc=cfg.NL_MIN_INCREMENT,
