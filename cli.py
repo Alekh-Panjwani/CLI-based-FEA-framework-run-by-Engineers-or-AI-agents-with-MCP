@@ -339,16 +339,29 @@ def project_menu(project: str) -> None:
             # same way, so an unmeshed run can never be selected to solve.
             meshed_runs = [r for r in list_runs(project) if has_built_mesh(project, r)]
             stale_runs = set()
+            unreadable_runs = {}
             if len(meshed_runs) > 1:
                 from meshing import mesh_state as mesh_state_module
 
                 for r in meshed_runs:
-                    ok, _reason = mesh_state_module.check_mesh_current(PROJECTS_DIR / project, r)
+                    try:
+                        ok, _reason = mesh_state_module.check_mesh_current(PROJECTS_DIR / project, r)
+                    except PipelineError as exc:
+                        # The check could not be made at all (for example an
+                        # unreadable project_config.py): not the same thing
+                        # as a stale mesh, and never shown as current.
+                        unreadable_runs[r] = str(exc)
+                        continue
                     if not ok:
                         stale_runs.add(r)
-            if stale_runs:
+                for message in dict.fromkeys(unreadable_runs.values()):
+                    print(f"\n{message}\n")
+            if stale_runs or unreadable_runs:
                 labels = [
-                    (r, f"{r}" + ("   (OUT OF DATE)" if r in stale_runs else ""))
+                    (r, f"{r}" + (
+                        "   (CANNOT CHECK - see the message above)" if r in unreadable_runs
+                        else "   (OUT OF DATE)" if r in stale_runs else ""
+                    ))
                     for r in meshed_runs
                 ]
                 run = choose(f"Which run of {project}?", labels) if len(labels) > 1 else labels[0][0]
@@ -1311,19 +1324,26 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
         if state is not None:
             from meshing import mesh_state as mesh_state_module
 
-            current_ok, current_reason = mesh_state_module.check_mesh_current(
-                PROJECTS_DIR / project, run
-            )
-            if not current_ok:
-                if current_reason in (
-                    "no mesh has been built yet",
-                    "rebuild once to record the mesh inputs",
-                    "the mesh's input record is unreadable - rebuild once to record it",
-                    "the mesh was built by an older version of the pipeline - rebuild once to record it",
-                ):
-                    print(f"  NO INPUT RECORD: {current_reason}")
-                else:
-                    print(f"  OUT OF DATE: {current_reason}")
+            try:
+                current_ok, current_reason = mesh_state_module.check_mesh_current(
+                    PROJECTS_DIR / project, run
+                )
+            except PipelineError as exc:
+                # The check could not be made at all (for example an
+                # unreadable project_config.py): say so, never show the mesh
+                # as current, and keep the menu running.
+                print(f"  CANNOT CHECK THE MESH: {exc}")
+            else:
+                if not current_ok:
+                    if current_reason in (
+                        "no mesh has been built yet",
+                        "rebuild once to record the mesh inputs",
+                        "the mesh's input record is unreadable - rebuild once to record it",
+                        "the mesh was built by an older version of the pipeline - rebuild once to record it",
+                    ):
+                        print(f"  NO INPUT RECORD: {current_reason}")
+                    else:
+                        print(f"  OUT OF DATE: {current_reason}")
 
         print()
 
