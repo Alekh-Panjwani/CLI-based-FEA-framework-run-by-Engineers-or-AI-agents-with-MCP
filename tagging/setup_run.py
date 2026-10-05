@@ -469,6 +469,30 @@ def suggest_element_size(step_path: Path) -> float | None:
 # File generation
 # --------------------------------------------------------------------------- #
 
+def _num(value: Any) -> str:
+    """
+    Text for a number written into run_config.py.
+
+    Keeps the previous ":g" text whenever that is lossless (so every value
+    that formatted exactly before is byte-identical), and otherwise uses
+    repr(), the shortest string that round-trips. ":g" alone keeps six
+    significant digits and silently rewrote 153770.266 as 153770.
+
+    Raises:
+        PipelineError: For NaN or infinity, which cannot be written as a
+            valid, exact literal.
+    """
+    import math
+
+    if not math.isfinite(value):
+        raise PipelineError(
+            f"Cannot write {value!r} into the run configuration: it is not a "
+            f"finite number. Nothing was written."
+        )
+    text = format(value, "g")
+    return text if float(text) == value else repr(value)
+
+
 def _extract_validation(config_path: Path) -> tuple[str, Any] | None:
     """
     Source text and value of an existing run's top-level VALIDATION
@@ -529,15 +553,14 @@ def _verify_rendered(text: str, expected: dict[str, Any], validation_value: Any)
     name appeared. Raises PipelineError on any difference.
     """
     import ast
-    import math
     import tempfile
     from tagging import config_patch
 
     def same(a, b):
+        # Exact equality, nested lists and dicts included. bool is kept
+        # distinct from the numbers it compares equal to (True == 1).
         if isinstance(a, bool) or isinstance(b, bool):
             return a is b
-        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-            return math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-9)
         if isinstance(a, dict) and isinstance(b, dict):
             return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
         if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
@@ -638,21 +661,21 @@ def render_config(material: str,
             if offset and any(float(v) != 0.0 for v in offset):
                 lines.append(
                     f'    {{"target": "{entry["target"]}", "type": "force", '
-                    f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}], '
-                    f'"offset": [{offset[0]:g}, {offset[1]:g}, {offset[2]:g}]}},'
+                    f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}], '
+                    f'"offset": [{_num(offset[0])}, {_num(offset[1])}, {_num(offset[2])}]}},'
                     f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}, "
                     f"offset {[round(v, 4) for v in offset]} mm from centroid"
                 )
             else:
                 lines.append(
                     f'    {{"target": "{entry["target"]}", "type": "force", '
-                    f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}]}},'
+                    f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}]}},'
                     f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
                 )
         else:
             lines.append(
                 f'    {{"target": "{entry["target"]}", "type": "pressure", '
-                f'"magnitude": {entry["magnitude"]:g}}},'
+                f'"magnitude": {_num(entry["magnitude"])}}},'
                 f"  # MPa, positive into the face"
             )
 
