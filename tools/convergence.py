@@ -525,7 +525,10 @@ def run_convergence_study(
         call's own newly-solved sizes - since build_report(), the plots,
         and the extrapolation must always reflect everything ever merged
         in (Prompt C's report section reads the same manifest and must
-        show the same thing "View results" would).
+        show the same thing "View results" would). Its "failed" entry lists
+        the sizes of THIS call whose solve returned a non-zero exit code
+        ({"element_size", "run_name", "exit_code"}); those sizes are not in
+        the record. An empty list means every size of this call was recorded.
     """
     import run as run_module
     from meshing import mesh_run_state
@@ -639,10 +642,10 @@ def run_convergence_study(
 
     new_records: list[dict[str, Any]] = []
     persisted: list[tuple[float, str]] = []
+    failed: list[dict[str, Any]] = []
 
     for index, size in enumerate(sizes_to_solve):
         persisted_name, target_dir = _persisted_run(project_dir, run_name, size)
-        persisted.append((size, persisted_name))
 
         print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...", end="", flush=True)
 
@@ -653,12 +656,27 @@ def run_convergence_study(
             project_dir, persisted_name, mesh_run_state.MESHER_TET, size,
         )
 
-        run_module.run(
+        # run.run() returns a non-zero exit code (2) for a result it does not
+        # trust: an invalid plastic result or a failed or inconclusive
+        # validation. Such a solve is NOT recorded as a point of the study -
+        # its numbers would otherwise be plotted and extrapolated as if they
+        # were valid (roadmap item 29). Its run folder is kept so the failure
+        # can be inspected.
+        exit_code = run_module.run(
             project_dir=project_dir,
             run_name=persisted_name,
             export_vtu=False,
             quiet=True,
         )
+        if exit_code != 0:
+            failed.append({"element_size": size, "run_name": persisted_name,
+                           "exit_code": exit_code})
+            print(f"  FAILED (exit code {exit_code})")
+            print(f"  The {size:g} mm solve ended with exit code {exit_code}: its result "
+                  f"is not trusted, so it is NOT recorded in the study. See the run "
+                  f"{persisted_name} for the reason.")
+            continue
+        persisted.append((size, persisted_name))
 
         archive = target_dir / "results" / "parsed_results.npz"
         data = np.load(archive)
@@ -717,7 +735,12 @@ def run_convergence_study(
     # additive rather than one-shot: build_report(), the plots, and the
     # extrapolation below all read this FULL merged list, not just the
     # sizes solved in this particular call.
-    solved_sizes = {record["element_size"] for record in new_records}
+    # Every size ATTEMPTED this call is dropped from the carried record, not
+    # only the ones that succeeded: _persisted_run() has already replaced an
+    # attempted size's run folder, so an old entry for a size whose re-solve
+    # failed would describe results that no longer exist. With no failure this
+    # is the same set as the sizes recorded this call.
+    solved_sizes = set(sizes_to_solve)
     carried_records = []
     carried_persisted = []
     if existing_manifest is not None:
@@ -733,6 +756,12 @@ def run_convergence_study(
 
     records = sorted(carried_records + new_records, key=lambda r: r["element_size"], reverse=True)
     persisted_all = sorted(carried_persisted + persisted, key=lambda p: p[0], reverse=True)
+
+    if not records:
+        # Every size failed and nothing was carried over: there is no study
+        # to plot, extrapolate or write. The manifest (if any) is left as it
+        # was.
+        return {"records": [], "report": "", "plots": {}, "failed": failed}
 
     plot_paths = generate_convergence_plots(
         records, project_dir / "runs" / run_name / "results"
@@ -780,7 +809,8 @@ def run_convergence_study(
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    return {"records": records, "report": build_report(records), "plots": plot_paths}
+    return {"records": records, "report": build_report(records), "plots": plot_paths,
+            "failed": failed}
 
 
 def manifest_plot_entries(plot_paths: dict[str, Path], run_dir: Path) -> dict[str, str]:
@@ -798,6 +828,17 @@ def manifest_plot_entries(plot_paths: dict[str, Path], run_dir: Path) -> dict[st
         except ValueError:
             entries[key] = str(path)
     return entries
+
+
+def failure_summary(failed: list[dict[str, Any]]) -> str:
+    """Plain lines naming every size whose solve was not recorded, for the
+    menu and the command line to show after a study call."""
+    lines = ["", "  NOT RECORDED - these solves ended with a non-zero exit code:"]
+    for entry in failed:
+        lines.append(f"    {entry['element_size']:g} mm  exit code {entry['exit_code']}  "
+                     f"(run {entry['run_name']})")
+    lines.append("  Their results are not trusted and are not part of the study.")
+    return "\n".join(lines) + "\n"
 
 
 def build_report(records: list[dict[str, Any]]) -> str:
@@ -1011,6 +1052,9 @@ def main(argv: list[str] | None = None) -> int:
         force=args.force,
     )
     print(outcome["report"])
+    if outcome["failed"]:
+        print(failure_summary(outcome["failed"]))
+        return 2
     return 0
 
 

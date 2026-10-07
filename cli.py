@@ -1222,13 +1222,16 @@ def convergence_menu(project: str, run: str) -> None:
                 continue
 
             try:
-                convergence.run_convergence_study(
+                outcome = convergence.run_convergence_study(
                     project_dir=PROJECTS_DIR / project,
                     run_name=run,
                     sizes=sizes_to_solve,
                 )
             except PipelineError as exc:
                 print(f"\n{exc}\n")
+            else:
+                if outcome["failed"]:
+                    print(convergence.failure_summary(outcome["failed"]))
 
         elif action == "delete":
             try:
