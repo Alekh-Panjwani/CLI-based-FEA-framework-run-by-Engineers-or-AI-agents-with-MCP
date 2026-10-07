@@ -188,7 +188,9 @@ def cantilever_tip_deflection(
     Returns:
         Tuple of (Euler-Bernoulli deflection, Timoshenko deflection), both mm.
     """
-    if min(force, length, width, height, youngs_modulus) <= 0:
+    # The force carries the sign of the applied load (run.py's pre-solve check
+    # requires it to), so only its magnitude must be non-zero, as for the UDL.
+    if min(abs(force), length, width, height, youngs_modulus) <= 0:
         raise PipelineError("Cantilever analytical inputs must all be positive.")
 
     second_moment = width * height**3 / 12.0
