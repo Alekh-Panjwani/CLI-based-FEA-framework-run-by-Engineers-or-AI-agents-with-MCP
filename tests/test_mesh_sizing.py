@@ -118,6 +118,14 @@ class RealBeamTests(unittest.TestCase):
         self.assertTrue(m.sweepable)
         self.assertAlmostEqual(m.thinnest, 20.0, places=3)      # cross-section, not 2V/A = 9.76
 
+    def test_thinnest_of_a_thick_plate_is_its_thickness_not_its_section(self):
+        # NAFEMS LE10: a 600 mm thick elliptic plate (sweepable along z); the
+        # smallest cross-section span is 2750 mm, the thickness is 600 mm.
+        step = beam.REPO / "projects" / "nafems_le10" / "geometry" / "le10_plate.step"
+        m = sizing.measure_part(step)
+        self.assertTrue(m.sweepable)
+        self.assertAlmostEqual(m.thinnest, 600.0, delta=1.0)
+
     def test_thinnest_for_a_non_sweepable_part_uses_the_smaller_estimate(self):
         self.assertAlmostEqual(sizing.thinnest_dimension(160_000.0, 32_800.0, [20, 20, 400], False, None),
                                2 * 160_000.0 / 32_800.0)

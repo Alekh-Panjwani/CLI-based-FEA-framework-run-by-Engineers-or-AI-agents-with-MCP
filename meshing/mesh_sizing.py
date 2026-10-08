@@ -99,9 +99,11 @@ def thinnest_dimension(volume: float, area: float, spans: list[float], sweepable
                        cross_spans: list[float] | None) -> float:
     """The thinnest dimension t of the sizing procedure.
 
-    A SWEEPABLE part whose axis is aligned with a global axis: the smaller of
-    its two cross-section spans. Otherwise: the smaller of the smallest
-    bounding-box span and 2V/A (V volume, A total surface area).
+    A SWEEPABLE part whose axis is aligned with a global axis (a prism: a beam,
+    a plate with or without a hole): the smallest of its three bounding-box spans
+    (the two cross-section spans and the axial length - a thick plate's thinnest
+    dimension is its thickness, a beam's is its section). Otherwise: the smaller
+    of the smallest bounding-box span and 2V/A (V volume, A total surface area).
     """
     if sweepable and cross_spans:
         return float(min(cross_spans))
@@ -138,7 +140,7 @@ def measure_part(step_path: Path) -> PartMeasure:
         index = max(range(3), key=lambda i: axis[i])
         if axis[index] >= math.cos(math.radians(1.0)):
             axis_index = index
-            cross_spans = [raw[i] for i in range(3) if i != index]
+            cross_spans = list(raw)         # two cross-section spans and the axial length
     thinnest = thinnest_dimension(volume, area, spans, sweepable, cross_spans)
     return PartMeasure(volume=volume, area=area, spans=spans, thinnest=thinnest,
                        sweepable=sweepable, axis_index=axis_index)
