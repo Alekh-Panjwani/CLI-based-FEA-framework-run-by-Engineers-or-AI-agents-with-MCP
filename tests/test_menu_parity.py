@@ -30,9 +30,9 @@ CONFIG = {"material": "ss304",
 
 
 def bare_project(root: Path) -> Path:
-    """A project as an agent might find it: geometry and tag manifest, but no
-    project_config.py and no runs/ (a part whose configuration was never created)."""
-    return beam.geometry_and_tags_only(root, "bare")
+    """A project as an agent might find it: geometry and one tagged run, but no
+    project_config.py (a part whose project configuration was never created)."""
+    return beam.geometry_only(root, "bare", previous_run="t0")
 
 
 class ProjectListingTests(unittest.TestCase):
@@ -44,7 +44,7 @@ class ProjectListingTests(unittest.TestCase):
                 with redirect_stdout(io.StringIO()):
                     setup_config.write_run_from_config(project, "t1", CONFIG)
                 self.assertIn("bare", cli.list_projects())
-                self.assertEqual(cli.list_runs("bare"), ["t1"])
+                self.assertEqual(cli.list_runs("bare"), ["t0", "t1"])
             text = (project / "project_config.py").read_text(encoding="utf-8")
             # the same text the menu's new-project step writes
             self.assertEqual(text, project_files.project_config_text("bare"))
@@ -55,7 +55,7 @@ class ProjectListingTests(unittest.TestCase):
             with self.assertRaises(setup_config.ConfigRefused):
                 setup_config.write_run_from_config(project, "t1", {})
             self.assertFalse((project / "project_config.py").exists())
-            self.assertFalse((project / "runs").exists())
+            self.assertEqual(sorted(p.name for p in (project / "runs").iterdir()), ["t0"])
 
     def test_fea_mesh_also_creates_what_the_menu_needs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -71,13 +71,13 @@ class ProjectListingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = bare_project(Path(tmp))
             (project / "project_config.py").write_text("PROJECT_NAME = 'mine'\n", encoding="utf-8")
-            self.assertEqual(project_files.ensure_project_files(project), ["runs/"])
+            self.assertEqual(project_files.ensure_project_files(project), [])
             self.assertIn("mine", (project / "project_config.py").read_text(encoding="utf-8"))
 
 
 class MenuFunctionTests(unittest.TestCase):
     def _solved(self, tmp, report=False):
-        project = beam.make_project(Path(tmp))
+        project = beam.make_project(Path(tmp), previous_run="t0")
         setup_config.write_run_from_config(project, "t1", CONFIG)
         with redirect_stdout(io.StringIO()):
             mesh_cli.run([str(project), "t1", "--size", "10"])
@@ -142,7 +142,7 @@ class NoBrowserTests(unittest.TestCase):
     def test_headless_report_writes_the_file_and_launches_no_browser(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch("viewing.report_writer.webbrowser.open") as opener:
-                project = beam.make_project(Path(tmp))
+                project = beam.make_project(Path(tmp), previous_run="t0")
                 setup_config.write_run_from_config(project, "t1", CONFIG)
                 with redirect_stdout(io.StringIO()):
                     mesh_cli.run([str(project), "t1", "--size", "10"])
@@ -158,7 +158,7 @@ class NoBrowserTests(unittest.TestCase):
     def test_the_menu_report_path_still_opens_the_browser(self):
         # view.py without --no-open is what the menu's "Generate report" runs
         with tempfile.TemporaryDirectory() as tmp:
-            project = beam.make_project(Path(tmp))
+            project = beam.make_project(Path(tmp), previous_run="t0")
             setup_config.write_run_from_config(project, "t1", CONFIG)
             with redirect_stdout(io.StringIO()):
                 mesh_cli.run([str(project), "t1", "--size", "10"])

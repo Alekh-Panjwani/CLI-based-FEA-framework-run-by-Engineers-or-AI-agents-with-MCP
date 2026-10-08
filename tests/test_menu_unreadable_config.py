@@ -15,7 +15,6 @@ Run with:
 """
 
 import io
-import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -35,11 +34,7 @@ def _two_run_project(root: Path) -> _SyntheticProject:
     """A built project with two meshed runs, run1 and run2."""
     proj = _SyntheticProject(root)
     proj.build()
-    src = proj.run_dir
-    dst = proj.project_dir / "runs" / "run2"
-    dst.mkdir(parents=True)
-    for name in ("run_config.py", "mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json"):
-        shutil.copy2(src / name, dst / name)
+    proj.copy_run_to("run2")
     return proj
 
 

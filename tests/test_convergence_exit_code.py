@@ -16,6 +16,7 @@ from unittest import mock
 
 import numpy as np
 
+from tests import _project_builder as builder
 from tools import convergence
 
 BASE_RUN = "base"
@@ -26,6 +27,7 @@ def _make_project(root: Path) -> Path:
     run_dir = project / "runs" / BASE_RUN
     run_dir.mkdir(parents=True)
     (run_dir / "run_config.py").write_text('MATERIAL = "ss304"\n', encoding="utf-8")
+    builder.install_tags(run_dir)
     return project
 
 

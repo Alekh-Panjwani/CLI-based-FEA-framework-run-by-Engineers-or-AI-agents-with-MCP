@@ -14,7 +14,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from core import pipeline_config as cfg
-from tagging import paths as tag_paths
 
 PROJECT_CONFIG_NAME = "project_config.py"
 
@@ -45,15 +44,15 @@ def project_config_text(slug: str) -> str:
 
 
 def ensure_project_files(project_dir: Path) -> list[str]:
-    """Create whatever the menu needs and the project lacks: the folders geometry/,
-    tagging/ and runs/, and project_config.py. Never overwrites an existing file.
+    """Create whatever the menu needs and the project lacks: the folders geometry/
+    and runs/ (tags live inside each run), and project_config.py. Never overwrites an existing file.
 
     Returns:
         The names of the things that were created (empty when nothing was missing).
     """
     project_dir = Path(project_dir)
     created: list[str] = []
-    for folder in (project_dir / "geometry", tag_paths.tag_dir(project_dir), project_dir / "runs"):
+    for folder in (project_dir / "geometry", project_dir / "runs"):
         if not folder.is_dir():
             folder.mkdir(parents=True, exist_ok=True)
             created.append(f"{folder.name}/")

@@ -41,6 +41,7 @@ from core import names
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from tagging import paths as tag_paths
+from tagging import run_record
 from solving.analysis_options import (
     check_material_matches_analysis,
     parse_analysis,
@@ -204,13 +205,23 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
             problems.append(f"Invalid run name {run_name!r}: {reason}.")
 
     # tag manifest
+    # A run made headlessly replicates the tags of the previous run (an explicit "replicate" or
+    # "new" setting in the configuration is planned, step 4 of the per-run tags work).
     tags: dict[str, int] | None = None
-    manifest_path = tag_paths.manifest_path(project_dir)
-    try:
-        manifest = fingerprint.load_manifest(manifest_path)
-        tags = {str(k).upper(): int(v["dim"]) for k, v in manifest["tags"].items()}
-    except PipelineError as exc:
-        problems.append(f"The tag manifest cannot be used: {exc}")
+    previous = run_record.previous_run(project_dir)
+    if previous is None:
+        problems.append(
+            "Tags: this project has no earlier run whose tags could be replicated (a run needs "
+            "both a run record and a tag manifest). Create the first run through the menu "
+            "(Set up a new run, then New tags); there is no headless way to create tags for a "
+            "first run yet.")
+    else:
+        try:
+            manifest_path = tag_paths.require_manifest(runs_dir / previous)
+            manifest = fingerprint.load_manifest(manifest_path)
+            tags = {str(k).upper(): int(v["dim"]) for k, v in manifest["tags"].items()}
+        except PipelineError as exc:
+            problems.append(f"The tag manifest of run {previous!r} cannot be used: {exc}")
 
     # material
     material = None
@@ -344,7 +355,11 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
         log.info("Created %s in %s (the menu needs it to list the project)", created, project_dir.name)
         print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
     run_dir = project_dir / "runs" / run_name
+    previous = run_record.previous_run(project_dir)
     run_dir.mkdir(parents=True)
+    # Manifest and record first, run_config.py last: a listed run always has its tags.
+    run_record.replicate_manifest(project_dir / "runs" / previous, run_dir)
+    run_record.write_record(run_dir, run_record.KIND_NORMAL, tags_source=previous)
     path = run_dir / "run_config.py"
     path.write_text(text, encoding="utf-8")
     return path

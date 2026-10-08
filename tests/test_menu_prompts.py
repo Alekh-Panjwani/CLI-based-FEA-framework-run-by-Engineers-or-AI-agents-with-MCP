@@ -16,6 +16,7 @@ from unittest import mock
 
 import cli
 from core import prompts
+from tests import _project_builder as builder
 from tests._scripted import typed
 
 HINT = "/b back      /q quit"
@@ -34,6 +35,7 @@ class MenuTestCase(unittest.TestCase):
             (run_dir / "results").mkdir(parents=True)
             (run_dir / "run_config.py").write_text("MATERIAL='x'\n")
             (run_dir / "results" / f"proj_{run}.frd").write_text("frd")
+            builder.install_tags(run_dir)
         self.calls = []
 
         def record(script, arguments):

@@ -91,13 +91,24 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
     if not source.is_file():
         raise PipelineError(f"No run configuration at {source}")
 
+    from tagging import paths as tag_paths
+    from tagging import run_record
+
+    parent_dir = source.parent
+    tag_paths.require_manifest(parent_dir)
+
     persisted_name = f"{run_name}_converge_{_format_size(element_size)}mm"
     target_dir = project_dir / "runs" / persisted_name
     if target_dir.exists():
         remove_tree(target_dir)
     target_dir.mkdir(parents=True)
 
+    # The child has the tags of the run it studies, byte for byte, and a record of kind
+    # "convergence_child" (never "the previous run").
+    run_record.replicate_manifest(parent_dir, target_dir)
     shutil.copy2(source, target_dir / "run_config.py")
+    run_record.write_record(target_dir, run_record.KIND_CONVERGENCE_CHILD,
+                            tags_source=run_name, parent=run_name)
     return persisted_name, target_dir
 
 

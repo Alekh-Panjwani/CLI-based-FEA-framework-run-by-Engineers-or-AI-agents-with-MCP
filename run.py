@@ -285,6 +285,12 @@ def _run_core(
 
     run_config = load_config_module(run_dir / "run_config.py", "run_config")
 
+    # Tags live inside each run: a run without its own manifest stops here, with a clear
+    # message, and is never read through a project-level file.
+    from tagging import paths as tag_paths
+
+    tag_paths.require_manifest(run_dir)
+
     step_path = find_step_file(project_dir)
     log_sweep_classification(step_path)
     mesh_path = run_dir / "mesh.msh"
@@ -401,9 +407,8 @@ def _run_core(
         )
 
     from tagging import fingerprint
-    from tagging import paths as tag_paths
 
-    manifest = fingerprint.load_manifest(tag_paths.manifest_path(project_dir))
+    manifest = fingerprint.load_manifest(tag_paths.manifest_path(run_dir))
     entity_centroids = {
         name.upper(): fingerprint.entry_centroid(entry)
         for name, entry in manifest["tags"].items()

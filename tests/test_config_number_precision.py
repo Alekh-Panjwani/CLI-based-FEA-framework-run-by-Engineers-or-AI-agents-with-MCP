@@ -81,9 +81,9 @@ class EditPrecisionTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.project = Path(self._tmp.name) / "proj"
-        builder.install_tags(self.project)
         run_dir = self.project / "runs" / "r1"
         run_dir.mkdir(parents=True)
+        builder.install_tags(run_dir)
         self.config = run_dir / "run_config.py"
 
     def _edit(self, force=None):

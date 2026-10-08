@@ -135,7 +135,7 @@ def compute_fingerprint(
 def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, Any]:
     """
     Build the "current" fingerprint for a run from its live inputs: the
-    project's geometry file, its tag manifest, and the run's own
+    project's geometry file, the run's own tag manifest, and the run's own
     required tags (constraints + loads + validation target, the same
     derivation run.py and tools/mesh_menu.py each use).
 
@@ -177,7 +177,7 @@ def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, A
         raise PipelineError(f"No STEP geometry file found in {geom_dir}")
     step_path = step_candidates[0]
 
-    manifest_path = tag_paths.manifest_path(project_dir)
+    manifest_path = tag_paths.manifest_path(run_dir)
 
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
     loads = list(getattr(run_config, "LOADS", []))
@@ -329,6 +329,9 @@ def check_mesh_current(project_dir: Path, run_name: str) -> tuple[bool, str]:
 
     if stored.get("fingerprint_version") != FINGERPRINT_VERSION:
         return False, "the mesh was built by an older version of the pipeline - rebuild once to record it"
+
+    if not tag_paths.manifest_exists(run_dir):
+        return False, tag_paths.NO_MANIFEST_REASON
 
     inputs = current_fingerprint_for_run(project_dir, run_name)
     current = compute_fingerprint(

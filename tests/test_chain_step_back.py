@@ -15,6 +15,7 @@ from unittest import mock
 
 import cli
 from core import prompts
+from tests import _project_builder as builder
 from tests._scripted import typed
 from tests.test_edit_run_validation import BASE_CONFIG
 from tests.test_menu_prompts import MenuTestCase
@@ -30,6 +31,7 @@ class CopyRunStepBackTests(unittest.TestCase):
         (self.projects / "proj" / "project_config.py").write_text("PROJECT_NAME='proj'\n")
         self.source = self.runs / "r1" / "run_config.py"
         self.source.write_text(BASE_CONFIG, encoding="utf-8")
+        builder.install_tags(self.runs / "r1")
         self.mesh_menu_calls = []
         for patcher in (
             mock.patch.object(cli, "PROJECTS_DIR", self.projects),

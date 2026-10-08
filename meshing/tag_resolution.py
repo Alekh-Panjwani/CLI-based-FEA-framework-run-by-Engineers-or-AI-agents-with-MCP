@@ -17,16 +17,16 @@ log = get_logger(__name__)
 
 def resolve_project_tags(
     gmsh,
-    project_dir: Path,
+    run_dir: Path,
     required_tags: set[str],
     allow_ambiguous: bool = False,
 ) -> dict[str, tuple[int, list[int]]]:
     """
-    Load the project tag manifest and resolve it against the current geometry.
+    Load the run's tag manifest and resolve it against the current geometry.
 
     Args:
         gmsh: Gmsh module with geometry imported and synchronised.
-        project_dir: Project root directory.
+        run_dir: The run folder that holds the tag manifest.
         required_tags: Tag names the run configuration actually refers to. Every
             one of these must be present in the manifest.
         allow_ambiguous: Debugging flag, forwarded to the resolver.
@@ -38,7 +38,7 @@ def resolve_project_tags(
         PipelineError: If the manifest is missing entries the run needs, or if
             any fingerprint fails to resolve to exactly one face.
     """
-    manifest_path = tag_paths.manifest_path(project_dir)
+    manifest_path = tag_paths.require_manifest(run_dir)
     manifest = fingerprint.load_manifest(manifest_path)
 
     manifest_tags = set(manifest["tags"])

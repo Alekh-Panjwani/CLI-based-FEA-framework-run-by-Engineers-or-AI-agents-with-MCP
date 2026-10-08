@@ -33,7 +33,7 @@ class _SyntheticProject:
         self.project_dir = root / "proj"
         self.run_dir = self.project_dir / "runs" / run_name
         self.geom_dir = self.project_dir / "geometry"
-        self.tag_dir = tag_paths.tag_dir(self.project_dir)
+        self.tag_dir = tag_paths.tag_dir(self.run_dir)
 
         self.run_dir.mkdir(parents=True)
         self.geom_dir.mkdir(parents=True)
@@ -42,7 +42,7 @@ class _SyntheticProject:
         self.geometry_path = self.geom_dir / "part.step"
         self.geometry_path.write_bytes(geometry_bytes)
 
-        self.manifest_path = tag_paths.manifest_path(self.project_dir)
+        self.manifest_path = tag_paths.manifest_path(self.run_dir)
         self.manifest_tags = manifest_tags or {
             "FIXED_END": {"dim": 2, "members": []},
             "LOAD_FACE": {"dim": 2, "members": []},
@@ -104,6 +104,18 @@ class _SyntheticProject:
     def check(self):
         return mesh_state.check_mesh_current(self.project_dir, self.run_name)
 
+    def copy_run_to(self, new_name: str) -> Path:
+        """Simulates tagging/copy_run.py: the run's tag manifest and its configuration and
+        mesh files copied byte for byte into a differently-named run."""
+        import shutil
+        new_run_dir = self.project_dir / "runs" / new_name
+        new_run_dir.mkdir(parents=True)
+        tag_paths.tag_dir(new_run_dir).mkdir()
+        shutil.copy2(self.manifest_path, tag_paths.manifest_path(new_run_dir))
+        for name in ("run_config.py", "mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json"):
+            shutil.copy2(self.run_dir / name, new_run_dir / name)
+        return new_run_dir
+
     def hash_all_files(self) -> dict:
         """Excludes __pycache__: current_fingerprint_for_run() loads
         run_config.py via importlib, exactly as run.py's own
@@ -132,11 +144,7 @@ class CurrentMeshTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = _SyntheticProject(Path(tmp))
             proj.build()
-            import shutil
-            new_run_dir = proj.project_dir / "runs" / "run1_copy"
-            new_run_dir.mkdir(parents=True)
-            for name in ("run_config.py", "mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json"):
-                shutil.copy2(proj.run_dir / name, new_run_dir / name)
+            proj.copy_run_to("run1_copy")
             ok, reason = mesh_state.check_mesh_current(proj.project_dir, "run1_copy")
             self.assertTrue(ok, reason)
 

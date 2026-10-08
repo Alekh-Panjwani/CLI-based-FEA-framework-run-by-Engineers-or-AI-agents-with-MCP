@@ -96,7 +96,7 @@ def _require_display() -> None:
 
 def view_geometry(
     step_path: Path,
-    project_dir: Path | None = None,
+    run_dir: Path | None = None,
     show_tags: bool = False,
     show_labels: bool = True,
     background: bool = False,
@@ -106,7 +106,8 @@ def view_geometry(
 
     Args:
         step_path: STEP file to display.
-        project_dir: Project root. Required when `show_tags` is True.
+        run_dir: The run folder whose tag manifest is shown. Required when `show_tags`
+            is True.
         show_tags: Colour and name the faces recorded in the tag manifest.
         show_labels: Draw the topological tag number on each face. This is what
             makes click-and-read face identification possible.
@@ -148,9 +149,9 @@ def view_geometry(
         entity_colours: dict[str, tuple[int, int, tuple[int, int, int]]] = {}
 
         if show_tags:
-            if project_dir is None:
-                raise PipelineError("project_dir is required when show_tags is True.")
-            manifest = fingerprint.load_manifest(tag_paths.manifest_path(project_dir))
+            if run_dir is None:
+                raise PipelineError("run_dir is required when show_tags is True.")
+            manifest = fingerprint.load_manifest(tag_paths.require_manifest(run_dir))
             resolved = fingerprint.resolve_tags(gmsh, manifest)
 
             print()

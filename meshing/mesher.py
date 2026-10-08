@@ -16,7 +16,7 @@ log = get_logger(__name__)
 
 def build_mesh(
     step_path: Path,
-    project_dir: Path,
+    run_dir: Path,
     mesh_path: Path,
     required_tags: set[str],
     element_size: float,
@@ -29,7 +29,7 @@ def build_mesh(
 
     Args:
         step_path: Input STEP file.
-        project_dir: Project root, used to locate the tag manifest.
+        run_dir: The run folder, used to locate the tag manifest.
         mesh_path: Destination for the generated .msh file.
         required_tags: Tag names the run configuration refers to.
         element_size: Target global element size in millimetres.
@@ -44,7 +44,7 @@ def build_mesh(
     gmsh = gmsh_import.import_step(step_path, verbose=verbose)
     try:
         entity_tags = tag_resolution.resolve_project_tags(
-            gmsh, project_dir, required_tags, allow_ambiguous=allow_ambiguous_tags
+            gmsh, run_dir, required_tags, allow_ambiguous=allow_ambiguous_tags
         )
         physical_groups.create_physical_groups(gmsh, entity_tags)
 

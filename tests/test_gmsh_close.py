@@ -22,7 +22,7 @@ from core.logging_setup import PipelineError
 from tagging import setup_run
 from tests._scripted import typed
 from tests import _project_builder as builder
-from tests.test_setup_step_back import STRAIGHT
+from tests.test_setup_step_back import PRELUDE, STRAIGHT
 from viewing import native_gmsh
 
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(120)"]
@@ -88,7 +88,7 @@ class SetupClosesGmshTests(unittest.TestCase):
         self.project = Path(tmp.name) / "proj"
         (self.project / "geometry").mkdir(parents=True)
         (self.project / "geometry" / "p.step").write_text("x")
-        builder.install_tags(self.project)
+        builder.write_run(self.project, "prev")     # the earlier run a new run replicates
         self.processes = []
         self.addCleanup(self.kill_leftovers)
 
@@ -118,7 +118,7 @@ class SetupClosesGmshTests(unittest.TestCase):
 
     def test_closes_when_backing_out_with_slash_b(self):
         with self.assertRaises(prompts.ChainCancelled):
-            self.setup("/b")
+            self.setup(*PRELUDE, "/b")      # back out at the first role question
         self.assert_closed()
 
     def test_closes_when_quitting_with_slash_q(self):
@@ -129,7 +129,7 @@ class SetupClosesGmshTests(unittest.TestCase):
     def test_closes_on_an_error(self):
         # Nothing is held -> "No constraints were set"
         with self.assertRaises(PipelineError):
-            self.setup("5", "3", "2", "-300", "1")
+            self.setup(*PRELUDE, "5", "3", "2", "-300", "1")
         self.assert_closed()
 
     def test_closes_on_end_of_input_and_on_ctrl_c(self):
@@ -138,7 +138,7 @@ class SetupClosesGmshTests(unittest.TestCase):
         self.assert_closed()
         self.processes.clear()
         with mock.patch("viewing.gmsh_viewer.view_geometry", self.stub_viewer), \
-                mock.patch("builtins.input", side_effect=KeyboardInterrupt), \
+                mock.patch("builtins.input", side_effect=[*PRELUDE, KeyboardInterrupt]), \
                 mock.patch("sys.stdout"):
             with self.assertRaises(PipelineError):
                 setup_run.setup_run(self.project)
@@ -146,9 +146,9 @@ class SetupClosesGmshTests(unittest.TestCase):
 
     def test_closes_after_an_edit(self):
         from tests.test_edit_run_validation import BASE_CONFIG
-        builder.install_tags(self.project)
         run_dir = self.project / "runs" / "r1"
         run_dir.mkdir(parents=True)
+        builder.install_tags(run_dir)
         (run_dir / "run_config.py").write_text(BASE_CONFIG, encoding="utf-8")
         self.setup("", "", "", "", "", "", "", "", "2", "", run_name="r1", edit=True)
         self.assert_closed()

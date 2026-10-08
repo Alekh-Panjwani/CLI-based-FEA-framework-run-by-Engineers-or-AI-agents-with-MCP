@@ -20,21 +20,22 @@ from pathlib import Path
 
 from core import prompts
 from core.logging_setup import PipelineError
-from tagging import paths as tag_paths
 from tagging import setup_run
 from tests._scripted import typed
 from tests import _project_builder as builder
 from tests.test_edit_run_validation import BASE_CONFIG, VALIDATION_TEXT
 
-# FIXED_END role, then LOAD_FACE: role, axis, force, through, offset axis,
-# offset distance; then material (ss304 is number 6), symmetry, large
-# deflection, run name, "Write this configuration?".
-STRAIGHT = ["1", "3", "2", "-300", "2", "1", "5", "6", "1", "1", "my_run", "1"]
+# A new run is asked its name first, then where its tags come from (Enter =
+# replicate the previous run's tags). Then FIXED_END role, then LOAD_FACE: role,
+# axis, force, through, offset axis, offset distance; then material (ss304 is
+# number 6), symmetry, large deflection, "Write this configuration?".
+PRELUDE = ["my_run", ""]
+STRAIGHT = PRELUDE + ["1", "3", "2", "-300", "2", "1", "5", "6", "1", "1", "1"]
 
 # The same final answers, reached with detours: a wrong answer corrected by
 # stepping back across a sub-question, and a step back across the boundary
 # between the two tags (from LOAD_FACE's first question into FIXED_END's).
-STEPPED = [
+STEPPED = PRELUDE + [
     "1",                # FIXED_END role: fixed
     "/b",               # LOAD_FACE role -> back across the tag boundary
     "",                 # FIXED_END role again; Enter keeps the earlier answer
@@ -51,27 +52,30 @@ STEPPED = [
     "6", "1", "1",      # material, symmetry, large deflection
     "/b", "/b",         # large deflection -> symmetry -> material
     "6", "1", "1",      # material again (ss304 shown as default), symmetry, nlgeom
-    "my_run",
-    "/b",               # confirmation -> back to the run name
-    "my_run",
+    "/b",               # confirmation -> back to the large-deflection question
+    "1",                # large deflection: no (the earlier answer)
     "1",                # write it
 ]
 
 
 class SetupFixture(unittest.TestCase):
     def make_project(self):
+        """A project with one earlier, tagged run ("prev"): the source a new run replicates
+        its tags from. No STEP file, so no reference window is ever opened."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        project = Path(tmp.name) / "proj"
-        builder.install_tags(project)
+        project = builder.bare_project(Path(tmp.name), "proj")
+        builder.write_run(project, "prev")
+        self._before = self.tree(project)
         return project
 
+    @staticmethod
+    def tree(project):
+        return sorted(str(p.relative_to(project)) for p in Path(project).rglob("*"))
+
     def assert_nothing_written(self, project):
-        runs = project / "runs"
-        self.assertFalse(runs.exists() and any(runs.iterdir()), "a run folder exists")
-        self.assertEqual(list(project.glob("**/run_config.py")), [])
+        self.assertEqual(self.tree(project), self._before, "something was written or left behind")
         self.assertFalse((project / "setup.log").exists())
-        self.assertEqual(sorted(p.name for p in project.iterdir()), [tag_paths.tag_dir(project).name])
 
 
 class NewSetupStepBackTests(SetupFixture):
@@ -94,9 +98,11 @@ class NewSetupStepBackTests(SetupFixture):
         with typed(*STEPPED) as (scripted, _):
             setup_run.setup_run(project)
         # The prompt after the first "/b" is FIXED_END's role question again,
-        # with its earlier answer (1, "Fully fixed") as the default.
-        self.assertEqual(scripted.prompts[0], "  > [5] ")   # first time: no earlier answer
-        self.assertEqual(scripted.prompts[2], "  > [1] ")
+        # with its earlier answer (1, "Fully fixed") as the default. Two prompts
+        # (the run name and where the tags come from) come before it.
+        first = len(PRELUDE)
+        self.assertEqual(scripted.prompts[first], "  > [5] ")   # first time: no earlier answer
+        self.assertEqual(scripted.prompts[first + 2], "  > [1] ")
         # Stepping back from the first offset question: the wrong axis typed
         # earlier (3) is the default shown.
         offset_axis_prompts = [p for p in scripted.prompts if p == "  > [3] "]
@@ -121,14 +127,14 @@ class NewSetupStepBackTests(SetupFixture):
 
     def test_slash_q_after_a_big_offset_leaves_no_setup_log(self):
         project = self.make_project()
-        answers = ["1", "3", "2", "-300", "2", "1", "5000", "/q"]
+        answers = PRELUDE + ["1", "3", "2", "-300", "2", "1", "5000", "/q"]
         with typed(*answers), self.assertRaises(prompts.ChainCancelled):
             setup_run.setup_run(project)
         self.assert_nothing_written(project)
 
     def test_the_offset_note_is_logged_once_the_run_is_written(self):
         project = self.make_project()
-        answers = ["1", "3", "2", "-300", "2", "1", "5000", "6", "1", "1", "big", "1"]
+        answers = ["big", ""] + ["1", "3", "2", "-300", "2", "1", "5000", "6", "1", "1", "1"]
         with typed(*answers):
             setup_run.setup_run(project)
         self.assertIn("NOTE:", (project / "setup.log").read_text())
@@ -142,10 +148,10 @@ class NewSetupStepBackTests(SetupFixture):
     def test_a_role_changed_by_stepping_back_leaks_no_stale_answer(self):
         project = self.make_project()
         # LOAD_FACE: force with an offset, then step back and make it fixed.
-        answers = ["1", "3", "2", "-300", "2", "1", "5",
+        answers = ["x", ""] + ["1", "3", "2", "-300", "2", "1", "5",
                    "/b", "/b", "/b", "/b", "/b", "/b",      # back to LOAD_FACE role
                    "1",                                       # fixed instead
-                   "6", "1", "1", "x", "1"]
+                   "6", "1", "1", "1"]
         with typed(*answers):
             try:
                 setup_run.setup_run(project)
@@ -182,6 +188,7 @@ class EditStepBackTests(SetupFixture):
         project = self.make_project()
         run_dir = project / "runs" / "r1"
         run_dir.mkdir(parents=True)
+        builder.install_tags(run_dir)
         (run_dir / "run_config.py").write_text(
             BASE_CONFIG + "\n" + VALIDATION_TEXT + "\n", encoding="utf-8")
         return project, run_dir / "run_config.py"

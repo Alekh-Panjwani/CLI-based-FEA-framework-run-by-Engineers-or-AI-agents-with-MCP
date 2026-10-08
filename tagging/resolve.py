@@ -67,6 +67,7 @@ from core.logging_setup import PipelineError, get_logger, setup_logging
 from meshing import gmsh_import
 from tagging import fingerprint
 from tagging import paths as tag_paths
+from tagging import run_record
 
 log = get_logger(__name__)
 
@@ -376,10 +377,12 @@ def resolve_by_criteria(
     return matches[0]
 
 
-def tag_by_criteria(project_dir: Path, name: str, dim: int, criteria: dict[str, Any]) -> None:
+def tag_by_criteria(project_dir: Path, run_dir: Path, name: str, dim: int,
+                    criteria: dict[str, Any]) -> None:
     """
     Resolve a single entity by criteria and record it under a name, updating
-    the project's tag manifest exactly as tagging/pick.py would.
+    the run's tag manifest exactly as tagging/pick.py would. A run that has
+    results is refused.
 
     Raises:
         PipelineError: Propagated from resolve_by_criteria() (zero or
@@ -387,9 +390,11 @@ def tag_by_criteria(project_dir: Path, name: str, dim: int, criteria: dict[str, 
             name.
     """
     project_dir = Path(project_dir)
+    run_dir = Path(run_dir)
+    run_record.refuse_tag_edit_if_results(run_dir)
     name = fingerprint.normalise_name(name)
 
-    manifest_path = tag_paths.manifest_path(project_dir)
+    manifest_path = tag_paths.manifest_path(run_dir)
     existing_entries: dict[str, Any] = {}
     if manifest_path.is_file():
         existing_entries = fingerprint.load_manifest(manifest_path)["tags"]
@@ -435,6 +440,10 @@ def main(argv: list[str] | None = None) -> int:
              "writing the manifest exactly as tagging.pick would. Without "
              "it, the match (or the ambiguity report) is only printed.",
     )
+    parser.add_argument(
+        "--run", default=None, metavar="NAME",
+        help="The run whose manifest --tag adds to. Defaults to the previous run.",
+    )
     args = parser.parse_args(argv)
 
     setup_logging()
@@ -450,9 +459,10 @@ def main(argv: list[str] | None = None) -> int:
         raise PipelineError(f"Project directory does not exist: {project_dir}")
 
     if args.tag:
-        tag_by_criteria(project_dir, args.tag, dim, criteria)
+        run_dir = run_record.target_run_dir(project_dir, args.run)
+        tag_by_criteria(project_dir, run_dir, args.tag, dim, criteria)
         print(f"\nTagged '{fingerprint.normalise_name(args.tag)}'. "
-              f"Manifest written: {tag_paths.manifest_path(project_dir)}\n")
+              f"Manifest written: {tag_paths.manifest_path(run_dir)}\n")
     else:
         entity = resolve_by_criteria(project_dir, dim, criteria)
         print(f"\nMatched: {_format_candidate(entity)}\n")

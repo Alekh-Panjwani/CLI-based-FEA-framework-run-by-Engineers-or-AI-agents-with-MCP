@@ -114,7 +114,7 @@ def _parse(geo_path: Path) -> dict[str, list[int]]:
 
 
 def tag_cross_sections(
-    project_dir: Path, step_path: Path, cap_faces: list[int], axis: list[float],
+    run_dir: Path, step_path: Path, cap_faces: list[int], axis: list[float],
 ) -> tuple[int, int]:
     """
     Run a click-to-tag session to identify one edge each for CROSS_A and
@@ -135,7 +135,7 @@ def tag_cross_sections(
             "cross-A/cross-B, which was not found.\n" + native_gmsh.INSTALL_HINT
         )
 
-    geo_path = tag_paths.tag_dir(project_dir) / "_hex_cross_section.geo"
+    geo_path = tag_paths.tag_dir(run_dir) / "_hex_cross_section.geo"
     _write_geo(step_path, geo_path, cap_faces, axis)
 
     print(INSTRUCTIONS)

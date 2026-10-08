@@ -222,9 +222,19 @@ def main(argv: list[str] | None = None) -> int:
     # ------------------------------------------------------------ geometry
     if args.geometry or args.tags:
         from viewing import gmsh_viewer
+        tags_run_dir = None
+        if args.tags:
+            from tagging import run_record
+            # TEMPORARY (step 3 of 5, per-run tags): without a run name the tags of the previous
+            # run are shown. Step 4 moves "check tagged faces" into the run menu, which removes this.
+            tags_run_name = args.run_name or run_record.previous_run(project_dir)
+            if tags_run_name is None:
+                raise PipelineError("Create a run first: tags live inside each run, and this "
+                                    "project has no run with tags to show.")
+            tags_run_dir = project_dir / "runs" / tags_run_name
         gmsh_viewer.view_geometry(
             step_path=find_step_file(project_dir),
-            project_dir=project_dir,
+            run_dir=tags_run_dir,
             show_tags=args.tags,
             show_labels=not args.tags,
         )

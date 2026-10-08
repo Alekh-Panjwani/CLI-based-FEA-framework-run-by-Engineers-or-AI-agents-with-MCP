@@ -46,6 +46,7 @@ from core import prompts
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 from tagging import paths as tag_paths
+from tagging import run_record
 
 PROJECT_ROOT = Path(__file__).parent.resolve()
 PROJECTS_DIR = PROJECT_ROOT / "projects"
@@ -80,8 +81,7 @@ def list_runs(project: str) -> list[str]:
 
 
 def has_results(project: str, run: str) -> bool:
-    results = PROJECTS_DIR / project / "runs" / run / "results"
-    return results.is_dir() and any(results.glob("*.frd"))
+    return run_record.run_has_results(PROJECTS_DIR / project / "runs" / run)
 
 
 def has_mesh(project: str, run: str) -> bool:
@@ -112,7 +112,29 @@ def has_geometry(project: str) -> bool:
 
 
 def has_manifest(project: str) -> bool:
-    return tag_paths.manifest_exists(PROJECTS_DIR / project)
+    """TEMPORARY (step 3 of 5, per-run tags): tags live inside runs, so this asks whether ANY run
+    of the project has a manifest. Step 4 moves the tag entries into the run menu, which removes
+    the need for a project-level answer."""
+    return any(tag_paths.manifest_exists(PROJECTS_DIR / project / "runs" / run)
+               for run in list_runs(project))
+
+
+def _choose_tag_run(project: str, only_with_manifest: bool = False) -> str | None:
+    """TEMPORARY (step 3 of 5, per-run tags): the project-level tag entries first ask which run
+    they act on, defaulting to the previous run. Step 4 moves them into the run menu, which
+    removes this question."""
+    runs = list_runs(project)
+    if only_with_manifest:
+        runs = [r for r in runs if tag_paths.manifest_exists(PROJECTS_DIR / project / "runs" / r)]
+    if not runs:
+        print(f"\n  Create a run first: tags live inside each run, and {project} has no run "
+              f"{'with tags ' if only_with_manifest else ''}yet.\n")
+        return None
+    if len(runs) == 1:
+        return runs[0]
+    previous = run_record.previous_run(PROJECTS_DIR / project)
+    options = [(r, f"{r}   (previous run)" if r == previous else r) for r in runs]
+    return choose_with_default("Which run's tags?", options, _default_index(options, previous))
 
 
 def resolve_project(name: str) -> str:
@@ -285,7 +307,7 @@ def project_menu(project: str) -> None:
         if has_manifest(project):
             actions.append(("tags", "Check tagged faces - confirm the BCs are right"))
             actions.append(("untag", "Remove a tag"))
-        if has_manifest(project):
+        if has_geometry(project):
             actions.append(("setup", "Set up a new run  -  answer a few questions"))
         if list_runs(project):
             actions.append(("edit_run", "Edit an existing run's values"))
@@ -330,9 +352,13 @@ def _project_action(project: str, action: str) -> bool:
     if action == "geometry":
         execute("view.py", [f"projects/{project}", "--geometry"])
     elif action == "tags":
-        execute("view.py", [f"projects/{project}", "--tags"])
+        run = _choose_tag_run(project, only_with_manifest=True)
+        if run:
+            execute("view.py", [f"projects/{project}", run, "--tags"])
     elif action == "tag":
-        execute_module("tagging.interactive", [f"projects/{project}"])
+        run = _choose_tag_run(project)
+        if run:
+            execute_module("tagging.interactive", [f"projects/{project}", "--run", run])
     elif action == "untag":
         untag_menu(project)
     elif action == "taglist":
@@ -476,7 +502,7 @@ def interactive() -> int:
 # Direct commands
 # --------------------------------------------------------------------------- #
 
-def untag(project: str, names: list[str]) -> int:
+def untag(project: str, names: list[str], run: str | None = None) -> int:
     """
     Remove tags from a project's manifest by name.
 
@@ -491,9 +517,14 @@ def untag(project: str, names: list[str]) -> int:
     from core.logging_setup import PipelineError
     from tagging import fingerprint
 
-    manifest_path = tag_paths.manifest_path(PROJECTS_DIR / project)
+    # TEMPORARY (step 3 of 5, per-run tags): the run is named with --run or defaults to the
+    # previous run; step 4 moves this into the run menu.
     try:
+        run_dir = run_record.target_run_dir(PROJECTS_DIR / project, run)
+        manifest_path = tag_paths.require_manifest(run_dir)
         manifest = fingerprint.load_manifest(manifest_path)
+        if names:
+            run_record.refuse_tag_edit_if_results(run_dir)
     except PipelineError as exc:
         print(f"\n{exc}\n")
         return 1
@@ -539,7 +570,7 @@ def untag(project: str, names: list[str]) -> int:
 
     # The tagging session file is stale now; it is regenerated on demand.
     # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat): verified headless on Windows Server 2025 and 2022 (T16, run 10): with a file really held open a plain unlink fails, remove_file returns False in best-effort mode and otherwise raises a PipelineError naming the file (PermissionError WinError 32), a convergence study whose manifest is held open stops with a named error, and the file is removed once the handle is closed | RISK: LOW | VERIFY: with Gmsh open on the tagging file run fea untag on a real desktop and read the note
-    stale = tag_paths.tag_dir(PROJECTS_DIR / project) / "_tagging.geo"
+    stale = tag_paths.tag_dir(run_dir) / "_tagging.geo"
     if not remove_file(stale, best_effort=True):
         print(f"\n  Note: {stale.name} is open in another program and was left in place;")
         print("  it is rebuilt the next time you tag, so nothing is lost.")
@@ -558,7 +589,7 @@ def geometry_folder_hint(slug: str, platform: str | None = None) -> str:
     return f"open projects/{slug}/geometry"
 
 
-def untag_menu(project: str) -> None:
+def untag_menu(project: str, run: str | None = None) -> None:
     """
     Remove a tag by picking it from a list.
 
@@ -568,9 +599,14 @@ def untag_menu(project: str) -> None:
     from core.logging_setup import PipelineError
     from tagging import fingerprint
 
-    manifest_path = tag_paths.manifest_path(PROJECTS_DIR / project)
+    if run is None:
+        run = _choose_tag_run(project, only_with_manifest=True)
+        if run is None:
+            return
     try:
-        manifest = fingerprint.load_manifest(manifest_path)
+        run_dir = PROJECTS_DIR / project / "runs" / run
+        manifest = fingerprint.load_manifest(tag_paths.require_manifest(run_dir))
+        run_record.refuse_tag_edit_if_results(run_dir)
     except PipelineError as exc:
         print(f"\n{exc}\n")
         return
@@ -596,7 +632,7 @@ def untag_menu(project: str) -> None:
 
     confirm = choose(f"Remove {chosen}?", [("no", "No"), ("yes", "Yes, remove it")])
     if confirm == "yes":
-        untag(project, [chosen])
+        untag(project, [chosen], run=run)
 
 
 def _convergence_manifest(project: str, run: str) -> dict | None:
@@ -1667,8 +1703,10 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
         )
 
         try:
+            run_folder = project_dir / "runs" / run
+            tag_paths.require_manifest(run_folder)
             cross_a_tag, cross_b_tag = hex_edge_tagging.tag_cross_sections(
-                project_dir, step_path, verdict.cap_faces, verdict.axis,
+                run_folder, step_path, verdict.cap_faces, verdict.axis,
             )
         except PipelineError as exc:
             print(f"\n{exc}\n")
@@ -2023,8 +2061,9 @@ def new_project(name: str) -> int:
     """
     Create an empty project, ready for a STEP file.
 
-    Three directories and a configuration file. Doing it by hand is not hard,
-    but it is three commands to remember at exactly the point someone is least
+    Two directories (geometry and runs; tags live inside each run) and a
+    configuration file. Doing it by hand is not hard,
+    but it is several commands to remember at exactly the point someone is least
     likely to remember them - starting a new part, having not done it for weeks.
     """
     from core import pipeline_config as cfg
@@ -2060,7 +2099,7 @@ def new_project(name: str) -> int:
     if problem is not None:
         raise PipelineError(f"Invalid project name {slug!r}: {problem}.")
 
-    for folder in (project_dir / "geometry", tag_paths.tag_dir(project_dir), project_dir / "runs"):
+    for folder in (project_dir / "geometry", project_dir / "runs"):
         folder.mkdir(parents=True)
 
     from core import project_files
@@ -2167,7 +2206,15 @@ def main(argv: list[str]) -> int:
     remainder = rest[1:]
 
     if command == "untag":
-        return untag(project, remainder)
+        untag_run = None
+        if "--run" in remainder:
+            at = remainder.index("--run")
+            if at + 1 >= len(remainder):
+                print("\n  --run needs a run name.\n")
+                return 1
+            untag_run = remainder[at + 1]
+            remainder = remainder[:at] + remainder[at + 2:]
+        return untag(project, remainder, run=untag_run)
 
     if command == "setup":
         return execute_module("tagging.setup_run", [f"projects/{project}", *remainder])

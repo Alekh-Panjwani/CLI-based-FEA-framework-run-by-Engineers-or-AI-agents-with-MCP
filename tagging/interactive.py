@@ -43,6 +43,7 @@ from core.logging_setup import PipelineError, get_logger
 from meshing import gmsh_import
 from tagging import fingerprint
 from tagging import paths as tag_paths
+from tagging import run_record
 from viewing import native_gmsh
 
 log = get_logger(__name__)
@@ -98,7 +99,7 @@ INSTRUCTIONS = """
 """
 
 
-def _existing_group_lines(project_dir: Path, step_path: Path) -> list[str]:
+def _existing_group_lines(run_dir: Path, step_path: Path) -> list[str]:
     """
     Re-express the current manifest as physical group declarations.
 
@@ -107,7 +108,7 @@ def _existing_group_lines(project_dir: Path, step_path: Path) -> list[str]:
     round trip, and can be added to. Without this, correcting one face would
     mean re-selecting every other one.
     """
-    manifest_path = tag_paths.manifest_path(project_dir)
+    manifest_path = tag_paths.manifest_path(run_dir)
     if not manifest_path.is_file():
         return []
 
@@ -309,12 +310,14 @@ def review(entries: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         print(f"  Enter a number from 1 to {len(ordered)}, or press Enter to save.")
 
 
-def tag_interactively(project_dir: Path) -> dict[str, Any]:
+def tag_interactively(project_dir: Path, run_dir: Path) -> dict[str, Any]:
     """
     Run a click-to-tag session and write the resulting manifest.
 
     Args:
-        project_dir: Project root.
+        project_dir: Project root (the geometry lives there).
+        run_dir: The run whose tag manifest is written. A run that has results is
+            refused: its tags are never changed (create a new run instead).
 
     Returns:
         The manifest entries written.
@@ -324,6 +327,8 @@ def tag_interactively(project_dir: Path) -> dict[str, Any]:
             or if a group holds more than one entity.
     """
     project_dir = Path(project_dir)
+    run_dir = Path(run_dir)
+    run_record.refuse_tag_edit_if_results(run_dir)
     geometry_dir = project_dir / "geometry"
     step_files = sorted(
         p for p in geometry_dir.glob("*") if p.suffix.lower() in (".step", ".stp")
@@ -341,8 +346,8 @@ def tag_interactively(project_dir: Path) -> dict[str, Any]:
             f"    fea tag {project_dir.name} --list"
         )
 
-    geo_path = tag_paths.tag_dir(project_dir) / "_tagging.geo"
-    existing = _existing_group_lines(project_dir, step_path)
+    geo_path = tag_paths.tag_dir(run_dir) / "_tagging.geo"
+    existing = _existing_group_lines(run_dir, step_path)
     _write_tagging_geo(step_path, geo_path, existing=existing)
     if existing:
         print(f"\n  Carrying {len(existing) - 3} existing tag(s) into this session.")
@@ -391,7 +396,7 @@ def tag_interactively(project_dir: Path) -> dict[str, Any]:
             "unchanged."
         )
 
-    manifest_path = tag_paths.manifest_path(project_dir)
+    manifest_path = tag_paths.manifest_path(run_dir)
     fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)
     print(f"  Written to {manifest_path}")
     print()
@@ -410,10 +415,12 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Click faces and edges to tag them.")
     parser.add_argument("project_dir", type=Path)
+    parser.add_argument("--run", default=None, metavar="NAME",
+                        help="The run whose tags are edited. Defaults to the previous run.")
     args = parser.parse_args(argv)
 
     setup_logging()
-    tag_interactively(args.project_dir)
+    tag_interactively(args.project_dir, run_record.target_run_dir(args.project_dir, args.run))
     return 0
 
 

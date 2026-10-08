@@ -60,9 +60,9 @@ class EditRunValidationTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.project = Path(self._tmp.name) / "proj"
-        builder.install_tags(self.project)
         self.run_dir = self.project / "runs" / "r1"
         self.run_dir.mkdir(parents=True)
+        builder.install_tags(self.run_dir)
         self.config = self.run_dir / "run_config.py"
 
     def _write(self, validation=VALIDATION_TEXT):

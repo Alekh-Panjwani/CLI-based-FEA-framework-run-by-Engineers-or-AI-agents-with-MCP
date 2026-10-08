@@ -158,7 +158,7 @@ def build_run_mesh(
 
     stats = mesher.build_mesh(
         step_path=step_path,
-        project_dir=project_dir,
+        run_dir=run_dir,
         mesh_path=mesh_path,
         required_tags=required_tags,
         element_size=element_size,
@@ -261,7 +261,7 @@ def build_run_hex_mesh(
         divisions_cross_b=divisions_cross_b,
         cross_a_tag=cross_a_tag,
         cross_b_tag=cross_b_tag,
-        project_dir=project_dir,
+        run_dir=run_dir,
         required_tags=required_tags,
         verbose=verbose,
     )

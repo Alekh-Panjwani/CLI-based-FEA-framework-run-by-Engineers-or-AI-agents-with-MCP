@@ -64,7 +64,8 @@ class TagSessionWritesNothingWhenDiscardedTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         project = Path(tmp.name) / "proj"
         (project / "geometry").mkdir(parents=True)
-        tag_paths.tag_dir(project).mkdir()
+        run_dir = project / "runs" / "r1"
+        tag_paths.tag_dir(run_dir).mkdir(parents=True)
         (project / "geometry" / "p.step").write_text("x")
         fake_model = SimpleNamespace(model=SimpleNamespace(getEntities=lambda dim: [(2, 1)]))
         saved = self.saved = []
@@ -82,7 +83,7 @@ class TagSessionWritesNothingWhenDiscardedTests(unittest.TestCase):
                 mock.patch("tagging.fingerprint.save_manifest",
                            lambda *a, **k: saved.append(a)), \
                 typed(*answers):
-            interactive.tag_interactively(project)
+            interactive.tag_interactively(project, run_dir)
         return saved
 
     def test_enter_saves_the_manifest(self):

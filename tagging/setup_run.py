@@ -25,6 +25,7 @@ from core.names import ask_valid_name, check_directory_name
 from solving import analysis_options
 from tagging import fingerprint
 from tagging import paths as tag_paths
+from tagging import run_record
 
 log = get_logger(__name__)
 
@@ -853,18 +854,25 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     menu, an error, Ctrl-C - and only that window: the process this call
     started, never one that was already open.
     """
+    from core.fs_safety import remove_tree
     from viewing import native_gmsh
 
     launched: list = []
+    created: list = []
     try:
-        return _setup_run(project_dir, run_name, edit, verbose, launched)
+        return _setup_run(project_dir, run_name, edit, verbose, launched, created)
     finally:
         for process in launched:
             native_gmsh.close_launched(process)
+        # A new run folder made for a Gmsh tag pick is removed again unless the run was
+        # written (cancel, "/b" out, an error): no half-made run is left behind.
+        for folder in created:
+            if folder.is_dir() and not (folder / "run_config.py").exists():
+                remove_tree(folder, allowed_root=folder.parent, best_effort=True)
 
 
 def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: bool,
-               launched: list) -> Path:
+               launched: list, created: list) -> Path:
     """
     Ask what each tagged entity does and write a run configuration.
 
@@ -878,23 +886,31 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             prints to the console (in addition to always being logged to
             this project's setup.log) instead of a short notice only.
 
+    Tags live inside each run. A new run is asked, right after its name, where its tags come
+    from: the previous run's tags are replicated (the default) or the run starts with new
+    tags picked in Gmsh. A new run folder made for such a pick is listed in `created` so the
+    wrapper can remove it again if the setup does not finish.
+
     Returns:
         Path to the written run_config.py.
     """
     project_dir = Path(project_dir)
     project = project_dir.name
-
-    manifest = fingerprint.load_manifest(tag_paths.manifest_path(project_dir))
-    entries = manifest["tags"]
+    runs_dir = project_dir / "runs"
+    state: dict[str, Any] = {}
 
     existing_config = None
     carried = None
+    tags_run_dir = None       # the run folder whose manifest is read for the tag questions
+    tags_choice = None        # "replicate", "new", "own" (an existing run) or None (edit)
+    tags_source = None        # the run the tags were replicated from, or "new"
     if edit:
         if not run_name:
             raise PipelineError(
                 "Editing requires an existing run name - there is nothing to "
                 "load defaults from otherwise."
             )
+        tags_run_dir = runs_dir / run_name
         existing_path = project_dir / "runs" / run_name / "run_config.py"
         if not existing_path.is_file():
             raise PipelineError(
@@ -914,6 +930,74 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     print(f"  {'EDIT RUN' if edit else 'SET UP A RUN'}  -  {project}"
           + (f" / {run_name}" if edit else ""))
     print("=" * 66)
+
+    if not edit:
+        # The run name comes first, then where its tags come from (the recon found the tags were
+        # loaded before the name was known).
+        previous = run_record.previous_run(project_dir)
+
+        def run_name_step(_state: dict):
+            if run_name is not None:
+                return prompts.SKIP
+            existing_names = {p.name for p in runs_dir.glob("*")} if runs_dir.is_dir() else set()
+            index = 1
+            while f"run_{index:02d}" in existing_names:
+                index += 1
+            existing_run_names = (
+                [entry.name for entry in runs_dir.iterdir() if entry.is_dir()]
+                if runs_dir.is_dir()
+                else []
+            )
+            state["run_name"] = ask_valid_name(
+                ask_text,
+                "Name for this run",
+                default=state.get("run_name", f"run_{index:02d}"),
+                existing=existing_run_names,
+            )
+
+        def tags_step(_state: dict):
+            chosen_name = run_name if run_name is not None else state["run_name"]
+            if (runs_dir / chosen_name).is_dir():
+                state["tags"] = "own"       # an existing run keeps its own tags
+                return prompts.SKIP
+            if previous is None:
+                print()
+                print("      This project has no earlier run to take tags from, so this run")
+                print("      starts with new tags: you pick them in Gmsh next.")
+                state["tags"] = "new"
+                return prompts.SKIP
+            options = [
+                ("replicate", f"Replicate the tags of {previous}"),
+                ("new", "New tags - start blank and pick them in Gmsh"),
+            ]
+            default = 2 if state.get("tags") == "new" else 1
+            print()
+            state["tags"] = ask_choice("Where do this run's tags come from?", options,
+                                       default=default)
+
+        prompts.run_chain([run_name_step, tags_step], state)
+        if run_name is None:
+            run_name = state["run_name"]
+        tags_choice = state["tags"]
+        new_run_dir = runs_dir / run_name
+        if tags_choice == "own":
+            tags_run_dir = new_run_dir
+        elif tags_choice == "replicate":
+            tags_run_dir = runs_dir / previous
+            tags_source = previous
+        else:
+            problem = check_directory_name(run_name)
+            if problem is not None:
+                raise PipelineError(f"Invalid run name {run_name!r}: {problem}.")
+            new_run_dir.mkdir(parents=True)
+            created.append(new_run_dir)
+            from tagging import interactive
+            interactive.tag_interactively(project_dir, new_run_dir)
+            tags_run_dir = new_run_dir
+            tags_source = run_record.TAGS_NEW
+
+    manifest = fingerprint.load_manifest(tag_paths.require_manifest(tags_run_dir))
+    entries = manifest["tags"]
     if edit:
         print(f"  {len(entries)} tagged entities. Current values are shown as")
         print("  defaults - press Enter to keep them, or type a new value.")
@@ -932,12 +1016,13 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         p for p in (project_dir / "geometry").glob("*")
         if p.suffix.lower() in (".step", ".stp")
     )
-    if step_files:
+    if step_files and tags_choice != "new":
+        # (Not after a fresh Gmsh pick: those tags were just on screen.)
         try:
             from viewing import gmsh_viewer
             process = gmsh_viewer.view_geometry(
                 step_path=step_files[0],
-                project_dir=project_dir,
+                run_dir=tags_run_dir,
                 show_tags=True,
                 show_labels=False,
                 background=True,
@@ -954,10 +1039,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     # core.prompts.run_chain): "/b" steps back one question with the earlier
     # answer shown as the default, "/b" at the first question and "/q"
     # anywhere cancel. Nothing is written until the final confirmation below.
-    runs_dir = project_dir / "runs"
     existing_plane = getattr(existing_config, "SYMMETRY_PLANE", None) if existing_config else None
     log_lines: list[str] = []
-    state: dict[str, Any] = {}
     available = material_loader.available_materials()
 
     def collect() -> tuple[list[dict], list[dict]]:
@@ -1097,26 +1180,6 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             state["nlgeom"], state["analysis"] = "yes", candidate
             return
 
-    # --------------------------------------------------------------- run name
-    def run_name_step(_state: dict):
-        if run_name is not None:
-            return prompts.SKIP
-        existing_names = {p.name for p in runs_dir.glob("*")} if runs_dir.is_dir() else set()
-        index = 1
-        while f"run_{index:02d}" in existing_names:
-            index += 1
-        existing_run_names = (
-            [entry.name for entry in runs_dir.iterdir() if entry.is_dir()]
-            if runs_dir.is_dir()
-            else []
-        )
-        state["run_name"] = ask_valid_name(
-            ask_text,
-            "Name for this run",
-            default=state.get("run_name", f"run_{index:02d}"),
-            existing=existing_run_names,
-        )
-
     # ---------------------------------------------------------------- summary
     def summary_step(_state: dict):
         constraints, loads = collect()
@@ -1211,7 +1274,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         tag_defaults = _existing_defaults_for_tag(existing_config, name) if existing_config else None
         steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines)
     steps += [check_roles_step, material_step, symmetry_step, nlgeom_step,
-              run_name_step, summary_step, overwrite_step, confirm_step]
+              summary_step, overwrite_step, confirm_step]
     prompts.run_chain(steps, state)
 
     constraints, loads = collect()
@@ -1242,6 +1305,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     _flush_setup_log(project_dir, log_lines)
     run_dir.mkdir(parents=True, exist_ok=True)
+    if tags_choice == "replicate":
+        run_record.replicate_manifest(tags_run_dir, run_dir)
+    if tags_choice in ("replicate", "new"):
+        # Manifest and record first, run_config.py last: a listed run always has its tags.
+        run_record.write_record(run_dir, run_record.KIND_NORMAL, tags_source=tags_source)
     config_path.write_text(rendered, encoding="utf-8")
 
     print()

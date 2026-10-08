@@ -135,7 +135,7 @@ def build_hex_mesh(
     divisions_cross_b: int,
     cross_a_tag: int,
     cross_b_tag: int,
-    project_dir: Path,
+    run_dir: Path,
     required_tags: set[str],
     verbose: bool = False,
 ) -> dict[str, Any]:
@@ -152,8 +152,8 @@ def build_hex_mesh(
             meshing.hex_edge_tagging.tag_cross_sections. Their parallel
             opposite edges are found automatically via
             rectangular_cross_section.detect_rectangle.
-        project_dir: Project root, used to locate the tag manifest -
-            same role as mesher.build_mesh()'s own project_dir parameter.
+        run_dir: The run folder, used to locate the tag manifest -
+            same role as mesher.build_mesh()'s own run_dir parameter.
         required_tags: Tag names (FIXED_END, LOAD_FACE, ...) the run
             configuration refers to - same role as mesher.build_mesh()'s
             own required_tags. Part 3a generated hex meshes with ZERO
@@ -325,7 +325,7 @@ def build_hex_mesh(
         from meshing import tag_resolution
         from meshing import physical_groups as physical_groups_module
 
-        entity_tags = tag_resolution.resolve_project_tags(gmsh, project_dir, required_tags)
+        entity_tags = tag_resolution.resolve_project_tags(gmsh, run_dir, required_tags)
         physical_groups_module.create_physical_groups(gmsh, entity_tags)
 
         gmsh.option.setNumber("Mesh.RecombineAll", 1)

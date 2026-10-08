@@ -51,7 +51,7 @@ def _problems(project, config, run="r1"):
 class SetupConfigWritesTests(unittest.TestCase):
     def test_a_valid_file_writes_the_same_text_the_guided_setup_would(self):
         with tempfile.TemporaryDirectory() as tmp:
-            project = beam.make_project(Path(tmp))
+            project = beam.make_project(Path(tmp), previous_run="base")
             path = setup_config.write_run_from_config(project, "r1", GOOD)
             expected = render_config(
                 material="ss304", constraints=[{"target": "FIXED_END", "dof": [1, 2, 3]}],
@@ -61,7 +61,7 @@ class SetupConfigWritesTests(unittest.TestCase):
 
     def test_numbers_survive_exactly_and_names_are_upper_cased(self):
         with tempfile.TemporaryDirectory() as tmp:
-            project = beam.make_project(Path(tmp))
+            project = beam.make_project(Path(tmp), previous_run="base")
             config = dict(GOOD, loads=[{"target": "load_face", "type": "force",
                                         "vector": [0, -153770.266, 0]}],
                           constraints=[{"target": "fixed_end", "dof": [1, 2, 3]}])
@@ -73,7 +73,7 @@ class SetupConfigWritesTests(unittest.TestCase):
 
     def test_optional_blocks_are_written(self):
         with tempfile.TemporaryDirectory() as tmp:
-            project = beam.make_project(Path(tmp))
+            project = beam.make_project(Path(tmp), previous_run="base")
             config = dict(GOOD, material="benchmark_soft", analysis={"nlgeom": True, "max_increments": 50},
                           loads=[{"target": "LOAD_FACE", "type": "force", "vector": [0, -80, 0]}],
                           validation={"case": "cantilever_large_deflection", "target": "LOAD_FACE",
@@ -88,7 +88,7 @@ class SetupConfigWritesTests(unittest.TestCase):
 
     def test_symmetry_plane_is_normalised_to_upper_case(self):
         with tempfile.TemporaryDirectory() as tmp:
-            project = beam.make_project(Path(tmp))
+            project = beam.make_project(Path(tmp), previous_run="base")
             text = setup_config.write_run_from_config(
                 project, "r1", dict(GOOD, symmetry_plane="xy")).read_text(encoding="utf-8")
             self.assertIn('SYMMETRY_PLANE = "XY"', text)
@@ -97,7 +97,7 @@ class SetupConfigWritesTests(unittest.TestCase):
 class SetupConfigRefusesTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.project = beam.make_project(Path(self._tmp.name))
+        self.project = beam.make_project(Path(self._tmp.name), previous_run="base")
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -229,7 +229,7 @@ class SetupCommandLineTests(unittest.TestCase):
 
     def test_a_valid_file_exits_zero_and_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            project = beam.make_project(Path(tmp))
+            project = beam.make_project(Path(tmp), previous_run="base")
             done = self._run(project, "r1", _write_json(Path(tmp), GOOD))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertTrue((project / "runs" / "r1" / "run_config.py").is_file())

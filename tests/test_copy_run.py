@@ -15,6 +15,8 @@ from unittest import mock
 from core.logging_setup import PipelineError
 from core.names import check_directory_name
 from tagging import config_patch, copy_run
+from tagging import paths as tag_paths
+from tagging import run_record
 from tests import _project_builder as builder
 
 
@@ -219,6 +221,7 @@ class CopyRunFilesTests(unittest.TestCase):
         (self.src_dir / "run_config.py").write_text(
             'MATERIAL = "ss304"\nCONSTRAINTS = []\nLOADS = []\n', encoding="utf-8",
         )
+        builder.install_tags(self.src_dir)
 
     def _add_mesh_files(self):
         (self.src_dir / "mesh.msh").write_text("mesh data", encoding="utf-8")
@@ -244,14 +247,15 @@ class CopyRunFilesTests(unittest.TestCase):
         result = copy_run.copy_run_files(self.project_dir, "source_run", "new_run", keep_mesh=True)
         self.assertTrue(result.ok, result.reason)
         new_files = {p.name for p in result.new_run_dir.iterdir()}
-        self.assertEqual(new_files, {"run_config.py", "mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json"})
+        self.assertEqual(new_files, {"run_config.py", "mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json",
+                                     tag_paths.TAG_FOLDER_NAME, run_record.RECORD_NAME})
 
     def test_new_mesh_copies_no_mesh_files(self):
         self._add_mesh_files()
         result = copy_run.copy_run_files(self.project_dir, "source_run", "new_run", keep_mesh=False)
         self.assertTrue(result.ok, result.reason)
         new_files = {p.name for p in result.new_run_dir.iterdir()}
-        self.assertEqual(new_files, {"run_config.py"})
+        self.assertEqual(new_files, {"run_config.py", tag_paths.TAG_FOLDER_NAME, run_record.RECORD_NAME})
 
     def test_keep_mesh_without_built_mesh_refused(self):
         result = copy_run.copy_run_files(self.project_dir, "source_run", "new_run", keep_mesh=True)

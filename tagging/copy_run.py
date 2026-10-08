@@ -33,6 +33,8 @@ from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
 from solving import analysis_options
 from tagging import config_patch
+from tagging import paths as tag_paths
+from tagging import run_record
 
 log = get_logger(__name__)
 
@@ -63,8 +65,9 @@ def copy_run_files(project_dir: Path, source_run: str, new_run: str,
                    keep_mesh: bool) -> CopyResult:
     """
     Create the new run folder and copy exactly the whitelisted files into
-    it - run_config.py always, the three mesh files only if keep_mesh and
-    the source actually has a built mesh (all three files present).
+    it - run_config.py and the source run's tag manifest (byte-identical) always, the
+    three mesh files only if keep_mesh and the source actually has a built mesh (all
+    three files present). The new run gets a run record of kind "copy".
 
     The new run folder is created fresh (must not already exist - callers
     are expected to have validated the name first via ask_valid_name/
@@ -82,6 +85,12 @@ def copy_run_files(project_dir: Path, source_run: str, new_run: str,
         return CopyResult(False, reason=f"Source run '{source_run}' has no run_config.py.")
     if dst_dir.exists():
         return CopyResult(False, reason=f"'{new_run}' already exists.")
+    if not tag_paths.manifest_exists(src_dir):
+        return CopyResult(
+            False,
+            reason=f"Source run '{source_run}' has no tag manifest, so there are no tags to "
+                   f"copy (tags live inside each run).",
+        )
     if keep_mesh and not has_built_mesh(project_dir, source_run):
         return CopyResult(
             False,
@@ -92,10 +101,13 @@ def copy_run_files(project_dir: Path, source_run: str, new_run: str,
 
     try:
         dst_dir.mkdir(parents=True, exist_ok=False)
+        run_record.replicate_manifest(src_dir, dst_dir)
         shutil.copy2(src_dir / "run_config.py", dst_dir / "run_config.py")
         if keep_mesh:
             for name in MESH_FILES:
                 shutil.copy2(src_dir / name, dst_dir / name)
+        run_record.write_record(dst_dir, run_record.KIND_COPY, tags_source=source_run,
+                                parent=source_run)
     except OSError as exc:
         # WINDOWS-UNTESTED [W-032]: cleanup after a failed partial copy uses
         # core.fs_safety.remove_tree exactly as the existing "delete a run"

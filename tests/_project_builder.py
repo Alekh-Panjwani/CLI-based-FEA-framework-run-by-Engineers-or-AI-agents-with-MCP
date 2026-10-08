@@ -3,10 +3,11 @@
 Every project is created in a temporary folder at test time, through the
 pipeline's own public routes: tagging/pick.py (the coordinate-table route) writes
 the tag manifest, core/project_files.ensure_project_files makes the project
-skeleton and project_config.py, and tagging/setup_run.render_config writes run
-configurations. NOTHING here reads the tracked project folders. The on-disk layout of
-a project (folder names, where the tags live) is known only to this module, so a
-later change of layout changes this one file instead of every test.
+skeleton and project_config.py, tagging/setup_run.render_config writes run
+configurations and tagging/run_record writes the run record. NOTHING here reads the
+tracked project folders. The on-disk layout of a project (folder names, where the tags
+live: inside each run) is known only to this module and to tagging/paths.py, so a
+later change of layout changes those files instead of every test.
 """
 
 import contextlib
@@ -18,6 +19,7 @@ from pathlib import Path
 from core import project_files
 from tagging import fingerprint, pick
 from tagging import paths as tag_paths
+from tagging import run_record
 from tagging.setup_run import render_config
 from tests.fixtures import specs
 
@@ -53,14 +55,14 @@ def _built_manifest(case_key: str) -> Path:
         return _tag_cache[case_key]
     case = specs.CASES[case_key]
     work = _skeleton(Path(_tag_cache_dir.name) / case_key, case["step"])
-    argv = [str(work)]
+    argv = [str(work), "--run", "tags"]
     for name, tag in case["tags"].items():
         argv += ["--tag", f"{name}={tag['entity']}"]
     with contextlib.redirect_stdout(io.StringIO()):
         code = pick.main(argv)
     if code != 0:
         raise RuntimeError(f"tagging.pick returned {code} for case {case_key}")
-    manifest_file = tag_paths.manifest_path(work)
+    manifest_file = tag_paths.manifest_path(run_dir_of(work, "tags"))
     manifest = fingerprint.load_manifest(manifest_file)
     for name, tag in case["tags"].items():
         got = fingerprint.entry_centroid(manifest["tags"][name])
@@ -72,38 +74,40 @@ def _built_manifest(case_key: str) -> Path:
     return manifest_file
 
 
-def install_tags(project: Path, case_key: str = "beam") -> Path:
-    """Put the tags of a case into a project. Returns the manifest file written."""
-    project = Path(project)
-    target = tag_paths.manifest_path(project)
+def install_tags(run_dir: Path, case_key: str = "beam") -> Path:
+    """Put the tags of a case into a run folder. Returns the manifest file written."""
+    target = tag_paths.manifest_path(run_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(_built_manifest(case_key), target)
     return target
 
 
-def make_project(root: Path, name: str = "beamcopy", case_key: str = "beam") -> Path:
-    """A project with the case's STEP file, its tags, project_config.py and an empty runs/."""
+def make_project(root: Path, name: str = "beamcopy", case_key: str = "beam",
+                 previous_run: str | None = None) -> Path:
+    """A project with the case's STEP file, project_config.py and an empty runs/. Tags live
+    inside runs: write_run() gives a run its tags, and previous_run (a run name) makes the
+    project start with one tagged run, the source a new run replicates its tags from."""
     project = _skeleton(Path(root) / name, specs.CASES[case_key]["step"])
-    install_tags(project, case_key)
+    if previous_run is not None:
+        write_run(project, previous_run, tags=case_key)
     return project
 
 
-def bare_project(root: Path, name: str = "proj", step_key: str | None = None,
-                 case_key: str | None = None) -> Path:
-    """A project skeleton; with step_key a STEP file, with case_key also its tags."""
-    project = _skeleton(Path(root) / name, step_key)
-    if case_key is not None:
-        install_tags(project, case_key)
-    return project
+def bare_project(root: Path, name: str = "proj", step_key: str | None = None) -> Path:
+    """A project skeleton; with step_key a STEP file."""
+    return _skeleton(Path(root) / name, step_key)
 
 
-def geometry_and_tags_only(root: Path, name: str = "bare", case_key: str = "beam") -> Path:
-    """The case's STEP file and tags and nothing else: no project_config.py, no runs/."""
+def geometry_only(root: Path, name: str = "bare", case_key: str = "beam",
+                  previous_run: str | None = None) -> Path:
+    """The case's STEP file and nothing else (no project_config.py, no runs/), or with
+    previous_run one tagged run and still no project_config.py."""
     project = Path(root) / name
     (project / "geometry").mkdir(parents=True)
     shutil.copy2(step_file(specs.CASES[case_key]["step"]),
                  project / "geometry" / step_file(specs.CASES[case_key]["step"]).name)
-    install_tags(project, case_key)
+    if previous_run is not None:
+        write_run(project, previous_run, tags=case_key)
     return project
 
 
@@ -112,15 +116,17 @@ def run_dir_of(project: Path, run: str) -> Path:
 
 
 def write_run(project: Path, run: str, material="ss304", constraints=None, loads=None,
-              analysis=None, symmetry_plane=None, validation_source=None) -> Path:
+              analysis=None, symmetry_plane=None, validation_source=None,
+              tags: str | None = "beam", kind: str = run_record.KIND_NORMAL,
+              tags_source: str = run_record.TAGS_NEW, parent: str | None = None) -> Path:
+    """A run with its configuration, its tags (a case key of tests/fixtures/specs.py, or None
+    for a run without a manifest) and its run record."""
     text = render_config(
         material=material, constraints=constraints or FIXED, loads=loads or LOAD,
         project=Path(project).name, run_name=run, symmetry_plane=symmetry_plane,
         analysis=analysis, validation_source=validation_source)
-    run_dir = run_dir_of(project, run)
-    run_dir.mkdir(parents=True)
-    (run_dir / "run_config.py").write_text(text, encoding="utf-8")
-    return run_dir
+    return write_run_text(project, run, text, tags=tags, kind=kind,
+                          tags_source=tags_source, parent=parent)
 
 
 def run_config_text(key: str) -> str:
@@ -129,9 +135,14 @@ def run_config_text(key: str) -> str:
             "linear_beam": specs.LINEAR_BEAM_RUN_TEXT}[key]
 
 
-def write_run_text(project: Path, run: str, text: str) -> Path:
-    """Write a run folder holding exactly this run_config.py text."""
+def write_run_text(project: Path, run: str, text: str, tags: str | None = "beam",
+                   kind: str = run_record.KIND_NORMAL, tags_source: str = run_record.TAGS_NEW,
+                   parent: str | None = None) -> Path:
+    """Write a run folder holding exactly this run_config.py text, its tags and its record."""
     run_dir = run_dir_of(project, run)
     run_dir.mkdir(parents=True)
+    if tags is not None:
+        install_tags(run_dir, tags)
+        run_record.write_record(run_dir, kind, tags_source=tags_source, parent=parent)
     (run_dir / "run_config.py").write_text(text, encoding="utf-8")
     return run_dir
