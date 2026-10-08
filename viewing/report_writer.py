@@ -534,9 +534,18 @@ def _data_key_numbers(results_dir: Path, material: dict[str, Any] | None) -> dic
         yield_status = "plastic"
         data["plasticity"] = plastic
     elif parsed is not None and material is not None:
-        banner = frd_parser.yield_banner(parsed, material)
+        clean_value = data.get("max_von_mises_clean_mpa")
+        clean_result = None if clean_value is None else {
+            "peak_clean": clean_value, "peak_clean_node": "(see summary.txt)",
+            "all_excluded": False}
+        banner = frd_parser.yield_banner(parsed, material, clean_result)
         if banner:
-            yield_status = "exceeds" if "EXCEEDS YIELD" in banner else "approaching"
+            if "EXCEEDS YIELD" in banner:
+                yield_status = "exceeds"
+            elif "BOUNDARY CONDITION ONLY" in banner:
+                yield_status = "artefact"
+            else:
+                yield_status = "approaching"
             lines = [l.strip("= \n") for l in banner.splitlines() if l.strip("= ")]
             yield_headline = lines[0] if lines else None
             yield_detail = " ".join(lines[1:])
@@ -576,7 +585,7 @@ def _html_key_numbers(section: dict[str, Any]) -> str:
             plasticity["state"], "pass"
         )
     else:
-        cls = {"exceeds": "fail", "approaching": "warn"}.get(data.get("yield_status"), "pass")
+        cls = {"exceeds": "fail", "approaching": "warn", "artefact": "warn"}.get(data.get("yield_status"), "pass")
     parts = ['<table class="data">', *rows, "</table>"]
     parts.append(
         f'<div class="check {cls}">'

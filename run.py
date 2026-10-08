@@ -345,7 +345,8 @@ def run(
     clean_stress_text = clean_stress.clean_stress_report(clean_result)
 
     frd_parser.save_results(parsed, results_dir, material=material,
-                             clean_stress_text=clean_stress_text)
+                             clean_stress_text=clean_stress_text,
+                             clean_result=clean_result)
 
     # Nonlinear solve report: nlgeom runs and plastic runs ONLY (both are
     # solved incrementally). A linear run's summary.txt and console output
@@ -400,7 +401,8 @@ def run(
         symmetry_report_text = symmetry.symmetry_report(symmetry_result)
 
     print()
-    print(frd_parser.build_summary(parsed, material, clean_stress_text=clean_stress_text))
+    print(frd_parser.build_summary(parsed, material, clean_stress_text=clean_stress_text,
+                                  clean_result=clean_result))
     if equilibrium_report:
         print(equilibrium_report)
         print()
@@ -428,9 +430,15 @@ def run(
                          "reacted at the constraints)")
     if symmetry.symmetry_failed(symmetry_report_text):
         untrusted.append("the declared symmetry was not respected by the result")
-    if frd_parser.yield_exceeded(parsed, material):
+    if frd_parser.yield_exceeded(parsed, material, clean_result):
         untrusted.append("the peak stress exceeds the yield strength of an elastic "
-                         "material, so the linear-elastic result is not valid")
+                         "material away from constraints (or no clean peak is "
+                         "available), so the linear-elastic result is not valid")
+    if frd_parser.yield_artefact(parsed, material, clean_result):
+        log.warning("Yield exceeded in the whole-model peak only; the peak away from "
+                    "constraints is below yield. Likely a boundary-condition artefact: "
+                    "result kept, exit code unchanged (see the banner for both peaks "
+                    "and their nodes).")
     if untrusted:
         for reason in untrusted:
             log.error("Result NOT TRUSTED: %s. The pipeline ran but the result must "
@@ -588,7 +596,7 @@ def run(
     # warning nobody reads.
     for banner in (equilibrium.equilibrium_banner(equilibrium_report),
                    symmetry.symmetry_banner(symmetry_report_text),
-                   frd_parser.yield_banner(parsed, material)):
+                   frd_parser.yield_banner(parsed, material, clean_result)):
         if banner:
             print(banner)
             print()

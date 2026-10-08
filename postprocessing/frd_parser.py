@@ -188,7 +188,8 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
 
 def save_results(parsed: dict[str, Any], results_dir: Path,
                  material: dict[str, Any] | None = None,
-                 clean_stress_text: str = "") -> tuple[Path, Path]:
+                 clean_stress_text: str = "",
+                 clean_result: dict[str, Any] | None = None) -> tuple[Path, Path]:
     """
     Persist parsed results as a compressed numpy archive and a text summary.
 
@@ -204,7 +205,8 @@ def save_results(parsed: dict[str, Any], results_dir: Path,
 
     summary_path = results_dir / "summary.txt"
     summary_path.write_text(
-        build_summary(parsed, material, clean_stress_text=clean_stress_text),
+        build_summary(parsed, material, clean_stress_text=clean_stress_text,
+                      clean_result=clean_result),
         encoding="utf-8",
     )
 
@@ -387,7 +389,8 @@ def write_plasticity_report(parsed: dict[str, Any], material: dict[str, Any],
     return status
 
 
-def check_yield(parsed: dict[str, Any], material: dict[str, Any]) -> str:
+def check_yield(parsed: dict[str, Any], material: dict[str, Any],
+                clean_result: dict[str, Any] | None = None) -> str:
     """
     Compare peak von Mises stress against the material's yield strength.
 
@@ -439,10 +442,30 @@ def check_yield(parsed: dict[str, Any], material: dict[str, Any]) -> str:
     ratio = peak / yield_strength
 
     if ratio >= 1.0:
+        verdict = yield_verdict(parsed, material, clean_result)
+        if verdict["kind"] == "artefact":
+            return _wrap(
+                f"*** YIELD EXCEEDED AT A BOUNDARY CONDITION ONLY - LIKELY AN "
+                f"ARTEFACT ***\n"
+                f"{name} yields at {yield_strength:g} MPa. The whole-model peak is "
+                f"{ratio:.2f}x that ({verdict['peak']:.6g} MPa at node "
+                f"{verdict['peak_node']}), but the peak away from constraints is "
+                f"only {verdict['clean_peak']:.6g} MPa at node "
+                f"{verdict['clean_node']}, below yield.\n"
+                f"\n"
+                f"The exceedance is likely a boundary-condition artefact (a stress "
+                f"concentration at a constraint, mesh-dependent). The result is NOT "
+                f"rejected and the exit code stays 0, but check the location of the "
+                f"whole-model peak before relying on it."
+            )
+        basis = ("the peak away from constraints is "
+                 f"{verdict['clean_peak']:.6g} MPa ({verdict['clean_peak'] / yield_strength:.2f}x)"
+                 if verdict["clean_peak"] is not None else
+                 "no peak away from constraints is available to say otherwise")
         return _wrap(
             f"*** EXCEEDS YIELD ***\n"
             f"{name} yields at {yield_strength:g} MPa. Peak stress is {ratio:.2f}x "
-            f"that.\n"
+            f"that, and {basis}.\n"
             f"\n"
             f"Linear-elastic analysis assumes the material never yields. Past that "
             f"point the assumption is false and THIS RESULT IS NOT VALID - not the "
@@ -468,22 +491,66 @@ def check_yield(parsed: dict[str, Any], material: dict[str, Any]) -> str:
     )
 
 
-def yield_exceeded(parsed: dict[str, Any], material: dict[str, Any] | None) -> bool:
-    """True when an ELASTIC material's peak von Mises is at or above its yield
-    strength: the "*** EXCEEDS YIELD ***  THIS RESULT IS NOT VALID" case. The
-    same arithmetic as yield_banner. False for plastic materials (they have
-    their own status), for a missing yield strength, and for 'approaching'."""
+def yield_verdict(parsed: dict[str, Any], material: dict[str, Any] | None,
+                  clean_result: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """
+    Classify an ELASTIC run's yield exceedance. None when there is none (plastic
+    material, no yield strength, whole-model peak below yield).
+
+    Otherwise a dict with "kind":
+        "invalid"   the clean peak (away from constraints) is at or above yield,
+                    or no clean peak is available: THE RESULT IS NOT VALID.
+        "artefact"  only the whole-model peak is at or above yield; the clean
+                    peak is below it: likely a boundary-condition artefact.
+    plus peak, peak_node, yield_strength, clean_peak and clean_node (None when
+    no clean peak exists). A clean peak "exists" when clean_result is not None
+    and not all_excluded. Banner, summary and exit code all use this one function.
+    """
     if material is None or "mises" not in parsed:
-        return False
+        return None
     if plastic_status(parsed, material) is not None:
-        return False
+        return None
     yield_strength = material.get("yield_strength")
     if yield_strength is None:
-        return False
-    return float(np.max(parsed["mises"])) / float(yield_strength) >= 1.0
+        return None
+    yield_strength = float(yield_strength)
+    mises = parsed["mises"]
+    idx = int(np.argmax(mises))
+    peak = float(mises[idx])
+    if peak / yield_strength < 1.0:
+        return None
+    clean_peak = clean_node = None
+    if clean_result is not None and not clean_result.get("all_excluded"):
+        value = clean_result.get("peak_clean")
+        if value is not None and not np.isnan(value):
+            clean_peak = float(value)
+            clean_node = clean_result.get("peak_clean_node")
+    kind = "artefact" if (clean_peak is not None and clean_peak < yield_strength) else "invalid"
+    node_ids = parsed.get("node_ids")
+    return {"kind": kind, "peak": peak,
+            "peak_node": int(node_ids[idx]) if node_ids is not None else None,
+            "yield_strength": yield_strength,
+            "clean_peak": clean_peak, "clean_node": clean_node}
 
 
-def yield_banner(parsed: dict[str, Any], material: dict[str, Any] | None) -> str:
+def yield_exceeded(parsed: dict[str, Any], material: dict[str, Any] | None,
+                   clean_result: dict[str, Any] | None = None) -> bool:
+    """True (exit code 2) for an elastic run whose yield exceedance is NOT a
+    likely boundary-condition artefact: the clean peak is at or above yield, or
+    no clean peak is available. See yield_verdict."""
+    verdict = yield_verdict(parsed, material, clean_result)
+    return verdict is not None and verdict["kind"] == "invalid"
+
+
+def yield_artefact(parsed: dict[str, Any], material: dict[str, Any] | None,
+                   clean_result: dict[str, Any] | None = None) -> bool:
+    """True for the informational case: only the whole-model peak exceeds yield."""
+    verdict = yield_verdict(parsed, material, clean_result)
+    return verdict is not None and verdict["kind"] == "artefact"
+
+
+def yield_banner(parsed: dict[str, Any], material: dict[str, Any] | None,
+                 clean_result: dict[str, Any] | None = None) -> str:
     """
     A short, unmissable headline about yield, for printing LAST.
 
@@ -517,6 +584,19 @@ def yield_banner(parsed: dict[str, Any], material: dict[str, Any] | None) -> str
     rule = "=" * 70
 
     if ratio >= 1.0:
+        verdict = yield_verdict(parsed, material, clean_result)
+        if verdict["kind"] == "artefact":
+            return (
+                f"{rule}\n"
+                f"  *** YIELD EXCEEDED AT A BOUNDARY CONDITION ONLY ***\n"
+                f"  LIKELY A BOUNDARY-CONDITION ARTEFACT - exit code stays 0\n"
+                f"  Whole-model peak {peak:.6g} MPa ({ratio:.2f}x yield) at node "
+                f"{verdict['peak_node']}.\n"
+                f"  Peak away from constraints {verdict['clean_peak']:.6g} MPa at node "
+                f"{verdict['clean_node']},\n"
+                f"  below the {float(yield_strength):g} MPa yield of {name}.\n"
+                f"{rule}"
+            )
         return (
             f"{rule}\n"
             f"  *** EXCEEDS YIELD ***   THIS RESULT IS NOT VALID\n"
@@ -535,7 +615,8 @@ def yield_banner(parsed: dict[str, Any], material: dict[str, Any] | None) -> str
 
 
 def build_summary(parsed: dict[str, Any], material: dict[str, Any] | None = None,
-                   clean_stress_text: str = "") -> str:
+                   clean_stress_text: str = "",
+                   clean_result: dict[str, Any] | None = None) -> str:
     """Produce a plain-text summary of maxima and their locations."""
     node_ids = parsed["node_ids"]
     displacement = parsed["displacement"]
@@ -572,7 +653,7 @@ def build_summary(parsed: dict[str, Any], material: dict[str, Any] | None = None
         if clean_stress_text:
             lines.append(clean_stress_text)
         if material is not None:
-            lines.append(check_yield(parsed, material).rstrip("\n"))
+            lines.append(check_yield(parsed, material, clean_result).rstrip("\n"))
         lines += [
             "",
             "Note: stress within roughly one characteristic dimension of a loaded or",

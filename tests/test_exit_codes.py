@@ -94,6 +94,48 @@ class PredicateTests(unittest.TestCase):
         self.assertFalse(frd_parser.yield_exceeded({"mises": np.array([1e9])}, None))
 
 
+def _clean(peak, all_excluded=False):
+    return {"peak_clean": peak, "peak_clean_node": 7, "peak_unfiltered": 180.0,
+            "excluded_count": 3, "total_count": 10, "all_excluded": all_excluded}
+
+
+class YieldRuleTests(unittest.TestCase):
+    """The three EXCEEDS YIELD cases: (a) clean peak over yield, (b) only the
+    whole-model peak over yield, (c) no clean peak available."""
+    MATERIAL = {"name": "m", "yield_strength": 100.0}
+    PARSED = {"mises": np.array([180.0, 30.0]), "node_ids": np.array([11, 12])}
+
+    def test_a_clean_peak_over_yield_is_invalid(self):
+        clean = _clean(150.0)
+        self.assertTrue(frd_parser.yield_exceeded(self.PARSED, self.MATERIAL, clean))
+        self.assertFalse(frd_parser.yield_artefact(self.PARSED, self.MATERIAL, clean))
+        self.assertIn("THIS RESULT IS NOT VALID", frd_parser.yield_banner(self.PARSED, self.MATERIAL, clean))
+        self.assertIn("THIS RESULT IS NOT VALID", frd_parser.check_yield(self.PARSED, self.MATERIAL, clean))
+
+    def test_b_only_whole_model_peak_over_yield_is_an_artefact(self):
+        clean = _clean(60.0)
+        self.assertFalse(frd_parser.yield_exceeded(self.PARSED, self.MATERIAL, clean))
+        self.assertTrue(frd_parser.yield_artefact(self.PARSED, self.MATERIAL, clean))
+        for text in (frd_parser.yield_banner(self.PARSED, self.MATERIAL, clean),
+                     frd_parser.check_yield(self.PARSED, self.MATERIAL, clean)):
+            self.assertNotIn("NOT VALID", text)
+            self.assertIn("ARTEFACT", text.upper())
+            self.assertIn("180", text)          # whole-model peak value
+            self.assertIn("node 11", text)      # and its location
+            self.assertIn("60", text)           # clean peak value
+            self.assertIn("node 7", text)       # and its location
+
+    def test_c_no_clean_peak_is_invalid(self):
+        for clean in (None, _clean(float("nan"), all_excluded=True)):
+            self.assertTrue(frd_parser.yield_exceeded(self.PARSED, self.MATERIAL, clean))
+            self.assertIn("THIS RESULT IS NOT VALID",
+                          frd_parser.yield_banner(self.PARSED, self.MATERIAL, clean))
+
+    def test_below_yield_is_none_whatever_the_clean_peak(self):
+        parsed = {"mises": np.array([50.0]), "node_ids": np.array([1])}
+        self.assertIsNone(frd_parser.yield_verdict(parsed, self.MATERIAL, _clean(10.0)))
+
+
 class RunExitCodeTests(unittest.TestCase):
     """Real solves of a coarse beam (about 1,800 nodes, about a second each)."""
 
@@ -114,6 +156,15 @@ class RunExitCodeTests(unittest.TestCase):
 
     def test_exceeding_yield_exits_two(self):
         self.assertEqual(self._run(OVERLOAD), 2)
+
+    def test_yield_artefact_exits_zero_and_clean_absence_exits_two(self):
+        # The same overload: a clean peak below yield -> informational, exit 0;
+        # no clean peak at all -> exit 2 (the old behaviour).
+        with mock.patch("postprocessing.clean_stress.compute_clean_stress",
+                        return_value=_clean(60.0)):
+            self.assertEqual(self._run(OVERLOAD), 0)
+        with mock.patch("postprocessing.clean_stress.compute_clean_stress", return_value=None):
+            self.assertEqual(self._run(OVERLOAD), 2)
 
     def test_equilibrium_failure_exits_two(self):
         failing = _equilibrium_report(reaction_y=60.0)
