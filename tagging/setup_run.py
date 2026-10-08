@@ -846,6 +846,25 @@ def render_config(material: str,
 def setup_run(project_dir: Path, run_name: str | None = None,
               edit: bool = False, verbose: bool = False) -> Path:
     """
+    Ask what each tagged entity does and write a run configuration (see
+    _setup_run). The Gmsh reference window opened for the session is closed
+    when the setup ends by ANY route - completion, "/b" or "/q" out to the
+    menu, an error, Ctrl-C - and only that window: the process this call
+    started, never one that was already open.
+    """
+    from viewing import native_gmsh
+
+    launched: list = []
+    try:
+        return _setup_run(project_dir, run_name, edit, verbose, launched)
+    finally:
+        for process in launched:
+            native_gmsh.close_launched(process)
+
+
+def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: bool,
+               launched: list) -> Path:
+    """
     Ask what each tagged entity does and write a run configuration.
 
     Args:
@@ -915,13 +934,15 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     if step_files:
         try:
             from viewing import gmsh_viewer
-            gmsh_viewer.view_geometry(
+            process = gmsh_viewer.view_geometry(
                 step_path=step_files[0],
                 project_dir=project_dir,
                 show_tags=True,
                 show_labels=False,
                 background=True,
             )
+            if process is not None:
+                launched.append(process)
         except Exception as exc:  # noqa: BLE001 - a visual aid is never load-bearing
             log.warning("Could not open the tagged-geometry view: %s", exc)
             print(f"\n  (Continuing with text only - could not open the geometry "

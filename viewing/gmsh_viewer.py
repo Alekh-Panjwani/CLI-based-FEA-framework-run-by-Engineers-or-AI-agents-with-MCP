@@ -99,7 +99,7 @@ def view_geometry(
     show_tags: bool = False,
     show_labels: bool = True,
     background: bool = False,
-) -> None:
+):
     """
     Open the geometry in the Gmsh GUI.
 
@@ -116,6 +116,11 @@ def view_geometry(
             there is no non-blocking fallback for the in-process GUI, so if
             no native install is found, this prints a note and returns
             without opening anything rather than blocking unexpectedly.
+
+    Returns:
+        With background=True, the subprocess.Popen handle of the Gmsh process
+        this call started (pass it to native_gmsh.close_launched() to close
+        the window), or None if nothing was opened. Always None otherwise.
     """
     if native_gmsh.find_native_gmsh() is None:
         if background:
@@ -125,7 +130,7 @@ def view_geometry(
                 "text only. See:\n"
                 f"{native_gmsh.INSTALL_HINT}"
             )
-            return
+            return None
         _require_display()
 
     gmsh = gmsh_import.import_step(step_path)
@@ -183,14 +188,14 @@ def view_geometry(
                 show_labels=show_labels,
             )
             if background:
-                native_gmsh.launch_background(native, geo_path)
+                process = native_gmsh.launch_background(native, geo_path)
                 print("  Opened alongside this session for reference. It is not")
-                print("  wired to anything here - rotate and zoom freely, and")
-                print("  close it whenever you like.")
+                print("  wired to anything here - rotate and zoom freely. It")
+                print("  closes by itself when the setup ends.")
                 print()
-            else:
-                native_gmsh.launch(native, geo_path)
-            return
+                return process
+            native_gmsh.launch(native, geo_path)
+            return None
 
         if background:
             # No non-blocking path exists for the in-process GUI - it always
@@ -202,7 +207,7 @@ def view_geometry(
                 "alongside setup;\n  the fallback in-process viewer cannot "
                 "run without blocking. Continuing\n  with text only.\n"
             )
-            return
+            return None
 
         print(native_gmsh.INSTALL_HINT)
         print("Close the Gmsh window to return to the terminal.")

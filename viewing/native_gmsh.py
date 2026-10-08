@@ -296,18 +296,18 @@ def launch_background(executable: Path, geo_path: Path) -> subprocess.Popen:
     instance - while the viewer stays open alongside it as a passive visual
     reference.
 
-    The launched process is deliberately not tracked or terminated by this
-    pipeline. Closing it is left entirely to the person, exactly as it
-    already is for the blocking viewer - the only difference here is that
-    nothing waits for that to happen before continuing.
+    This function itself never terminates the process. The caller that wants
+    the window closed when its own work ends (the guided run setup) keeps the
+    returned handle and passes it to close_launched(); a caller that ignores
+    the handle leaves closing to the person, as for the blocking viewer.
 
     Args:
         executable: Path returned by `find_native_gmsh`.
         geo_path: Script to open.
 
     Returns:
-        The Popen handle for the launched process. The caller is not
-        expected to do anything with it.
+        The Popen handle for the process THIS call started (and only that
+        one), for close_launched().
     """
     import sys
     import time
@@ -353,6 +353,37 @@ def launch_background(executable: Path, geo_path: Path) -> subprocess.Popen:
             )
 
     return process
+
+
+def close_launched(process: subprocess.Popen | None, timeout: float = 5.0) -> bool:
+    """
+    Close a Gmsh process that launch_background() started, and only that one.
+
+    Uses Popen.terminate() (portable: SIGTERM on macOS and Linux,
+    TerminateProcess on Windows) and, if the process has not exited after
+    `timeout` seconds, Popen.kill(). A process that has already exited (the
+    person closed the window first) or a missing handle is not an error.
+    A Gmsh window that was open before this program started is a different
+    process and is never touched, because only the handle returned by our own
+    Popen is used - no process lookup by name.
+
+    Returns:
+        True if this call ended a still-running process, else False.
+    """
+    if process is None or process.poll() is not None:
+        return False
+    try:
+        process.terminate()
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    except OSError as exc:  # already gone between the poll and the signal
+        log.debug("Could not terminate Gmsh process %s: %s", process.pid, exc)
+        return False
+    log.info("Closed the Gmsh window opened for this session (pid %s)", process.pid)
+    return True
 
 
 def _macos_app_name(executable: Path) -> str | None:
