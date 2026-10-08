@@ -302,3 +302,41 @@ class TerminalOutputQuestionTests(MenuTestCase):
     def test_the_question_shows_the_hint_and_no_back_menu_word(self):
         text = self.run_action("1", "")
         self.assertIn("/b back      /q quit", text)
+
+
+class ClosedInputDoesNotLoopTests(MenuTestCase):
+    """4.3: end of input cancels the prompt (leaves the program) instead of
+    re-asking forever or crashing with a traceback."""
+
+    def test_positive_number_prompts(self):
+        for ask in (cli._ask_positive_float, cli._ask_positive_int):
+            with typed() as (scripted, _), self.assertRaises(SystemExit):
+                ask("How many")
+            self.assertEqual(len(scripted.prompts), 1)
+
+    def test_invalid_then_closed_input_asks_once_more_then_leaves(self):
+        with typed("abc") as (scripted, _), self.assertRaises(SystemExit):
+            cli._ask_positive_float("Size")
+        self.assertEqual(len(scripted.prompts), 2)
+
+    def test_tet_element_size_prompt(self):
+        with typed() as (scripted, _), self.assertRaises(SystemExit):
+            cli._mesh_menu_build_tet("proj", "r1", None)
+        self.assertEqual(len(scripted.prompts), 1)
+
+    def test_custom_scale_prompt_has_no_traceback(self):
+        with typed("2", "4"), self.assertRaises(SystemExit) as caught:
+            cli.view_results_menu("proj", "r1")
+        self.assertEqual(caught.exception.code, 0)
+
+    def test_a_real_closed_stdin_ends_the_program(self):
+        import subprocess
+        import sys
+        result = subprocess.run(
+            [sys.executable, "-c",
+             "import cli; cli._ask_positive_float('Size')"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+            cwd=str(Path(cli.__file__).resolve().parent),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
