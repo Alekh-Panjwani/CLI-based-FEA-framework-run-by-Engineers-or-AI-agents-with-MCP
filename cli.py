@@ -639,6 +639,16 @@ def _increment_choices(project: str, run: str) -> list[tuple[str, str]]:
     return choices
 
 
+def _default_index(options: list[tuple[str, str]], previous: str | None,
+                   fallback: int = 1) -> int:
+    """1-based index of the option whose key is `previous` (an answer given
+    earlier in a chain of questions), else `fallback`."""
+    for index, (key, _label) in enumerate(options, start=1):
+        if key == previous:
+            return index
+    return fallback
+
+
 def view_results_menu(project: str, run: str) -> None:
     """
     "View results": pick one field, a scale, an increment and whether to
@@ -646,23 +656,21 @@ def view_results_menu(project: str, run: str) -> None:
     for that single field. Does not generate the report (see
     generate_report_menu for that) - the two used to be forced together,
     which is exactly what this split undoes.
+
+    The questions are a chain with an answer history (prompts.run_chain):
+    "/b" steps back one question with the earlier answer as the default, "/b"
+    at the first question and "/q" anywhere cancel without opening a viewer.
+    Nothing is written or started before the last question.
     """
     field_choices = _vtu_field_choices(project, run)
     if not field_choices:
         return
-    field_default = 1
-    for index, (key, _label) in enumerate(field_choices, start=1):
-        if key == "S_Mises":
-            field_default = index
-            break
-    field_key = choose_with_default("Which field?", field_choices, field_default)
 
     from viewing import view_settings as vs
     from core.names import solver_jobname
     run_dir = PROJECTS_DIR / project / "runs" / run
     jobname = solver_jobname(PROJECTS_DIR / project, run)
     frd_path = run_dir / "results" / f"{jobname}.frd"
-    saved = vs.field_settings(run_dir, frd_path, field_key)
 
     scale_options = [
         ("default", "Default - true scale for a large-deflection run, otherwise auto (never shrinks)"),
@@ -670,37 +678,85 @@ def view_results_menu(project: str, run: str) -> None:
         ("auto", "Auto - scaled to a fixed fraction of model size (can shrink a large deflection)"),
         ("custom", "Custom number"),
     ]
-    use_saved = False
-    if saved is not None:
-        print(f"\n  Saved view for '{field_key}': scale={saved['scale']!r}, "
+    increment_choices = None
+
+    def field_step(state: dict):
+        field_default = _default_index(field_choices, state.get("field"), 0)
+        if field_default == 0:
+            field_default = _default_index(field_choices, "S_Mises", 1)
+        state["field"] = choose_with_default("Which field?", field_choices, field_default)
+
+    def saved_step(state: dict):
+        saved = vs.field_settings(run_dir, frd_path, state["field"])
+        state["saved"] = saved
+        if saved is None:
+            state["use_saved"] = False
+            return prompts.SKIP
+        print(f"\n  Saved view for '{state['field']}': scale={saved['scale']!r}, "
               f"increment={saved['increment']!r}, "
               f"undeformed outline={'yes' if saved['show_undeformed'] else 'no'}.")
-        use_saved = choose_with_default(
-            "Use this saved view?", [("yes", "Yes, use the saved view"), ("no", "No, choose again")], 1,
+        yes_no = [("yes", "Yes, use the saved view"), ("no", "No, choose again")]
+        previous = {True: "yes", False: "no"}.get(state.get("use_saved"))
+        state["use_saved"] = choose_with_default(
+            "Use this saved view?", yes_no, _default_index(yes_no, previous),
         ) == "yes"
 
-    if use_saved:
+    def scale_step(state: dict):
+        if state["use_saved"]:
+            return prompts.SKIP
+        state["scale_choice"] = choose_with_default(
+            "Deformation scale?", scale_options,
+            _default_index(scale_options, state.get("scale_choice")),
+        )
+
+    def custom_scale_step(state: dict):
+        if state["use_saved"] or state["scale_choice"] != "custom":
+            return prompts.SKIP
+        state["custom_scale"] = prompts.ask_number(
+            "Scale factor", default=state.get("custom_scale"),
+        )
+
+    def increment_step(state: dict):
+        nonlocal increment_choices
+        if state["use_saved"]:
+            return prompts.SKIP
+        if increment_choices is None:
+            increment_choices = _increment_choices(project, run)
+        state["increment"] = choose_with_default(
+            "Which increment?", increment_choices,
+            _default_index(increment_choices, state.get("increment")),
+        )
+
+    def undeformed_step(state: dict):
+        if state["use_saved"]:
+            return prompts.SKIP
+        yes_no = [("y", "Yes"), ("n", "No")]
+        state["undeformed"] = choose_with_default(
+            "Show the undeformed outline?", yes_no,
+            _default_index(yes_no, state.get("undeformed")),
+        )
+
+    state = prompts.run_chain(
+        [field_step, saved_step, scale_step, custom_scale_step, increment_step,
+         undeformed_step]
+    )
+
+    if state["use_saved"]:
+        saved = state["saved"]
         scale_arg = saved["scale"]
         increment_arg = saved["increment"]
         show_undeformed = saved["show_undeformed"]
     else:
-        scale_choice = choose_with_default("Deformation scale?", scale_options, 1)
-        if scale_choice == "custom":
-            scale_arg = str(prompts.ask_number("Scale factor"))
+        if state["scale_choice"] == "custom":
+            scale_arg = str(state["custom_scale"])
         else:
-            scale_arg = scale_choice
-
-        increment_choices = _increment_choices(project, run)
-        increment_arg = choose_with_default("Which increment?", increment_choices, 1)
-
-        undeformed_choice = choose_with_default(
-            "Show the undeformed outline?", [("y", "Yes"), ("n", "No")], 1,
-        )
-        show_undeformed = undeformed_choice == "y"
+            scale_arg = state["scale_choice"]
+        increment_arg = state["increment"]
+        show_undeformed = state["undeformed"] == "y"
 
     arguments = [
         f"projects/{project}", run, "--results",
-        "--field", field_key, "--scale", scale_arg, "--increment", increment_arg,
+        "--field", state["field"], "--scale", scale_arg, "--increment", increment_arg,
     ]
     if not show_undeformed:
         arguments.append("--no-undeformed")
@@ -847,230 +903,260 @@ def copy_run_menu(project: str) -> None:
         suffix += 1
         default_name = f"{source}_{suffix}"
 
-    new_name = ask_valid_name(
-        ask_text, f"Name for the new run (copied from '{source}')",
-        default=default_name, existing=runs,
-    )
-
-    if copy_run.has_built_mesh(project_dir, source):
-        keep_mesh = choose_with_default(
-            "Mesh for the new run?",
-            [("keep", "Keep the same mesh - solves immediately, no remeshing"),
-             ("new", "Build a different mesh")],
-            default_index=1,
-        ) == "keep"
-    else:
-        print(f"\n  '{source}' has no built mesh, so 'keep the same mesh' is not "
-              f"available here - the new run will need a mesh built via "
-              f"'Mesh (Create/Edit)'.\n")
-        keep_mesh = False
-
+    # The questions are a chain with an answer history (prompts.run_chain):
+    # "/b" steps back one question, "/b" at the first one and "/q" anywhere
+    # cancel. Nothing is written until "Create run?" is answered yes. Edits
+    # are held in memory (current_text): stepping back out of the edit menu
+    # keeps the edits made so far; "/b" inside one edit undoes only that edit.
     source_config_path = copy_run.source_run_dir(project_dir, source) / "run_config.py"
     current_text = source_config_path.read_text(encoding="utf-8")
     snapshot = copy_run.read_snapshot_from_text(current_text)
 
-    print(f"\n  Current settings of '{source}':")
-    for line in copy_run.summarize(snapshot):
-        print(f"    {line}")
-
     changes: list[str] = []  # plain "old -> new" lines, in order, for the final summary
 
-    while True:
-        actions = [
-            ("force", "Change a force"),
-            ("axis", "Change the load direction (axis)"),
-            ("material", "Change the material"),
-            ("nlgeom", "Large deflection on/off"),
-        ]
-        if snapshot.validation and "force" in snapshot.validation:
-            actions.append(("validation_force", "Change the validation force"))
-        actions.append(("done", "Done"))
+    state: dict = {}
 
-        action = choose_with_default("What would you like to change?", actions,
-                                     default_index=len(actions))
-        if action == "done":
-            break
+    def name_step(_state: dict):
+        _state["new_name"] = ask_valid_name(
+            ask_text, f"Name for the new run (copied from '{source}')",
+            default=_state.get("new_name", default_name), existing=runs,
+        )
 
-        if action == "force":
-            targets = copy_run.editable_force_targets(snapshot)
-            if not targets:
-                print("\n  No editable force loads in this run. Pressure loads, offsets, "
-                      "constraints, tags and the symmetry plane are not editable here - "
-                      "use 'Set up a new run' for those.\n")
-                continue
-            target = _ask_force_target(targets)
-            axis, old_value = copy_run.force_axis_and_value(snapshot, target)
-            raw = ask_text(f"New value along {copy_run.AXIS_NAMES[axis]} (N, signed)",
-                           default=str(old_value))
-            try:
-                new_value = float(raw)
-            except ValueError:
-                print(f"\n  '{raw}' is not a number.\n")
-                continue
-            result = config_patch.patch_load_force(current_text, target, new_value, axis)
-            if not result.ok:
-                print(f"\n  {result.reason}\n")
-                continue
-            current_text = result.new_text
-            changes.append(f"Load '{target}' {copy_run.AXIS_NAMES[axis]} value: "
-                           f"{old_value:g} -> {new_value:g}")
-            current_text, _ = _maybe_sync_validation(current_text, target, axis, new_value, changes)
-            snapshot = copy_run.read_snapshot_from_text(current_text)
+    def mesh_step(_state: dict):
+        if not copy_run.has_built_mesh(project_dir, source):
+            print(f"\n  '{source}' has no built mesh, so 'keep the same mesh' is not "
+                  f"available here - the new run will need a mesh built via "
+                  f"'Mesh (Create/Edit)'.\n")
+            _state["keep_mesh"] = False
+            return prompts.SKIP
+        mesh_options = [("keep", "Keep the same mesh - solves immediately, no remeshing"),
+                        ("new", "Build a different mesh")]
+        _state["mesh_choice"] = choose_with_default(
+            "Mesh for the new run?", mesh_options,
+            _default_index(mesh_options, _state.get("mesh_choice")),
+        )
+        _state["keep_mesh"] = _state["mesh_choice"] == "keep"
 
-        elif action == "axis":
-            targets = copy_run.editable_force_targets(snapshot)
-            if not targets:
-                print("\n  No editable force loads in this run.\n")
-                continue
-            target = _ask_force_target(targets)
-            old_axis, value = copy_run.force_axis_and_value(snapshot, target)
-            axis_options = [(str(i), copy_run.AXIS_NAMES[i]) for i in (0, 1, 2)]
-            new_axis = int(choose_with_default(
-                "New axis?", axis_options, default_index=old_axis + 1,
-            ))
-            if new_axis == old_axis:
-                continue
-            result = config_patch.patch_load_force(current_text, target, value, new_axis)
-            if not result.ok:
-                print(f"\n  {result.reason}\n")
-                continue
-            current_text = result.new_text
-            changes.append(
-                f"Load '{target}' axis: {copy_run.AXIS_NAMES[old_axis]} -> "
-                f"{copy_run.AXIS_NAMES[new_axis]} (value {value:g} carried over)"
-            )
-            current_text, _ = _maybe_sync_validation(current_text, target, new_axis, value, changes)
-            snapshot = copy_run.read_snapshot_from_text(current_text)
-
-        elif action == "material":
-            from core.materials import material_loader
-            available = material_loader.available_materials()
-            choice = choose_with_default(
-                "Which material?", [(m, m) for m in available],
-                default_index=(available.index(snapshot.material) + 1
-                              if snapshot.material in available else 1),
-            )
-            if choice == snapshot.material:
-                continue
-            problem = copy_run.validate_new_material(choice)
-            if problem:
-                print(f"\n  {problem}\n")
-                continue
-            pair_problem = copy_run.validate_material_analysis(choice, snapshot.analysis)
-            if pair_problem:
-                print(f"\n  {pair_problem}")
-                print("  Changing between a plastic and a non-plastic material needs a "
-                      "new run: use 'Set up a new run'.\n")
-                continue
-            result = config_patch.patch_material(current_text, choice)
-            if not result.ok:
-                print(f"\n  {result.reason}\n")
-                continue
-            changes.append(f"Material: {snapshot.material} -> {choice}")
-            current_text = result.new_text
-            snapshot = copy_run.read_snapshot_from_text(current_text)
-
-        elif action == "nlgeom":
-            if snapshot.analysis and snapshot.analysis.get("plasticity"):
-                print("\n  This run is a plastic analysis. Large deflection is not "
-                      "supported together with plasticity yet, and a plastic run's "
-                      "analysis settings are not edited here - use 'Set up a new "
-                      "run'.\n")
-                continue
-            currently_on = bool(snapshot.analysis and snapshot.analysis.get("nlgeom"))
-            turn_on = choose_with_default(
-                "Large deflection?",
-                [("off", "Off (standard linear analysis)"),
-                 ("on", "On (geometric nonlinearity)")],
-                default_index=2 if currently_on else 1,
-            ) == "on"
-
-            if not turn_on and snapshot.validation and \
-                    snapshot.validation.get("case") == "cantilever_large_deflection":
-                print("\n  This run's VALIDATION case is 'cantilever_large_deflection', "
-                      "which requires large deflection to be on - refusing to turn it "
-                      "off. Remove or change the VALIDATION block by hand first if you "
-                      "really want a linear run here.\n")
-                continue
-
-            new_analysis = None
-            if turn_on:
-                default_increments = (
-                    snapshot.analysis.get("max_increments", 100) if snapshot.analysis else 100
-                )
-                raw = ask_text("Max increments", default=str(default_increments))
-                try:
-                    max_increments = int(raw)
-                except ValueError:
-                    print(f"\n  '{raw}' is not a whole number.\n")
-                    continue
-                new_analysis = {"nlgeom": True, "max_increments": max_increments}
-
-            problem = copy_run.validate_new_analysis(
-                snapshot.loads, snapshot.symmetry_plane, new_analysis,
-            )
-            if not problem:
-                problem = copy_run.validate_material_analysis(
-                    snapshot.material, new_analysis
-                )
-            if problem:
-                print(f"\n  {problem}\n")
-                continue
-
-            old_increments = (snapshot.analysis or {}).get("max_increments", 100)
-            new_increments = new_analysis["max_increments"] if turn_on else None
-            if turn_on == currently_on and old_increments == new_increments:
-                continue
-
-            result = config_patch.patch_analysis(current_text, new_analysis)
-            if not result.ok:
-                print(f"\n  {result.reason}\n")
-                continue
-            old_desc = f"on (max_increments={old_increments})" if currently_on else "off"
-            new_desc = f"on (max_increments={new_increments})" if turn_on else "off"
-            changes.append(f"Large deflection: {old_desc} -> {new_desc}")
-            current_text = result.new_text
-            snapshot = copy_run.read_snapshot_from_text(current_text)
-
-        elif action == "validation_force":
-            old_force = snapshot.validation.get("force")
-            raw = ask_text("New validation force (N, signed)", default=str(old_force))
-            try:
-                new_force = float(raw) if ("." in raw or "e" in raw.lower()) else int(raw)
-            except ValueError:
-                print(f"\n  '{raw}' is not a number.\n")
-                continue
-            if new_force == old_force:
-                continue
-            result = config_patch.patch_validation_literal(current_text, "force", new_force)
-            if not result.ok:
-                print(f"\n  {result.reason}\n")
-                continue
-            changes.append(f"Validation force: {old_force} -> {new_force}")
-            current_text = result.new_text
-            snapshot = copy_run.read_snapshot_from_text(current_text)
-
-        warning = config_patch.check_validation_consistency(snapshot.loads, snapshot.validation)
-        if warning:
-            print(f"\n  Warning: {warning}\n")
-
-        print("\n  Updated settings of the new run:")
+    def edit_step(_state: dict):
+        nonlocal current_text, snapshot
+        if changes:
+            print("\n  Settings of the new run so far (your edits are kept):")
+        else:
+            print(f"\n  Current settings of '{source}':")
         for line in copy_run.summarize(snapshot):
             print(f"    {line}")
 
-    if not changes:
-        print("\n  No changes made.")
-    else:
-        print("\n  Changes from the source run:")
-        for line in changes:
-            print(f"    - {line}")
+        while True:
+            actions = [
+                ("force", "Change a force"),
+                ("axis", "Change the load direction (axis)"),
+                ("material", "Change the material"),
+                ("nlgeom", "Large deflection on/off"),
+            ]
+            if snapshot.validation and "force" in snapshot.validation:
+                actions.append(("validation_force", "Change the validation force"))
+            actions.append(("done", "Done"))
 
-    create = choose_with_default(
-        f"Create run '{new_name}'?", [("yes", "Yes"), ("no", "No, cancel")], default_index=1,
-    )
-    if create != "yes":
-        print("\n  Cancelled. Nothing was written.\n")
+            action = choose_with_default("What would you like to change?", actions,
+                                         default_index=len(actions))
+            if action == "done":
+                break
+            saved_text, saved_changes = current_text, list(changes)
+            try:
+                if action == "force":
+                    targets = copy_run.editable_force_targets(snapshot)
+                    if not targets:
+                        print("\n  No editable force loads in this run. Pressure loads, offsets, "
+                              "constraints, tags and the symmetry plane are not editable here - "
+                              "use 'Set up a new run' for those.\n")
+                        continue
+                    target = _ask_force_target(targets)
+                    axis, old_value = copy_run.force_axis_and_value(snapshot, target)
+                    raw = ask_text(f"New value along {copy_run.AXIS_NAMES[axis]} (N, signed)",
+                                   default=str(old_value))
+                    try:
+                        new_value = float(raw)
+                    except ValueError:
+                        print(f"\n  '{raw}' is not a number.\n")
+                        continue
+                    result = config_patch.patch_load_force(current_text, target, new_value, axis)
+                    if not result.ok:
+                        print(f"\n  {result.reason}\n")
+                        continue
+                    current_text = result.new_text
+                    changes.append(f"Load '{target}' {copy_run.AXIS_NAMES[axis]} value: "
+                                   f"{old_value:g} -> {new_value:g}")
+                    current_text, _ = _maybe_sync_validation(current_text, target, axis, new_value, changes)
+                    snapshot = copy_run.read_snapshot_from_text(current_text)
+
+                elif action == "axis":
+                    targets = copy_run.editable_force_targets(snapshot)
+                    if not targets:
+                        print("\n  No editable force loads in this run.\n")
+                        continue
+                    target = _ask_force_target(targets)
+                    old_axis, value = copy_run.force_axis_and_value(snapshot, target)
+                    axis_options = [(str(i), copy_run.AXIS_NAMES[i]) for i in (0, 1, 2)]
+                    new_axis = int(choose_with_default(
+                        "New axis?", axis_options, default_index=old_axis + 1,
+                    ))
+                    if new_axis == old_axis:
+                        continue
+                    result = config_patch.patch_load_force(current_text, target, value, new_axis)
+                    if not result.ok:
+                        print(f"\n  {result.reason}\n")
+                        continue
+                    current_text = result.new_text
+                    changes.append(
+                        f"Load '{target}' axis: {copy_run.AXIS_NAMES[old_axis]} -> "
+                        f"{copy_run.AXIS_NAMES[new_axis]} (value {value:g} carried over)"
+                    )
+                    current_text, _ = _maybe_sync_validation(current_text, target, new_axis, value, changes)
+                    snapshot = copy_run.read_snapshot_from_text(current_text)
+
+                elif action == "material":
+                    from core.materials import material_loader
+                    available = material_loader.available_materials()
+                    choice = choose_with_default(
+                        "Which material?", [(m, m) for m in available],
+                        default_index=(available.index(snapshot.material) + 1
+                                      if snapshot.material in available else 1),
+                    )
+                    if choice == snapshot.material:
+                        continue
+                    problem = copy_run.validate_new_material(choice)
+                    if problem:
+                        print(f"\n  {problem}\n")
+                        continue
+                    pair_problem = copy_run.validate_material_analysis(choice, snapshot.analysis)
+                    if pair_problem:
+                        print(f"\n  {pair_problem}")
+                        print("  Changing between a plastic and a non-plastic material needs a "
+                              "new run: use 'Set up a new run'.\n")
+                        continue
+                    result = config_patch.patch_material(current_text, choice)
+                    if not result.ok:
+                        print(f"\n  {result.reason}\n")
+                        continue
+                    changes.append(f"Material: {snapshot.material} -> {choice}")
+                    current_text = result.new_text
+                    snapshot = copy_run.read_snapshot_from_text(current_text)
+
+                elif action == "nlgeom":
+                    if snapshot.analysis and snapshot.analysis.get("plasticity"):
+                        print("\n  This run is a plastic analysis. Large deflection is not "
+                              "supported together with plasticity yet, and a plastic run's "
+                              "analysis settings are not edited here - use 'Set up a new "
+                              "run'.\n")
+                        continue
+                    currently_on = bool(snapshot.analysis and snapshot.analysis.get("nlgeom"))
+                    turn_on = choose_with_default(
+                        "Large deflection?",
+                        [("off", "Off (standard linear analysis)"),
+                         ("on", "On (geometric nonlinearity)")],
+                        default_index=2 if currently_on else 1,
+                    ) == "on"
+
+                    if not turn_on and snapshot.validation and \
+                            snapshot.validation.get("case") == "cantilever_large_deflection":
+                        print("\n  This run's VALIDATION case is 'cantilever_large_deflection', "
+                              "which requires large deflection to be on - refusing to turn it "
+                              "off. Remove or change the VALIDATION block by hand first if you "
+                              "really want a linear run here.\n")
+                        continue
+
+                    new_analysis = None
+                    if turn_on:
+                        default_increments = (
+                            snapshot.analysis.get("max_increments", 100) if snapshot.analysis else 100
+                        )
+                        raw = ask_text("Max increments", default=str(default_increments))
+                        try:
+                            max_increments = int(raw)
+                        except ValueError:
+                            print(f"\n  '{raw}' is not a whole number.\n")
+                            continue
+                        new_analysis = {"nlgeom": True, "max_increments": max_increments}
+
+                    problem = copy_run.validate_new_analysis(
+                        snapshot.loads, snapshot.symmetry_plane, new_analysis,
+                    )
+                    if not problem:
+                        problem = copy_run.validate_material_analysis(
+                            snapshot.material, new_analysis
+                        )
+                    if problem:
+                        print(f"\n  {problem}\n")
+                        continue
+
+                    old_increments = (snapshot.analysis or {}).get("max_increments", 100)
+                    new_increments = new_analysis["max_increments"] if turn_on else None
+                    if turn_on == currently_on and old_increments == new_increments:
+                        continue
+
+                    result = config_patch.patch_analysis(current_text, new_analysis)
+                    if not result.ok:
+                        print(f"\n  {result.reason}\n")
+                        continue
+                    old_desc = f"on (max_increments={old_increments})" if currently_on else "off"
+                    new_desc = f"on (max_increments={new_increments})" if turn_on else "off"
+                    changes.append(f"Large deflection: {old_desc} -> {new_desc}")
+                    current_text = result.new_text
+                    snapshot = copy_run.read_snapshot_from_text(current_text)
+
+                elif action == "validation_force":
+                    old_force = snapshot.validation.get("force")
+                    raw = ask_text("New validation force (N, signed)", default=str(old_force))
+                    try:
+                        new_force = float(raw) if ("." in raw or "e" in raw.lower()) else int(raw)
+                    except ValueError:
+                        print(f"\n  '{raw}' is not a number.\n")
+                        continue
+                    if new_force == old_force:
+                        continue
+                    result = config_patch.patch_validation_literal(current_text, "force", new_force)
+                    if not result.ok:
+                        print(f"\n  {result.reason}\n")
+                        continue
+                    changes.append(f"Validation force: {old_force} -> {new_force}")
+                    current_text = result.new_text
+                    snapshot = copy_run.read_snapshot_from_text(current_text)
+            except prompts.GoBack:
+                # "/b" inside one edit: undo just that edit, back to the menu.
+                current_text = saved_text
+                changes[:] = saved_changes
+                snapshot = copy_run.read_snapshot_from_text(current_text)
+                continue
+
+            warning = config_patch.check_validation_consistency(snapshot.loads, snapshot.validation)
+            if warning:
+                print(f"\n  Warning: {warning}\n")
+
+            print("\n  Updated settings of the new run:")
+            for line in copy_run.summarize(snapshot):
+                print(f"    {line}")
+
+    def create_step(_state: dict):
+        if not changes:
+            print("\n  No changes made.")
+        else:
+            print("\n  Changes from the source run:")
+            for line in changes:
+                print(f"    - {line}")
+
+        create = choose_with_default(
+            f"Create run '{_state['new_name']}'?", [("yes", "Yes"), ("no", "No, cancel")],
+            default_index=1,
+        )
+        if create != "yes":
+            print("\n  Cancelled. Nothing was written.\n")
+            _state["cancelled"] = True
+
+    prompts.run_chain([name_step, mesh_step, edit_step, create_step], state)
+    if state.get("cancelled"):
         return
+    new_name = state["new_name"]
+    keep_mesh = state["keep_mesh"]
 
     result = copy_run.copy_run_files(project_dir, source, new_name, keep_mesh=keep_mesh)
     if not result.ok:
@@ -1319,16 +1405,30 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
             (mesh_run_state.MESHER_TET, "Tet (Delaunay)"),
             (mesh_run_state.MESHER_HEX, "Hex (guided, rectangular sweeps only)"),
         ]
-        default_type_index = 2 if default_type == mesh_run_state.MESHER_HEX else 1
-        mesher_type = choose_with_default(
-            f"Mesher type{' (current: ' + default_type + ')' if state else ''}?",
-            type_options, default_index=default_type_index,
-        )
-
-        if mesher_type == mesh_run_state.MESHER_TET:
-            _mesh_menu_build_tet(project, run, state)
-        else:
-            _mesh_menu_build_hex(project, run)
+        mesher_type = default_type
+        # "/b" at the mesher-type question returns to this run's mesh menu;
+        # "/b" at a later question (element size, the hex questions) returns
+        # to the mesher-type question with the earlier answer as the default.
+        # "/q" leaves to the project menu (it propagates). Nothing is built
+        # before the last question, except hex's Gmsh tagging step, which
+        # "/b" cannot undo (see _mesh_menu_build_hex).
+        try:
+            while True:
+                mesher_type = choose_with_default(
+                    f"Mesher type{' (current: ' + default_type + ')' if state else ''}?",
+                    type_options,
+                    default_index=_default_index(type_options, mesher_type),
+                )
+                try:
+                    if mesher_type == mesh_run_state.MESHER_TET:
+                        _mesh_menu_build_tet(project, run, state)
+                    else:
+                        _mesh_menu_build_hex(project, run)
+                except prompts.GoBack:
+                    continue
+                break
+        except prompts.GoBack:
+            continue
 
 
 def _mesh_menu_build_tet(project: str, run: str, state) -> None:
@@ -1383,6 +1483,78 @@ def _ask_positive_int(question: str) -> int:
     return prompts.ask_number(question, allow_negative=False, integer=True)
 
 
+def _ask_hex_divisions(input_mode: str, axial_length: float,
+                       cross_a_length: float, cross_b_length: float) -> dict[str, int]:
+    """
+    The hex division questions as a chain with an answer history: a target
+    size and a pick per direction ("size" mode), or a count per direction
+    ("divisions" mode). "/b" steps back one question; at the first question
+    it raises prompts.BackAtStart, "/q" raises prompts.ChainCancelled.
+    """
+    from meshing.hex_mesher import resolve_size_candidates
+
+    directions = (("axial", axial_length), ("cross-A", cross_a_length),
+                  ("cross-B", cross_b_length))
+    steps = []
+
+    if input_mode == "size":
+        def target_step(state: dict):
+            print()
+            state["target"] = prompts.ask_number(
+                "Target element size in mm", default=state.get("target"),
+                allow_negative=False,
+            )
+        steps.append(target_step)
+
+        def direction_step(direction_name: str, length: float):
+            def step(state: dict):
+                primary, secondary = resolve_size_candidates(length, state["target"])
+                size_primary = length / primary
+                if primary == secondary:
+                    # The target divides this direction's edge length with
+                    # zero remainder: only ONE option exists, shown as an
+                    # exact match (no picker with two identical lines).
+                    print(
+                        f"\n  {direction_name} (length {length:g} mm): "
+                        f"{primary} divisions ({size_primary:.3f} mm) - exact match to target"
+                    )
+                    state[f"div:{direction_name}"] = primary
+                    return prompts.SKIP
+                size_secondary = length / secondary
+                print(
+                    f"\n  {direction_name} (length {length:g} mm): "
+                    f"{primary} divisions ({size_primary:.3f} mm, closest) or "
+                    f"{secondary} divisions ({size_secondary:.3f} mm)"
+                )
+                options = [
+                    (str(primary), f"{primary} divisions ({size_primary:.3f} mm) - closest to target"),
+                    (str(secondary), f"{secondary} divisions ({size_secondary:.3f} mm)"),
+                ]
+                choice = choose_with_default(
+                    f"Divisions for {direction_name}?", options,
+                    _default_index(options, str(state.get(f"div:{direction_name}"))),
+                )
+                state[f"div:{direction_name}"] = int(choice)
+            return step
+
+        steps += [direction_step(name, length) for name, length in directions]
+    else:
+        def count_step(direction_name: str):
+            def step(state: dict):
+                print()
+                state[f"div:{direction_name}"] = prompts.ask_number(
+                    f"Divisions for {direction_name}",
+                    default=state.get(f"div:{direction_name}"),
+                    allow_negative=False, integer=True,
+                )
+            return step
+
+        steps += [count_step(name) for name, _ in directions]
+
+    state = prompts.run_chain(steps)
+    return {name: int(state[f"div:{name}"]) for name, _ in directions}
+
+
 def _mesh_menu_build_hex(project: str, run: str) -> None:
     """
     Guided hex mesh build flow (Part 3a): checks the cross-section is a
@@ -1432,90 +1604,61 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
     finally:
         gmsh_import.finalize_gmsh()
 
-    input_mode = choose_with_default(
-        "Element size or exact divisions?",
-        [("size", "Element Size (one target, resolved per direction)"),
-         ("divisions", "Divisions (enter each direction's count directly)")],
-        default_index=1,
-    )
-
-    try:
-        cross_a_tag, cross_b_tag = hex_edge_tagging.tag_cross_sections(
-            project_dir, step_path, verdict.cap_faces, verdict.axis,
+    # Chain 1: the one question before the Gmsh step. Then the Gmsh step (a
+    # barrier: "/b" never undoes it). Chain 2: the division questions. "/b" at
+    # the first question of chain 2 returns to chain 1's question; the Gmsh
+    # window then has to be used again if the answer is confirmed.
+    input_mode_options = [
+        ("size", "Element Size (one target, resolved per direction)"),
+        ("divisions", "Divisions (enter each direction's count directly)"),
+    ]
+    input_mode = None
+    while True:
+        input_mode = choose_with_default(
+            "Element size or exact divisions?", input_mode_options,
+            _default_index(input_mode_options, input_mode),
         )
-    except PipelineError as exc:
-        print(f"\n{exc}\n")
-        return
 
-    if cross_a_tag in rect.side_a_tags:
-        cross_a_length, cross_b_length = rect.side_a_length, rect.side_b_length
-    else:
-        cross_a_length, cross_b_length = rect.side_b_length, rect.side_a_length
-
-    gmsh = gmsh_import.import_step(step_path)
-    try:
         try:
-            axial_length = rectangular_cross_section.axial_length_of(verdict.cap_faces)
+            cross_a_tag, cross_b_tag = hex_edge_tagging.tag_cross_sections(
+                project_dir, step_path, verdict.cap_faces, verdict.axis,
+            )
         except PipelineError as exc:
-            print(f"\n  Could not determine the axial edge length: {exc}\n")
+            print(f"\n{exc}\n")
             return
-    finally:
-        gmsh_import.finalize_gmsh()
 
-    if input_mode == "size":
-        target_size = _ask_positive_float("Target element size in mm")
+        if cross_a_tag in rect.side_a_tags:
+            cross_a_length, cross_b_length = rect.side_a_length, rect.side_b_length
+        else:
+            cross_a_length, cross_b_length = rect.side_b_length, rect.side_a_length
 
-        divisions = {}
-        for direction_name, length in (
-            ("axial", axial_length), ("cross-A", cross_a_length), ("cross-B", cross_b_length),
-        ):
-            primary, secondary = resolve_size_candidates(length, target_size)
-            size_primary = length / primary
+        gmsh = gmsh_import.import_step(step_path)
+        try:
+            try:
+                axial_length = rectangular_cross_section.axial_length_of(verdict.cap_faces)
+            except PipelineError as exc:
+                print(f"\n  Could not determine the axial edge length: {exc}\n")
+                return
+        finally:
+            gmsh_import.finalize_gmsh()
 
-            if primary == secondary:
-                # The target size divides this direction's edge length with
-                # zero remainder (floor(L/T) == ceil(L/T)) - there is no
-                # genuine second choice, so only ONE option is shown,
-                # labelled as an exact match. Previously this case still
-                # ran the closest/second-choice picker below with two
-                # options that displayed identical numbers ("100 divisions
-                # (4.000mm, closest)" and "100 divisions (4.000mm)"),
-                # which read as broken even though the underlying division
-                # count was correct - confirmed directly: a 4mm target
-                # against beam_cantilever's own 400mm and 20mm edges hits
-                # this exactly (400/4=100, 20/4=5, both exact).
-                print(
-                    f"\n  {direction_name} (length {length:g} mm): "
-                    f"{primary} divisions ({size_primary:.3f} mm) - exact match to target"
-                )
-                divisions[direction_name] = primary
-                continue
-
-            size_secondary = length / secondary
+        try:
+            divisions = _ask_hex_divisions(
+                input_mode, axial_length, cross_a_length, cross_b_length,
+            )
+        except prompts.BackAtStart:
             print(
-                f"\n  {direction_name} (length {length:g} mm): "
-                f"{primary} divisions ({size_primary:.3f} mm, closest) or "
-                f"{secondary} divisions ({size_secondary:.3f} mm)"
+                "\n  Going back. The cross-section tagging in Gmsh cannot be undone: "
+                "its scratch file tagging/_hex_cross_section.geo is on disk, but no "
+                "mesh has been built and no run file was changed. If you continue, "
+                "Gmsh opens again for the tagging.\n"
             )
-            choice = choose_with_default(
-                f"Divisions for {direction_name}?",
-                [(str(primary), f"{primary} divisions ({size_primary:.3f} mm) - closest to target"),
-                 (str(secondary), f"{secondary} divisions ({size_secondary:.3f} mm)")],
-                default_index=1,
-            )
-            divisions[direction_name] = int(choice)
+            continue
+        break
 
-        divisions_axial = divisions["axial"]
-        divisions_cross_a = divisions["cross-A"]
-        divisions_cross_b = divisions["cross-B"]
-    else:
-        divisions_values = {}
-        for direction_name in ("axial", "cross-A", "cross-B"):
-            divisions_values[direction_name] = _ask_positive_int(f"Divisions for {direction_name}")
-
-        divisions_axial = divisions_values["axial"]
-        divisions_cross_a = divisions_values["cross-A"]
-        divisions_cross_b = divisions_values["cross-B"]
+    divisions_axial = divisions["axial"]
+    divisions_cross_a = divisions["cross-A"]
+    divisions_cross_b = divisions["cross-B"]
 
     try:
         stats = mesh_menu_module.build_run_hex_mesh(

@@ -54,6 +54,13 @@ class ChainCancelled(Exception):
     """The user typed /q inside a chain of questions (or /b at its first one)."""
 
 
+class BackAtStart(ChainCancelled):
+    """The user typed /b at the FIRST question of a chain. It cancels the
+    chain like /q does (so every handler of ChainCancelled still applies), but
+    a caller that has an earlier question outside the chain can catch this
+    one first and step back to it."""
+
+
 Reader = Callable[[str], str]
 
 
@@ -261,7 +268,7 @@ def run_chain(steps: list[Callable[[dict], None]], state: dict | None = None) ->
             outcome = steps[index](state)
         except GoBack:
             if not visited:
-                raise ChainCancelled() from None
+                raise BackAtStart() from None
             index = visited.pop()
             continue
         if outcome is not SKIP:
