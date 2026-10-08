@@ -568,20 +568,27 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
              "=" * 70, completed.stdout, completed.stderr)
 
     if completed.stopped_reason is not None:
-        from core.resource_policy import ResourceStop
+        from core.resource_policy import ResourceStop, stop_message
         if completed.stopped_reason == "time_limit":
             raise ResourceStop(
-                f"TIME LIMIT EXCEEDED: the solver was stopped after "
-                f"{completed.total_elapsed:.0f} s (limit {time_limit_s:.0f} s). The run is "
-                f"INCOMPLETE and its results must not be used. See {solver_log}. Ask the user "
-                f"before trying again (a coarser mesh or a longer limit).",
+                stop_message(
+                    f"TIME LIMIT EXCEEDED: the solver was stopped. The run is INCOMPLETE "
+                    f"and its results must not be used. See {solver_log}.",
+                    f"{completed.total_elapsed:.0f} s elapsed",
+                    f"{time_limit_s:.0f} s time limit (provisional)",
+                    ["raise the budget: approve a longer time limit "
+                     "(core/resource_policy.py)",
+                     "accept a coarser mesh or a smaller model knowingly"]),
                 reason="time_limit",
             )
         raise ResourceStop(
-            f"MEMORY BUDGET EXCEEDED: the solver was stopped at "
-            f"{(completed.peak_rss_bytes or 0) / 1024 ** 3:.2f} GiB (budget "
-            f"{(memory_limit_bytes or 0) / 1024 ** 3:.2f} GiB), so that the machine never "
-            f"swaps. The run is INCOMPLETE. See {solver_log}.",
+            stop_message(
+                f"MEMORY BUDGET EXCEEDED: the solver was stopped, so that the machine "
+                f"never swaps. The run is INCOMPLETE. See {solver_log}.",
+                f"{(completed.peak_rss_bytes or 0) / 1024 ** 3:.2f} GiB resident",
+                f"{(memory_limit_bytes or 0) / 1024 ** 3:.2f} GiB solver budget",
+                ["raise the budget (a machine with more RAM, or a larger fraction of it)",
+                 "accept a coarser mesh knowingly"]),
             reason="memory_exceeded",
         )
 

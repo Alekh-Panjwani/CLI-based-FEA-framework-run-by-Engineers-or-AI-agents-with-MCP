@@ -689,6 +689,11 @@ def run_convergence_study(
                            "exit_code": resource_policy.EXIT_CODE_RESOURCE_STOP,
                            "reason": str(exc)})
             print(f"  STOPPED (resource policy: {exc.reason})")
+            if exc.reason in ("time_limit", "memory_exceeded"):
+                # A solve that ran out of time or memory is the user's decision:
+                # the remaining sizes are NOT started (exit 3: stop and ask).
+                print("  The study is stopped here: the remaining sizes were not started.")
+                break
             continue
 
         # run.run() returns a non-zero exit code (2) for a result it does not
@@ -838,7 +843,9 @@ def run_convergence_study(
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    return {"records": records, "report": build_report(records), "plots": plot_paths,
+    report = (build_report(records) if len(records) >= 2 else
+              "  Fewer than two sizes were recorded, so there is no convergence verdict.")
+    return {"records": records, "report": report, "plots": plot_paths,
             "failed": failed}
 
 
@@ -862,7 +869,7 @@ def manifest_plot_entries(plot_paths: dict[str, Path], run_dir: Path) -> dict[st
 def failure_summary(failed: list[dict[str, Any]]) -> str:
     """Plain lines naming every size whose solve was not recorded, for the
     menu and the command line to show after a study call."""
-    lines = ["", "  NOT RECORDED - these solves ended with a non-zero exit code:"]
+    lines = ["", "  NOT RECORDED - these solves ended with a non-zero exit code (3 = resource stop: ask the user):"]
     for entry in failed:
         lines.append(f"    {entry['element_size']:g} mm  exit code {entry['exit_code']}  "
                      f"(run {entry['run_name']})")
@@ -1076,6 +1083,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     setup_logging()
+    from core import resource_policy
     outcome = run_convergence_study(
         project_dir=args.project_dir,
         run_name=args.run_name,
@@ -1085,14 +1093,21 @@ def main(argv: list[str] | None = None) -> int:
     print(outcome["report"])
     if outcome["failed"]:
         print(failure_summary(outcome["failed"]))
+        if any(entry["exit_code"] == resource_policy.EXIT_CODE_RESOURCE_STOP
+               for entry in outcome["failed"]):
+            return resource_policy.EXIT_CODE_RESOURCE_STOP     # stop and ask the user
         return 2
     return 0
 
 
 if __name__ == "__main__":
     import sys
+    from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop
     try:
         sys.exit(main())
+    except ResourceStop as exc:
+        print(f"\n{'=' * 70}\nRESOURCE STOP\n{'=' * 70}\n{exc}\n", file=sys.stderr)
+        sys.exit(EXIT_CODE_RESOURCE_STOP)
     except PipelineError as exc:
         print(f"\n{'=' * 70}\nPIPELINE ERROR\n{'=' * 70}\n{exc}\n", file=sys.stderr)
         sys.exit(1)

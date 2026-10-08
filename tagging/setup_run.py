@@ -1298,6 +1298,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     import sys
+    from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop
     try:
         sys.exit(main())
     except (prompts.GoBack, prompts.ChainCancelled):
@@ -1305,6 +1306,9 @@ if __name__ == "__main__":
         # the menu, nothing written.
         print("\n  Cancelled. Nothing was written.\n")
         sys.exit(0)
+    except ResourceStop as exc:
+        print(f"\n  {exc}\n")
+        sys.exit(EXIT_CODE_RESOURCE_STOP)
     except PipelineError as exc:
         print(f"\n  {exc}\n")
         sys.exit(1)

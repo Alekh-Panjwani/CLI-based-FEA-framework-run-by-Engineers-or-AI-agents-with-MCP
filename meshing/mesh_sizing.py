@@ -210,13 +210,16 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
     ceiling = policy.node_ceiling(kind)
     fits = "fits within" if needed_nodes <= ceiling else "EXCEEDS"
     raise policy.ResourceStop(
-        f"THICKNESS CHECK: only {across:.2f} elements span the thinnest dimension "
-        f"({thinnest:g} mm) at an element size of {size:g} mm; at least "
-        f"{policy.MIN_ELEMENTS_ACROSS} are required. Ask the user to choose: "
-        f"(a) raise the budget - about {needed_nodes:,} nodes would be needed (element "
-        f"size {needed_size:g} mm), which {fits} the {ceiling:,}-node ceiling for a "
-        f"{kind} run; or (b) accept the coarse mesh knowingly. Nothing is solved until "
-        f"the user answers.",
+        policy.stop_message(
+            f"THICKNESS CHECK FAILED: too few elements across the thinnest dimension "
+            f"({thinnest:g} mm) at an element size of {size:g} mm. The mesh is NOT "
+            f"accepted for solving.",
+            f"{across:.2f} elements across",
+            f"at least {policy.MIN_ELEMENTS_ACROSS} elements across (element size "
+            f"{needed_size:g} mm or finer)",
+            [f"raise the budget: about {needed_nodes:,} nodes would be needed, which "
+             f"{fits} the {ceiling:,}-node ceiling for a {kind} run",
+             "accept the coarse mesh knowingly"]),
         reason="thickness",
     )
 
@@ -311,9 +314,13 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
         predicted = policy.predicted_nodes_from_size(measure.volume, size)
         if predicted > PREDICTION_REFUSAL_FACTOR * ceiling:
             raise policy.ResourceStop(
-                f"An element size of {size:g} mm is predicted to give about "
-                f"{predicted:,.0f} nodes, far above the {ceiling:,}-node ceiling for a "
-                f"{kind} run. Nothing was meshed. Ask the user for a coarser size.",
+                policy.stop_message(
+                    f"NODE CEILING EXCEEDED (predicted). An element size of {size:g} mm "
+                    f"was NOT meshed.",
+                    f"about {predicted:,.0f} nodes predicted (tet, {kind} run)",
+                    f"{ceiling:,}-node ceiling (provisional)",
+                    [f"raise the budget: approve a ceiling of at least {predicted:,.0f} nodes",
+                     "accept a coarser element size knowingly"]),
                 reason="node_ceiling",
             )
         nodes = build(round(size, 6))
@@ -398,8 +405,13 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
             raise PipelineError(f"element size must be positive, got {size}")
         if nodes_for(size) > PREDICTION_REFUSAL_FACTOR * ceiling:
             raise policy.ResourceStop(
-                f"An element size of {size:g} mm gives {nodes_for(size):,} hex nodes, far "
-                f"above the {ceiling:,}-node ceiling for a {kind} run. Nothing was meshed.",
+                policy.stop_message(
+                    f"NODE CEILING EXCEEDED (predicted). An element size of {size:g} mm "
+                    f"was NOT meshed.",
+                    f"{nodes_for(size):,} hex nodes ({kind} run)",
+                    f"{ceiling:,}-node ceiling (provisional)",
+                    [f"raise the budget: approve a ceiling of at least {nodes_for(size):,} nodes",
+                     "accept a coarser element size knowingly"]),
                 reason="node_ceiling",
             )
         final_size, history, note = size, [(1, size, nodes_for(size))], "size given by the caller"

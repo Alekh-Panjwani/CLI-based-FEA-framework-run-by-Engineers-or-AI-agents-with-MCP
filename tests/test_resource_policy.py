@@ -300,7 +300,7 @@ class ConvergenceGuardTests(unittest.TestCase):
             self.assertFalse((project / "runs" / "base_converge_2mm").exists())
             self.assertIn("ceiling", convergence.failure_summary(outcome["failed"]))
 
-    def test_resource_stop_during_a_size_is_reported_and_the_study_continues(self):
+    def test_time_limit_during_a_size_stops_the_study_and_exit_is_three(self):
         from tools import convergence
 
         def fake_run(project_dir, run_name, export_vtu=True, verbose=False, quiet=False):
@@ -320,8 +320,10 @@ class ConvergenceGuardTests(unittest.TestCase):
             with mock.patch("run.run", side_effect=fake_run), \
                  mock.patch("tools.mesh_menu.build_run_mesh"), \
                  mock.patch("meshing.mesh_run_state.load_state", return_value={"element_size": 5.0}):
-                outcome = convergence.run_convergence_study(project, "base", [5.0, 4.0, 3.0])
-            self.assertEqual([r["element_size"] for r in outcome["records"]], [5.0, 3.0])
+                outcome = convergence.run_convergence_study(project, "base", [6.0, 5.0, 4.0, 3.0])
+            # the runtime stop at 4 mm ends the study: 3 mm is NOT started
+            self.assertEqual([r["element_size"] for r in outcome["records"]], [6.0, 5.0])
+            self.assertFalse((project / "runs" / "base_converge_3mm").exists())
             self.assertEqual(outcome["failed"][0]["exit_code"], 3)
             self.assertIn("TIME LIMIT", outcome["failed"][0]["reason"])
 

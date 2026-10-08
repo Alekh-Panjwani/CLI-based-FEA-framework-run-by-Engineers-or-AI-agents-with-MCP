@@ -117,13 +117,28 @@ the user, or a time/memory stop). Distinct from 1 (error) and 2 (untrusted
 result)."""
 
 
+def stop_message(headline: str, measured: str, limit: str, options: list[str]) -> str:
+    """The one format of every exit-3 message: the cause, the measured and the
+    limiting value, the choices the user is asked to make, and the rule that
+    nothing continues or is retried until the user answers."""
+    lettered = "\n".join(f"    ({chr(ord('a') + i)}) {text}" for i, text in enumerate(options))
+    return (
+        f"{headline}\n"
+        f"  Measured : {measured}\n"
+        f"  Limit    : {limit}\n"
+        f"  Options for the user:\n{lettered}\n"
+        f"  Exit code 3: STOP AND ASK THE USER. Nothing is solved, retried or continued "
+        f"until the user answers."
+    )
+
+
 class ResourceStop(PipelineError):
     """The resource policy stopped the run (or a mesh size) cleanly.
 
     Attributes:
         reason: short machine-readable code, one of "ram_minimum",
             "node_ceiling", "memory_budget", "time_limit", "memory_exceeded",
-            "thickness".
+            "thickness", "target_unreachable".
     """
 
     def __init__(self, message: str, reason: str = "resource_policy"):
@@ -218,9 +233,13 @@ def solver_budget_bytes(ram_bytes: int | None = None) -> int:
     ram = installed_ram_bytes() if ram_bytes is None else int(ram_bytes)
     if ram < MINIMUM_RAM_BYTES * RAM_MINIMUM_TOLERANCE:
         raise ResourceStop(
-            f"This machine has {ram / GIB:.1f} GiB of RAM, below the registered "
-            f"minimum of {MINIMUM_RAM_BYTES / GIB:.0f} GiB. The run is stopped "
-            f"before anything is done; tell the user.",
+            stop_message(
+                "RAM BELOW THE REGISTERED MINIMUM.",
+                f"{ram / GIB:.1f} GiB installed",
+                f"at least {MINIMUM_RAM_BYTES / GIB:.0f} GiB",
+                ["move to a machine with enough memory (raise the budget)",
+                 "approve a lower registered minimum in core/resource_policy.py, "
+                 "accepting the risk that the machine swaps"]),
             reason="ram_minimum",
         )
     return int(ram * BUDGET_FRACTION)
@@ -308,17 +327,25 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
     estimate = memory_estimate_bytes(nodes, mesher)
     if nodes > ceiling:
         raise ResourceStop(
-            f"{what} has {nodes:,} nodes, above the {ceiling:,}-node ceiling for a "
-            f"{kind} run. It is NOT solved. Ask the user: a coarser mesh or a smaller "
-            f"model. (The ceiling is provisional; see core/resource_policy.py.)",
+            stop_message(
+                f"NODE CEILING EXCEEDED. {what} is NOT solved.",
+                f"{nodes:,} nodes ({mesher}, {kind} run)",
+                f"{ceiling:,}-node ceiling (provisional)",
+                [f"raise the budget: approve a ceiling of at least {nodes:,} nodes "
+                 f"(core/resource_policy.py)",
+                 "accept a coarser mesh or a smaller model knowingly"]),
             reason="node_ceiling",
         )
     if estimate > budget:
         raise ResourceStop(
-            f"{what} has {nodes:,} nodes ({mesher}); the memory estimate "
-            f"{estimate / GIB:.2f} GiB exceeds the solver budget of "
-            f"{budget / GIB:.2f} GiB (50 percent of {ram / GIB:.1f} GiB installed). It is "
-            f"NOT solved, so that the machine never swaps. Ask the user: a coarser mesh.",
+            stop_message(
+                f"MEMORY BUDGET EXCEEDED. {what} is NOT solved, so that the machine "
+                f"never swaps.",
+                f"{nodes:,} nodes ({mesher}); estimated {estimate / GIB:.2f} GiB",
+                f"{budget / GIB:.2f} GiB solver budget (50 percent of "
+                f"{ram / GIB:.1f} GiB installed)",
+                ["raise the budget (a machine with more RAM, or a larger fraction of it)",
+                 "accept a coarser mesh knowingly"]),
             reason="memory_budget",
         )
     return Preflight(kind=kind, nodes=int(nodes), mesher=mesher, ceiling=ceiling,
