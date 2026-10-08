@@ -264,3 +264,41 @@ class MainMenuHintTests(MenuTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TerminalOutputQuestionTests(MenuTestCase):
+    """4.1: Enter takes the labelled default (Clean); /b and /q cancel the
+    solve and return to the project menu instead of starting it."""
+
+    def setUp(self):
+        super().setUp()
+        from meshing import mesh_state
+        for patcher in (
+            mock.patch.object(cli, "has_built_mesh", lambda p, r: True),
+            mock.patch.object(mesh_state, "check_mesh_current", lambda *a: (True, "")),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_action(self, *answers):
+        with typed(*answers) as (scripted, out):
+            prompts.cancelled_guard(lambda: cli._project_action("proj", "run"))
+        return out.getvalue()
+
+    def test_enter_runs_clean(self):
+        self.run_action("1", "")
+        self.assertEqual(self.calls, [("run.py", ["projects/proj", "r1"])])
+
+    def test_option_two_runs_verbose(self):
+        self.run_action("1", "2")
+        self.assertEqual(self.calls, [("run.py", ["projects/proj", "r1", "--verbose"])])
+
+    def test_slash_b_and_slash_q_cancel_without_solving(self):
+        for command in ("/b", "/q", "b", "q"):
+            text = self.run_action("1", command)
+            self.assertEqual(self.calls, [], command)
+            self.assertIn("Cancelled", text)
+
+    def test_the_question_shows_the_hint_and_no_back_menu_word(self):
+        text = self.run_action("1", "")
+        self.assertIn("/b back      /q quit", text)

@@ -329,10 +329,15 @@ def _project_action(project: str, action: str) -> bool:
         else:
             run = choose_run_from(project, meshed_runs)
         if run:
-            verbosity = choose(
+            # Enter takes the labelled default (Clean); "/b" and "/q" cancel
+            # and return to the project menu WITHOUT starting the solve (the
+            # GoBack / ChainCancelled they raise is handled by
+            # prompts.cancelled_guard around this action).
+            verbosity = choose_with_default(
                 "Terminal output?",
                 [("clean", "Clean (default) - full detail still goes to the run's log file"),
                  ("verbose", "Verbose - print everything to the terminal too")],
+                default_index=1,
             )
             arguments = [f"projects/{project}", run]
             if verbosity == "verbose":
