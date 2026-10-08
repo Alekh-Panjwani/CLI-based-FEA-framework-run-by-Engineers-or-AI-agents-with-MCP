@@ -21,7 +21,7 @@ from core.logging_setup import PipelineError
 from meshing import hex_mesher, mesh_sizing
 from tools import mesh_menu
 
-from tests import _beam_project as beam
+from tests import _project_builder as beam
 
 
 class BuildRunMeshRefusesHexTests(unittest.TestCase):

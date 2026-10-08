@@ -5,7 +5,7 @@ Run with:
     python -m unittest tests.test_bar_finite_strain_validation -v
 
 All inputs are synthetic; the real solves are verified by the task's gates
-(see the plasticity_bar_finite_strain project's own acceptance report).
+(see the finite-strain bar benchmark's own acceptance report).
 """
 
 import json

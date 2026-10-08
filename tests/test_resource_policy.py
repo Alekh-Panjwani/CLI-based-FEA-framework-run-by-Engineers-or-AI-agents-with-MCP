@@ -4,7 +4,7 @@ constants, the RAM budget, the node and memory guard, the time-limit and
 memory-limit termination of the solver process, the run.py preflight (exit
 code 3) and the per-size guard of the convergence tool.
 
-Real Gmsh meshes are built in a temporary copy of beam_cantilever; no
+Real Gmsh meshes are built in a temporary project made from the beam STEP fixture; no
 CalculiX solve is needed (the guard stops before it) except where noted.
 
 Run with:
@@ -28,7 +28,7 @@ from core.logging_setup import PipelineError
 from solving import solve_runner
 from solving.analysis_options import AnalysisOptions
 
-from tests import _beam_project as beam
+from tests import _project_builder as beam
 
 REPO = Path(__file__).resolve().parent.parent
 GIB = 1024 ** 3

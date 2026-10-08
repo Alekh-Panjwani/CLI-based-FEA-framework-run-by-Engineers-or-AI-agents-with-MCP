@@ -11,7 +11,6 @@ Run with:
 
 import importlib.util
 import io
-import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -20,9 +19,8 @@ from unittest import mock
 
 from core.logging_setup import PipelineError
 from tagging import setup_run
+from tests import _project_builder as builder
 
-REPO = Path(__file__).resolve().parent.parent
-MANIFEST = REPO / "projects" / "plasticity_cantilever" / "tagging" / "tag_manifest.json"
 
 BASE_CONFIG = '''"""
 proj - r1
@@ -62,8 +60,7 @@ class EditRunValidationTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.project = Path(self._tmp.name) / "proj"
-        (self.project / "tagging").mkdir(parents=True)
-        shutil.copy(MANIFEST, self.project / "tagging" / "tag_manifest.json")
+        builder.install_tags(self.project)
         self.run_dir = self.project / "runs" / "r1"
         self.run_dir.mkdir(parents=True)
         self.config = self.run_dir / "run_config.py"

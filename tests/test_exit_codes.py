@@ -6,7 +6,7 @@ that is not trusted), and an informational banner must not.
 The predicates (equilibrium_failed, symmetry_failed, yield_exceeded) are tested
 on real report text produced by the real check functions with synthetic data;
 the exit code is tested through run.run() on a real mesh and a real solve of a
-temporary copy of beam_cantilever.
+temporary project built from the beam STEP fixture.
 
 Run with:
     python -m unittest tests.test_exit_codes -v
@@ -23,7 +23,7 @@ import run as run_module
 from postprocessing import equilibrium, frd_parser, symmetry
 from tools import mesh_menu
 
-from tests import _beam_project as beam
+from tests import _project_builder as beam
 
 OVERLOAD = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -5000.0, 0.0]}]   # peak well above 215 MPa
 GENTLE = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -200.0, 0.0]}]      # peak below 0.8 of yield

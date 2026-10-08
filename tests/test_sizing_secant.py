@@ -18,7 +18,7 @@ from core import resource_policy as policy
 from meshing import mesh_sizing as sizing
 from tools import mesh_cli, mesh_menu
 
-from tests import _beam_project as beam
+from tests import _project_builder as beam
 
 GIB = 1024 ** 3
 

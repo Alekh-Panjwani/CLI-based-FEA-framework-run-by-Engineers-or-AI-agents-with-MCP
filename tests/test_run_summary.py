@@ -16,7 +16,7 @@ from core import resource_policy as policy
 from core.logging_setup import PipelineError
 from tools import mesh_menu
 
-from tests import _beam_project as beam
+from tests import _project_builder as beam
 
 GENTLE = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -200.0, 0.0]}]
 OVERLOAD = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -5000.0, 0.0]}]

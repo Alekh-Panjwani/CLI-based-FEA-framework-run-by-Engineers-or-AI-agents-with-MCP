@@ -15,8 +15,8 @@ from unittest import mock
 from core.logging_setup import PipelineError
 from core.names import check_directory_name
 from tagging import config_patch, copy_run
+from tests import _project_builder as builder
 
-REAL_RUN3_CONFIG = Path(__file__).resolve().parent.parent / "projects" / "geometric_nonlinearity" / "runs" / "3" / "run_config.py"
 
 
 def _diff(old: str, new: str) -> str:
@@ -40,7 +40,7 @@ def _changed_line_count(old: str, new: str) -> int:
 
 class PatchLoadForceTests(unittest.TestCase):
     def setUp(self):
-        self.source = REAL_RUN3_CONFIG.read_text(encoding="utf-8")
+        self.source = builder.run_config_text("large_deflection")
 
     def test_change_force_value(self):
         result = config_patch.patch_load_force(self.source, "LOAD", -100.0, 1)
@@ -85,7 +85,7 @@ class PatchLoadForceTests(unittest.TestCase):
 
 class PatchMaterialTests(unittest.TestCase):
     def setUp(self):
-        self.source = REAL_RUN3_CONFIG.read_text(encoding="utf-8")
+        self.source = builder.run_config_text("large_deflection")
 
     def test_change_material(self):
         result = config_patch.patch_material(self.source, "ss304")
@@ -97,7 +97,7 @@ class PatchMaterialTests(unittest.TestCase):
 
 class PatchValidationTests(unittest.TestCase):
     def setUp(self):
-        self.source = REAL_RUN3_CONFIG.read_text(encoding="utf-8")
+        self.source = builder.run_config_text("large_deflection")
 
     def test_change_force(self):
         result = config_patch.patch_validation_literal(self.source, "force", -100)
@@ -129,11 +129,8 @@ class PatchValidationTests(unittest.TestCase):
 
 class PatchAnalysisTests(unittest.TestCase):
     def setUp(self):
-        self.nlgeom_source = REAL_RUN3_CONFIG.read_text(encoding="utf-8")
-        self.linear_source = (
-            Path(__file__).resolve().parent.parent / "projects" / "beam_cantilever"
-            / "runs" / "my_first_run" / "run_config.py"
-        ).read_text(encoding="utf-8")
+        self.nlgeom_source = builder.run_config_text("large_deflection")
+        self.linear_source = builder.run_config_text("linear_beam")
 
     def test_remove_analysis(self):
         result = config_patch.patch_analysis(self.nlgeom_source, None)

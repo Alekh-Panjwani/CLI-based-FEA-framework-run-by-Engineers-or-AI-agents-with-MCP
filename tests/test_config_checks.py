@@ -204,15 +204,15 @@ class MaterialErrorTests(unittest.TestCase):
         """End-to-end: a real run.py invocation against a run_config.py with
         no MATERIAL line raises PipelineError, confirmed via run.run()
         itself (not a reimplementation), on a disposable scratch project."""
-        import shutil
         import tempfile
         import run as run_module
+        from tests import _project_builder as builder
 
         with tempfile.TemporaryDirectory() as tmp:
-            src = REPO_ROOT / "projects" / "beam_cantilever"
-            dst = Path(tmp) / "beam_cantilever"
-            shutil.copytree(src, dst)
-            config_path = dst / "runs" / "my_first_run" / "run_config.py"
+            dst = builder.make_project(Path(tmp), "scratch_beam")
+            run_dir = builder.write_run_text(
+                dst, "my_first_run", builder.run_config_text("linear_beam"))
+            config_path = run_dir / "run_config.py"
             text = config_path.read_text(encoding="utf-8")
             lines = [ln for ln in text.splitlines(keepends=True) if not ln.startswith("MATERIAL = ")]
             config_path.write_text("".join(lines), encoding="utf-8")

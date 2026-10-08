@@ -26,7 +26,7 @@ from tagging import setup_config
 from tagging.setup_run import render_config
 from tools import mesh_cli
 
-from tests import _beam_project as beam
+from tests import _project_builder as beam
 
 REPO = Path(__file__).resolve().parent.parent
 GIB = 1024 ** 3
@@ -354,12 +354,12 @@ class MeshCommandTests(unittest.TestCase):
 
     def test_the_command_is_reachable_through_fea(self):
         import cli
-        with mock.patch.object(cli, "resolve_project", return_value="beam_cantilever"), \
+        with mock.patch.object(cli, "resolve_project", return_value="beamcopy"), \
              mock.patch.object(cli, "execute_module", return_value=0) as execute:
             code = cli.main(["mesh", "beam", "run_01", "--target-nodes", "9000"])
         self.assertEqual(code, 0)
         execute.assert_called_once_with(
-            "tools.mesh_cli", ["projects/beam_cantilever", "run_01", "--target-nodes", "9000"])
+            "tools.mesh_cli", ["projects/beamcopy", "run_01", "--target-nodes", "9000"])
 
     def test_the_real_command_runs_without_a_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -14,7 +14,6 @@ Run with:
     python -m unittest tests.test_setup_step_back -v
 """
 
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,10 +22,8 @@ from core import prompts
 from core.logging_setup import PipelineError
 from tagging import setup_run
 from tests._scripted import typed
-from tests.test_edit_run_validation import BASE_CONFIG, MANIFEST, VALIDATION_TEXT
-
-BEAM_MANIFEST = (Path(__file__).resolve().parent.parent
-                 / "projects" / "beam_cantilever" / "tagging" / "tag_manifest.json")
+from tests import _project_builder as builder
+from tests.test_edit_run_validation import BASE_CONFIG, VALIDATION_TEXT
 
 # FIXED_END role, then LOAD_FACE: role, axis, force, through, offset axis,
 # offset distance; then material (ss304 is number 6), symmetry, large
@@ -61,14 +58,11 @@ STEPPED = [
 
 
 class SetupFixture(unittest.TestCase):
-    manifest = BEAM_MANIFEST
-
     def make_project(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         project = Path(tmp.name) / "proj"
-        (project / "tagging").mkdir(parents=True)
-        shutil.copy(self.manifest, project / "tagging" / "tag_manifest.json")
+        builder.install_tags(project)
         return project
 
     def assert_nothing_written(self, project):
@@ -183,8 +177,6 @@ class CancelledSetupIsNotAnErrorTests(SetupFixture):
 
 
 class EditStepBackTests(SetupFixture):
-    manifest = MANIFEST
-
     def make_edit_project(self):
         project = self.make_project()
         run_dir = project / "runs" / "r1"

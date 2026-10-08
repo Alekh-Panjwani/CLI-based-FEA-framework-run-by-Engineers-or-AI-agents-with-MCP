@@ -14,10 +14,10 @@ from pathlib import Path
 from core import resource_policy as policy
 from meshing import mesh_sizing as sizing
 
-from tests import _beam_project as beam
+from tests import _project_builder as beam
 
 GIB = 1024 ** 3
-BEAM_STEP = beam.SOURCE / "geometry" / "beam_400x20x20.step"
+BEAM_STEP = beam.step_file("beam")
 V, T = 160_000.0, 20.0
 
 
@@ -121,7 +121,7 @@ class RealBeamTests(unittest.TestCase):
     def test_thinnest_of_a_thick_plate_is_its_thickness_not_its_section(self):
         # NAFEMS LE10: a 600 mm thick elliptic plate (sweepable along z); the
         # smallest cross-section span is 2750 mm, the thickness is 600 mm.
-        step = beam.REPO / "projects" / "nafems_le10" / "geometry" / "le10_plate.step"
+        step = beam.step_file("plate")
         m = sizing.measure_part(step)
         self.assertTrue(m.sweepable)
         self.assertAlmostEqual(m.thinnest, 600.0, delta=1.0)

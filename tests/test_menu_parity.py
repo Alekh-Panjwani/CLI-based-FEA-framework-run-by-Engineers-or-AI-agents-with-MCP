@@ -10,7 +10,6 @@ Run with:
 
 import io
 import json
-import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -23,7 +22,7 @@ from core import project_files
 from tagging import setup_config
 from tools import mesh_cli
 
-from tests import _beam_project as beam
+from tests import _project_builder as beam
 
 CONFIG = {"material": "ss304",
           "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]}],
@@ -32,13 +31,8 @@ CONFIG = {"material": "ss304",
 
 def bare_project(root: Path) -> Path:
     """A project as an agent might find it: geometry and tag manifest, but no
-    project_config.py and no runs/ (like nafems_le10 before its config existed)."""
-    project = Path(root) / "bare"
-    shutil.copytree(beam.SOURCE / "geometry", project / "geometry",
-                    ignore=shutil.ignore_patterns("_view_*"))
-    shutil.copytree(beam.SOURCE / "tagging", project / "tagging",
-                    ignore=shutil.ignore_patterns("_*.geo"))
-    return project
+    project_config.py and no runs/ (a part whose configuration was never created)."""
+    return beam.geometry_and_tags_only(root, "bare")
 
 
 class ProjectListingTests(unittest.TestCase):

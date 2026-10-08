@@ -10,7 +10,6 @@ Run with:
     python -m unittest tests.test_gmsh_close -v
 """
 
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,7 +21,8 @@ from core import prompts
 from core.logging_setup import PipelineError
 from tagging import setup_run
 from tests._scripted import typed
-from tests.test_setup_step_back import BEAM_MANIFEST, STRAIGHT
+from tests import _project_builder as builder
+from tests.test_setup_step_back import STRAIGHT
 from viewing import native_gmsh
 
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(120)"]
@@ -86,10 +86,9 @@ class SetupClosesGmshTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.project = Path(tmp.name) / "proj"
-        (self.project / "tagging").mkdir(parents=True)
-        (self.project / "geometry").mkdir()
+        (self.project / "geometry").mkdir(parents=True)
         (self.project / "geometry" / "p.step").write_text("x")
-        shutil.copy(BEAM_MANIFEST, self.project / "tagging" / "tag_manifest.json")
+        builder.install_tags(self.project)
         self.processes = []
         self.addCleanup(self.kill_leftovers)
 
@@ -146,8 +145,8 @@ class SetupClosesGmshTests(unittest.TestCase):
         self.assert_closed()
 
     def test_closes_after_an_edit(self):
-        from tests.test_edit_run_validation import BASE_CONFIG, MANIFEST
-        shutil.copy(MANIFEST, self.project / "tagging" / "tag_manifest.json")
+        from tests.test_edit_run_validation import BASE_CONFIG
+        builder.install_tags(self.project)
         run_dir = self.project / "runs" / "r1"
         run_dir.mkdir(parents=True)
         (run_dir / "run_config.py").write_text(BASE_CONFIG, encoding="utf-8")
