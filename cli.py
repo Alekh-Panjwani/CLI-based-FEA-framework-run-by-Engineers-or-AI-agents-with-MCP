@@ -1360,7 +1360,7 @@ def mesh_menu_project(project: str) -> None:
         for run in runs:
             run_dir = PROJECTS_DIR / project / "runs" / run
             state = mesh_run_state.load_state(run_dir)
-            labels.append((run, f"{run:<24} {mesh_run_state.describe(state)}"))
+            labels.append((run, f"{run:<24} {mesh_run_state.describe(state, (run_dir / 'mesh.msh').is_file())}"))
 
         run = choose(f"Mesh (Create/Edit)  -  {project}  -  which run?", labels)
         if run is None:
@@ -1374,9 +1374,11 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
 
     while True:
         state = mesh_run_state.load_state(run_dir)
-        print(f"\n  {project} / {run}  -  mesh state: {mesh_run_state.describe(state)}")
+        mesh_file_present = (run_dir / "mesh.msh").is_file()
+        print(f"\n  {project} / {run}  -  mesh state: "
+              f"{mesh_run_state.describe(state, mesh_file_present)}")
 
-        if state is not None:
+        if state is not None and mesh_file_present:
             from meshing import mesh_state as mesh_state_module
 
             try:
@@ -1402,7 +1404,10 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
 
         print()
 
-        if state is None:
+        if state is None or not mesh_file_present:
+            # No mesh file: the edit path would ask the same questions and
+            # run the same build (tools.mesh_menu.build_run_mesh has no
+            # precondition on an existing mesh), so offer it as a build.
             actions = [("build", "Build the mesh")]
         else:
             actions = [("edit", "Edit and regenerate (change type/size)")]
@@ -1755,7 +1760,8 @@ def view_run_mesh(project: str, run: str) -> None:
             f"Opening it anyway.\n"
         )
     else:
-        print(f"\n  {project}/{run}: {mesh_run_state.describe(state)}\n")
+        print(f"\n  {project}/{run}: "
+              f"{mesh_run_state.describe(state, mesh_path.is_file())}\n")
 
     try:
         gmsh_viewer.view_mesh(mesh_path)

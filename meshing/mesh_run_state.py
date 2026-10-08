@@ -133,8 +133,14 @@ def save_state(
     log.info("Wrote mesh state to %s", path)
 
 
-def describe(state: dict[str, Any] | None) -> str:
-    """One-line human summary for the Meshing menu's run list."""
+def describe(state: dict[str, Any] | None, mesh_file_present: bool = True) -> str:
+    """One-line human summary for the Meshing menu's run list.
+
+    A tracked state whose mesh.msh is missing is NOT a built mesh (the same
+    reading as meshing.mesh_state.check_mesh_current and run.py): it is shown
+    as "NOT BUILT (mesh file missing; was ...)" with the earlier type and size
+    as information. Callers that cannot tell pass nothing and get the old text.
+    """
     if state is None:
         return "NOT BUILT"
     mesher_type = state.get("mesher_type", "?")
@@ -144,7 +150,11 @@ def describe(state: dict[str, Any] | None) -> str:
         cross_a = stats.get("divisions_cross_a")
         cross_b = stats.get("divisions_cross_b")
         if axial is not None and cross_a is not None and cross_b is not None:
-            return f"BUILT (hex, {axial}x{cross_a}x{cross_b} divisions)"
-        return "BUILT (hex)"
-    element_size = state.get("element_size")
-    return f"BUILT ({mesher_type}, {element_size:g} mm)"
+            detail = f"hex, {axial}x{cross_a}x{cross_b} divisions"
+        else:
+            detail = "hex"
+    else:
+        detail = f"{mesher_type}, {state.get('element_size'):g} mm"
+    if not mesh_file_present:
+        return f"NOT BUILT (mesh file missing; was {detail})"
+    return f"BUILT ({detail})"
