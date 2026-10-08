@@ -463,9 +463,6 @@ def _project_action(project: str, action: str) -> bool:
 
 def interactive() -> int:
     projects = list_projects()
-    if not projects:
-        print(f"\nNo projects found in {PROJECTS_DIR}.\n")
-        return 1
 
     print()
     print("=" * 52)
