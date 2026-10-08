@@ -401,8 +401,9 @@ def _run_core(
         )
 
     from tagging import fingerprint
+    from tagging import paths as tag_paths
 
-    manifest = fingerprint.load_manifest(project_dir / "tagging" / "tag_manifest.json")
+    manifest = fingerprint.load_manifest(tag_paths.manifest_path(project_dir))
     entity_centroids = {
         name.upper(): fingerprint.entry_centroid(entry)
         for name, entry in manifest["tags"].items()

@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from core import pipeline_config as cfg
+from tagging import paths as tag_paths
 
 PROJECT_CONFIG_NAME = "project_config.py"
 
@@ -52,11 +53,10 @@ def ensure_project_files(project_dir: Path) -> list[str]:
     """
     project_dir = Path(project_dir)
     created: list[str] = []
-    for sub in ("geometry", "tagging", "runs"):
-        folder = project_dir / sub
+    for folder in (project_dir / "geometry", tag_paths.tag_dir(project_dir), project_dir / "runs"):
         if not folder.is_dir():
             folder.mkdir(parents=True, exist_ok=True)
-            created.append(f"{sub}/")
+            created.append(f"{folder.name}/")
     config = project_dir / PROJECT_CONFIG_NAME
     if not config.is_file():
         config.write_text(project_config_text(project_dir.name), encoding="utf-8")

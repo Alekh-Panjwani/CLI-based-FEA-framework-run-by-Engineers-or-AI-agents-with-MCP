@@ -45,6 +45,7 @@ from core.fs_safety import open_files_warning, remove_file, remove_tree
 from core import prompts
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
+from tagging import paths as tag_paths
 
 PROJECT_ROOT = Path(__file__).parent.resolve()
 PROJECTS_DIR = PROJECT_ROOT / "projects"
@@ -111,7 +112,7 @@ def has_geometry(project: str) -> bool:
 
 
 def has_manifest(project: str) -> bool:
-    return (PROJECTS_DIR / project / "tagging" / "tag_manifest.json").is_file()
+    return tag_paths.manifest_exists(PROJECTS_DIR / project)
 
 
 def resolve_project(name: str) -> str:
@@ -490,7 +491,7 @@ def untag(project: str, names: list[str]) -> int:
     from core.logging_setup import PipelineError
     from tagging import fingerprint
 
-    manifest_path = PROJECTS_DIR / project / "tagging" / "tag_manifest.json"
+    manifest_path = tag_paths.manifest_path(PROJECTS_DIR / project)
     try:
         manifest = fingerprint.load_manifest(manifest_path)
     except PipelineError as exc:
@@ -538,7 +539,7 @@ def untag(project: str, names: list[str]) -> int:
 
     # The tagging session file is stale now; it is regenerated on demand.
     # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat): verified headless on Windows Server 2025 and 2022 (T16, run 10): with a file really held open a plain unlink fails, remove_file returns False in best-effort mode and otherwise raises a PipelineError naming the file (PermissionError WinError 32), a convergence study whose manifest is held open stops with a named error, and the file is removed once the handle is closed | RISK: LOW | VERIFY: with Gmsh open on the tagging file run fea untag on a real desktop and read the note
-    stale = PROJECTS_DIR / project / "tagging" / "_tagging.geo"
+    stale = tag_paths.tag_dir(PROJECTS_DIR / project) / "_tagging.geo"
     if not remove_file(stale, best_effort=True):
         print(f"\n  Note: {stale.name} is open in another program and was left in place;")
         print("  it is rebuilt the next time you tag, so nothing is lost.")
@@ -567,7 +568,7 @@ def untag_menu(project: str) -> None:
     from core.logging_setup import PipelineError
     from tagging import fingerprint
 
-    manifest_path = PROJECTS_DIR / project / "tagging" / "tag_manifest.json"
+    manifest_path = tag_paths.manifest_path(PROJECTS_DIR / project)
     try:
         manifest = fingerprint.load_manifest(manifest_path)
     except PipelineError as exc:
@@ -2059,8 +2060,8 @@ def new_project(name: str) -> int:
     if problem is not None:
         raise PipelineError(f"Invalid project name {slug!r}: {problem}.")
 
-    for sub in ("geometry", "tagging", "runs"):
-        (project_dir / sub).mkdir(parents=True)
+    for folder in (project_dir / "geometry", tag_paths.tag_dir(project_dir), project_dir / "runs"):
+        folder.mkdir(parents=True)
 
     from core import project_files
 

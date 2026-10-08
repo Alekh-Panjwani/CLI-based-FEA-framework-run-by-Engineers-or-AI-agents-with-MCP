@@ -40,6 +40,7 @@ from typing import Any
 from core import names
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
+from tagging import paths as tag_paths
 from solving.analysis_options import (
     check_material_matches_analysis,
     parse_analysis,
@@ -204,7 +205,7 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
 
     # tag manifest
     tags: dict[str, int] | None = None
-    manifest_path = project_dir / "tagging" / "tag_manifest.json"
+    manifest_path = tag_paths.manifest_path(project_dir)
     try:
         manifest = fingerprint.load_manifest(manifest_path)
         tags = {str(k).upper(): int(v["dim"]) for k, v in manifest["tags"].items()}

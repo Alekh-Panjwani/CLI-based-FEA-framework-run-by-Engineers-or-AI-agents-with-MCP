@@ -17,6 +17,7 @@ from pathlib import Path
 
 from core import project_files
 from tagging import fingerprint, pick
+from tagging import paths as tag_paths
 from tagging.setup_run import render_config
 from tests.fixtures import specs
 
@@ -59,7 +60,7 @@ def _built_manifest(case_key: str) -> Path:
         code = pick.main(argv)
     if code != 0:
         raise RuntimeError(f"tagging.pick returned {code} for case {case_key}")
-    manifest_file = work / "tagging" / "tag_manifest.json"
+    manifest_file = tag_paths.manifest_path(work)
     manifest = fingerprint.load_manifest(manifest_file)
     for name, tag in case["tags"].items():
         got = fingerprint.entry_centroid(manifest["tags"][name])
@@ -74,7 +75,7 @@ def _built_manifest(case_key: str) -> Path:
 def install_tags(project: Path, case_key: str = "beam") -> Path:
     """Put the tags of a case into a project. Returns the manifest file written."""
     project = Path(project)
-    target = project / "tagging" / "tag_manifest.json"
+    target = tag_paths.manifest_path(project)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(_built_manifest(case_key), target)
     return target

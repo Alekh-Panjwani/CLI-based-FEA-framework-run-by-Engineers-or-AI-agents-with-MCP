@@ -10,6 +10,7 @@ from pathlib import Path
 
 from core.logging_setup import PipelineError, get_logger
 from tagging import fingerprint
+from tagging import paths as tag_paths
 
 log = get_logger(__name__)
 
@@ -37,7 +38,7 @@ def resolve_project_tags(
         PipelineError: If the manifest is missing entries the run needs, or if
             any fingerprint fails to resolve to exactly one face.
     """
-    manifest_path = Path(project_dir) / "tagging" / "tag_manifest.json"
+    manifest_path = tag_paths.manifest_path(project_dir)
     manifest = fingerprint.load_manifest(manifest_path)
 
     manifest_tags = set(manifest["tags"])

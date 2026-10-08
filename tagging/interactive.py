@@ -42,6 +42,7 @@ from core import prompts
 from core.logging_setup import PipelineError, get_logger
 from meshing import gmsh_import
 from tagging import fingerprint
+from tagging import paths as tag_paths
 from viewing import native_gmsh
 
 log = get_logger(__name__)
@@ -106,7 +107,7 @@ def _existing_group_lines(project_dir: Path, step_path: Path) -> list[str]:
     round trip, and can be added to. Without this, correcting one face would
     mean re-selecting every other one.
     """
-    manifest_path = project_dir / "tagging" / "tag_manifest.json"
+    manifest_path = tag_paths.manifest_path(project_dir)
     if not manifest_path.is_file():
         return []
 
@@ -340,7 +341,7 @@ def tag_interactively(project_dir: Path) -> dict[str, Any]:
             f"    fea tag {project_dir.name} --list"
         )
 
-    geo_path = project_dir / "tagging" / "_tagging.geo"
+    geo_path = tag_paths.tag_dir(project_dir) / "_tagging.geo"
     existing = _existing_group_lines(project_dir, step_path)
     _write_tagging_geo(step_path, geo_path, existing=existing)
     if existing:
@@ -390,7 +391,7 @@ def tag_interactively(project_dir: Path) -> dict[str, Any]:
             "unchanged."
         )
 
-    manifest_path = project_dir / "tagging" / "tag_manifest.json"
+    manifest_path = tag_paths.manifest_path(project_dir)
     fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)
     print(f"  Written to {manifest_path}")
     print()

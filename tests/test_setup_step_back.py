@@ -20,6 +20,7 @@ from pathlib import Path
 
 from core import prompts
 from core.logging_setup import PipelineError
+from tagging import paths as tag_paths
 from tagging import setup_run
 from tests._scripted import typed
 from tests import _project_builder as builder
@@ -70,7 +71,7 @@ class SetupFixture(unittest.TestCase):
         self.assertFalse(runs.exists() and any(runs.iterdir()), "a run folder exists")
         self.assertEqual(list(project.glob("**/run_config.py")), [])
         self.assertFalse((project / "setup.log").exists())
-        self.assertEqual(sorted(p.name for p in project.iterdir()), ["tagging"])
+        self.assertEqual(sorted(p.name for p in project.iterdir()), [tag_paths.tag_dir(project).name])
 
 
 class NewSetupStepBackTests(SetupFixture):

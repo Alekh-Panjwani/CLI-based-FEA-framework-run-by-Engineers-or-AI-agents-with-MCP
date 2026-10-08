@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from core.logging_setup import get_logger
+from tagging import paths as tag_paths
 
 log = get_logger(__name__)
 
@@ -176,7 +177,7 @@ def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, A
         raise PipelineError(f"No STEP geometry file found in {geom_dir}")
     step_path = step_candidates[0]
 
-    manifest_path = project_dir / "tagging" / "tag_manifest.json"
+    manifest_path = tag_paths.manifest_path(project_dir)
 
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
     loads = list(getattr(run_config, "LOADS", []))

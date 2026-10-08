@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from meshing import mesh_state, mesh_run_state
+from tagging import paths as tag_paths
 
 
 def _hash_bytes(data: bytes) -> str:
@@ -32,7 +33,7 @@ class _SyntheticProject:
         self.project_dir = root / "proj"
         self.run_dir = self.project_dir / "runs" / run_name
         self.geom_dir = self.project_dir / "geometry"
-        self.tag_dir = self.project_dir / "tagging"
+        self.tag_dir = tag_paths.tag_dir(self.project_dir)
 
         self.run_dir.mkdir(parents=True)
         self.geom_dir.mkdir(parents=True)
@@ -41,7 +42,7 @@ class _SyntheticProject:
         self.geometry_path = self.geom_dir / "part.step"
         self.geometry_path.write_bytes(geometry_bytes)
 
-        self.manifest_path = self.tag_dir / "tag_manifest.json"
+        self.manifest_path = tag_paths.manifest_path(self.project_dir)
         self.manifest_tags = manifest_tags or {
             "FIXED_END": {"dim": 2, "members": []},
             "LOAD_FACE": {"dim": 2, "members": []},

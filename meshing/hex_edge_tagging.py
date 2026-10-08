@@ -24,6 +24,7 @@ import re
 from pathlib import Path
 
 from core.logging_setup import PipelineError, get_logger
+from tagging import paths as tag_paths
 from viewing import native_gmsh
 
 log = get_logger(__name__)
@@ -134,7 +135,7 @@ def tag_cross_sections(
             "cross-A/cross-B, which was not found.\n" + native_gmsh.INSTALL_HINT
         )
 
-    geo_path = Path(project_dir) / "tagging" / "_hex_cross_section.geo"
+    geo_path = tag_paths.tag_dir(project_dir) / "_hex_cross_section.geo"
     _write_geo(step_path, geo_path, cap_faces, axis)
 
     print(INSTRUCTIONS)

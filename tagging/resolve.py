@@ -66,6 +66,7 @@ from typing import Any
 from core.logging_setup import PipelineError, get_logger, setup_logging
 from meshing import gmsh_import
 from tagging import fingerprint
+from tagging import paths as tag_paths
 
 log = get_logger(__name__)
 
@@ -388,7 +389,7 @@ def tag_by_criteria(project_dir: Path, name: str, dim: int, criteria: dict[str, 
     project_dir = Path(project_dir)
     name = fingerprint.normalise_name(name)
 
-    manifest_path = project_dir / "tagging" / "tag_manifest.json"
+    manifest_path = tag_paths.manifest_path(project_dir)
     existing_entries: dict[str, Any] = {}
     if manifest_path.is_file():
         existing_entries = fingerprint.load_manifest(manifest_path)["tags"]
@@ -451,7 +452,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.tag:
         tag_by_criteria(project_dir, args.tag, dim, criteria)
         print(f"\nTagged '{fingerprint.normalise_name(args.tag)}'. "
-              f"Manifest written: {project_dir / 'tagging' / 'tag_manifest.json'}\n")
+              f"Manifest written: {tag_paths.manifest_path(project_dir)}\n")
     else:
         entity = resolve_by_criteria(project_dir, dim, criteria)
         print(f"\nMatched: {_format_candidate(entity)}\n")

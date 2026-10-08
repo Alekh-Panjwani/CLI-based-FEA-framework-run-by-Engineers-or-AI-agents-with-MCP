@@ -27,6 +27,7 @@ from pathlib import Path
 from core.logging_setup import PipelineError, get_logger, setup_logging
 from meshing import gmsh_import
 from tagging import fingerprint
+from tagging import paths as tag_paths
 
 log = get_logger(__name__)
 
@@ -160,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         record(args.tag, faces_by_tag, "--tag", "face")
         record(args.tag_edge, edges_by_tag, "--tag-edge", "edge")
 
-        manifest_path = project_dir / "tagging" / "tag_manifest.json"
+        manifest_path = tag_paths.manifest_path(project_dir)
         fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)
         print(f"\nManifest written: {manifest_path}\n")
         return 0

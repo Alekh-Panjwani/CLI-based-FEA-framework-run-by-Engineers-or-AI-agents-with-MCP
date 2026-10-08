@@ -32,6 +32,7 @@ import gmsh as _gmsh
 from core.logging_setup import PipelineError, get_logger
 from meshing import gmsh_import
 from tagging import fingerprint
+from tagging import paths as tag_paths
 from viewing import geo_writer, native_gmsh
 
 log = get_logger(__name__)
@@ -149,9 +150,7 @@ def view_geometry(
         if show_tags:
             if project_dir is None:
                 raise PipelineError("project_dir is required when show_tags is True.")
-            manifest = fingerprint.load_manifest(
-                Path(project_dir) / "tagging" / "tag_manifest.json"
-            )
+            manifest = fingerprint.load_manifest(tag_paths.manifest_path(project_dir))
             resolved = fingerprint.resolve_tags(gmsh, manifest)
 
             print()

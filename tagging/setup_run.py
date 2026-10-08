@@ -24,6 +24,7 @@ from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
 from solving import analysis_options
 from tagging import fingerprint
+from tagging import paths as tag_paths
 
 log = get_logger(__name__)
 
@@ -883,7 +884,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     project_dir = Path(project_dir)
     project = project_dir.name
 
-    manifest = fingerprint.load_manifest(project_dir / "tagging" / "tag_manifest.json")
+    manifest = fingerprint.load_manifest(tag_paths.manifest_path(project_dir))
     entries = manifest["tags"]
 
     existing_config = None
