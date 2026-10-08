@@ -18,6 +18,7 @@ discipline (all-hex, hex20-only, 20 nodes/element).
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -336,7 +337,12 @@ def build_hex_mesh(
 
         Path(mesh_path).parent.mkdir(parents=True, exist_ok=True)
         # WINDOWS-UNTESTED [W-028]: Gmsh API calls that take a Windows path as a string (gmsh.model.occ.importShapes for the STEP file, gmsh.write for the mesh file) accept backslashes, folders with spaces and short 8.3 names exactly as on macOS, and the millimetre setting applied before the import holds: verified headless on Windows Server 2025 and 2022 (T08, T10 and T12, runs 5 to 7): the pipeline's own import_step gave the 20 x 20 x 400 mm bounding box, its own tet mesh writing (meshing/mesh_config.py) and its own hex mesh writing (meshing/hex_mesher.py) wrote meshes into a folder with a space, and the hex mesh equals the Mac's after CRLF is converted to LF (Gmsh writes CRLF on Windows); a project folder whose name contains accented letters and two Japanese characters also worked (T13, run 8: STEP import, tet mesh writing, the run and the results), and very long paths are untested | RISK: HIGH | VERIFY: try a path longer than 200 characters
-        gmsh.write(str(Path(mesh_path)))
+        # The mesh is written to a temporary file next to its final place and moved
+        # over mesh.msh ONLY after the all-HEX20 check below has passed, so a failed
+        # build never leaves a bad mesh next to the state files of the previous one.
+        building_path = Path(mesh_path).with_name(
+            f"{Path(mesh_path).stem}.building{Path(mesh_path).suffix}")
+        gmsh.write(str(building_path))
 
         elem_types, elem_tags, _ = gmsh.model.mesh.getElements(dim=3)
         counts_by_type: dict[int, int] = {}
@@ -362,6 +368,9 @@ def build_hex_mesh(
                 f"hex20={hex20_count}, other element type counts={other_counts}, "
                 f"unknown={unknown_count}, nodes/hex={hex20_nodes_per_element}."
             )
+
+        # The check passed: only now does the new mesh replace the old one.
+        os.replace(building_path, Path(mesh_path))
 
         node_tags, _, _ = gmsh.model.mesh.getNodes()
 
@@ -389,4 +398,10 @@ def build_hex_mesh(
             "entity_tags": entity_tags,
         }
     finally:
+        # A failed build leaves no half-written temporary mesh behind.
+        try:
+            Path(mesh_path).with_name(
+                f"{Path(mesh_path).stem}.building{Path(mesh_path).suffix}").unlink(missing_ok=True)
+        except OSError:
+            pass
         gmsh_import.finalize_gmsh()

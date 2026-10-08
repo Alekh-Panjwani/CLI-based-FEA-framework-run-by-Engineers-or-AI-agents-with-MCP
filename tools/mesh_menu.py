@@ -125,6 +125,16 @@ def build_run_mesh(
         spec.loader.exec_module(module)
         return module
 
+    if mesher_type == mesh_run_state.MESHER_HEX:
+        # Before this guard a "hex" request silently built a TET mesh and recorded
+        # it as hex. The hex mesher needs its own inputs (division counts and two
+        # cross-section curve tags), so it has its own entry point.
+        raise PipelineError(
+            "build_run_mesh builds tetrahedra only. A hex mesh needs division counts "
+            "and the two cross-section curve tags: call build_run_hex_mesh() "
+            "(or 'fea mesh <project> <run> --hex')."
+        )
+
     run_config = load_config_module(run_config_path, "run_config")
 
     from meshing import mesh_state
