@@ -64,6 +64,9 @@ def run(argv: list[str] | None = None) -> int:
     if not project_dir.is_dir():
         raise PipelineError(f"Project directory does not exist: {project_dir}")
 
+    from core import project_files
+    for created in project_files.ensure_project_files(project_dir):
+        print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
     from meshing import mesh_sizing
     if args.hex:
         result = mesh_sizing.size_hex_mesh(project_dir, args.run_name,

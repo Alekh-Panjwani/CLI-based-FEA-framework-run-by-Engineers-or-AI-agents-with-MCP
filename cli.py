@@ -188,6 +188,64 @@ def choose_with_default(prompt: str, options: list[tuple[str, str]],
     return prompts.choose_with_default(prompt, options, default_index)
 
 
+def run_dir_of(project: str, run: str) -> Path:
+    return PROJECTS_DIR / project / "runs" / run
+
+
+def has_summary(project: str, run: str) -> bool:
+    """Whether the run has a run_summary.txt (written by run.py at the end of every run)."""
+    return (run_dir_of(project, run) / "run_summary.txt").is_file()
+
+
+def has_report(project: str, run: str) -> bool:
+    """Whether the run has a saved HTML report (report_<run>.html)."""
+    return (run_dir_of(project, run) / f"report_{run}.html").is_file()
+
+
+def run_marks(project: str, run: str) -> list[str]:
+    """The state words shown beside a run in every listing (fea list and the menus)."""
+    marks = []
+    if has_mesh(project, run):
+        marks.append("meshed")
+    if has_results(project, run):
+        marks.append("solved")
+    if has_summary(project, run):
+        marks.append("summary")
+    if has_report(project, run):
+        marks.append("report")
+    return marks
+
+
+def show_run_summary(project: str, run: str) -> bool:
+    """Print the run's run_summary.txt. False (with a message) when there is none.
+    Non-interactive: the menu entry "Show run summary" calls exactly this."""
+    path = run_dir_of(project, run) / "run_summary.txt"
+    if not path.is_file():
+        print(f"\n  {project}/{run} has no run_summary.txt (it is written at the end of "
+              f"every run made with this version).\n")
+        return False
+    print()
+    print(path.read_text(encoding="utf-8").rstrip())
+    print(f"\n  File: {path}\n")
+    return True
+
+
+def open_saved_report(project: str, run: str, opener=None) -> Path | None:
+    """Open the run's saved HTML report in the default browser WITHOUT regenerating
+    it. Returns the report path, or None (with a message) when there is none.
+    `opener` replaces webbrowser.open (used by the tests)."""
+    path = run_dir_of(project, run) / f"report_{run}.html"
+    if not path.is_file():
+        print(f"\n  {project}/{run} has no saved report. Use 'Generate report' first.\n")
+        return None
+    if opener is None:
+        import webbrowser
+        opener = webbrowser.open
+    opener(path.resolve().as_uri())
+    print(f"\n  Opened {path}\n")
+    return path
+
+
 def choose_run_from(project: str, runs: list[str]) -> str | None:
     """Pick one run from an already-filtered list, labelled with its mesh/
     solved state. Shared by choose_run() (no filtering) and the run-analysis
@@ -201,11 +259,7 @@ def choose_run_from(project: str, runs: list[str]) -> str | None:
 
     labels = []
     for run in runs:
-        marks = []
-        if has_mesh(project, run):
-            marks.append("meshed")
-        if has_results(project, run):
-            marks.append("solved")
+        marks = run_marks(project, run)
         labels.append((run, f"{run}" + (f"   ({', '.join(marks)})" if marks else "")))
     return choose(f"Which run of {project}?", labels)
 
@@ -243,9 +297,13 @@ def project_menu(project: str) -> None:
             actions.append(("run", "Run an analysis"))
         if any(has_mesh(project, r) for r in list_runs(project)):
             actions.append(("mesh", "View the mesh"))
+        if any(has_summary(project, r) for r in list_runs(project)):
+            actions.append(("summary", "Show run summary  -  what a run did and found"))
         if any(has_results(project, r) for r in list_runs(project)):
             actions.append(("results", "View results"))
             actions.append(("report", "Generate report"))
+            if any(has_report(project, r) for r in list_runs(project)):
+                actions.append(("open_report", "Open a saved report"))
             actions.append(("paraview", "Open results in ParaView"))
             actions.append(("converge", "Check mesh convergence  -  is the mesh fine enough?"))
             actions.append(("check", "Check solver determinism"))
@@ -346,6 +404,16 @@ def _project_action(project: str, action: str) -> bool:
         run = choose_run(project, require_results=True)
         if run:
             generate_report_menu(project, run)
+    elif action == "summary":
+        runs = [r for r in list_runs(project) if has_summary(project, r)]
+        run = choose_run_from(project, runs)
+        if run:
+            show_run_summary(project, run)
+    elif action == "open_report":
+        runs = [r for r in list_runs(project) if has_report(project, r)]
+        run = choose_run_from(project, runs)
+        if run:
+            open_saved_report(project, run)
     elif action == "paraview":
         run = choose_run(project, require_results=True)
         if run:
@@ -1994,27 +2062,10 @@ def new_project(name: str) -> int:
     for sub in ("geometry", "tagging", "runs"):
         (project_dir / sub).mkdir(parents=True)
 
-    (project_dir / "project_config.py").write_text(
-        f'"""\n'
-        f"{slug}\n"
-        f"\n"
-        f"Settings shared by every run of this part. Anything that changes\n"
-        f"between runs belongs in that run's own run_config.py instead.\n"
-        f"\n"
-        f"Units are {cfg.UNIT_SYSTEM}: lengths in mm, forces in N, stresses and\n"
-        f"pressures in MPa.\n"
-        f'"""\n'
-        f"\n"
-        f'PROJECT_NAME = "{slug}"\n'
-        f"\n"
-        f"DEFAULT_ELEMENT_SIZE = 5.0\n"
-        f'"""Fallback element size in mm. Setting up a run suggests one from the\n'
-        f'geometry and overrides this, so it rarely matters."""\n'
-        f"\n"
-        f"CURVATURE_ELEMENTS = 12\n"
-        f'"""Elements placed around a full turn of curvature. Higher values\n'
-        f'resolve fillets and holes more finely."""\n',
-        encoding="utf-8",
+    from core import project_files
+
+    (project_dir / project_files.PROJECT_CONFIG_NAME).write_text(
+        project_files.project_config_text(slug), encoding="utf-8"
     )
 
     print()
@@ -2096,11 +2147,7 @@ def main(argv: list[str]) -> int:
                 flags.append("not tagged")
             print(f"  {project}" + (f"   [{', '.join(flags)}]" if flags else ""))
             for run in list_runs(project):
-                marks = []
-                if has_mesh(project, run):
-                    marks.append("meshed")
-                if has_results(project, run):
-                    marks.append("solved")
+                marks = run_marks(project, run)
                 print(f"      {run:<16} {', '.join(marks) or 'not run'}")
         print()
         return 0

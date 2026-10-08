@@ -336,6 +336,12 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
             or snapshot.loads != norm["loads"]):
         raise PipelineError("Internal check failed: the rendered run_config.py does not read back "
                             "as the given configuration. Nothing was written.")
+    # The menu lists a project only if it has project_config.py (and needs runs/):
+    # create what is missing, exactly as the menu's "Create a new project" would.
+    from core import project_files
+    for created in project_files.ensure_project_files(project_dir):
+        log.info("Created %s in %s (the menu needs it to list the project)", created, project_dir.name)
+        print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
     run_dir = project_dir / "runs" / run_name
     run_dir.mkdir(parents=True)
     path = run_dir / "run_config.py"
