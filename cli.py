@@ -98,7 +98,13 @@ def has_built_mesh(project: str, run: str) -> bool:
     """
     from meshing import mesh_run_state
     run_dir = PROJECTS_DIR / project / "runs" / run
-    return mesh_run_state.load_state(run_dir) is not None
+    # A tracked state with no mesh.msh behind it is not a built mesh: the
+    # staleness check (meshing.mesh_state.check_mesh_current) reports exactly
+    # that as "mesh state exists but mesh.msh is missing" and run.py refuses
+    # to solve it, so the menu must not offer "Run an analysis" for it. (A
+    # mesh that exists but is out of date for other reasons is still shown,
+    # and labelled, so the person can see why a solve is refused.)
+    return mesh_run_state.load_state(run_dir) is not None and (run_dir / "mesh.msh").is_file()
 
 
 def has_geometry(project: str) -> bool:

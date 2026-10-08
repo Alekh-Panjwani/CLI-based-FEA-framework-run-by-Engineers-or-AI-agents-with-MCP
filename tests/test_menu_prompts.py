@@ -340,3 +340,35 @@ class ClosedInputDoesNotLoopTests(MenuTestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+
+class BuiltMeshRuleTests(MenuTestCase):
+    """4.4: a tracked mesh state without its mesh.msh is not a built mesh, so
+    the project menu does not offer 'Run an analysis' for it (run.py would
+    refuse it with 'mesh state exists but mesh.msh is missing')."""
+
+    def setUp(self):
+        super().setUp()
+        (self.project_dir / "geometry" / "p.step").write_text("x")
+        self.state = self.run_dir("r1") / "mesh_state.json"
+        self.state.write_text('{"state_version": 1, "built": true, "mesher_type": "tet", '
+                              '"element_size": 5.0, "stats": {}}', encoding="utf-8")
+
+    def menu_text(self):
+        with typed("/q") as (_, out), self.assertRaises(SystemExit):
+            cli.project_menu("proj")
+        return out.getvalue()
+
+    def test_state_without_mesh_file_is_not_built(self):
+        self.assertFalse(cli.has_built_mesh("proj", "r1"))
+        self.assertNotIn("Run an analysis", self.menu_text())
+
+    def test_state_with_mesh_file_is_built_and_offered(self):
+        (self.run_dir("r1") / "mesh.msh").write_text("mesh")
+        self.assertTrue(cli.has_built_mesh("proj", "r1"))
+        self.assertIn("Run an analysis", self.menu_text())
+
+    def test_mesh_file_without_state_is_not_built(self):
+        self.state.unlink()
+        (self.run_dir("r1") / "mesh.msh").write_text("mesh")
+        self.assertFalse(cli.has_built_mesh("proj", "r1"))
