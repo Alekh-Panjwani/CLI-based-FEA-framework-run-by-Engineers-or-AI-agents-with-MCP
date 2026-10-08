@@ -157,23 +157,107 @@ def opening_size(volume: float, target_nodes: int, thinnest: float,
     return max(round(c * (volume / target_nodes) ** (1.0 / 3.0), 3), floor)
 
 
+FLAT_EXPONENT = 0.05
+"""PROVISIONAL. A fitted exponent at or below this means the node count does not
+respond to the element size (a smooth solid has about 3): treated as flat."""
+
+
+def fit_power_law(history: list[tuple[int, float, int]],
+                  target_nodes: int) -> tuple[float, float] | None:
+    """Fit nodes = a * h**(-p) through the two measured points nearest the target
+    (nearest in log of the node count) and return (p, a). None when the fit is
+    degenerate: fewer than two points, equal sizes, or a non-positive count."""
+    pts = [(h, n) for _, h, n in history if h > 0 and n > 0]
+    if len(pts) < 2:
+        return None
+    pts.sort(key=lambda hn: abs(math.log(hn[1] / target_nodes)))
+    (h1, n1), (h2, n2) = pts[0], pts[1]
+    if h1 == h2:
+        return None
+    p = math.log(n2 / n1) / math.log(h1 / h2)          # n = a h^-p
+    a = n1 * h1 ** p
+    if not (math.isfinite(p) and math.isfinite(a)):
+        return None
+    return p, a
+
+
+def next_size(history: list[tuple[int, float, int]], target_nodes: int, h: float,
+              nodes: int) -> tuple[float, float | None]:
+    """The size to try next and the fitted exponent p (None when the cube-root
+    rule was used). Iteration 2 has one point: cube-root rule. From two points on:
+    the power law through the two points nearest the target, solved for the target
+    count; a degenerate fit falls back to the cube-root rule. The result is NOT
+    clamped here (the caller checks it against the bounds and stops early)."""
+    fit = fit_power_law(history, target_nodes)
+    if fit is not None:
+        p, a = fit
+        if p > FLAT_EXPONENT:
+            try:
+                return (a / target_nodes) ** (1.0 / p), p
+            except OverflowError:
+                pass
+        return float("inf"), p              # flat or inverted: no finite size reaches it
+    return h * (nodes / target_nodes) ** (1.0 / 3.0), None
+
+
+def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p) -> policy.ResourceStop:
+    nearest_h, nearest_n = min(((h, n) for _, h, n in history),
+                               key=lambda hn: abs(math.log(max(hn[1], 1) / target_nodes)))
+    if math.isfinite(h_needed):
+        need = f"{h_needed:.4g} mm"
+    else:
+        need = "no finite size (the node count does not fall as the size grows)"
+    side = "finer than" if h_needed < floor else "coarser than"
+    bound = floor if h_needed < floor else max_size
+    bound_name = ("the finest allowed size (thickness / 8)" if h_needed < floor
+                  else "the largest sensible size (half the part's longest dimension)")
+    steps = ", ".join(f"{h:g} mm -> {n:,}" for _, h, n in history)
+    return policy.ResourceStop(
+        policy.stop_message(
+            f"SIZING TARGET UNREACHABLE: node count is almost insensitive to element "
+            f"size here (fitted exponent p = {p:.2f}; a smooth solid has p near 3), so "
+            f"the {target_nodes:,}-node target would need a size {side} {bound_name} "
+            f"({bound:g} mm). The sizing loop stopped after {len(history)} iteration(s) "
+            f"instead of spending the rest. The mesh on disk is the LAST one built.",
+            f"nearest achievable {nearest_n:,} nodes at {nearest_h:g} mm "
+            f"(measured: {steps}); size needed for the target: {need}",
+            f"{target_nodes:,}-node target, size within [{floor:g}, {max_size:g}] mm",
+            ["raise the budget: approve a node count near the nearest achievable one",
+             f"accept the nearest achievable mesh ({nearest_n:,} nodes) knowingly, or "
+             f"choose another target or element size with --size"]),
+        reason="target_unreachable",
+    )
+
+
 def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
                 thinnest: float, c: float = policy.SIZING_C,
-                first_size: float | None = None) -> tuple[float, int, list[tuple[int, float, int]], str]:
+                first_size: float | None = None,
+                max_size: float | None = None) -> tuple[float, int, list[tuple[int, float, int]], str]:
     """Steps 3 to 5. `build(h)` meshes at size h and returns the node count.
+
+    Iteration 1 uses the cube-root opening size; iteration 2 the cube-root update
+    (one point only); from two measured points on, the update is a power-law fit
+    through the two points nearest the target (fit_power_law, next_size). Every
+    size is clamped to [t/8, max_size]. If the fit says the target needs a size
+    outside those bounds the loop stops AT ONCE with a ResourceStop
+    (reason "target_unreachable", exit 3).
 
     Returns:
         (size, nodes, history, note) for the LAST mesh built (the one on disk).
         note says why the loop stopped: "within 30 percent of the target",
         "at the finest allowed size (thickness / 8)", "no change in size" or
         "iteration limit".
+
+    Raises:
+        ResourceStop: the target is unreachable within the bounds.
     """
     floor = round(thinnest / policy.FLOOR_DIVISOR, 3)
+    ceiling_size = float("inf") if max_size is None else max(round(max_size, 3), floor)
     h = first_size if first_size is not None else opening_size(volume, target_nodes, thinnest, c)
     history: list[tuple[int, float, int]] = []
     note = "iteration limit"
     for iteration in range(1, policy.MAX_ITERATIONS + 1):
-        h = max(round(h, 3), floor)
+        h = min(max(round(h, 3), floor), ceiling_size)
         nodes = int(build(h))
         history.append((iteration, h, nodes))
         log.info("Sizing iteration %d: %g mm -> %d nodes (target %d)", iteration, h, nodes, target_nodes)
@@ -185,7 +269,12 @@ def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
         if h <= floor and nodes < low:
             note = "at the finest allowed size (thickness / 8)"
             break
-        h_new = max(round(h * (nodes / target_nodes) ** (1.0 / 3.0), 3), floor)
+        if iteration == policy.MAX_ITERATIONS:
+            break
+        h_new, p = next_size(history, target_nodes, h, nodes)
+        if p is not None and not (floor <= h_new <= ceiling_size):
+            raise _unreachable(history, target_nodes, thinnest, floor, ceiling_size, h_new, p)
+        h_new = min(max(round(h_new, 3), floor), ceiling_size)
         if h_new == h:
             note = "no change in size"
             break
@@ -328,7 +417,8 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
         final_size, note, iterations = size, "size given by the caller", 1
     else:
         target = int(target_nodes) if target_nodes else policy.target_nodes(kind)
-        final_size, nodes, history, note = sizing_loop(build, target, measure.volume, measure.thinnest)
+        final_size, nodes, history, note = sizing_loop(
+            build, target, measure.volume, measure.thinnest, max_size=measure.spans[-1] / 2.0)
         iterations = len(history)
 
     # Step 6 (and the memory estimate), then step 7.
@@ -417,7 +507,8 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
         final_size, history, note = size, [(1, size, nodes_for(size))], "size given by the caller"
     else:
         target = int(target_nodes) if target_nodes else policy.target_nodes(kind)
-        final_size, _, history, note = sizing_loop(nodes_for, target, measure.volume, thinnest)
+        final_size, _, history, note = sizing_loop(
+            nodes_for, target, measure.volume, thinnest, max_size=measure.spans[-1] / 2.0)
 
     divisions = hex_divisions_for_size(final_size, axial, la, lb)
     predicted = hex_node_count(*divisions)
