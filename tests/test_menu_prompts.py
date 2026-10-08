@@ -1,0 +1,266 @@
+"""
+Scripted-typing tests of the real menus in cli.py: the delete menus, the
+results/report/convergence menus and the project menu's main-menu hint.
+execute() and execute_module() are replaced by recorders so nothing runs.
+
+Run with:
+    python -m unittest tests.test_menu_prompts -v
+"""
+
+import contextlib
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import cli
+from core import prompts
+from tests._scripted import typed
+
+HINT = "/b back      /q quit"
+
+
+class MenuTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.projects = Path(tmp.name) / "projects"
+        self.project_dir = self.projects / "proj"
+        (self.project_dir / "geometry").mkdir(parents=True)
+        (self.project_dir / "project_config.py").write_text("PROJECT_NAME='proj'\n")
+        for run in ("r1", "r2"):
+            run_dir = self.project_dir / "runs" / run
+            (run_dir / "results").mkdir(parents=True)
+            (run_dir / "run_config.py").write_text("MATERIAL='x'\n")
+            (run_dir / "results" / f"proj_{run}.frd").write_text("frd")
+        self.calls = []
+
+        def record(script, arguments):
+            self.calls.append((script, list(arguments)))
+            return 0
+
+        patches = [
+            mock.patch.object(cli, "PROJECTS_DIR", self.projects),
+            mock.patch.object(cli, "execute", record),
+            mock.patch.object(cli, "execute_module", record),
+            mock.patch.object(cli, "_vtu_field_choices", lambda p, r: [
+                ("U", "Displacement (U)"), ("S_Mises", "von Mises stress (S_Mises)"),
+                ("RF", "Reaction force (RF)")]),
+            mock.patch.object(cli, "_increment_choices", lambda p, r: [
+                ("last", "Last"), ("1", "Increment 1")]),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_dir(self, run):
+        return self.project_dir / "runs" / run
+
+
+class DeleteRunMenuTests(MenuTestCase):
+    def test_yes_deletes_the_chosen_run(self):
+        with typed("1", "y") as (_, out):
+            cli.delete_run_menu("proj")
+        self.assertFalse(self.run_dir("r1").exists())
+        self.assertTrue(self.run_dir("r2").exists())
+        self.assertIn(HINT, out.getvalue())
+
+    def test_default_answer_keeps_the_run(self):
+        with typed("1", ""):
+            cli.delete_run_menu("proj")
+        self.assertTrue(self.run_dir("r1").exists())
+
+    def test_plain_words_at_the_confirmation_do_not_delete(self):
+        for word in ("b", "q", "quit", "yep"):
+            with typed("1", word, "n"):
+                cli.delete_run_menu("proj")
+            self.assertTrue(self.run_dir("r1").exists(), word)
+
+    def test_slash_b_at_the_list_returns_and_slash_q_leaves_the_program(self):
+        with typed("/b"):
+            cli.delete_run_menu("proj")
+        with typed("/q"), self.assertRaises(SystemExit) as caught:
+            cli.delete_run_menu("proj")
+        self.assertEqual(caught.exception.code, 0)
+        self.assertTrue(self.run_dir("r1").exists())
+
+    def test_plain_back_at_the_list_returns(self):
+        with typed("b"):
+            cli.delete_run_menu("proj")
+        self.assertTrue(self.run_dir("r1").exists())
+
+    def test_slash_commands_at_the_confirmation_cancel_without_deleting(self):
+        for command, exc in (("/b", prompts.GoBack), ("/q", prompts.ChainCancelled)):
+            with typed("1", command), self.assertRaises(exc):
+                cli.delete_run_menu("proj")
+            self.assertTrue(self.run_dir("r1").exists())
+
+    def test_closed_input_at_the_confirmation_does_not_delete(self):
+        with typed("1"), self.assertRaises(SystemExit):
+            cli.delete_run_menu("proj")
+        self.assertTrue(self.run_dir("r1").exists())
+
+
+class DeleteProjectMenuTests(MenuTestCase):
+    def test_typing_the_name_deletes(self):
+        with typed("proj") as (_, out):
+            self.assertTrue(cli.delete_project_menu("proj"))
+        self.assertFalse(self.project_dir.exists())
+        self.assertIn(HINT, out.getvalue())
+
+    def test_wrong_text_including_plain_words_does_not_delete(self):
+        for word in ("", "q", "quit", "b", "PROJ"):
+            with typed(word):
+                self.assertFalse(cli.delete_project_menu("proj"))
+            self.assertTrue(self.project_dir.exists(), word)
+
+    def test_slash_commands_cancel_without_deleting(self):
+        for command, exc in (("/b", prompts.GoBack), ("/q", prompts.ChainCancelled)):
+            with typed(command), self.assertRaises(exc):
+                cli.delete_project_menu("proj")
+            self.assertTrue(self.project_dir.exists())
+
+
+class ViewResultsMenuTests(MenuTestCase):
+    def test_full_run_builds_the_viewer_command(self):
+        with typed("", "", "", ""):
+            cli.view_results_menu("proj", "r1")
+        script, args = self.calls[-1]
+        self.assertEqual(script, "view.py")
+        self.assertEqual(args[:3], ["projects/proj", "r1", "--results"])
+        self.assertIn("S_Mises", args)
+
+    def test_custom_scale_is_read_as_a_number(self):
+        with typed("2", "4", "oops", "2.5", "", ""):
+            cli.view_results_menu("proj", "r1")
+        args = self.calls[-1][1]
+        self.assertEqual(args[args.index("--scale") + 1], "2.5")
+
+    def test_closed_input_at_the_custom_scale_leaves_cleanly(self):
+        with typed("2", "4"), self.assertRaises(SystemExit):
+            cli.view_results_menu("proj", "r1")
+        self.assertEqual(self.calls, [])
+
+    def test_commands_cancel_without_running_the_viewer(self):
+        for command in ("/b", "/q"):
+            with typed(command), self.assertRaises((prompts.GoBack, prompts.ChainCancelled)):
+                cli.view_results_menu("proj", "r1")
+        self.assertEqual(self.calls, [])
+
+    def test_hint_on_every_question(self):
+        with typed("", "", "", "") as (_, out):
+            cli.view_results_menu("proj", "r1")
+        self.assertGreaterEqual(out.getvalue().count(HINT), 4)
+
+
+class GenerateReportMenuTests(MenuTestCase):
+    def test_default_fields(self):
+        with typed(""):
+            cli.generate_report_menu("proj", "r1")
+        args = self.calls[-1][1]
+        self.assertEqual(args[args.index("--fields") + 1], "U,S_Mises")
+
+    def test_all_and_list(self):
+        with typed("all"):
+            cli.generate_report_menu("proj", "r1")
+        self.assertEqual(self.calls[-1][1][-1], "U,S_Mises,RF")
+        with typed("3, 1"):
+            cli.generate_report_menu("proj", "r1")
+        self.assertEqual(self.calls[-1][1][-1], "RF,U")
+
+    def test_bad_input_reasks(self):
+        with typed("9", "1,1", "x", "2") as (scripted, out):
+            cli.generate_report_menu("proj", "r1")
+        self.assertEqual(self.calls[-1][1][-1], "S_Mises")
+        self.assertEqual(len(scripted.prompts), 4)
+
+    def test_commands_cancel_and_plain_words_are_just_bad_input(self):
+        with typed("/b"), self.assertRaises(prompts.GoBack):
+            cli.generate_report_menu("proj", "r1")
+        with typed("/q"), self.assertRaises(prompts.ChainCancelled):
+            cli.generate_report_menu("proj", "r1")
+        with typed("q", "1") as (scripted, out):
+            cli.generate_report_menu("proj", "r1")
+        self.assertEqual(len(scripted.prompts), 2)
+        self.assertEqual(len(self.calls), 1)  # only the last, valid answer ran
+
+    def test_closed_input_does_not_loop(self):
+        with typed(), self.assertRaises(SystemExit):
+            cli.generate_report_menu("proj", "r1")
+        self.assertEqual(self.calls, [])
+
+
+class ConvergenceMenuTests(MenuTestCase):
+    def setUp(self):
+        super().setUp()
+        from tools import convergence
+        self.studies = []
+        patches = [
+            mock.patch.object(convergence, "run_convergence_study",
+                              lambda **kw: self.studies.append(kw) or {"failed": []}),
+            mock.patch.object(convergence, "existing_study_sizes", lambda *a: []),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_sizes_are_read_and_solved(self):
+        with typed("1", "5,4", "b") as (_, out):
+            cli.convergence_menu("proj", "r1")
+        self.assertEqual(self.studies[0]["sizes"], [5.0, 4.0])
+        self.assertIn(HINT, out.getvalue())
+
+    def test_slash_b_at_the_sizes_prompt_returns_to_the_convergence_menu(self):
+        with typed("1", "/b", "b") as (_, out):
+            cli.convergence_menu("proj", "r1")
+        self.assertEqual(self.studies, [])
+        self.assertIn("Cancelled", out.getvalue())
+
+    def test_plain_back_at_the_sizes_prompt_is_not_a_command(self):
+        with typed("1", "b", "b") as (_, out):
+            cli.convergence_menu("proj", "r1")
+        self.assertEqual(self.studies, [])
+        self.assertIn("Could not parse 'b'", out.getvalue())
+
+    def test_slash_q_at_the_menu_leaves_the_program(self):
+        with typed("/q"), self.assertRaises(SystemExit) as caught:
+            cli.convergence_menu("proj", "r1")
+        self.assertEqual(caught.exception.code, 0)
+
+    def test_view_runs_the_report_only_command(self):
+        manifest = {"sizes": [{"run_name": "r1_converge_5mm", "size": 5}]}
+        with mock.patch.object(cli, "_convergence_manifest", lambda p, r: manifest):
+            with typed("3", "b"):
+                cli.convergence_menu("proj", "r1")
+        self.assertIn("--report-only", self.calls[-1][1])
+
+
+class MainMenuHintTests(MenuTestCase):
+    def test_main_menu_shows_only_quit(self):
+        (self.project_dir / "geometry" / "p.step").write_text("x")
+        with typed("b") as (_, out):
+            self.assertEqual(cli.interactive(), 0)
+        text = out.getvalue()
+        self.assertIn("/q quit", text)
+        self.assertNotIn("/b back", text)
+
+    def test_project_menu_shows_both_commands_and_slash_q_exits(self):
+        with typed("/q") as (_, out), self.assertRaises(SystemExit):
+            cli.project_menu("proj")
+        self.assertIn(HINT, out.getvalue())
+
+    def test_cancelled_action_returns_to_the_project_menu(self):
+        # "Delete a run" then /q at the list: a menu screen, so the program
+        # leaves; but a chain command inside an action returns to the menu.
+        with mock.patch.object(cli, "delete_run_menu", side_effect=prompts.ChainCancelled), \
+                typed("/b") as (scripted, out):
+            actions = None
+            # find the number of "Delete a run" in the printed menu is fragile;
+            # drive _project_action through the guard directly instead.
+            result = prompts.cancelled_guard(lambda: cli._project_action("proj", "delete_run"))
+        self.assertIsNone(result)
+
+
+if __name__ == "__main__":
+    unittest.main()

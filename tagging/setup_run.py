@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from core import pipeline_config as cfg
+from core import prompts
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
@@ -53,7 +54,7 @@ def ask_choice(question: str, options: list[tuple[str, str]], default: int = 1) 
         print(f"      {index}. {label}{marker}")
 
     while True:
-        answer = _input(f"  > [{default}] ").strip()
+        answer = prompts.read_answer(f"  > [{default}] ", reader=_reader)
         if not answer:
             return options[default - 1][0]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
@@ -102,7 +103,7 @@ def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) ->
         print(f"      {index}. {label}{marker}")
 
     while True:
-        answer = _input(f"  > [{default}] ").strip()
+        answer = prompts.read_answer(f"  > [{default}] ", reader=_reader)
         if not answer:
             return options[default - 1][0]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
@@ -127,26 +128,17 @@ def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) ->
 def ask_number(question: str, default: float | None = None,
                allow_negative: bool = True) -> float:
     """Ask for a number, with an optional default."""
-    suffix = f" [{default:g}]" if default is not None else ""
-    while True:
-        answer = _input(f"  {question}{suffix} > ").strip()
-        if not answer and default is not None:
-            return float(default)
-        try:
-            value = float(answer)
-        except ValueError:
-            print("      That is not a number.")
-            continue
-        if not allow_negative and value <= 0:
-            print("      Must be greater than zero.")
-            continue
-        return value
+    return prompts.ask_number(question, default, allow_negative, reader=_reader)
 
 
 def ask_text(question: str, default: str = "") -> str:
-    suffix = f" [{default}]" if default else ""
-    answer = _input(f"  {question}{suffix} > ").strip()
-    return answer or default
+    return prompts.ask_text(question, default, reader=_reader)
+
+
+def _reader(prompt: str) -> str:
+    """Looks _input up at call time, so tests that patch setup_run._input
+    keep working."""
+    return _input(prompt)
 
 
 def _input(prompt: str) -> str:
@@ -1126,6 +1118,11 @@ if __name__ == "__main__":
     import sys
     try:
         sys.exit(main())
+    except (prompts.GoBack, prompts.ChainCancelled):
+        # Typed /b at the first question or /q anywhere: a normal return to
+        # the menu, nothing written.
+        print("\n  Cancelled. Nothing was written.\n")
+        sys.exit(0)
     except PipelineError as exc:
         print(f"\n  {exc}\n")
         sys.exit(1)

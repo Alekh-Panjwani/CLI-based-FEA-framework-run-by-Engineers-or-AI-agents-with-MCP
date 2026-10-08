@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+import cli
 from core.logging_setup import PipelineError
 from viewing import fields as field_catalogue
 from viewing import view_settings
@@ -391,31 +392,12 @@ class ViewSettingsTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 # Multi-selection parsing ("1,3", "all", "1,1", "9", "a")
 #
-# cli.py's generate_report_menu() parses interactively via input(); this
-# exercises the exact same validation rules as a pure function so they are
-# unit-testable without driving stdin.
+# cli.parse_field_selection() is the real function generate_report_menu()
+# calls; these tests drive it directly (they used to test a re-implemented
+# copy of it).
 # --------------------------------------------------------------------------- #
 
-def _parse_multiselect(raw: str, n_choices: int) -> list[int]:
-    """
-    Mirrors cli.py's generate_report_menu() validation exactly: parse a
-    comma-separated list of 1-based indices, rejecting anything that is not
-    a clean integer list, any index out of 1..n_choices, and any repeated
-    index. Raises ValueError with a message on the first problem found,
-    matching the menu's own reprompt conditions.
-    """
-    try:
-        indices = [int(part.strip()) for part in raw.split(",") if part.strip()]
-    except ValueError:
-        raise ValueError(f"Could not parse '{raw}' as a comma-separated list of numbers")
-    if not indices:
-        raise ValueError("Enter at least one number, or 'all'")
-    out_of_range = [i for i in indices if not (1 <= i <= n_choices)]
-    if out_of_range:
-        raise ValueError(f"{out_of_range} is out of range (1 to {n_choices})")
-    if len(set(indices)) != len(indices):
-        raise ValueError("The same number was entered more than once")
-    return indices
+_parse_multiselect = cli.parse_field_selection
 
 
 class MultiSelectParsingTests(unittest.TestCase):

@@ -42,6 +42,7 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
+from core import prompts
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 
@@ -153,87 +154,36 @@ def execute_module(module: str, arguments: list[str]) -> int:
 # Interactive menu
 # --------------------------------------------------------------------------- #
 
-def choose(prompt: str, options: list[tuple[str, str]]) -> str | None:
+def choose(prompt: str, options: list[tuple[str, str]], *,
+           show_back: bool = True, chain: bool = False) -> str | None:
     """
     Present a numbered menu and return the chosen key.
 
     Args:
         prompt: Heading shown above the options.
         options: List of (key, label) pairs.
+        show_back: False on the main menu, where only "/q quit" is shown.
+        chain: True when the menu is one question of a chain: back then raises
+            prompts.GoBack and quit raises prompts.ChainCancelled.
 
     Returns:
-        The chosen key, or None if the user went back or quit.
+        The chosen key, or None if the user went back. Quit leaves the
+        program (exit code 0). The reading rules live in core.prompts.
     """
-    print()
-    print(prompt)
-    print("-" * max(len(prompt), 40))
-    for index, (_, label) in enumerate(options, start=1):
-        print(f"  {index:>2}. {label}")
-    print("   b. back      q. quit")
-    print()
-
-    while True:
-        try:
-            answer = input("  > ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            raise SystemExit(0)
-
-        if answer in ("q", "quit", "exit"):
-            raise SystemExit(0)
-        if answer in ("b", "back", ""):
-            return None
-        if answer.isdigit() and 1 <= int(answer) <= len(options):
-            return options[int(answer) - 1][0]
-        print(f"  Enter 1 to {len(options)}, or b to go back, or q to quit.")
+    return prompts.choose(prompt, options, show_back=show_back, chain=chain)
 
 
-def choose_with_default(prompt: str, options: list[tuple[str, str]], default_index: int = 1) -> str:
+def choose_with_default(prompt: str, options: list[tuple[str, str]],
+                        default_index: int = 1) -> str:
     """
-    Present a numbered menu where bare Enter accepts a shown default,
-    rather than choose()'s own "blank means go back" convention.
+    Numbered menu where bare Enter accepts the shown default, for use inside a
+    linear multi-step wizard (choose()'s blank-means-back is wrong there: a
+    blank answer partway through would silently discard every earlier answer).
 
-    choose()'s blank-means-back behaviour is right for this project's
-    top-level project/action menus, where stepping back out of a submenu
-    is a sensible thing for Enter to do. It is the wrong tool inside a
-    linear multi-step wizard (hex mesh setup): a blank answer partway
-    through such a flow silently discarded every prior answer and
-    aborted back to the mesh menu with nothing built - a real usability
-    regression against this project's own established convention
-    elsewhere (tagging/setup_run.py's ask_choice(), which shows a
-    bracketed "[default]" and treats bare Enter as accepting it, never
-    as aborting). This is that same convention, reused here rather than
-    reimplemented differently.
-
-    Args:
-        prompt: Heading shown above the options.
-        options: List of (key, label) pairs.
-        default_index: 1-based index of the option Enter accepts.
-
-    Returns:
-        The chosen key. Never None - there is no "back" here; an
-        invalid answer re-prompts the same question instead.
+    Never returns None: "/b" or "b" raises prompts.GoBack, "/q" or "q" raises
+    prompts.ChainCancelled; an invalid answer re-prompts.
     """
-    print()
-    print(prompt)
-    print("-" * max(len(prompt), 40))
-    for index, (_, label) in enumerate(options, start=1):
-        marker = " (default)" if index == default_index else ""
-        print(f"  {index:>2}. {label}{marker}")
-    print()
-
-    while True:
-        try:
-            answer = input(f"  > [{default_index}] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            raise SystemExit(0)
-
-        if not answer:
-            return options[default_index - 1][0]
-        if answer.isdigit() and 1 <= int(answer) <= len(options):
-            return options[int(answer) - 1][0]
-        print(f"  Enter 1 to {len(options)}, or press Enter for the default.")
+    return prompts.choose_with_default(prompt, options, default_index)
 
 
 def choose_run_from(project: str, runs: list[str]) -> str | None:
@@ -305,108 +255,119 @@ def project_menu(project: str) -> None:
         if action is None:
             return
 
-        if action == "geometry":
-            execute("view.py", [f"projects/{project}", "--geometry"])
-        elif action == "tags":
-            execute("view.py", [f"projects/{project}", "--tags"])
-        elif action == "tag":
-            execute_module("tagging.interactive", [f"projects/{project}"])
-        elif action == "untag":
-            untag_menu(project)
-        elif action == "taglist":
-            print("\n  Listing every face and edge. Note the numbers you want, then")
-            print("  record them all in one command - see the example printed at the end.\n")
-            execute_module("tagging.pick", [f"projects/{project}"])
-        elif action == "setup":
-            execute_module("tagging.setup_run", [f"projects/{project}"])
-        elif action == "edit_run":
-            run = choose_run(project)
-            if run:
-                execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
-        elif action == "copy_run":
-            copy_run_menu(project)
-        elif action == "mesh_state":
-            # Reuses meshing.mesh_run_state's persistent per-run state
-            # model and tools.mesh_menu's build/edit logic, unchanged
-            # from Part 1 - this is a menu-placement fix only. Already
-            # inside this project's own menu, so no project re-selection
-            # is needed, unlike the old top-level placement.
-            mesh_menu_project(project)
-        elif action == "run":
-            # Only runs with a built mesh are offered - this menu item is
-            # itself hidden unless at least one exists (see the action list
-            # above), and here the individual-run choice is restricted the
-            # same way, so an unmeshed run can never be selected to solve.
-            meshed_runs = [r for r in list_runs(project) if has_built_mesh(project, r)]
-            stale_runs = set()
-            unreadable_runs = {}
-            if len(meshed_runs) > 1:
-                from meshing import mesh_state as mesh_state_module
+        deleted = prompts.cancelled_guard(
+            lambda: _project_action(project, action), "Cancelled - nothing was changed."
+        )
+        if deleted:
+            return
 
-                for r in meshed_runs:
-                    try:
-                        ok, _reason = mesh_state_module.check_mesh_current(PROJECTS_DIR / project, r)
-                    except PipelineError as exc:
-                        # The check could not be made at all (for example an
-                        # unreadable project_config.py): not the same thing
-                        # as a stale mesh, and never shown as current.
-                        unreadable_runs[r] = str(exc)
-                        continue
-                    if not ok:
-                        stale_runs.add(r)
-                for message in dict.fromkeys(unreadable_runs.values()):
-                    print(f"\n{message}\n")
-            if stale_runs or unreadable_runs:
-                labels = [
-                    (r, f"{r}" + (
-                        "   (CANNOT CHECK - see the message above)" if r in unreadable_runs
-                        else "   (OUT OF DATE)" if r in stale_runs else ""
-                    ))
-                    for r in meshed_runs
-                ]
-                run = choose(f"Which run of {project}?", labels) if len(labels) > 1 else labels[0][0]
-            else:
-                run = choose_run_from(project, meshed_runs)
-            if run:
-                verbosity = choose(
-                    "Terminal output?",
-                    [("clean", "Clean (default) - full detail still goes to the run's log file"),
-                     ("verbose", "Verbose - print everything to the terminal too")],
-                )
-                arguments = [f"projects/{project}", run]
-                if verbosity == "verbose":
-                    arguments.append("--verbose")
-                execute("run.py", arguments)
-        elif action == "mesh":
-            run = choose_run(project)
-            if run:
-                view_run_mesh(project, run)
-        elif action == "results":
-            run = choose_run(project, require_results=True)
-            if run:
-                view_results_menu(project, run)
-        elif action == "report":
-            run = choose_run(project, require_results=True)
-            if run:
-                generate_report_menu(project, run)
-        elif action == "paraview":
-            run = choose_run(project, require_results=True)
-            if run:
-                execute("view.py", [f"projects/{project}", run, "--paraview"])
-        elif action == "converge":
-            run = choose_run(project, require_results=True)
-            if run:
-                convergence_menu(project, run)
-        elif action == "check":
-            run = choose_run(project, require_results=True)
-            if run:
-                execute_module("tools.check_solver_determinism",
-                               [f"projects/{project}", run, "--sweep"])
-        elif action == "delete_run":
-            delete_run_menu(project)
-        elif action == "delete_project":
-            if delete_project_menu(project):
-                return
+
+def _project_action(project: str, action: str) -> bool:
+    """Run one project-menu action. True means the project was deleted. A
+    prompts.GoBack / ChainCancelled escaping from here is a normal return to
+    the menu (see prompts.cancelled_guard), not an error."""
+    if action == "geometry":
+        execute("view.py", [f"projects/{project}", "--geometry"])
+    elif action == "tags":
+        execute("view.py", [f"projects/{project}", "--tags"])
+    elif action == "tag":
+        execute_module("tagging.interactive", [f"projects/{project}"])
+    elif action == "untag":
+        untag_menu(project)
+    elif action == "taglist":
+        print("\n  Listing every face and edge. Note the numbers you want, then")
+        print("  record them all in one command - see the example printed at the end.\n")
+        execute_module("tagging.pick", [f"projects/{project}"])
+    elif action == "setup":
+        execute_module("tagging.setup_run", [f"projects/{project}"])
+    elif action == "edit_run":
+        run = choose_run(project)
+        if run:
+            execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
+    elif action == "copy_run":
+        copy_run_menu(project)
+    elif action == "mesh_state":
+        # Reuses meshing.mesh_run_state's persistent per-run state
+        # model and tools.mesh_menu's build/edit logic, unchanged
+        # from Part 1 - this is a menu-placement fix only. Already
+        # inside this project's own menu, so no project re-selection
+        # is needed, unlike the old top-level placement.
+        mesh_menu_project(project)
+    elif action == "run":
+        # Only runs with a built mesh are offered - this menu item is
+        # itself hidden unless at least one exists (see the action list
+        # above), and here the individual-run choice is restricted the
+        # same way, so an unmeshed run can never be selected to solve.
+        meshed_runs = [r for r in list_runs(project) if has_built_mesh(project, r)]
+        stale_runs = set()
+        unreadable_runs = {}
+        if len(meshed_runs) > 1:
+            from meshing import mesh_state as mesh_state_module
+
+            for r in meshed_runs:
+                try:
+                    ok, _reason = mesh_state_module.check_mesh_current(PROJECTS_DIR / project, r)
+                except PipelineError as exc:
+                    # The check could not be made at all (for example an
+                    # unreadable project_config.py): not the same thing
+                    # as a stale mesh, and never shown as current.
+                    unreadable_runs[r] = str(exc)
+                    continue
+                if not ok:
+                    stale_runs.add(r)
+            for message in dict.fromkeys(unreadable_runs.values()):
+                print(f"\n{message}\n")
+        if stale_runs or unreadable_runs:
+            labels = [
+                (r, f"{r}" + (
+                    "   (CANNOT CHECK - see the message above)" if r in unreadable_runs
+                    else "   (OUT OF DATE)" if r in stale_runs else ""
+                ))
+                for r in meshed_runs
+            ]
+            run = choose(f"Which run of {project}?", labels) if len(labels) > 1 else labels[0][0]
+        else:
+            run = choose_run_from(project, meshed_runs)
+        if run:
+            verbosity = choose(
+                "Terminal output?",
+                [("clean", "Clean (default) - full detail still goes to the run's log file"),
+                 ("verbose", "Verbose - print everything to the terminal too")],
+            )
+            arguments = [f"projects/{project}", run]
+            if verbosity == "verbose":
+                arguments.append("--verbose")
+            execute("run.py", arguments)
+    elif action == "mesh":
+        run = choose_run(project)
+        if run:
+            view_run_mesh(project, run)
+    elif action == "results":
+        run = choose_run(project, require_results=True)
+        if run:
+            view_results_menu(project, run)
+    elif action == "report":
+        run = choose_run(project, require_results=True)
+        if run:
+            generate_report_menu(project, run)
+    elif action == "paraview":
+        run = choose_run(project, require_results=True)
+        if run:
+            execute("view.py", [f"projects/{project}", run, "--paraview"])
+    elif action == "converge":
+        run = choose_run(project, require_results=True)
+        if run:
+            convergence_menu(project, run)
+    elif action == "check":
+        run = choose_run(project, require_results=True)
+        if run:
+            execute_module("tools.check_solver_determinism",
+                           [f"projects/{project}", run, "--sweep"])
+    elif action == "delete_run":
+        delete_run_menu(project)
+    elif action == "delete_project":
+        return bool(delete_project_menu(project))
+    return False
 
 
 def interactive() -> int:
@@ -430,17 +391,18 @@ def interactive() -> int:
             detail = f"{len(runs)} run(s)" + (f", {solved} solved" if solved else "")
             labels.append((project, f"{project:<24} {detail}"))
         labels.append(("__new__", "Create a new project"))
-        project = choose("Which project?", labels)
+        project = choose("Which project?", labels, show_back=False)
         if project is None:
             return 0
         if project == "__new__":
-            try:
-                name = input("\n  Name for the new project > ").strip()
-            except (EOFError, KeyboardInterrupt):
-                continue
-            if name:
-                new_project(name)
-                projects = list_projects()
+            def _create() -> None:
+                print()
+                name = prompts.ask_text("Name for the new project")
+                if name:
+                    new_project(name)
+
+            prompts.cancelled_guard(_create, "Cancelled - no project was created.")
+            projects = list_projects()
             continue
         project_menu(project)
 
@@ -724,13 +686,7 @@ def view_results_menu(project: str, run: str) -> None:
     else:
         scale_choice = choose_with_default("Deformation scale?", scale_options, 1)
         if scale_choice == "custom":
-            while True:
-                raw = input("  Scale factor > ").strip()
-                try:
-                    scale_arg = str(float(raw))
-                    break
-                except ValueError:
-                    print("  That is not a number.")
+            scale_arg = str(prompts.ask_number("Scale factor"))
         else:
             scale_arg = scale_choice
 
@@ -749,6 +705,30 @@ def view_results_menu(project: str, run: str) -> None:
     if not show_undeformed:
         arguments.append("--no-undeformed")
     execute("view.py", arguments)
+
+
+def parse_field_selection(raw: str, n_choices: int) -> list[int]:
+    """
+    Parse the report menu's comma-separated list of 1-based field numbers.
+    Raises ValueError with the message shown to the user if anything is not a
+    clean integer list, any number is outside 1..n_choices, or one repeats.
+    """
+    try:
+        indices = [int(part.strip()) for part in raw.split(",") if part.strip()]
+    except ValueError:
+        raise ValueError(
+            f"Could not parse '{raw}' as a comma-separated list of numbers, or 'all'"
+        ) from None
+    if not indices:
+        raise ValueError("Enter at least one number, or 'all'")
+    out_of_range = [i for i in indices if not (1 <= i <= n_choices)]
+    if out_of_range:
+        raise ValueError(
+            f"{', '.join(str(i) for i in out_of_range)} is out of range (1 to {n_choices})"
+        )
+    if len(set(indices)) != len(indices):
+        raise ValueError("The same number was entered more than once")
+    return indices
 
 
 def generate_report_menu(project: str, run: str) -> None:
@@ -774,11 +754,7 @@ def generate_report_menu(project: str, run: str) -> None:
     ) or "1"
 
     while True:
-        try:
-            raw = input(f"  > [{default_display}] ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return
+        raw = prompts.read_answer(f"  > [{default_display}] ")
         if not raw:
             selected_keys = default_keys or [field_choices[0][0]]
             break
@@ -786,21 +762,9 @@ def generate_report_menu(project: str, run: str) -> None:
             selected_keys = [k for k, _ in field_choices]
             break
         try:
-            indices = [int(part.strip()) for part in raw.split(",") if part.strip()]
-        except ValueError:
-            print(f"  Could not parse '{raw}' as a comma-separated list of "
-                  f"numbers, or 'all' - try again, e.g. 1,2.")
-            continue
-        if not indices:
-            print("  Enter at least one number, or 'all'.")
-            continue
-        out_of_range = [i for i in indices if not (1 <= i <= len(field_choices))]
-        if out_of_range:
-            print(f"  {', '.join(str(i) for i in out_of_range)} is out of range "
-                  f"(1 to {len(field_choices)}) - try again.")
-            continue
-        if len(set(indices)) != len(indices):
-            print("  The same number was entered more than once - try again.")
+            indices = parse_field_selection(raw, len(field_choices))
+        except ValueError as exc:
+            print(f"  {exc} - try again, e.g. 1,2.")
             continue
         selected_keys = [field_choices[i - 1][0] for i in indices]
         break
@@ -1165,122 +1129,113 @@ def convergence_menu(project: str, run: str) -> None:
         if action is None:
             return
 
-        if action == "create":
-            current_size = _current_element_size(project, run)
-            reminder = f" (your current run uses {current_size:g}mm)" if current_size else ""
-            try:
-                raw = input(
-                    f"\n  Enter mesh sizes to test, comma-separated{reminder} - "
-                    f"4 is a typical choice:\n  > "
-                ).strip()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                continue
-            if not raw:
-                print("  No sizes entered.\n")
-                continue
-            try:
-                sizes = [float(part.strip()) for part in raw.split(",") if part.strip()]
-            except ValueError:
-                print(f"  Could not parse '{raw}' as a comma-separated list of "
-                      f"numbers - try again, e.g. 5,4,3,2.5\n")
-                continue
-            if len(sizes) < 1:
-                print("  Enter at least one mesh size.\n")
-                continue
-
-            # Per-size re-solve confirmation: decided HERE, before calling
-            # into run_convergence_study(), which always (re)solves
-            # whatever it is given. A size the user declines to re-solve is
-            # simply left out of the call entirely - its existing entry and
-            # persisted run folder are untouched.
-            already_present = convergence.existing_study_sizes(PROJECTS_DIR / project, run)
-            sizes_to_solve = []
-            for size in sizes:
-                if size not in already_present or size in sizes_to_solve:
-                    sizes_to_solve.append(size)
+        try:
+            if action == "create":
+                current_size = _current_element_size(project, run)
+                reminder = f" (your current run uses {current_size:g}mm)" if current_size else ""
+                print(f"\n  Enter mesh sizes to test, comma-separated{reminder} - "
+                      f"4 is a typical choice:")
+                raw = prompts.read_answer("  > ")
+                if not raw:
+                    print("  No sizes entered.\n")
                     continue
                 try:
-                    confirm = input(
-                        f"\n  This run already has a {size:g}mm result. Re-solve "
-                        f"and overwrite it? [y/N] > "
-                    ).strip().lower()
-                except (EOFError, KeyboardInterrupt):
-                    print()
+                    sizes = [float(part.strip()) for part in raw.split(",") if part.strip()]
+                except ValueError:
+                    print(f"  Could not parse '{raw}' as a comma-separated list of "
+                          f"numbers - try again, e.g. 5,4,3,2.5\n")
                     continue
-                if confirm == "y":
-                    sizes_to_solve.append(size)
+                if len(sizes) < 1:
+                    print("  Enter at least one mesh size.\n")
+                    continue
+
+                # Per-size re-solve confirmation: decided HERE, before calling
+                # into run_convergence_study(), which always (re)solves
+                # whatever it is given. A size the user declines to re-solve is
+                # simply left out of the call entirely - its existing entry and
+                # persisted run folder are untouched.
+                already_present = convergence.existing_study_sizes(PROJECTS_DIR / project, run)
+                sizes_to_solve = []
+                for size in sizes:
+                    if size not in already_present or size in sizes_to_solve:
+                        sizes_to_solve.append(size)
+                        continue
+                    print()
+                    if prompts.ask_yes_no(
+                        f"This run already has a {size:g}mm result. Re-solve "
+                        f"and overwrite it?"
+                    ):
+                        sizes_to_solve.append(size)
+                    else:
+                        print(f"  Skipping {size:g}mm - existing result unchanged.\n")
+
+                if not sizes_to_solve:
+                    print("  Nothing to solve.\n")
+                    continue
+                if manifest is None and len(sizes_to_solve) < 2:
+                    print("  A convergence study needs at least two mesh sizes "
+                          "the first time - enter two or more.\n")
+                    continue
+
+                try:
+                    outcome = convergence.run_convergence_study(
+                        project_dir=PROJECTS_DIR / project,
+                        run_name=run,
+                        sizes=sizes_to_solve,
+                    )
+                except PipelineError as exc:
+                    print(f"\n{exc}\n")
                 else:
-                    print(f"  Skipping {size:g}mm - existing result unchanged.\n")
+                    if outcome["failed"]:
+                        print(convergence.failure_summary(outcome["failed"]))
 
-            if not sizes_to_solve:
-                print("  Nothing to solve.\n")
-                continue
-            if manifest is None and len(sizes_to_solve) < 2:
-                print("  A convergence study needs at least two mesh sizes "
-                      "the first time - enter two or more.\n")
-                continue
-
-            try:
-                outcome = convergence.run_convergence_study(
-                    project_dir=PROJECTS_DIR / project,
-                    run_name=run,
-                    sizes=sizes_to_solve,
-                )
-            except PipelineError as exc:
-                print(f"\n{exc}\n")
-            else:
-                if outcome["failed"]:
-                    print(convergence.failure_summary(outcome["failed"]))
-
-        elif action == "delete":
-            try:
-                confirm = input(
-                    f"\n  Delete the convergence study for {run}? This removes "
-                    f"every persisted mesh-size run it created. This cannot be "
-                    f"undone. [y/N] > "
-                ).strip().lower()
-            except (EOFError, KeyboardInterrupt):
+            elif action == "delete":
                 print()
-                continue
-            if confirm != "y":
-                print("  Not deleted.\n")
-                continue
-            try:
-                convergence.delete_convergence_study(PROJECTS_DIR / project, run)
-                print(f"\n  Deleted the convergence study for {run}\n")
-            except PipelineError as exc:
-                print(f"\n{exc}\n")
+                if not prompts.ask_yes_no(
+                    f"Delete the convergence study for {run}? This removes "
+                    f"every persisted mesh-size run it created. This cannot be "
+                    f"undone."
+                ):
+                    print("  Not deleted.\n")
+                    continue
+                try:
+                    convergence.delete_convergence_study(PROJECTS_DIR / project, run)
+                    print(f"\n  Deleted the convergence study for {run}\n")
+                except PipelineError as exc:
+                    print(f"\n{exc}\n")
 
-        elif action == "view":
-            # Same report the run's own normal "View results" opens - Prompt
-            # C's report_writer.py already includes the convergence section
-            # whenever convergence_study.json exists, so there is no
-            # separate convergence-only report to build or open here.
-            # --report-only skips the interactive PyVista window this
-            # command would normally also open: that window always shows
-            # the BASE run's own single mesh, which is not what "View
-            # results" means for a study spanning several different mesh
-            # sizes - the report's own convergence section (charts across
-            # every tested size) is the actually relevant view here.
-            execute("view.py", [f"projects/{project}", run, "--results", "--report-only"])
+            elif action == "view":
+                # Same report the run's own normal "View results" opens - Prompt
+                # C's report_writer.py already includes the convergence section
+                # whenever convergence_study.json exists, so there is no
+                # separate convergence-only report to build or open here.
+                # --report-only skips the interactive PyVista window this
+                # command would normally also open: that window always shows
+                # the BASE run's own single mesh, which is not what "View
+                # results" means for a study spanning several different mesh
+                # sizes - the report's own convergence section (charts across
+                # every tested size) is the actually relevant view here.
+                execute("view.py", [f"projects/{project}", run, "--results", "--report-only"])
 
-        elif action == "view_one":
-            sizes = manifest.get("sizes", [])
-            if not sizes:
-                print("\n  This study has no recorded sizes.\n")
-                continue
-            options = [
-                (entry["run_name"], f"{entry['size']:g} mm")
-                for entry in sizes
-            ]
-            chosen = choose("Which tested size?", options)
-            if chosen is None:
-                continue
-            # The persisted run is a real, ordinary run directory (Prompt
-            # A's own persistence) - reuse the exact same single-run
-            # results flow as any other normal run, not a separate path.
-            execute("view.py", [f"projects/{project}", chosen, "--results"])
+            elif action == "view_one":
+                sizes = manifest.get("sizes", [])
+                if not sizes:
+                    print("\n  This study has no recorded sizes.\n")
+                    continue
+                options = [
+                    (entry["run_name"], f"{entry['size']:g} mm")
+                    for entry in sizes
+                ]
+                chosen = choose("Which tested size?", options)
+                if chosen is None:
+                    continue
+                # The persisted run is a real, ordinary run directory (Prompt
+                # A's own persistence) - reuse the exact same single-run
+                # results flow as any other normal run, not a separate path.
+                execute("view.py", [f"projects/{project}", chosen, "--results"])
+        except (prompts.GoBack, prompts.ChainCancelled):
+            print("\n  Cancelled - nothing was changed.\n")
+            continue
 
 
 # --------------------------------------------------------------------------- #
@@ -1385,25 +1340,10 @@ def _mesh_menu_build_tet(project: str, run: str, state) -> None:
         state["element_size"] if state and state["mesher_type"] == mesh_run_state.MESHER_TET
         else None
     )
-    prompt = (
-        f"\n  Element size in mm{f' (current: {default_size:g})' if default_size else ''} > "
+    print()
+    element_size = prompts.ask_number(
+        "Element size in mm", default=default_size, allow_negative=False,
     )
-    try:
-        raw = input(prompt).strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return
-    if not raw and default_size:
-        element_size = default_size
-    else:
-        try:
-            element_size = float(raw)
-        except ValueError:
-            print(f"  '{raw}' is not a number.\n")
-            return
-        if element_size <= 0:
-            print("  Element size must be positive.\n")
-            return
 
     from tools import mesh_menu as mesh_menu_module
     try:
@@ -1433,47 +1373,14 @@ def _ask_positive_float(question: str) -> float:
     "blank means go back" one - blank previously aborted the entire hex
     setup flow with everything gathered so far discarded.
     """
-    while True:
-        try:
-            raw = input(f"\n  {question} > ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            continue
-        if not raw:
-            print("  Enter a number.")
-            continue
-        try:
-            value = float(raw)
-        except ValueError:
-            print(f"  '{raw}' is not a number.")
-            continue
-        if value <= 0:
-            print("  Must be positive.")
-            continue
-        return value
+    print()
+    return prompts.ask_number(question, allow_negative=False)
 
 
 def _ask_positive_int(question: str) -> int:
-    """Same re-prompt discipline as _ask_positive_float, for a whole
-    division count."""
-    while True:
-        try:
-            raw = input(f"\n  {question} > ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            continue
-        if not raw:
-            print("  Enter a whole number.")
-            continue
-        try:
-            value = int(raw)
-        except ValueError:
-            print(f"  '{raw}' is not a whole number.")
-            continue
-        if value < 1:
-            print("  Must be at least 1.")
-            continue
-        return value
+    """Same discipline as _ask_positive_float, for a whole division count."""
+    print()
+    return prompts.ask_number(question, allow_negative=False, integer=True)
 
 
 def _mesh_menu_build_hex(project: str, run: str) -> None:
@@ -1736,16 +1643,10 @@ def delete_run_menu(project: str) -> None:
 
     run_dir = PROJECTS_DIR / project / "runs" / chosen
     print("  " + open_files_warning())
-    try:
-        confirm = input(
-            f"\n  Delete {project}/runs/{chosen} entirely? This cannot be undone. "
-            f"[y/N] > "
-        ).strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return
-
-    if confirm != "y":
+    print()
+    if not prompts.ask_yes_no(
+        f"Delete {project}/runs/{chosen} entirely? This cannot be undone."
+    ):
         print("  Not deleted.\n")
         return
 
@@ -1775,11 +1676,8 @@ def delete_project_menu(project: str) -> bool:
     print(f"\n  This will permanently delete {project} - its geometry, tags,")
     print(f"  and every run. This cannot be undone.")
     print("  " + open_files_warning())
-    try:
-        typed = input(f"\n  Type '{project}' to confirm > ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return False
+    print()
+    typed = prompts.ask_text(f"Type '{project}' to confirm")
 
     if typed != project:
         print("  Names did not match. Not deleted.\n")
@@ -2158,6 +2056,10 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print()
         sys.exit(130)
+    except (prompts.GoBack, prompts.ChainCancelled):
+        # A direct command (fea new ...) cancelled with /b or /q.
+        print("\n  Cancelled.\n")
+        sys.exit(0)
     except BrokenPipeError:
         # Output was piped into something that closed early, such as `head`.
         sys.exit(0)

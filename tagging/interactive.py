@@ -38,6 +38,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from core import prompts
 from core.logging_setup import PipelineError, get_logger
 from meshing import gmsh_import
 from tagging import fingerprint
@@ -249,6 +250,14 @@ def _describe(name: str, entry: dict[str, Any]) -> str:
     )
 
 
+def _review_reader(prompt: str) -> str:
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        raise prompts.ChainCancelled() from None
+
+
 def review(entries: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """
     Show what was captured and let the user drop any of it before saving.
@@ -275,13 +284,17 @@ def review(entries: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         print("  selected, which is not always the one you meant.")
         print()
 
+        # /b, /q, Ctrl-C and end of input all DISCARD what was captured and
+        # write nothing: prompts.ChainCancelled / GoBack leave this function,
+        # and tag_interactively saves only after review() returns. Saving
+        # needs the explicit answer below (Enter, or dropping entries first).
         try:
-            answer = input(
-                "  Enter to save all, or a number to drop that one > "
-            ).strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return remaining
+            answer = prompts.read_answer(
+                "  Enter to save all, or a number to drop that one > ",
+                reader=_review_reader,
+            )
+        except prompts.GoBack:
+            raise prompts.ChainCancelled() from None
 
         if not answer:
             return remaining
@@ -407,6 +420,9 @@ if __name__ == "__main__":
     import sys
     try:
         sys.exit(main())
+    except (prompts.GoBack, prompts.ChainCancelled):
+        print("\n  Cancelled. Nothing was saved; the manifest is unchanged.\n")
+        sys.exit(0)
     except PipelineError as exc:
         print(f"\n{'=' * 70}\nPIPELINE ERROR\n{'=' * 70}\n{exc}\n", file=__import__("sys").stderr)
         sys.exit(1)
