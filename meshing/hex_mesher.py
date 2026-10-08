@@ -370,6 +370,7 @@ def build_hex_mesh(
             )
 
         # The check passed: only now does the new mesh replace the old one.
+        # WINDOWS-UNTESTED [W-038]: the new mesh replaces mesh.msh with os.replace(): on Windows this fails with PermissionError if another program (for example a Gmsh window showing the old mesh, or an antivirus scanner) holds mesh.msh open, whereas macOS replaces it regardless; the failure propagates as an error and the old mesh stays in place | RISK: LOW | VERIFY: on a real Windows machine open the run's mesh.msh in Gmsh, run a hex build for that run, and confirm it stops with a clear PermissionError and leaves the old mesh intact (and builds normally once the window is closed)
         os.replace(building_path, Path(mesh_path))
 
         node_tags, _, _ = gmsh.model.mesh.getNodes()
