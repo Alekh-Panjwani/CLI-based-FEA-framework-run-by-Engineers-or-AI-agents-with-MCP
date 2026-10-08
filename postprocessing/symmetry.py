@@ -297,6 +297,13 @@ def symmetry_report(result: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
+def symmetry_failed(report: str) -> bool:
+    """True when a declared symmetry plane was NOT respected by the result
+    (asymmetry above the threshold). The same text test as the banner. A check
+    that could pair no nodes at all gives no verdict and is not a failure."""
+    return "*** WARNING: ASYMMETRY EXCEEDS THRESHOLD ***" in report
+
+
 def symmetry_banner(report: str) -> str:
     """A short final banner, printed only when the symmetry check warns."""
     if "*** WARNING: ASYMMETRY EXCEEDS THRESHOLD ***" not in report:

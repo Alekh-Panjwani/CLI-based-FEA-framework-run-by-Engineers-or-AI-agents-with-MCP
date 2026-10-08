@@ -407,6 +407,25 @@ def run(
     # ------------------------------------------------------------- validation
     spec = validation_spec
     exit_code = 0
+    # Exit-code honesty: a check whose own banner says the result is not valid or
+    # not trusted must not leave the exit code at 0. Informational banners
+    # (approaching yield, a plastic result that yielded, solver NOTEs, a check that
+    # could pair or determine nothing) do not change it. The tests use the very
+    # same predicates as the banners, so banner and exit code cannot disagree.
+    untrusted: list[str] = []
+    if equilibrium.equilibrium_failed(equilibrium_report):
+        untrusted.append("the equilibrium check failed (the applied load is not "
+                         "reacted at the constraints)")
+    if symmetry.symmetry_failed(symmetry_report_text):
+        untrusted.append("the declared symmetry was not respected by the result")
+    if frd_parser.yield_exceeded(parsed, material):
+        untrusted.append("the peak stress exceeds the yield strength of an elastic "
+                         "material, so the linear-elastic result is not valid")
+    if untrusted:
+        for reason in untrusted:
+            log.error("Result NOT TRUSTED: %s. The pipeline ran but the result must "
+                      "not be relied on.", reason)
+        exit_code = 2
     if plastic_result is not None and not plastic_result["passed"]:
         # A plastic result that is not valid (past the end of the hardening
         # curve, or with no plastic strain to judge by) is reported loudly,
@@ -563,6 +582,9 @@ def run(
         if banner:
             print(banner)
             print()
+    if untrusted:
+        print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {'; '.join(untrusted)}.")
+        print()
 
     return exit_code
 

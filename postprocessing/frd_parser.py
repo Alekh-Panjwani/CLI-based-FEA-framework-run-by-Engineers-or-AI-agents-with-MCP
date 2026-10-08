@@ -468,6 +468,21 @@ def check_yield(parsed: dict[str, Any], material: dict[str, Any]) -> str:
     )
 
 
+def yield_exceeded(parsed: dict[str, Any], material: dict[str, Any] | None) -> bool:
+    """True when an ELASTIC material's peak von Mises is at or above its yield
+    strength: the "*** EXCEEDS YIELD ***  THIS RESULT IS NOT VALID" case. The
+    same arithmetic as yield_banner. False for plastic materials (they have
+    their own status), for a missing yield strength, and for 'approaching'."""
+    if material is None or "mises" not in parsed:
+        return False
+    if plastic_status(parsed, material) is not None:
+        return False
+    yield_strength = material.get("yield_strength")
+    if yield_strength is None:
+        return False
+    return float(np.max(parsed["mises"])) / float(yield_strength) >= 1.0
+
+
 def yield_banner(parsed: dict[str, Any], material: dict[str, Any] | None) -> str:
     """
     A short, unmissable headline about yield, for printing LAST.

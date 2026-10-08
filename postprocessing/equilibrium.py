@@ -371,6 +371,12 @@ def check_equilibrium(
     return "\n".join(lines)
 
 
+def equilibrium_failed(report: str) -> bool:
+    """True when the force or the moment balance failed. The same text test as
+    the banner, so the banner and the exit code can never disagree."""
+    return "DOES NOT BALANCE" in report
+
+
 def equilibrium_banner(report: str) -> str:
     """A short final banner, printed only when the model does not balance."""
     if "DOES NOT BALANCE" not in report:
