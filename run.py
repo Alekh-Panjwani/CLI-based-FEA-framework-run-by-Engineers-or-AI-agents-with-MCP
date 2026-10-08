@@ -175,6 +175,16 @@ def run(
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
     loads = list(getattr(run_config, "LOADS", []))
     symmetry_plane = getattr(run_config, "SYMMETRY_PLANE", None)
+    # A misspelled plane used to fail only AFTER the solve (a KeyError in the
+    # symmetry check, losing the equilibrium and validation output). Refuse it now.
+    if symmetry_plane:
+        from postprocessing import symmetry as _symmetry
+        if not isinstance(symmetry_plane, str) or symmetry_plane not in _symmetry.PLANES:
+            raise PipelineError(
+                f"SYMMETRY_PLANE {symmetry_plane!r} in run_config.py is not valid. It must be "
+                f"exactly one of {', '.join(sorted(_symmetry.PLANES))} (upper case). Nothing was "
+                f"meshed or solved."
+            )
     required_tags = {str(e["target"]).upper() for e in constraints + loads}
     if not required_tags:
         raise PipelineError("The run configuration defines neither constraints nor loads.")

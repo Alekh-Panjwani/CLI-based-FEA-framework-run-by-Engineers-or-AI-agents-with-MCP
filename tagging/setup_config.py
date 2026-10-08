@@ -1,0 +1,355 @@
+"""
+Non-interactive run setup: write run_config.py from a JSON file.
+
+    fea setup <project> <run> --config <file.json>
+
+The guided setup (tagging/setup_run.py) asks questions and opens a Gmsh window;
+this module is its scriptable counterpart for an agent or a script. It validates
+the file, collects EVERY problem (not only the first), and only if there is none
+writes the run through setup_run.render_config - the same function the guided
+setup uses, so the file cannot be told apart from a guided one.
+
+It never defaults a physical input. The material, the constraints and the loads
+must be given, and every load must carry its type, its target and its vector (or
+magnitude). A missing field is a refusal that lists ALL missing fields at once.
+
+JSON format (all keys lower case):
+
+    {
+      "material": "ss304",
+      "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]}],
+      "loads": [{"target": "LOAD_FACE", "type": "force", "vector": [0, -500, 0]}],
+      "analysis": {"nlgeom": true, "plasticity": false, "max_increments": 100},
+      "symmetry_plane": "XY",
+      "validation": {"case": "cantilever_end_load", "target": "LOAD_FACE", ...}
+    }
+
+Required: material, constraints, loads. Optional: analysis, symmetry_plane,
+validation. A load is {"target", "type": "force", "vector": [fx, fy, fz],
+optional "offset": [dx, dy, dz]} or {"target", "type": "pressure", "magnitude"}.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import pprint
+from pathlib import Path
+from typing import Any
+
+from core import names
+from core.logging_setup import PipelineError, get_logger
+from core.materials import material_loader
+from solving.analysis_options import (
+    check_material_matches_analysis,
+    parse_analysis,
+    refuse_unsupported,
+)
+
+log = get_logger(__name__)
+
+REQUIRED_KEYS = ("material", "constraints", "loads")
+OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation")
+SYMMETRY_PLANES = ("XY", "YZ", "XZ")
+VALIDATION_CASES = (
+    "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
+    "bar_bilinear_plastic", "cantilever_plastic_increment", "bar_plastic_finite_strain",
+)
+"""The cases run.py can validate (kept in step with run.py's validators table;
+a test asserts it)."""
+
+CONSTRAINT_KEYS = {"target", "dof"}
+FORCE_KEYS = {"target", "type", "vector", "offset"}
+PRESSURE_KEYS = {"target", "type", "magnitude"}
+
+
+class ConfigRefused(PipelineError):
+    """The configuration file was refused; `problems` lists every reason."""
+
+    def __init__(self, problems: list[str]):
+        self.problems = list(problems)
+        body = "\n".join(f"  {i}. {p}" for i, p in enumerate(problems, 1))
+        super().__init__(
+            f"The run configuration was REFUSED ({len(problems)} problem"
+            f"{'s' if len(problems) != 1 else ''}); nothing was written:\n{body}"
+        )
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _vector3(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and len(value) == 3 and all(_is_number(v) for v in value)
+
+
+def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: list[str]) -> None:
+    if not isinstance(constraints, list):
+        problems.append("constraints must be a list of {\"target\", \"dof\"} objects.")
+        return
+    if not constraints:
+        problems.append("constraints is empty: at least one constrained region is required "
+                        "(an unconstrained part is singular).")
+    for i, entry in enumerate(constraints):
+        label = f"constraints[{i}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{label} must be an object with \"target\" and \"dof\".")
+            continue
+        missing = [k for k in ("target", "dof") if k not in entry]
+        if missing:
+            problems.append(f"{label}: missing {', '.join(repr(k) for k in missing)}.")
+        extra = sorted(set(entry) - CONSTRAINT_KEYS)
+        if extra:
+            problems.append(f"{label}: unknown key(s) {', '.join(map(repr, extra))}; allowed: target, dof.")
+        target = entry.get("target")
+        if "target" in entry:
+            if not isinstance(target, str) or not target.strip():
+                problems.append(f"{label}: \"target\" must be a non-empty tag name.")
+            elif tags is not None and target.upper() not in tags:
+                problems.append(f"{label}: tag {target.upper()!r} is not in the tag manifest "
+                                f"(tags: {', '.join(sorted(tags)) or 'none'}).")
+        if "dof" in entry:
+            dof = entry["dof"]
+            if (not isinstance(dof, list) or not dof
+                    or not all(isinstance(d, int) and not isinstance(d, bool) for d in dof)):
+                problems.append(f"{label}: \"dof\" must be a non-empty list of integers from 1 to 3.")
+            elif any(d < 1 or d > 3 for d in dof):
+                problems.append(f"{label}: \"dof\" {dof} has a value outside 1 (x), 2 (y), 3 (z).")
+            elif sorted(dof) != list(range(min(dof), max(dof) + 1)):
+                problems.append(f"{label}: \"dof\" {dof} is not contiguous; split it into separate "
+                                f"constraint entries.")
+
+
+def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str]) -> None:
+    if not isinstance(loads, list):
+        problems.append("loads must be a list of load objects.")
+        return
+    if not loads:
+        problems.append("loads is empty: at least one load is required (with nothing pushing "
+                        "on it every displacement would be zero).")
+    for i, entry in enumerate(loads):
+        label = f"loads[{i}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{label} must be an object.")
+            continue
+        if "type" not in entry:
+            problems.append(f"{label}: missing 'type' (\"force\" or \"pressure\"); it is never defaulted.")
+        kind = entry.get("type")
+        if "type" in entry and kind not in ("force", "pressure"):
+            problems.append(f"{label}: type {kind!r} is not supported; use \"force\" or \"pressure\".")
+        if "target" not in entry:
+            problems.append(f"{label}: missing 'target' (the face that carries the load).")
+        else:
+            target = entry["target"]
+            if not isinstance(target, str) or not target.strip():
+                problems.append(f"{label}: \"target\" must be a non-empty tag name.")
+            elif tags is not None:
+                if target.upper() not in tags:
+                    problems.append(f"{label}: tag {target.upper()!r} is not in the tag manifest "
+                                    f"(tags: {', '.join(sorted(tags)) or 'none'}).")
+                elif tags[target.upper()] != 2:
+                    problems.append(f"{label}: tag {target.upper()!r} is an edge; a load needs a "
+                                    f"FACE (apply it to a small face instead).")
+        if kind == "force":
+            if "vector" not in entry:
+                problems.append(f"{label}: missing 'vector' [fx, fy, fz] in newtons; it is never defaulted.")
+            elif not _vector3(entry["vector"]):
+                problems.append(f"{label}: 'vector' must be three finite numbers [fx, fy, fz].")
+            elif all(v == 0 for v in entry["vector"]):
+                problems.append(f"{label}: 'vector' is the zero vector.")
+            if "offset" in entry and not _vector3(entry["offset"]):
+                problems.append(f"{label}: 'offset' must be three finite numbers [dx, dy, dz] in mm.")
+            extra = sorted(set(entry) - FORCE_KEYS)
+        elif kind == "pressure":
+            if "magnitude" not in entry:
+                problems.append(f"{label}: missing 'magnitude' in MPa (positive acts INTO the face); "
+                                f"it is never defaulted.")
+            elif not _is_number(entry["magnitude"]) or entry["magnitude"] == 0:
+                problems.append(f"{label}: 'magnitude' must be a finite non-zero number (MPa).")
+            extra = sorted(set(entry) - PRESSURE_KEYS)
+        else:
+            extra = []
+        if extra:
+            problems.append(f"{label}: unknown key(s) {', '.join(map(repr, extra))} for a {kind} load "
+                            f"(the pipeline would silently ignore them).")
+
+
+def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
+    """Every problem with this configuration, as plain sentences (empty = valid)."""
+    from tagging import config_patch, fingerprint
+
+    problems: list[str] = []
+    if not isinstance(config, dict):
+        return ["The configuration must be a JSON object."]
+
+    missing = [k for k in REQUIRED_KEYS if k not in config]
+    if missing:
+        problems.append("Missing required field(s): " + ", ".join(missing) + ". "
+                        "The material, the constraints and the loads are never defaulted.")
+    unknown = sorted(set(config) - set(REQUIRED_KEYS) - set(OPTIONAL_KEYS))
+    if unknown:
+        problems.append("Unknown top-level key(s): " + ", ".join(unknown) + ". Allowed: "
+                        + ", ".join(REQUIRED_KEYS + OPTIONAL_KEYS) + ".")
+
+    # run name
+    project_dir = Path(project_dir)
+    runs_dir = project_dir / "runs"
+    existing = [d.name for d in runs_dir.iterdir() if d.is_dir()] if runs_dir.is_dir() else []
+    if (runs_dir / run_name).exists():
+        problems.append(f"Run {run_name!r} already exists; a run is never overwritten. Choose a new name.")
+    else:
+        reason = names.check_directory_name(run_name, existing)
+        if reason:
+            problems.append(f"Invalid run name {run_name!r}: {reason}.")
+
+    # tag manifest
+    tags: dict[str, int] | None = None
+    manifest_path = project_dir / "tagging" / "tag_manifest.json"
+    try:
+        manifest = fingerprint.load_manifest(manifest_path)
+        tags = {str(k).upper(): int(v["dim"]) for k, v in manifest["tags"].items()}
+    except PipelineError as exc:
+        problems.append(f"The tag manifest cannot be used: {exc}")
+
+    # material
+    material = None
+    if "material" in config:
+        name = config["material"]
+        if not isinstance(name, str) or not name:
+            problems.append("material must be a non-empty string naming a library material.")
+        else:
+            try:
+                material = material_loader.load_material(name)
+            except PipelineError as exc:
+                problems.append(f"material {name!r}: {exc}")
+
+    if "constraints" in config:
+        _check_constraints(config["constraints"], tags, problems)
+    if "loads" in config:
+        _check_loads(config["loads"], tags, problems)
+
+    # symmetry plane
+    symmetry_plane = None
+    if "symmetry_plane" in config and config["symmetry_plane"] is not None:
+        raw = config["symmetry_plane"]
+        if not isinstance(raw, str) or raw.upper() not in SYMMETRY_PLANES:
+            problems.append(f"symmetry_plane {raw!r} is not valid; it must be exactly one of "
+                            f"{', '.join(SYMMETRY_PLANES)} (a misspelling would fail only AFTER "
+                            f"the solve).")
+        else:
+            symmetry_plane = raw.upper()
+
+    # analysis, with the pipeline's own pairing and scope rules
+    options = None
+    if "analysis" in config and config["analysis"] is not None:
+        try:
+            options = parse_analysis(config["analysis"])
+        except PipelineError as exc:
+            problems.append(f"analysis: {exc}")
+    if options is not None and material is not None:
+        try:
+            check_material_matches_analysis(options, config["material"], material_loader.has_plasticity(material))
+        except PipelineError as exc:
+            problems.append(str(exc))
+    elif options is None and material is not None and material_loader.has_plasticity(material):
+        problems.append(f"Material {config['material']!r} has a plasticity curve, so \"analysis\" must "
+                        f"switch plasticity on ({{\"plasticity\": true}}); a plastic material is never "
+                        f"solved as elastic.")
+    loads_ok = isinstance(config.get("loads"), list) and all(isinstance(e, dict) for e in config["loads"])
+    if options is not None and loads_ok:
+        try:
+            refuse_unsupported(options, config["loads"], symmetry_plane)
+        except PipelineError as exc:
+            problems.append(str(exc))
+
+    # validation (only when asked for)
+    if "validation" in config and config["validation"] is not None:
+        validation = config["validation"]
+        if not isinstance(validation, dict):
+            problems.append("validation must be an object with at least a \"case\".")
+        else:
+            case = str(validation.get("case", "")).lower()
+            if case not in VALIDATION_CASES:
+                problems.append(f"validation case {validation.get('case')!r} is not implemented; "
+                                f"available: {', '.join(VALIDATION_CASES)}.")
+            elif loads_ok:
+                mismatch = config_patch.check_validation_matches_loads(config["loads"], validation)
+                if mismatch:
+                    problems.append(mismatch)
+    return problems
+
+
+def _normalised(config: dict[str, Any]) -> dict[str, Any]:
+    constraints = [{"target": str(e["target"]).upper(), "dof": [int(d) for d in e["dof"]]}
+                   for e in config["constraints"]]
+    loads = []
+    for e in config["loads"]:
+        if e["type"] == "force":
+            entry = {"target": str(e["target"]).upper(), "type": "force",
+                     "vector": [float(v) for v in e["vector"]]}
+            offset = e.get("offset")
+            if offset is not None and any(float(v) != 0.0 for v in offset):
+                entry["offset"] = [float(v) for v in offset]
+        else:
+            entry = {"target": str(e["target"]).upper(), "type": "pressure",
+                     "magnitude": float(e["magnitude"])}
+        loads.append(entry)
+    return {"constraints": constraints, "loads": loads}
+
+
+def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any]) -> str:
+    """The run_config.py text for a VALID configuration (call validate_config first)."""
+    from tagging.setup_run import render_config
+
+    norm = _normalised(config)
+    validation_source = None
+    if config.get("validation"):
+        validation_source = "VALIDATION = " + pprint.pformat(config["validation"], sort_dicts=False) + "\n"
+    symmetry = config.get("symmetry_plane")
+    return render_config(
+        material=config["material"], constraints=norm["constraints"], loads=norm["loads"],
+        project=Path(project_dir).name, run_name=run_name,
+        symmetry_plane=symmetry.upper() if symmetry else None,
+        analysis=config.get("analysis"), validation_source=validation_source,
+    )
+
+
+def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path:
+    """Validate, then write projects/<p>/runs/<run>/run_config.py.
+
+    Raises:
+        ConfigRefused: with EVERY problem listed, and nothing written.
+    """
+    from tagging import copy_run
+
+    project_dir = Path(project_dir)
+    problems = validate_config(project_dir, run_name, config)
+    if problems:
+        raise ConfigRefused(problems)
+    text = render_from_config(project_dir, run_name, config)
+
+    # Read the rendered text back (parsed, never executed) and compare, so a
+    # rendering fault can never reach a solve.
+    snapshot = copy_run.read_snapshot_from_text(text)
+    norm = _normalised(config)
+    if (snapshot.material != config["material"] or snapshot.constraints != norm["constraints"]
+            or snapshot.loads != norm["loads"]):
+        raise PipelineError("Internal check failed: the rendered run_config.py does not read back "
+                            "as the given configuration. Nothing was written.")
+    run_dir = project_dir / "runs" / run_name
+    run_dir.mkdir(parents=True)
+    path = run_dir / "run_config.py"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def write_run_from_config_file(project_dir: Path, run_name: str, config_path: Path) -> Path:
+    """As write_run_from_config, reading the JSON from a file."""
+    config_path = Path(config_path)
+    if not config_path.is_file():
+        raise ConfigRefused([f"The configuration file {config_path} does not exist."])
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfigRefused([f"The configuration file {config_path} is not valid JSON: {exc}"])
+    return write_run_from_config(project_dir, run_name, config)

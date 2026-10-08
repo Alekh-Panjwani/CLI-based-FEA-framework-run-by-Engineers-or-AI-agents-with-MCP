@@ -2040,13 +2040,19 @@ fea - FEA pipeline
   fea list                     show projects and runs
   fea new <n>               create an empty project, ready for a STEP file
   fea run <project> [run]      solve and validate (the run must already have a
-                               built mesh - use the interactive menu's own
-                               "Mesh (Create/Edit)" entry to build one)
+                               built mesh - use "fea mesh" below or the interactive
+                               menu's own "Mesh (Create/Edit)" entry to build one)
   fea view <project> [run]     view geometry, mesh or results
   fea tag <project>            click faces and edges in Gmsh to tag them
   fea tag <project> --list     tag from a coordinate table instead
   fea untag <project> [NAME]   remove a tag, or list them if no name given
   fea setup <project> [run]    build a run configuration by answering questions
+  fea setup <project> <run> --config FILE.json
+                               no questions: write the run from a JSON file; every
+                               missing field is listed at once, nothing is defaulted
+  fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]
+                               headless mesh of a run (sizing procedure, tet by
+                               default); prints one line; exit 3 = ask the user
   fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
   fea check <project> [run]    solver determinism self-test
 
@@ -2100,7 +2106,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     if command not in ("run", "view", "tag", "untag", "setup",
-                       "converge", "check"):
+                       "converge", "check", "mesh"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -2146,6 +2152,15 @@ def main(argv: list[str]) -> int:
         if not remainder:
             remainder = ["--results"] if run else ["--geometry"]
         return execute("view.py", [*arguments, *remainder])
+
+    if command == "mesh":
+        if run is None:
+            runs = list_runs(project)
+            if len(runs) != 1:
+                print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
+                return 1
+            run = runs[0]
+        return execute_module("tools.mesh_cli", [f"projects/{project}", run, *remainder])
 
     if command == "converge":
         if run is None:

@@ -1270,7 +1270,23 @@ def main(argv: list[str] | None = None) -> int:
                              "sanity-check warning) to the terminal instead "
                              "of a short notice, matching this project's "
                              "console/log split elsewhere.")
+    parser.add_argument("--config", type=Path, default=None, metavar="FILE.json",
+                        help="Non-interactive: write the run from this JSON file instead "
+                             "of asking questions (no prompts, no Gmsh window). Required "
+                             "fields: material, constraints, loads; every missing field is "
+                             "listed at once. See tagging/setup_config.py.")
     args = parser.parse_args(argv)
+
+    if args.config is not None:
+        if args.edit:
+            raise PipelineError("--config and --edit cannot be combined: a run written from a "
+                                "file is never edited in place; write a new run.")
+        if not args.run_name:
+            raise PipelineError("--config needs the run name: fea setup <project> <run> --config FILE.json")
+        from tagging import setup_config
+        path = setup_config.write_run_from_config_file(args.project_dir, args.run_name, args.config)
+        print(f"  Written: {path}")
+        return 0
 
     setup_logging()
     import logging
