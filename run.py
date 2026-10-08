@@ -31,6 +31,7 @@ Usage
 import argparse
 import importlib.util
 import json
+import logging
 import subprocess
 import sys
 import traceback
@@ -136,14 +137,125 @@ def log_sweep_classification(step_path: Path) -> None:
 # Main
 # --------------------------------------------------------------------------- #
 
+class _WarningCollector(logging.Handler):
+    """Collects the WARNING and ERROR messages of a run for run_summary.txt."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.messages.append(f"{record.levelname}: {record.getMessage()}")
+        except Exception:  # noqa: BLE001 - collecting must never break a run
+            pass
+
+
 def run(
     project_dir: Path,
     run_name: str,
     export_vtu: bool = True,
     verbose: bool = False,
     quiet: bool = False,
+    report: bool = False,
 ) -> int:
+    """Run one analysis end to end and ALWAYS leave run_summary.txt in the run folder.
+
+    The summary is written whatever happens: a pass (exit 0), an untrusted result
+    (2), a resource stop (3) or an error (1). The exception, if any, is re-raised
+    after the file is written. With report=True the HTML report is then written by
+    the same code the menu uses (view.py --report) WITHOUT opening a browser; a
+    failure there is recorded in the summary and never changes the exit code.
+    """
+    from postprocessing import run_summary
+
     project_dir = Path(project_dir).resolve()
+    run_dir = project_dir / "runs" / run_name
+    collector = _WarningCollector()
+    rec: dict = {"project": project_dir.name, "run": run_name, "_collector": collector}
+    logging.getLogger().addHandler(collector)
+    try:
+        try:
+            code = _run_core(project_dir, run_name, export_vtu, verbose, quiet, rec)
+        except ResourceStop as exc:
+            rec.update(exit_code=EXIT_CODE_RESOURCE_STOP, status=run_summary.STATUS_STOP,
+                       reason=str(exc))
+            raise
+        except BaseException as exc:
+            rec.update(exit_code=1, status=run_summary.STATUS_ERROR,
+                       reason=str(exc) or type(exc).__name__)
+            raise
+        rec["exit_code"] = code
+        rec["status"] = run_summary.STATUS_TRUSTED if code == 0 else run_summary.STATUS_UNTRUSTED
+        if code != 0 and not rec.get("untrusted"):
+            rec["untrusted"] = ["a validation or plastic-result check failed (see the validation text)"]
+        if report:
+            try:
+                if not export_vtu:
+                    raise PipelineError("the HTML report needs the .vtu export (--no-vtu was given)")
+                _write_report(project_dir, run_name)
+                rec["report_note"] = f"HTML report: report_{run_name}.html (written without opening a browser)."
+            except Exception as exc:  # noqa: BLE001 - the report is never load-bearing
+                rec["report_note"] = f"HTML report NOT written: {exc}"
+                log.warning("HTML report not written: %s", exc)
+        return code
+    finally:
+        logging.getLogger().removeHandler(collector)
+        rec["warnings"] = collector.messages
+        try:
+            if run_dir.is_dir():
+                run_summary.write_run_summary(rec, run_dir)
+        except Exception as exc:  # noqa: BLE001 - never mask the run's own outcome
+            print(f"  (run_summary.txt could not be written: {exc})", file=sys.stderr)
+
+
+def _write_report(project_dir: Path, run_name: str) -> None:
+    """The menu's report (view.py --report, default fields) with no browser."""
+    import view
+    code = view.main([str(project_dir), run_name, "--report", "--fields", "S_Mises,U", "--no-open"])
+    if code not in (0, None):
+        raise PipelineError(f"view.py --report ended with exit status {code}")
+
+
+def _result_facts(parsed: dict, material: dict, clean_result: dict | None) -> dict:
+    """The numbers run_summary.txt restates (nothing here is computed afresh
+    beyond argmax and one ratio)."""
+    import numpy as np
+    from postprocessing import frd_parser
+
+    node_ids = parsed["node_ids"]
+    magnitude = parsed["disp_magnitude"]
+    facts: dict = {"peak_displacement": float(np.max(magnitude)),
+                   "peak_displacement_node": int(node_ids[int(np.argmax(magnitude))])}
+    if "mises" in parsed:
+        mises = parsed["mises"]
+        idx = int(np.argmax(mises))
+        facts.update(peak_mises=float(mises[idx]), peak_mises_node=int(node_ids[idx]),
+                     clean_peak=None, clean_node=None, yield_ratio=None, clean_yield_ratio=None)
+        if clean_result is not None and not clean_result.get("all_excluded"):
+            facts.update(clean_peak=float(clean_result["peak_clean"]),
+                         clean_node=clean_result["peak_clean_node"])
+        strength = material.get("yield_strength")
+        if strength and frd_parser.plastic_status(parsed, material) is None:
+            facts.update(yield_strength=float(strength), yield_ratio=facts["peak_mises"] / float(strength))
+            if facts["clean_peak"] is not None:
+                facts["clean_yield_ratio"] = facts["clean_peak"] / float(strength)
+        status = frd_parser.plastic_status(parsed, material)
+        if status is not None:
+            facts["plastic_state"] = status.get("state")
+    else:
+        facts.update(peak_mises=float("nan"), peak_mises_node=0)
+    return facts
+
+
+def _run_core(
+    project_dir: Path,
+    run_name: str,
+    export_vtu: bool,
+    verbose: bool,
+    quiet: bool,
+    rec: dict,
+) -> int:
     run_dir = project_dir / "runs" / run_name
     results_dir = run_dir / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -161,6 +273,11 @@ def run(
                   level=_logging.ERROR if quiet else _logging.INFO,
                   verbose=verbose)
 
+    # setup_logging() above replaced the root handlers; put the summary's warning
+    # collector back so that warnings of this run are recorded in run_summary.txt.
+    if rec.get("_collector") is not None:
+        logging.getLogger().addHandler(rec["_collector"])
+
     log.stage("=" * 70)
     log.stage("FEA PIPELINE - %s / %s", project_dir.name, run_name)
     log.stage("Unit system: %s", cfg.UNIT_SYSTEM)
@@ -175,6 +292,7 @@ def run(
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
     loads = list(getattr(run_config, "LOADS", []))
     symmetry_plane = getattr(run_config, "SYMMETRY_PLANE", None)
+    rec.update(loads=loads, constraints=constraints, symmetry_plane=symmetry_plane)
     # A misspelled plane used to fail only AFTER the solve (a KeyError in the
     # symmetry check, losing the equilibrium and validation output). Refuse it now.
     if symmetry_plane:
@@ -232,6 +350,11 @@ def run(
         analysis_options, material_name, material_loader.has_plasticity(material)
     )
     refuse_unsupported(analysis_options, loads, symmetry_plane)
+    _kinds = [name for name, on in (("large deflection (nlgeom)", analysis_options.nlgeom),
+                                    ("plasticity", analysis_options.plasticity)) if on]
+    rec["analysis"] = ((" + ".join(_kinds) + f", max_increments {analysis_options.max_increments}")
+                       if _kinds else "linear static")
+    rec["material"] = f"{material_name} ({material.get('display_name', material_name)})"
 
     # ------------------------------------------------------- mesh precondition
     # Meshing is no longer triggered implicitly here - it happens exclusively
@@ -251,6 +374,7 @@ def run(
             f"first via the 'Mesh (Create/Edit)' menu."
         )
     element_size = float(mesh_state_record["element_size"])
+    rec.update(mesher=mesh_state_record.get("mesher_type", "tet"), element_size=element_size)
 
     if not mesh_path.is_file():
         raise PipelineError(
@@ -293,6 +417,7 @@ def run(
     preflight = resource_policy.preflight_for_run(run_dir, analysis_options)
     log.stage(preflight.summary())
     print(f"  {preflight.summary()}")
+    rec.update(resource_check=preflight.summary(), nodes=f"{preflight.nodes:,}")
 
     # ---------------------------------------------------------------- solving
     from postprocessing import clean_stress, equilibrium, frd_parser, symmetry, validation
@@ -344,6 +469,7 @@ def run(
     )
     clean_stress_text = clean_stress.clean_stress_report(clean_result)
 
+    rec["results"] = _result_facts(parsed, material, clean_result)
     frd_parser.save_results(parsed, results_dir, material=material,
                              clean_stress_text=clean_stress_text,
                              clean_result=clean_result)
@@ -393,6 +519,7 @@ def run(
         manifest_tags={k.upper(): v for k, v in manifest["tags"].items()},
     )
 
+    rec["equilibrium"] = (equilibrium_report or "not checked").strip()
     symmetry_report_text = ""
     if symmetry_plane:
         symmetry_result = symmetry.check_symmetry(
@@ -562,6 +689,7 @@ def run(
             run_dir=run_dir,
         )
         report = result.report()
+        rec["validation"] = report.strip()
         (results_dir / "validation.txt").write_text(report, encoding="utf-8")
         if hasattr(result, "as_data"):
             # Structured, machine-readable result. Only the newer validators
@@ -598,8 +726,10 @@ def run(
                    symmetry.symmetry_banner(symmetry_report_text),
                    frd_parser.yield_banner(parsed, material, clean_result)):
         if banner:
+            rec.setdefault("banners", []).append(banner)
             print(banner)
             print()
+    rec["untrusted"] = list(untrusted)
     if untrusted:
         print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {'; '.join(untrusted)}.")
         print()
@@ -617,6 +747,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Print full detail to the terminal (raw solver output, "
                              "Gmsh progress, full warnings and tracebacks) instead of "
                              "routing it to the run's own log file only.")
+    parser.add_argument("--no-report", action="store_true",
+                        help="Do not write the HTML report after the run. By default "
+                             "the report is written (the same one the menu's "
+                             "'Generate report' makes) WITHOUT opening a browser.")
     args = parser.parse_args(argv)
 
     return run(
@@ -624,6 +758,7 @@ def main(argv: list[str] | None = None) -> int:
         run_name=args.run_name,
         export_vtu=not args.no_vtu,
         verbose=args.verbose,
+        report=not args.no_report,
     )
 
 

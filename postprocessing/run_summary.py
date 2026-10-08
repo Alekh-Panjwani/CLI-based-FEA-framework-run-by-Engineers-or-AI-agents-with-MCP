@@ -1,0 +1,147 @@
+"""
+run_summary.txt: one plain-text record of a run, written into the run folder at
+the end of EVERY run (a pass, an untrusted result, a resource stop or an error),
+so that what happened is readable later from the project itself and through the
+./fea menu ("Show run summary"), not only from the console.
+
+run.py collects the facts into a plain dictionary while it works and hands it to
+write_run_summary() from a wrapper that always runs, so a failure in any later
+step (VTU export, report generation) can never prevent the file from being
+written. Nothing here computes a result; it only restates what the run produced.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+SUMMARY_NAME = "run_summary.txt"
+
+STATUS_TRUSTED = "COMPLETED - result trusted"
+STATUS_UNTRUSTED = "COMPLETED - RESULT NOT TRUSTED"
+STATUS_STOP = "RESOURCE STOP - run NOT completed; ask the user"
+STATUS_ERROR = "ERROR - run NOT completed"
+
+
+def _solver_facts(results_dir: Path) -> dict[str, str]:
+    """Elapsed time, peak memory and exit status from the solver log header."""
+    facts: dict[str, str] = {}
+    logs = sorted(Path(results_dir).glob("*_solver.log"))
+    if not logs:
+        return facts
+    try:
+        head = logs[-1].read_text(encoding="utf-8", errors="replace")[:4000]
+    except OSError:
+        return facts
+    for key, label in (("elapsed seconds", "elapsed"), ("peak resident MB", "peak_mb"),
+                       ("exit status", "exit_status"), ("solver", "solver")):
+        match = re.search(rf"^{key}\s*:\s*(.+)$", head, re.MULTILINE | re.IGNORECASE)
+        if match:
+            facts[label] = match.group(1).strip()
+    return facts
+
+
+def _lines_for(title: str, rows: list[str]) -> list[str]:
+    return ["", title, "-" * 70, *rows]
+
+
+def _describe_load(load: dict[str, Any]) -> str:
+    kind = str(load.get("type", "force")).lower()
+    if kind == "pressure":
+        text = f"{load.get('target')}: pressure {load.get('magnitude')} MPa"
+    else:
+        text = f"{load.get('target')}: force {list(load.get('vector', []))} N"
+    if load.get("offset"):
+        text += f", offset {list(load['offset'])} mm"
+    return text
+
+
+def build_text(rec: dict[str, Any], run_dir: Path) -> str:
+    """The text of run_summary.txt from the collected record."""
+    run_dir = Path(run_dir)
+    status = rec.get("status", STATUS_ERROR)
+    code = rec.get("exit_code")
+    out = [
+        "RUN SUMMARY",
+        "=" * 70,
+        f"Written     : {datetime.now().astimezone().isoformat(timespec='seconds')}",
+        f"Project     : {rec.get('project', run_dir.parent.parent.name)}",
+        f"Run         : {rec.get('run', run_dir.name)}",
+        f"Run folder  : {run_dir}",
+        f"Exit code   : {code}",
+        f"Status      : {status}",
+    ]
+    if rec.get("reason"):
+        out.append(f"Reason      : {rec['reason']}")
+    for reason in rec.get("untrusted", []):
+        out.append(f"Not trusted : {reason}")
+
+    out += _lines_for("RESOURCE CHECK", [rec.get("resource_check", "not reached")])
+
+    setup = []
+    setup.append(f"Analysis type : {rec.get('analysis', 'not reached')}")
+    setup.append(f"Material      : {rec.get('material', 'not reached')}")
+    setup.append("Loads (as applied):")
+    setup += [f"  {_describe_load(l)}" for l in rec.get("loads", [])] or ["  none read"]
+    setup.append("Constraints (as applied):")
+    setup += [f"  {c.get('target')}: dof {list(c.get('dof', []))}" for c in rec.get("constraints", [])] or ["  none read"]
+    if rec.get("symmetry_plane"):
+        setup.append(f"Symmetry plane : {rec['symmetry_plane']}")
+    out += _lines_for("SETUP", setup)
+
+    mesh = [f"Mesh type     : {rec.get('mesher', 'not reached')}",
+            f"Element size  : {rec.get('element_size', 'not reached')} mm",
+            f"Node count    : {rec.get('nodes', 'not reached')}"]
+    out += _lines_for("MESH", mesh)
+
+    facts = _solver_facts(run_dir / "results")
+    solver = [f"Solver time   : {facts.get('elapsed', 'not available')} s",
+              f"Peak memory   : {facts.get('peak_mb', 'not available')} MB (solver process)",
+              f"Solver status : {facts.get('exit_status', 'not available')}"]
+    out += _lines_for("SOLVER", solver)
+
+    res = rec.get("results")
+    if res:
+        rows = [f"Peak displacement          : {res['peak_displacement']:.6g} mm at node {res['peak_displacement_node']}",
+                f"Peak von Mises (whole model): {res['peak_mises']:.6g} MPa at node {res['peak_mises_node']}"]
+        if res.get("clean_peak") is not None:
+            rows.append(f"Peak away from constraints : {res['clean_peak']:.6g} MPa at node {res['clean_node']}")
+        else:
+            rows.append("Peak away from constraints : not available")
+        if res.get("yield_ratio") is not None:
+            rows.append(f"Yield ratio (whole model)  : {res['yield_ratio']:.2f} of {res['yield_strength']:g} MPa")
+        if res.get("clean_yield_ratio") is not None:
+            rows.append(f"Yield ratio (clean peak)   : {res['clean_yield_ratio']:.2f}")
+        if res.get("plastic_state"):
+            rows.append(f"Plastic state              : {res['plastic_state']}")
+        out += _lines_for("RESULT", rows)
+    else:
+        out += _lines_for("RESULT", ["no result was produced"])
+
+    out += _lines_for("EQUILIBRIUM", [rec.get("equilibrium", "not reached")])
+    out += _lines_for("VALIDATION", [rec.get("validation", "not requested")])
+
+    banners = list(rec.get("banners", []))
+    warnings = list(rec.get("warnings", []))
+    if banners:
+        out += ["", "BANNERS", "-" * 70]
+        for banner in banners:
+            out += [line for line in banner.splitlines() if line.strip("= ")]
+            out.append("")
+    out += _lines_for("WARNINGS", warnings or ["none recorded"])
+
+    files = [name for name in ("results", "pipeline_%s.log" % run_dir.name,
+                               "report_%s.html" % run_dir.name) if (run_dir / name).exists()]
+    out += _lines_for("FILES IN THE RUN FOLDER", [", ".join(files) or "none"])
+    if rec.get("report_note"):
+        out.append(rec["report_note"])
+    return "\n".join(out).rstrip() + "\n"
+
+
+def write_run_summary(rec: dict[str, Any], run_dir: Path) -> Path:
+    """Write run_summary.txt (UTF-8) into the run folder and return its path."""
+    path = Path(run_dir) / SUMMARY_NAME
+    path.write_text(build_text(rec, run_dir), encoding="utf-8")
+    return path

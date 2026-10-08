@@ -184,6 +184,10 @@ def main(argv: list[str] | None = None) -> int:
                              "'last' (default).")
     parser.add_argument("--no-undeformed", action="store_true",
                         help="With --results/--report: hide the undeformed outline.")
+    parser.add_argument("--no-open", action="store_true",
+                        help="With --report: write the report but do not launch a "
+                             "web browser (the menu's own 'Generate report' still "
+                             "opens it).")
     parser.add_argument("--screenshot", type=Path, default=None,
                         help="With --results: render off-screen to this image.")
     parser.add_argument("--report-only", action="store_true",
@@ -325,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
             results_dir=results_dir,
             material=load_run_material(run_dir),
             field_renders=field_renders,
+            auto_open=not args.no_open,
         )
         return 0
 
