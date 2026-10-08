@@ -195,136 +195,224 @@ def _offset_sanity_warning(offset: list[float], face_area: float) -> str | None:
 # Per-entity questions
 # --------------------------------------------------------------------------- #
 
+def _flush_setup_log(project_dir: Path | None, lines: list[str]) -> None:
+    """Append the buffered offset notes to the project's setup.log. Nothing is
+    written while questions are still being asked (a cancelled setup leaves
+    nothing on disk); this runs only once the configuration is confirmed."""
+    if project_dir is None or not lines:
+        return
+    with open(Path(project_dir) / "setup.log", "a", encoding="utf-8") as f:
+        for line in lines:
+            f.write(f"NOTE: {line}\n")
+
+
+def _entity_steps(name: str, entry: dict[str, Any],
+                  existing: dict[str, Any] | None = None,
+                  verbose: bool = False,
+                  log_lines: list[str] | None = None) -> list:
+    """
+    The questions that describe what one tagged entity is for, as chain steps
+    (see core.prompts.run_chain): the role, then - only for the role chosen -
+    its direction, value, centroid-or-offset and so on. Answers are kept in
+    the shared state under "<tag>:<field>", so stepping back shows the earlier
+    answer as the default. Nothing is written to disk by any step; offset
+    notes are buffered in log_lines.
+    """
+    members = fingerprint.as_members(entry)
+    is_face = entry["dim"] == fingerprint.DIM_FACE
+    kind = "face" if is_face else "edge"
+    if len(members) > 1:
+        kind = f"{len(members)} {kind}s"
+    centroid = ", ".join(f"{v:.1f}" for v in fingerprint.entry_centroid(entry))
+    size_label = "area" if is_face else "length"
+    existing_role = existing.get("role") if existing else None
+
+    def key(field: str) -> str:
+        return f"{name}:{field}"
+
+    def role_is(state: dict, *roles: str) -> bool:
+        return state.get(key("role")) in roles
+
+    def role_step(state: dict):
+        print()
+        print("  " + "-" * 62)
+        print(f"  {name}   ({kind} at {centroid}, {size_label} "
+              f"{fingerprint.entry_size(entry):.1f})")
+        print("  " + "-" * 62)
+
+        options = [
+            ("fixed", "Fully fixed - clamped, cannot move at all"),
+            ("symmetry", "Held in one direction only - a symmetry plane or a support"),
+            ("force", "Carries a force"),
+        ]
+        if is_face:
+            options.append(("pressure", "Carries a pressure"))
+        options.append(("none", "Nothing - only used for measuring results"))
+
+        role_keys = [k for k, _ in options]
+        default_index = len(options)
+        previous = state.get(key("role"), existing_role)
+        if previous in role_keys:
+            default_index = role_keys.index(previous) + 1
+        state[key("role")] = ask_choice(f"What is {name} for?", options,
+                                        default=default_index)
+
+    def symmetry_axis_step(state: dict):
+        if not role_is(state, "symmetry"):
+            return prompts.SKIP
+        default = state.get(key("sym_axis"))
+        if default is None:
+            default = str(existing["dof"][0]) if existing_role == "symmetry" else "1"
+        state[key("sym_axis")] = ask_axis(
+            "Held in which direction?",
+            [("1", "x"), ("2", "y"), ("3", "z")],
+            default=int(default),
+        )
+
+    def force_axis_step(state: dict):
+        if not role_is(state, "force"):
+            return prompts.SKIP
+        default = state.get(key("axis"))
+        if default is None:
+            has_axis = (existing_role == "force"
+                        and existing.get("axis_index") is not None)
+            default = str(existing["axis_index"] + 1) if has_axis else "2"
+        state[key("axis")] = ask_axis(
+            "Which direction does the force act along?",
+            [("1", "x"), ("2", "y"), ("3", "z")],
+            default=int(default),
+        )
+
+    def force_magnitude_step(state: dict):
+        if not role_is(state, "force"):
+            return prompts.SKIP
+        default = state.get(key("magnitude"))
+        if default is None:
+            default = existing["magnitude"] if existing_role == "force" else -500.0
+        state[key("magnitude")] = ask_number(
+            "Total force in newtons (negative acts the other way)",
+            default=default,
+        )
+
+    has_existing_offset = bool(
+        existing and existing_role == "force" and "offset_axis_index" in existing
+    )
+
+    def through_step(state: dict):
+        if not role_is(state, "force"):
+            return prompts.SKIP
+        default = state.get(key("through"))
+        if default is None:
+            default = "2" if has_existing_offset else "1"
+        print()
+        print("      A force can act through the face's centroid, or through an")
+        print("      offset point - an off-centroid load creates a moment (bending")
+        print("      and twisting together), not just a straight force.")
+        state[key("through")] = ask_choice(
+            "Through the centroid, or offset?",
+            [("1", "Through the centroid"), ("2", "Offset from the centroid")],
+            default=int(default),
+        )
+
+    def offset_axis_step(state: dict):
+        if not (role_is(state, "force") and state.get(key("through")) == "2"):
+            return prompts.SKIP
+        default = state.get(key("offset_axis"))
+        if default is None:
+            default = str(existing["offset_axis_index"] + 1) if has_existing_offset else "1"
+        state[key("offset_axis")] = ask_axis(
+            "Which direction is the offset along?",
+            [("1", "x"), ("2", "y"), ("3", "z")],
+            default=int(default),
+        )
+
+    def offset_distance_step(state: dict):
+        if not (role_is(state, "force") and state.get(key("through")) == "2"):
+            return prompts.SKIP
+        default = state.get(key("offset_distance"))
+        if default is None:
+            default = existing["offset_distance"] if has_existing_offset else 0.0
+        state[key("offset_distance")] = ask_number(
+            "Offset distance in mm (negative goes the other way)",
+            default=default,
+        )
+        offset = [0.0, 0.0, 0.0]
+        offset[AXES[int(state[key("offset_axis")])][1]] = state[key("offset_distance")]
+        warning = _offset_sanity_warning(offset, fingerprint.entry_size(entry))
+        if warning:
+            print()
+            if verbose:
+                print(f"      NOTE: {warning}")
+            else:
+                print("      NOTE: this offset looks unusually large - see the "
+                      "setup log for details.")
+            if log_lines is not None and warning not in log_lines:
+                log_lines.append(warning)
+
+    def pressure_step(state: dict):
+        if not role_is(state, "pressure"):
+            return prompts.SKIP
+        default = state.get(key("pressure"))
+        if default is None:
+            default = existing["magnitude"] if existing_role == "pressure" else 0.1
+        print()
+        print("      Pressure is positive INTO the face, so a positive value")
+        print("      pushes on the surface rather than pulling.")
+        state[key("pressure")] = ask_number("Pressure in MPa", default=default)
+
+    return [role_step, symmetry_axis_step, force_axis_step, force_magnitude_step,
+            through_step, offset_axis_step, offset_distance_step, pressure_step]
+
+
+def _entity_role_from_state(state: dict, name: str) -> dict[str, Any] | None:
+    """Build the role dictionary for one tag from the answers in `state`
+    (None if it has no role). Only the answers that belong to the chosen role
+    are read, so a stale answer left over from a role the user stepped back
+    from can never leak into the result."""
+    def key(field: str) -> str:
+        return f"{name}:{field}"
+
+    role = state.get(key("role"), "none")
+    if role == "fixed":
+        return {"kind": "constraint", "dof": [1, 2, 3]}
+    if role == "symmetry":
+        return {"kind": "constraint", "dof": [int(state[key("sym_axis")])]}
+    if role == "force":
+        vector = [0.0, 0.0, 0.0]
+        vector[AXES[int(state[key("axis")])][1]] = state[key("magnitude")]
+        result = {"kind": "load", "type": "force", "vector": vector}
+        if state[key("through")] == "2":
+            offset = [0.0, 0.0, 0.0]
+            offset[AXES[int(state[key("offset_axis")])][1]] = state[key("offset_distance")]
+            result["offset"] = offset
+        return result
+    if role == "pressure":
+        return {"kind": "load", "type": "pressure", "magnitude": state[key("pressure")]}
+    return None
+
+
 def ask_entity_role(name: str, entry: dict[str, Any],
                     existing: dict[str, Any] | None = None,
                     project_dir: Path | None = None,
                     verbose: bool = False) -> dict[str, Any] | None:
     """
-    Ask what one tagged entity is for.
+    Ask what one tagged entity is for (its own small chain: /b steps back
+    through its questions, and out of the first one cancels).
 
     Args:
-        project_dir: Needed only to route the offset sanity-check warning's
-            full text to that project's setup.log - None is safe (the
-            warning simply has nowhere to log full detail to, so it prints
-            in full on the console instead, the same fail-safe behaviour as
-            before this logging split existed).
-        verbose: When True, the offset sanity-check warning's full text
-            prints to the console as well as the log, matching this
-            project's console/log split everywhere else.
+        project_dir: Where the offset sanity-check warning's full text is
+            appended to setup.log (once the questions are answered).
+        verbose: When True, that warning prints in full on the console.
 
     Returns:
         A dictionary describing the role, or None if it has none.
     """
-    members = fingerprint.as_members(entry)
-    kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
-    if len(members) > 1:
-        kind = f"{len(members)} {kind}s"
-    centroid = ", ".join(f"{v:.1f}" for v in fingerprint.entry_centroid(entry))
-    size_label = "area" if entry["dim"] == fingerprint.DIM_FACE else "length"
-
-    print()
-    print("  " + "-" * 62)
-    print(f"  {name}   ({kind} at {centroid}, {size_label} "
-          f"{fingerprint.entry_size(entry):.1f})")
-    print("  " + "-" * 62)
-
-    options = [
-        ("fixed", "Fully fixed - clamped, cannot move at all"),
-        ("symmetry", "Held in one direction only - a symmetry plane or a support"),
-        ("force", "Carries a force"),
-    ]
-    if entry["dim"] == fingerprint.DIM_FACE:
-        options.append(("pressure", "Carries a pressure"))
-    options.append(("none", "Nothing - only used for measuring results"))
-
-    role_keys = [key for key, _ in options]
-    default_index = len(options)
-    if existing and existing.get("role") in role_keys:
-        default_index = role_keys.index(existing["role"]) + 1
-
-    role = ask_choice(f"What is {name} for?", options, default=default_index)
-
-    if role == "none":
-        return None
-
-    if role == "fixed":
-        return {"kind": "constraint", "dof": [1, 2, 3]}
-
-    if role == "symmetry":
-        default_axis = str(existing["dof"][0]) if existing and existing.get("role") == "symmetry" else "1"
-        axis = ask_axis(
-            "Held in which direction?",
-            [("1", "x"), ("2", "y"), ("3", "z")],
-            default=int(default_axis),
-        )
-        return {"kind": "constraint", "dof": [int(axis)]}
-
-    if role == "force":
-        default_axis = (existing["axis_index"] + 1) if existing and existing.get("role") == "force" and existing.get("axis_index") is not None else 2
-        default_magnitude = existing["magnitude"] if existing and existing.get("role") == "force" else -500.0
-        axis = ask_axis(
-            "Which direction does the force act along?",
-            [("1", "x"), ("2", "y"), ("3", "z")],
-            default=default_axis,
-        )
-        magnitude = ask_number(
-            "Total force in newtons (negative acts the other way)",
-            default=default_magnitude,
-        )
-        vector = [0.0, 0.0, 0.0]
-        vector[AXES[int(axis)][1]] = magnitude
-        result = {"kind": "load", "type": "force", "vector": vector}
-
-        has_existing_offset = existing and existing.get("role") == "force" and "offset_axis_index" in existing
-        centroid_default = "2" if has_existing_offset else "1"
-        print()
-        print("      A force can act through the face's centroid, or through an")
-        print("      offset point - an off-centroid load creates a moment (bending")
-        print("      and twisting together), not just a straight force.")
-        choice = ask_choice(
-            "Through the centroid, or offset?",
-            [("1", "Through the centroid"), ("2", "Offset from the centroid")],
-            default=int(centroid_default),
-        )
-        if choice == "2":
-            default_offset_axis = str(existing["offset_axis_index"] + 1) if has_existing_offset else "1"
-            default_offset_distance = existing["offset_distance"] if has_existing_offset else 0.0
-            offset_axis = ask_axis(
-                "Which direction is the offset along?",
-                [("1", "x"), ("2", "y"), ("3", "z")],
-                default=int(default_offset_axis),
-            )
-            offset_distance = ask_number(
-                "Offset distance in mm (negative goes the other way)",
-                default=default_offset_distance,
-            )
-            offset = [0.0, 0.0, 0.0]
-            offset[AXES[int(offset_axis)][1]] = offset_distance
-            result["offset"] = offset
-
-            warning = _offset_sanity_warning(offset, fingerprint.entry_size(entry))
-            if warning:
-                print()
-                if verbose:
-                    print(f"      NOTE: {warning}")
-                else:
-                    print("      NOTE: this offset looks unusually large - see the "
-                          "setup log for details.")
-                if project_dir is not None:
-                    setup_log = Path(project_dir) / "setup.log"
-                    with open(setup_log, "a", encoding="utf-8") as f:
-                        f.write(f"NOTE: {warning}\n")
-        return result
-
-    if role == "pressure":
-        default_magnitude = existing["magnitude"] if existing and existing.get("role") == "pressure" else 0.1
-        print()
-        print("      Pressure is positive INTO the face, so a positive value")
-        print("      pushes on the surface rather than pulling.")
-        magnitude = ask_number("Pressure in MPa", default=default_magnitude)
-        return {"kind": "load", "type": "pressure", "magnitude": magnitude}
-
-    return None
+    log_lines: list[str] = []
+    state = prompts.run_chain(
+        _entity_steps(name, entry, existing, verbose, log_lines)
+    )
+    _flush_setup_log(project_dir, log_lines)
+    return _entity_role_from_state(state, name)
 
 
 def _existing_defaults_for_tag(run_config, tag_name: str) -> dict[str, Any] | None:
@@ -839,42 +927,63 @@ def setup_run(project_dir: Path, run_name: str | None = None,
             print(f"\n  (Continuing with text only - could not open the geometry "
                   f"view: {exc})\n")
 
-    constraints: list[dict] = []
-    loads: list[dict] = []
+    # ------------------------------------------------------------------ chain
+    # The questions run as an ordered chain with an answer history (see
+    # core.prompts.run_chain): "/b" steps back one question with the earlier
+    # answer shown as the default, "/b" at the first question and "/q"
+    # anywhere cancel. Nothing is written until the final confirmation below.
+    runs_dir = project_dir / "runs"
+    existing_plane = getattr(existing_config, "SYMMETRY_PLANE", None) if existing_config else None
+    log_lines: list[str] = []
+    state: dict[str, Any] = {}
+    available = material_loader.available_materials()
 
-    for name, entry in sorted(entries.items()):
-        tag_defaults = _existing_defaults_for_tag(existing_config, name) if existing_config else None
-        role = ask_entity_role(name, entry, existing=tag_defaults,
-                               project_dir=project_dir, verbose=verbose)
-        if role is None:
-            continue
-        if role["kind"] == "constraint":
-            constraints.append({"target": name, "dof": role["dof"]})
-        else:
-            loads.append({"target": name, **{k: v for k, v in role.items() if k != "kind"}})
+    def collect() -> tuple[list[dict], list[dict]]:
+        constraints: list[dict] = []
+        loads: list[dict] = []
+        for name in sorted(entries):
+            role = _entity_role_from_state(state, name)
+            if role is None:
+                continue
+            if role["kind"] == "constraint":
+                constraints.append({"target": name, "dof": role["dof"]})
+            else:
+                loads.append({"target": name, **{k: v for k, v in role.items() if k != "kind"}})
+        return constraints, loads
 
-    if not constraints:
-        raise PipelineError(
-            "No constraints were set. An unconstrained part can drift freely and the "
-            "solver will report a singular stiffness matrix. At least one entity must "
-            "be held."
-        )
-    if not loads:
-        raise PipelineError(
-            "No loads were set. With nothing pushing on it, every displacement would "
-            "be zero."
-        )
+    def current_symmetry_plane() -> str | None:
+        choice = state.get("symmetry", "none")
+        return choice if choice != "none" else None
+
+    def current_run_name() -> str:
+        return run_name if run_name is not None else state["run_name"]
+
+    def check_roles_step(_state: dict):
+        constraints, loads = collect()
+        if not constraints:
+            raise PipelineError(
+                "No constraints were set. An unconstrained part can drift freely and the "
+                "solver will report a singular stiffness matrix. At least one entity must "
+                "be held."
+            )
+        if not loads:
+            raise PipelineError(
+                "No loads were set. With nothing pushing on it, every displacement would "
+                "be zero."
+            )
+        return prompts.SKIP
 
     # --------------------------------------------------------------- material
-    available = material_loader.available_materials()
-    material_default = 1
-    if existing_config and getattr(existing_config, "MATERIAL", None) in available:
-        material_default = available.index(existing_config.MATERIAL) + 1
-    material = ask_choice(
-        "Which material?",
-        [(m, m) for m in available],
-        default=material_default,
-    )
+    def material_step(_state: dict):
+        default = 1
+        previous = state.get("material")
+        if previous is None and existing_config is not None:
+            previous = getattr(existing_config, "MATERIAL", None)
+        if previous in available:
+            default = available.index(previous) + 1
+        state["material"] = ask_choice(
+            "Which material?", [(m, m) for m in available], default=default,
+        )
 
     # ------------------------------------------------------------ symmetry
     symmetry_options = [
@@ -883,82 +992,93 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         ("YZ", "YZ plane (mirrors x)"),
         ("XZ", "XZ plane (mirrors y)"),
     ]
-    symmetry_default = 1
-    existing_plane = getattr(existing_config, "SYMMETRY_PLANE", None) if existing_config else None
-    if existing_plane in ("XY", "YZ", "XZ"):
-        symmetry_default = [k for k, _ in symmetry_options].index(existing_plane) + 1
-    print()
-    print("      Only declare this if the geometry, constraints AND load are all")
-    print("      genuinely symmetric about the chosen plane - an asymmetric load on")
-    print("      symmetric geometry is a legitimate case and must stay 'none'.")
-    symmetry_choice = ask_choice(
-        "Is this run symmetric about a plane?", symmetry_options, default=symmetry_default,
-    )
-    symmetry_plane = symmetry_choice if symmetry_choice != "none" else None
+
+    def symmetry_step(_state: dict):
+        default = 1
+        previous = state.get("symmetry", existing_plane)
+        if previous in ("XY", "YZ", "XZ"):
+            default = [k for k, _ in symmetry_options].index(previous) + 1
+        print()
+        print("      Only declare this if the geometry, constraints AND load are all")
+        print("      genuinely symmetric about the chosen plane - an asymmetric load on")
+        print("      symmetric geometry is a legitimate case and must stay 'none'.")
+        state["symmetry"] = ask_choice(
+            "Is this run symmetric about a plane?", symmetry_options, default=default,
+        )
 
     # ------------------------------------------------------ large deflection
     existing_analysis = getattr(existing_config, "ANALYSIS", None) if existing_config else None
-    nlgeom_default = 2 if (existing_analysis and existing_analysis.get("nlgeom")) else 1
-    analysis: dict[str, Any] | None = None
-    # A material with a plasticity curve is solved as plastic, always: it must
-    # never be solved as if elastic, so there is no option to decline. Large
-    # deflection IS now offered together with plasticity (D12, 2026-10-05) -
-    # the combination converges on the finite-strain bar and the plasticity
-    # cantilever (N1/N2 measurements); see solving/analysis_options.py. Loading
-    # the material here also refuses a broken or unit-mismatched material file
-    # at setup instead of at run time.
-    material_is_plastic = material_loader.has_plasticity(
-        material_loader.load_material(material)
-    )
-    if material_is_plastic:
-        print()
-        print(f"      Material '{material}' has a plasticity curve, so this run is set up")
-        print("      as a plastic analysis (the material yields and hardens).")
-        nlgeom_choice = ask_choice(
-            "Should this analysis also allow for large deflection?",
-            [("no", "No - plasticity only (small deflections)"),
-             ("yes", "Yes - plasticity together with large deflection (D12)")],
-            default=nlgeom_default,
+
+    def nlgeom_step(_state: dict):
+        material = state["material"]
+        _constraints, loads = collect()
+        symmetry_plane = current_symmetry_plane()
+        previous = state.get("nlgeom")
+        if previous is None:
+            previous = "yes" if (existing_analysis and existing_analysis.get("nlgeom")) else "no"
+        nlgeom_default = 2 if previous == "yes" else 1
+
+        # A material with a plasticity curve is solved as plastic, always: it
+        # must never be solved as if elastic, so there is no option to decline.
+        # Large deflection IS offered together with plasticity (D12,
+        # 2026-10-05) - see solving/analysis_options.py. Loading the material
+        # here also refuses a broken or unit-mismatched material file at setup
+        # instead of at run time.
+        material_is_plastic = material_loader.has_plasticity(
+            material_loader.load_material(material)
         )
-        candidate = {"plasticity": True,
-                     "max_increments": analysis_options.DEFAULT_MAX_INCREMENTS}
-        if nlgeom_choice == "yes":
-            candidate["nlgeom"] = True
-        try:
-            plastic_options = analysis_options.parse_analysis(candidate)
-            analysis_options.check_material_matches_analysis(
-                plastic_options, material, True
-            )
-            analysis_options.refuse_unsupported(plastic_options, loads, symmetry_plane)
-        except PipelineError as exc:
-            raise PipelineError(f"{exc} Nothing was written.") from exc
-        analysis = candidate
-    while not material_is_plastic:
-        nlgeom_choice = ask_choice(
-            "Should this analysis allow for large deflection?",
-            [("no", "No - small deflections only (the standard analysis)"),
-             ("yes", "Yes - the part bends or rotates enough that its shape changes noticeably")],
-            default=nlgeom_default,
-        )
-        if nlgeom_choice == "no":
-            analysis = None
-            break
-        candidate = {"nlgeom": True, "max_increments": 100}
-        try:
-            analysis_options.refuse_unsupported(
-                analysis_options.parse_analysis(candidate), loads, symmetry_plane
-            )
-        except PipelineError as exc:
+        if material_is_plastic:
             print()
-            print(f"  {exc}")
-            nlgeom_default = 1
-            continue
-        analysis = candidate
-        break
+            print(f"      Material '{material}' has a plasticity curve, so this run is set up")
+            print("      as a plastic analysis (the material yields and hardens).")
+            nlgeom_choice = ask_choice(
+                "Should this analysis also allow for large deflection?",
+                [("no", "No - plasticity only (small deflections)"),
+                 ("yes", "Yes - plasticity together with large deflection (D12)")],
+                default=nlgeom_default,
+            )
+            candidate = {"plasticity": True,
+                         "max_increments": analysis_options.DEFAULT_MAX_INCREMENTS}
+            if nlgeom_choice == "yes":
+                candidate["nlgeom"] = True
+            try:
+                plastic_options = analysis_options.parse_analysis(candidate)
+                analysis_options.check_material_matches_analysis(
+                    plastic_options, material, True
+                )
+                analysis_options.refuse_unsupported(plastic_options, loads, symmetry_plane)
+            except PipelineError as exc:
+                raise PipelineError(f"{exc} Nothing was written.") from exc
+            state["nlgeom"] = nlgeom_choice
+            state["analysis"] = candidate
+            return
+        while True:
+            nlgeom_choice = ask_choice(
+                "Should this analysis allow for large deflection?",
+                [("no", "No - small deflections only (the standard analysis)"),
+                 ("yes", "Yes - the part bends or rotates enough that its shape changes noticeably")],
+                default=nlgeom_default,
+            )
+            if nlgeom_choice == "no":
+                state["nlgeom"], state["analysis"] = "no", None
+                return
+            candidate = {"nlgeom": True, "max_increments": 100}
+            try:
+                analysis_options.refuse_unsupported(
+                    analysis_options.parse_analysis(candidate), loads, symmetry_plane
+                )
+            except PipelineError as exc:
+                print()
+                print(f"  {exc}")
+                nlgeom_default = 1
+                continue
+            state["nlgeom"], state["analysis"] = "yes", candidate
+            return
 
     # --------------------------------------------------------------- run name
-    runs_dir = project_dir / "runs"
-    if run_name is None:
+    def run_name_step(_state: dict):
+        if run_name is not None:
+            return prompts.SKIP
         existing_names = {p.name for p in runs_dir.glob("*")} if runs_dir.is_dir() else set()
         index = 1
         while f"run_{index:02d}" in existing_names:
@@ -968,79 +1088,86 @@ def setup_run(project_dir: Path, run_name: str | None = None,
             if runs_dir.is_dir()
             else []
         )
-        run_name = ask_valid_name(
+        state["run_name"] = ask_valid_name(
             ask_text,
             "Name for this run",
-            default=f"run_{index:02d}",
+            default=state.get("run_name", f"run_{index:02d}"),
             existing=existing_run_names,
         )
 
-    run_dir = runs_dir / run_name
-    config_path = run_dir / "run_config.py"
-
     # ---------------------------------------------------------------- summary
-    print()
-    print("=" * 66)
-    print("  SUMMARY")
-    print("=" * 66)
-    for entry in constraints:
-        labels = "".join(AXES[d][0] for d in entry["dof"])
-        held = "fully fixed" if len(entry["dof"]) == 3 else f"held in {labels}"
-        print(f"  {entry['target']:<20} {held}")
-    for entry in loads:
-        if entry["type"] == "force":
-            magnitude = next((v for v in entry["vector"] if v), 0.0)
-            axis = next((AXES[i + 1][0] for i, v in enumerate(entry["vector"]) if v), "?")
-            print(f"  {entry['target']:<20} {abs(magnitude):g} N along "
-                  f"{'-' if magnitude < 0 else '+'}{axis}")
-        else:
-            print(f"  {entry['target']:<20} {entry['magnitude']:g} MPa pressure")
-    print(f"  {'material':<20} {material}")
-    if symmetry_plane:
-        print(f"  {'symmetry':<20} {symmetry_plane} plane")
-    if analysis and analysis.get("plasticity"):
-        print(f"  {'plasticity':<20} yes (curve from the material)")
-    if analysis and analysis.get("nlgeom"):
-        print(f"  {'large deflection':<20} yes")
-    print(f"  {'writing to':<20} {config_path}")
-    print("=" * 66)
-
-    if existing_config is not None:
-        old_material = getattr(existing_config, "MATERIAL", None)
-        if not isinstance(old_material, str) or not old_material:
-            raise PipelineError(
-                f"{config_path} defines no MATERIAL (or MATERIAL is not a "
-                f"non-empty string) - fix it by hand before editing this run."
-            )
-        change_lines = _build_change_summary(
-            old_material=old_material,
-            old_constraints=list(getattr(existing_config, "CONSTRAINTS", [])),
-            old_loads=list(getattr(existing_config, "LOADS", [])),
-            new_material=material,
-            new_constraints=constraints,
-            new_loads=loads,
-            old_symmetry_plane=existing_plane,
-            new_symmetry_plane=symmetry_plane,
-        )
+    def summary_step(_state: dict):
+        constraints, loads = collect()
+        material = state["material"]
+        symmetry_plane = current_symmetry_plane()
+        analysis = state["analysis"]
+        config_path = runs_dir / current_run_name() / "run_config.py"
         print()
-        if change_lines:
-            print("  CHANGES")
-            print("  " + "-" * 62)
-            for line in change_lines:
-                print(line)
-            print("  " + "-" * 62)
-        else:
-            print("  No values were actually changed from the current run.")
-        if carried is not None:
-            print("  VALIDATION block kept unchanged.")
-            from tagging import config_patch
-            warning = config_patch.check_validation_consistency(loads, carried[1])
-            if warning and loads != list(getattr(existing_config, "LOADS", [])):
-                print(f"  WARNING: {warning}")
-                print("  The VALIDATION block was not changed; edit it by hand if the")
-                print("  new load is intended.")
+        print("=" * 66)
+        print("  SUMMARY")
+        print("=" * 66)
+        for entry in constraints:
+            labels = "".join(AXES[d][0] for d in entry["dof"])
+            held = "fully fixed" if len(entry["dof"]) == 3 else f"held in {labels}"
+            print(f"  {entry['target']:<20} {held}")
+        for entry in loads:
+            if entry["type"] == "force":
+                magnitude = next((v for v in entry["vector"] if v), 0.0)
+                axis = next((AXES[i + 1][0] for i, v in enumerate(entry["vector"]) if v), "?")
+                print(f"  {entry['target']:<20} {abs(magnitude):g} N along "
+                      f"{'-' if magnitude < 0 else '+'}{axis}")
+            else:
+                print(f"  {entry['target']:<20} {entry['magnitude']:g} MPa pressure")
+        print(f"  {'material':<20} {material}")
+        if symmetry_plane:
+            print(f"  {'symmetry':<20} {symmetry_plane} plane")
+        if analysis and analysis.get("plasticity"):
+            print(f"  {'plasticity':<20} yes (curve from the material)")
+        if analysis and analysis.get("nlgeom"):
+            print(f"  {'large deflection':<20} yes")
+        print(f"  {'writing to':<20} {config_path}")
+        print("=" * 66)
 
-    if config_path.is_file():
+        if existing_config is not None:
+            old_material = getattr(existing_config, "MATERIAL", None)
+            if not isinstance(old_material, str) or not old_material:
+                raise PipelineError(
+                    f"{config_path} defines no MATERIAL (or MATERIAL is not a "
+                    f"non-empty string) - fix it by hand before editing this run."
+                )
+            change_lines = _build_change_summary(
+                old_material=old_material,
+                old_constraints=list(getattr(existing_config, "CONSTRAINTS", [])),
+                old_loads=list(getattr(existing_config, "LOADS", [])),
+                new_material=material,
+                new_constraints=constraints,
+                new_loads=loads,
+                old_symmetry_plane=existing_plane,
+                new_symmetry_plane=symmetry_plane,
+            )
+            print()
+            if change_lines:
+                print("  CHANGES")
+                print("  " + "-" * 62)
+                for line in change_lines:
+                    print(line)
+                print("  " + "-" * 62)
+            else:
+                print("  No values were actually changed from the current run.")
+            if carried is not None:
+                print("  VALIDATION block kept unchanged.")
+                from tagging import config_patch
+                warning = config_patch.check_validation_consistency(loads, carried[1])
+                if warning and loads != list(getattr(existing_config, "LOADS", [])):
+                    print(f"  WARNING: {warning}")
+                    print("  The VALIDATION block was not changed; edit it by hand if the")
+                    print("  new load is intended.")
+        return prompts.SKIP
+
+    def overwrite_step(_state: dict):
+        config_path = runs_dir / current_run_name() / "run_config.py"
+        if not config_path.is_file():
+            return prompts.SKIP
         print()
         print(f"  {config_path} already exists.")
         confirm = ask_choice(
@@ -1051,10 +1178,27 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         if confirm == "no":
             raise PipelineError("Cancelled. Nothing was written.")
 
-    confirm = ask_choice("Write this configuration?",
-                         [("yes", "Yes"), ("no", "No, cancel")], default=1)
-    if confirm == "no":
-        raise PipelineError("Cancelled. Nothing was written.")
+    def confirm_step(_state: dict):
+        confirm = ask_choice("Write this configuration?",
+                             [("yes", "Yes"), ("no", "No, cancel")], default=1)
+        if confirm == "no":
+            raise PipelineError("Cancelled. Nothing was written.")
+
+    steps: list = []
+    for name, entry in sorted(entries.items()):
+        tag_defaults = _existing_defaults_for_tag(existing_config, name) if existing_config else None
+        steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines)
+    steps += [check_roles_step, material_step, symmetry_step, nlgeom_step,
+              run_name_step, summary_step, overwrite_step, confirm_step]
+    prompts.run_chain(steps, state)
+
+    constraints, loads = collect()
+    material = state["material"]
+    symmetry_plane = current_symmetry_plane()
+    analysis = state["analysis"]
+    run_name = current_run_name()
+    run_dir = runs_dir / run_name
+    config_path = run_dir / "run_config.py"
 
     if not run_dir.exists():
         problem = check_directory_name(run_name)
@@ -1074,6 +1218,7 @@ def setup_run(project_dir: Path, run_name: str | None = None,
             expected["ANALYSIS"] = analysis
         _verify_rendered(rendered, expected, carried[1])
 
+    _flush_setup_log(project_dir, log_lines)
     run_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(rendered, encoding="utf-8")
 
