@@ -934,7 +934,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     if not edit:
         # The run name comes first, then where its tags come from (the recon found the tags were
         # loaded before the name was known).
-        previous = run_record.previous_run(project_dir)
+        previous = run_record.previous_run(project_dir, warn=print)
 
         def run_name_step(_state: dict):
             if run_name is not None:

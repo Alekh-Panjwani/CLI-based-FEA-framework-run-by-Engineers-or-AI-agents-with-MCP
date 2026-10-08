@@ -276,7 +276,7 @@ def save_manifest(path: Path, entries: dict[str, dict[str, Any]], geometry_file:
     Write a tag manifest to disk.
 
     Args:
-        path: Destination, conventionally `<project>/tagging/tag_manifest.json`.
+        path: Destination, conventionally `<project>/runs/<run>/tagging/tag_manifest.json`.
         entries: Mapping of tag name to fingerprint dictionary.
         geometry_file: Filename of the STEP the fingerprints were taken from,
             recorded so a mismatch is visible.

@@ -35,20 +35,29 @@ def record_path(run_dir: Path) -> Path:
     return Path(run_dir) / RECORD_NAME
 
 
-def read_record(run_dir: Path) -> dict | None:
-    """The run's record, or None when it has none or it cannot be read."""
+def _read(run_dir: Path) -> tuple[dict | None, str | None]:
+    """(record, None) for a valid record; (None, None) when the run has no record file;
+    (None, reason) when the file cannot be read or is not a valid record. A boolean is not a
+    sequence number, although Python counts it as an int."""
     path = record_path(run_dir)
     if not path.is_file():
-        return None
+        return None, None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        log.warning("Unreadable run record %s: %s", path, exc)
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("sequence"), int):
-        log.warning("Run record %s has no creation sequence", path)
-        return None
-    return data
+        return None, f"Unreadable run record {path}: {exc}"
+    sequence = data.get("sequence") if isinstance(data, dict) else None
+    if not isinstance(sequence, int) or isinstance(sequence, bool):
+        return None, f"Run record {path} has no creation sequence"
+    return data, None
+
+
+def read_record(run_dir: Path) -> dict | None:
+    """The run's record, or None when it has none or it cannot be read."""
+    record, problem = _read(run_dir)
+    if problem is not None:
+        log.warning("%s", problem)
+    return record
 
 
 def _records(runs_dir: Path) -> list[tuple[Path, dict]]:
@@ -84,9 +93,19 @@ def write_record(run_dir: Path, kind: str, tags_source: str, parent: str | None 
     return record
 
 
-def previous_run(project_dir: Path) -> str | None:
+def previous_run(project_dir: Path, warn=None) -> str | None:
     """The run with the highest creation sequence among normal or copied runs that have BOTH
-    a record and a tag manifest; None when there is no such run (the first run of a project)."""
+    a record and a tag manifest; None when there is no such run (the first run of a project).
+
+    warn: an optional function that is called with one line of text for each run skipped
+    because its record is unreadable or invalid (a run with no record at all is not an error
+    and is not reported), so a changed default tag source is never silent."""
+    if warn is not None:
+        runs_dir = Path(project_dir) / "runs"
+        for run_dir in sorted(runs_dir.iterdir()) if runs_dir.is_dir() else []:
+            if run_dir.is_dir() and _read(run_dir)[1] is not None:
+                warn(f"Note: run '{run_dir.name}' has an unreadable run record and is not "
+                     f"offered as a tag source.")
     candidates = [
         (record["sequence"], run_dir.name)
         for run_dir, record in _records(Path(project_dir) / "runs")

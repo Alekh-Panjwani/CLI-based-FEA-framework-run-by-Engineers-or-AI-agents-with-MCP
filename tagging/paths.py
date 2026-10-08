@@ -42,8 +42,8 @@ def require_manifest(run_dir: Path) -> Path:
     if not path.is_file():
         raise PipelineError(
             f"The run {Path(run_dir).name!r} has no tag manifest (expected {path}).\n"
-            f"Tags live inside each run. A run made before that change, with its tags kept "
-            f"at the project level, has none and is not read through a project-level file.\n"
+            f"Tags live inside each run. A run with the older layout (tags at the project level) or "
+            f"whose tag folder was removed has none; a project-level file is never used.\n"
             f"Create a new run: its tags are replicated from an earlier run, or picked in Gmsh."
         )
     return path

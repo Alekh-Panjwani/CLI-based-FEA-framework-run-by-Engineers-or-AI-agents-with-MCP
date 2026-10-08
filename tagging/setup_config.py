@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import math
 import pprint
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -208,7 +209,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
     # A run made headlessly replicates the tags of the previous run (an explicit "replicate" or
     # "new" setting in the configuration is planned, step 4 of the per-run tags work).
     tags: dict[str, int] | None = None
-    previous = run_record.previous_run(project_dir)
+    previous = run_record.previous_run(
+        project_dir, warn=lambda line: print(line, file=sys.stderr))
     if previous is None:
         problems.append(
             "Tags: this project has no earlier run whose tags could be replicated (a run needs "
