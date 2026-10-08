@@ -84,27 +84,23 @@ def has_results(project: str, run: str) -> bool:
 
 
 def has_mesh(project: str, run: str) -> bool:
-    return (PROJECTS_DIR / project / "runs" / run / "mesh.msh").is_file()
+    """Whether the run's mesh file exists (what "View the mesh" needs)."""
+    from meshing import mesh_run_state
+    return mesh_run_state.mesh_file_exists(PROJECTS_DIR / project / "runs" / run)
+
+
+def mesh_status(project: str, run: str):
+    """The run's mesh status - the shared decision of meshing.mesh_run_state;
+    no screen in this file decides or words it any other way."""
+    from meshing import mesh_run_state
+    return mesh_run_state.mesh_status(PROJECTS_DIR / project / "runs" / run)
 
 
 def has_built_mesh(project: str, run: str) -> bool:
-    """
-    Whether a run has a mesh BUILT via the "Mesh (Create/Edit)" menu, per
-    meshing.mesh_run_state's own persistent per-run state - the authoritative
-    source of truth this restructure introduced, distinct from has_mesh()'s
-    simple file-presence check (still used for "View the mesh", which only
-    cares whether a mesh file exists to look at, not whether the new
-    tracked-state model considers it built).
-    """
+    """Whether "Run an analysis" is offered for this run (see
+    mesh_run_state.offers_analysis)."""
     from meshing import mesh_run_state
-    run_dir = PROJECTS_DIR / project / "runs" / run
-    # A tracked state with no mesh.msh behind it is not a built mesh: the
-    # staleness check (meshing.mesh_state.check_mesh_current) reports exactly
-    # that as "mesh state exists but mesh.msh is missing" and run.py refuses
-    # to solve it, so the menu must not offer "Run an analysis" for it. (A
-    # mesh that exists but is out of date for other reasons is still shown,
-    # and labelled, so the person can see why a solve is refused.)
-    return mesh_run_state.load_state(run_dir) is not None and (run_dir / "mesh.msh").is_file()
+    return mesh_run_state.offers_analysis(mesh_status(project, run))
 
 
 def has_geometry(project: str) -> bool:
@@ -304,34 +300,23 @@ def _project_action(project: str, action: str) -> bool:
         # itself hidden unless at least one exists (see the action list
         # above), and here the individual-run choice is restricted the
         # same way, so an unmeshed run can never be selected to solve.
-        meshed_runs = [r for r in list_runs(project) if has_built_mesh(project, r)]
-        stale_runs = set()
-        unreadable_runs = {}
-        if len(meshed_runs) > 1:
-            from meshing import mesh_state as mesh_state_module
+        from meshing import mesh_run_state
 
-            for r in meshed_runs:
-                try:
-                    ok, _reason = mesh_state_module.check_mesh_current(PROJECTS_DIR / project, r)
-                except PipelineError as exc:
-                    # The check could not be made at all (for example an
-                    # unreadable project_config.py): not the same thing
-                    # as a stale mesh, and never shown as current.
-                    unreadable_runs[r] = str(exc)
-                    continue
-                if not ok:
-                    stale_runs.add(r)
-            for message in dict.fromkeys(unreadable_runs.values()):
+        statuses = {r: mesh_status(project, r) for r in list_runs(project)}
+        meshed_runs = [r for r, st in statuses.items() if mesh_run_state.offers_analysis(st)]
+        annotations = {r: mesh_run_state.picker_annotation(statuses[r]) for r in meshed_runs}
+        if len(meshed_runs) > 1:
+            # Say why a run could not be checked (once per distinct message).
+            for message in dict.fromkeys(
+                statuses[r].reason for r in meshed_runs
+                if statuses[r].state == mesh_run_state.CANNOT_CHECK
+            ):
                 print(f"\n{message}\n")
-        if stale_runs or unreadable_runs:
-            labels = [
-                (r, f"{r}" + (
-                    "   (CANNOT CHECK - see the message above)" if r in unreadable_runs
-                    else "   (OUT OF DATE)" if r in stale_runs else ""
-                ))
-                for r in meshed_runs
-            ]
-            run = choose(f"Which run of {project}?", labels) if len(labels) > 1 else labels[0][0]
+        if len(meshed_runs) > 1 and any(annotations.values()):
+            run = choose(
+                f"Which run of {project}?",
+                [(r, f"{r}{annotations[r]}") for r in meshed_runs],
+            )
         else:
             run = choose_run_from(project, meshed_runs)
         if run:
@@ -1360,7 +1345,7 @@ def mesh_menu_project(project: str) -> None:
         for run in runs:
             run_dir = PROJECTS_DIR / project / "runs" / run
             state = mesh_run_state.load_state(run_dir)
-            labels.append((run, f"{run:<24} {mesh_run_state.describe(state, (run_dir / 'mesh.msh').is_file())}"))
+            labels.append((run, f"{run:<24} {mesh_run_state.mesh_label(mesh_status(project, run))}"))
 
         run = choose(f"Mesh (Create/Edit)  -  {project}  -  which run?", labels)
         if run is None:
@@ -1373,39 +1358,16 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
     run_dir = PROJECTS_DIR / project / "runs" / run
 
     while True:
-        state = mesh_run_state.load_state(run_dir)
-        mesh_file_present = (run_dir / "mesh.msh").is_file()
-        print(f"\n  {project} / {run}  -  mesh state: "
-              f"{mesh_run_state.describe(state, mesh_file_present)}")
-
-        if state is not None and mesh_file_present:
-            from meshing import mesh_state as mesh_state_module
-
-            try:
-                current_ok, current_reason = mesh_state_module.check_mesh_current(
-                    PROJECTS_DIR / project, run
-                )
-            except PipelineError as exc:
-                # The check could not be made at all (for example an
-                # unreadable project_config.py): say so, never show the mesh
-                # as current, and keep the menu running.
-                print(f"  CANNOT CHECK THE MESH: {exc}")
-            else:
-                if not current_ok:
-                    if current_reason in (
-                        "no mesh has been built yet",
-                        "rebuild once to record the mesh inputs",
-                        "the mesh's input record is unreadable - rebuild once to record it",
-                        "the mesh was built by an older version of the pipeline - rebuild once to record it",
-                    ):
-                        print(f"  NO INPUT RECORD: {current_reason}")
-                    else:
-                        print(f"  OUT OF DATE: {current_reason}")
-
+        status = mesh_status(project, run)
+        try:
+            state = mesh_run_state.load_state(run_dir)
+        except PipelineError:
+            state = None  # unreadable state: the status line already says so
+        print(f"\n  {project} / {run}  -  mesh state: {mesh_run_state.mesh_label(status)}")
         print()
 
-        if state is None or not mesh_file_present:
-            # No mesh file: the edit path would ask the same questions and
+        if mesh_run_state.offers_build_not_edit(status):
+            # No mesh to edit: the edit path would ask the same questions and
             # run the same build (tools.mesh_menu.build_run_mesh has no
             # precondition on an existing mesh), so offer it as a build.
             actions = [("build", "Build the mesh")]
@@ -1748,20 +1710,20 @@ def view_run_mesh(project: str, run: str) -> None:
 
     run_dir = PROJECTS_DIR / project / "runs" / run
     mesh_path = run_dir / "mesh.msh"
-    state = mesh_run_state.load_state(run_dir)
+    status = mesh_status(project, run)
+    label = mesh_run_state.mesh_label(status)
 
-    if state is None:
-        if not mesh_path.is_file():
-            print(f"\n  No mesh exists for {project}/{run}.\n")
-            return
+    if not mesh_run_state.mesh_file_exists(run_dir):
+        print(f"\n  No mesh file exists for {project}/{run}: {label}.\n")
+        return
+    if status.state == mesh_run_state.NO_STATE:
         print(
             f"\n  {project}/{run} has a mesh.msh file, but no tracked mesh "
-            f"state (mesh_run_state.json) - its mesher type is not known. "
+            f"state (mesh_state.json) - its mesher type is not known. "
             f"Opening it anyway.\n"
         )
     else:
-        print(f"\n  {project}/{run}: "
-              f"{mesh_run_state.describe(state, mesh_path.is_file())}\n")
+        print(f"\n  {project}/{run}: {label}\n")
 
     try:
         gmsh_viewer.view_mesh(mesh_path)

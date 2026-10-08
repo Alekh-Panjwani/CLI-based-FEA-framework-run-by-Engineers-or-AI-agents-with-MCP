@@ -39,6 +39,7 @@ preserve the other's content.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -133,16 +134,38 @@ def save_state(
     log.info("Wrote mesh state to %s", path)
 
 
-def describe(state: dict[str, Any] | None, mesh_file_present: bool = True) -> str:
-    """One-line human summary for the Meshing menu's run list.
+# --------------------------------------------------------------------------- #
+# The one place a run's mesh status is decided and worded
+# --------------------------------------------------------------------------- #
+#
+# Every screen that shows or acts on "is this run's mesh built" (the run picker,
+# the Mesh (Create/Edit) status line, the "View the mesh" header, the
+# project-menu entries, the "Run an analysis" picker) goes through
+# mesh_status() and mesh_label() below, so they cannot disagree. The stale
+# decision itself stays in meshing.mesh_state.check_mesh_current(), which this
+# calls and does not repeat; run.py calls the same function before a solve.
 
-    A tracked state whose mesh.msh is missing is NOT a built mesh (the same
-    reading as meshing.mesh_state.check_mesh_current and run.py): it is shown
-    as "NOT BUILT (mesh file missing; was ...)" with the earlier type and size
-    as information. Callers that cannot tell pass nothing and get the old text.
-    """
-    if state is None:
-        return "NOT BUILT"
+NO_STATE = "NO_STATE"          # no mesh_state.json
+FILE_MISSING = "FILE_MISSING"  # state present, mesh.msh absent
+STALE = "STALE"                # mesh.msh present, check_mesh_current says out of date
+CANNOT_CHECK = "CANNOT_CHECK"  # the check (or reading the state) raised
+CURRENT = "CURRENT"            # mesh.msh present and current
+
+MESH_FILENAME = "mesh.msh"
+
+
+@dataclass(frozen=True)
+class MeshStatus:
+    state: str
+    reason: str = ""      # why STALE / the message for CANNOT_CHECK, else ""
+    previous: str = ""    # "tet, 5 mm" / "hex, 10x4x4 divisions" / "hex"; "" if unknown
+
+
+def mesh_file_exists(run_dir: Path) -> bool:
+    return (Path(run_dir) / MESH_FILENAME).is_file()
+
+
+def _previous(state: dict[str, Any]) -> str:
     mesher_type = state.get("mesher_type", "?")
     if mesher_type == MESHER_HEX:
         stats = state.get("stats", {})
@@ -150,11 +173,77 @@ def describe(state: dict[str, Any] | None, mesh_file_present: bool = True) -> st
         cross_a = stats.get("divisions_cross_a")
         cross_b = stats.get("divisions_cross_b")
         if axial is not None and cross_a is not None and cross_b is not None:
-            detail = f"hex, {axial}x{cross_a}x{cross_b} divisions"
-        else:
-            detail = "hex"
-    else:
-        detail = f"{mesher_type}, {state.get('element_size'):g} mm"
+            return f"hex, {axial}x{cross_a}x{cross_b} divisions"
+        return "hex"
+    return f"{mesher_type}, {state.get('element_size'):g} mm"
+
+
+def mesh_status(run_dir: Path) -> MeshStatus:
+    """The status of one run's mesh, decided here and nowhere else."""
+    run_dir = Path(run_dir)
+    try:
+        state = load_state(run_dir)
+    except PipelineError as exc:
+        return MeshStatus(CANNOT_CHECK, str(exc))
+    if state is None:
+        return MeshStatus(NO_STATE)
+    previous = _previous(state)
+    if not mesh_file_exists(run_dir):
+        return MeshStatus(FILE_MISSING, previous=previous)
+
+    from meshing import mesh_state
+
+    try:
+        ok, reason = mesh_state.check_mesh_current(run_dir.parent.parent, run_dir.name)
+    except PipelineError as exc:
+        return MeshStatus(CANNOT_CHECK, str(exc), previous)
+    if not ok:
+        return MeshStatus(STALE, reason, previous)
+    return MeshStatus(CURRENT, previous=previous)
+
+
+def mesh_label(status: MeshStatus) -> str:
+    """The one-line wording of a status, the same on every screen."""
+    if status.state == NO_STATE:
+        return "NOT BUILT"
+    if status.state == FILE_MISSING:
+        return f"NOT BUILT (mesh file missing; was {status.previous})"
+    if status.state == STALE:
+        return f"BUILT ({status.previous}), OUT OF DATE ({status.reason})"
+    if status.state == CANNOT_CHECK:
+        if status.previous:
+            return f"BUILT ({status.previous}), CANNOT CHECK ({status.reason})"
+        return f"CANNOT CHECK ({status.reason})"
+    return f"BUILT ({status.previous})"
+
+
+def picker_annotation(status: MeshStatus) -> str:
+    """The short note after a run's name in the "Run an analysis" picker."""
+    if status.state == CANNOT_CHECK:
+        return "   (CANNOT CHECK - see the message above)"
+    if status.state == STALE:
+        return "   (OUT OF DATE)"
+    return ""
+
+
+def offers_analysis(status: MeshStatus) -> bool:
+    """Whether "Run an analysis" is offered for this run. A stale or
+    unreadable-check mesh is offered: run.py then refuses it with its own
+    reason, as before."""
+    return status.state in (CURRENT, STALE, CANNOT_CHECK)
+
+
+def offers_build_not_edit(status: MeshStatus) -> bool:
+    """The Mesh screen says "Build the mesh" (else "Edit and regenerate")."""
+    return status.state in (NO_STATE, FILE_MISSING)
+
+
+def describe(state: dict[str, Any] | None, mesh_file_present: bool = True) -> str:
+    """Label for a state already loaded, without the staleness check (kept for
+    callers that only have the state dict). Same wording as mesh_label()."""
+    if state is None:
+        return mesh_label(MeshStatus(NO_STATE))
+    previous = _previous(state)
     if not mesh_file_present:
-        return f"NOT BUILT (mesh file missing; was {detail})"
-    return f"BUILT ({detail})"
+        return mesh_label(MeshStatus(FILE_MISSING, previous=previous))
+    return mesh_label(MeshStatus(CURRENT, previous=previous))

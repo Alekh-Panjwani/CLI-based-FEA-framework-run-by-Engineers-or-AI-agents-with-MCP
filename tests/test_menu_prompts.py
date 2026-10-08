@@ -272,10 +272,10 @@ class TerminalOutputQuestionTests(MenuTestCase):
 
     def setUp(self):
         super().setUp()
-        from meshing import mesh_state
+        from meshing import mesh_run_state
+        current = mesh_run_state.MeshStatus(mesh_run_state.CURRENT, previous="tet, 5 mm")
         for patcher in (
-            mock.patch.object(cli, "has_built_mesh", lambda p, r: True),
-            mock.patch.object(mesh_state, "check_mesh_current", lambda *a: (True, "")),
+            mock.patch.object(mesh_run_state, "mesh_status", lambda run_dir: current),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

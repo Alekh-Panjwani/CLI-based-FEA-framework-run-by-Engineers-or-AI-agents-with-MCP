@@ -96,7 +96,7 @@ class MeshScreenTests(MenuTestCase):
         self.assertIn("BUILT (tet, 5 mm)", self.picker())
         text = self.status((False, "the geometry file changed"))
         self.assertIn("mesh state: BUILT (tet, 5 mm)", text)
-        self.assertIn("OUT OF DATE: the geometry file changed", text)
+        self.assertIn("BUILT (tet, 5 mm), OUT OF DATE (the geometry file changed)", text)
         self.assertIn("Edit and regenerate", text)
 
 

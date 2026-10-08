@@ -63,7 +63,7 @@ class StatusLineTests(_MenuTestBase):
     def test_unreadable_project_config_is_reported_and_the_menu_returns(self):
         self.proj.project_config_path.write_text(BROKEN)
         text = self._status()
-        self.assertIn("CANNOT CHECK THE MESH", text)
+        self.assertIn("CANNOT CHECK (", text)
         self.assertIn("project_config.py", text)
         self.assertIn("CURVATURE_ELEMENTS", text)
         self.assertNotIn("Traceback", text)
@@ -72,7 +72,7 @@ class StatusLineTests(_MenuTestBase):
     def test_missing_project_config_is_reported_too(self):
         self.proj.project_config_path.unlink()
         text = self._status()
-        self.assertIn("CANNOT CHECK THE MESH", text)
+        self.assertIn("CANNOT CHECK (", text)
         self.assertIn("project_config.py", text)
 
     def test_readable_config_prints_no_new_text(self):
@@ -83,7 +83,7 @@ class StatusLineTests(_MenuTestBase):
     def test_stale_mesh_still_reports_out_of_date(self):
         self.proj.write_project_config(30)
         text = self._status()
-        self.assertIn("OUT OF DATE: curvature refinement changed from 12", text)
+        self.assertIn("OUT OF DATE (curvature refinement changed from 12", text)
         self.assertNotIn("CANNOT CHECK", text)
 
     def test_corrupt_run_config_is_not_swallowed(self):
