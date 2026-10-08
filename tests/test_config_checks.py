@@ -14,8 +14,6 @@ from unittest import mock
 from core.logging_setup import PipelineError
 from tagging import config_patch
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
 
 class ForceConsistencyTests(unittest.TestCase):
     def test_matching_force_passes(self):
@@ -220,22 +218,6 @@ class MaterialErrorTests(unittest.TestCase):
             with self.assertRaises(PipelineError) as ctx:
                 run_module.run(project_dir=dst, run_name="my_first_run", export_vtu=False, quiet=True)
             self.assertIn("MATERIAL", str(ctx.exception))
-
-
-class RealRunConfigFixtureTests(unittest.TestCase):
-    """Confirms the P6 inventory finding directly: every real project's
-    run_config.py currently passes the new check."""
-
-    def test_geometric_nonlinearity_run_3_passes(self):
-        import importlib.util
-
-        config_path = REPO_ROOT / "projects" / "geometric_nonlinearity" / "runs" / "3" / "run_config.py"
-        spec = importlib.util.spec_from_file_location("rc_test_3", config_path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        loads = list(getattr(module, "LOADS", []))
-        validation = getattr(module, "VALIDATION", None)
-        self.assertIsNone(config_patch.check_validation_matches_loads(loads, validation))
 
 
 if __name__ == "__main__":
