@@ -644,7 +644,27 @@ def run_convergence_study(
     persisted: list[tuple[float, str]] = []
     failed: list[dict[str, Any]] = []
 
+    # The resource guard (core/resource_policy.py) is applied to EVERY requested
+    # size: a size whose predicted node count would exceed the ceiling or the
+    # memory budget is refused and reported, and the other sizes still run.
+    from core import resource_policy
+    from meshing import mesh_sizing
+    guard_kind = mesh_sizing.run_kind(project_dir, run_name)
+    base_nodes = int((base_state.get("stats") or {}).get("nodes") or 0)
+
     for index, size in enumerate(sizes_to_solve):
+        if base_nodes > 0:
+            predicted = resource_policy.predicted_nodes_from_base(base_nodes, base_size, size)
+            try:
+                resource_policy.check_nodes(int(predicted), "tet", guard_kind,
+                                            what=f"A mesh of {size:g} mm (predicted)")
+            except resource_policy.ResourceStop as exc:
+                failed.append({"element_size": size, "run_name": "(not created)",
+                               "exit_code": resource_policy.EXIT_CODE_RESOURCE_STOP,
+                               "reason": str(exc)})
+                print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...  REFUSED "
+                      f"(resource policy, about {predicted:,.0f} nodes predicted)")
+                continue
         persisted_name, target_dir = _persisted_run(project_dir, run_name, size)
 
         print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...", end="", flush=True)
@@ -652,9 +672,24 @@ def run_convergence_study(
         # run.py no longer meshes implicitly (Part 2) - each persisted
         # size-run needs its own mesh built explicitly first, via the same
         # tet build path the "Mesh (Create/Edit)" menu itself uses.
-        mesh_menu.build_run_mesh(
-            project_dir, persisted_name, mesh_run_state.MESHER_TET, size,
-        )
+        try:
+            mesh_menu.build_run_mesh(
+                project_dir, persisted_name, mesh_run_state.MESHER_TET, size,
+            )
+            exit_code = run_module.run(
+                project_dir=project_dir,
+                run_name=persisted_name,
+                export_vtu=False,
+                quiet=True,
+            )
+        except resource_policy.ResourceStop as exc:
+            # The actual node count (checked by run.run's own preflight) or the
+            # solve time exceeded a limit for this size: report it and go on.
+            failed.append({"element_size": size, "run_name": persisted_name,
+                           "exit_code": resource_policy.EXIT_CODE_RESOURCE_STOP,
+                           "reason": str(exc)})
+            print(f"  STOPPED (resource policy: {exc.reason})")
+            continue
 
         # run.run() returns a non-zero exit code (2) for a result it does not
         # trust: an invalid plastic result or a failed or inconclusive
@@ -662,12 +697,6 @@ def run_convergence_study(
         # its numbers would otherwise be plotted and extrapolated as if they
         # were valid (roadmap item 29). Its run folder is kept so the failure
         # can be inspected.
-        exit_code = run_module.run(
-            project_dir=project_dir,
-            run_name=persisted_name,
-            export_vtu=False,
-            quiet=True,
-        )
         if exit_code != 0:
             failed.append({"element_size": size, "run_name": persisted_name,
                            "exit_code": exit_code})
@@ -837,6 +866,8 @@ def failure_summary(failed: list[dict[str, Any]]) -> str:
     for entry in failed:
         lines.append(f"    {entry['element_size']:g} mm  exit code {entry['exit_code']}  "
                      f"(run {entry['run_name']})")
+        if entry.get("reason"):
+            lines.append(f"      {entry['reason']}")
     lines.append("  Their results are not trusted and are not part of the study.")
     return "\n".join(lines) + "\n"
 

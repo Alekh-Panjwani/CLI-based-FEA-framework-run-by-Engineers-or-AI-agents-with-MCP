@@ -11,6 +11,17 @@ built through cli.py's "Mesh (Create/Edit)" menu (meshing.mesh_run_state
 tracks this per run). Solving without one raises PipelineError rather than
 meshing on the fly.
 
+Exit codes
+----------
+    0  completed; every check passed
+    1  refusal or error (PIPELINE ERROR / UNEXPECTED ERROR); no result written
+    2  completed and results written, but the result is NOT trusted (a failed
+       or inconclusive validation, an invalid plastic result, or a failed
+       equilibrium, yield or symmetry check)
+    3  RESOURCE STOP: the resource policy (core/resource_policy.py) refused to
+       solve (node ceiling, memory budget) or terminated the solver (time
+       limit); the run is incomplete and the user must be asked
+
 Usage
 -----
     python run.py projects/beam_cantilever run_01
@@ -32,6 +43,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core import pipeline_config as cfg  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
+from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop  # noqa: E402
 from core.materials import material_loader  # noqa: E402
 from core.names import solver_jobname  # noqa: E402
 from solving.analysis_options import (  # noqa: E402
@@ -262,6 +274,16 @@ def run(
         for name, entry in manifest["tags"].items()
     }
 
+    # ------------------------------------------------- resource policy preflight
+    # The guard (core/resource_policy.py): read the installed RAM, compute the
+    # solver budget, count the nodes of the BUILT mesh, and refuse to solve above
+    # the node ceiling or the memory estimate. A refusal is a ResourceStop (exit
+    # code 3: a clean stop that asks the user), never a crash and never a result.
+    from core import resource_policy
+    preflight = resource_policy.preflight_for_run(run_dir, analysis_options)
+    log.stage(preflight.summary())
+    print(f"  {preflight.summary()}")
+
     # ---------------------------------------------------------------- solving
     from postprocessing import clean_stress, equilibrium, frd_parser, symmetry, validation
     from solving import pygccx_builder, solve_runner
@@ -294,7 +316,11 @@ def run(
         }
 
         try:
-            frd_path = solve_runner.solve(model, results_dir, jobname, verbose=verbose, quiet=quiet)
+            frd_path = solve_runner.solve(
+                model, results_dir, jobname, verbose=verbose, quiet=quiet,
+                time_limit_s=preflight.time_limit_s,
+                memory_limit_bytes=preflight.budget_bytes,
+            )
         except PipelineError as exc:
             solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
             raise
@@ -564,6 +590,12 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except ResourceStop as exc:
+        # A clean stop by the resource policy: nothing is wrong with the model,
+        # but the run was not (or could not be) completed within the limits.
+        print(f"\n{'=' * 70}\nRESOURCE STOP - the run was NOT completed\n{'=' * 70}\n{exc}\n",
+              file=sys.stderr)
+        sys.exit(EXIT_CODE_RESOURCE_STOP)
     except PipelineError as exc:
         print(f"\n{'=' * 70}\nPIPELINE ERROR\n{'=' * 70}\n{exc}\n", file=sys.stderr)
         sys.exit(1)

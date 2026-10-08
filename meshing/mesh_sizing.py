@@ -1,0 +1,422 @@
+"""
+Mesh sizing driver: the procedure of OPERATOR_MANUAL.txt section 9.3.
+
+It chooses an element size from the part's volume and thinnest dimension so that
+the mesh has about the target number of nodes, and stops (asks the user) when
+the mesh would be too big or too coarse. Every numeric constant comes from
+core/resource_policy.py and is PROVISIONAL there.
+
+The procedure, exactly:
+
+  1. MEASURE the part: volume V and thinnest dimension t.
+  2. CHOOSE the target node count N_target (20,000 linear; 10,000 nonlinear or
+     plastic) unless the caller gives a size or a node count.
+  3. COMPUTE the opening size h = C * (V / N_target)^(1/3), never below t/8.
+  4. BUILD the mesh and COUNT the actual nodes.
+  5. ITERATE: within 30 percent of the target accept; otherwise rescale h by
+     (N / N_target)^(1/3) (up if too many nodes, down if too few) but never
+     finer than t/8; at most five iterations.
+  6. HARD STOP: a final mesh above the node ceiling, or above the memory budget,
+     is not solved: ResourceStop (reason node_ceiling / memory_budget), which the
+     caller turns into a question for the user.
+  7. THICKNESS CHECK: at least two elements across the thinnest dimension
+     (t / h >= 2); otherwise ResourceStop (reason thickness) naming the node
+     count that would be needed and whether it fits the ceiling.
+  8. REPORT one line: size, nodes, iterations (report_line()).
+
+For hexahedra the same loop runs on division counts: the node count of a
+structured HEX20 mesh is known exactly from the counts, so the loop needs no
+trial meshes; the final mesh is then built once and its node count compared.
+
+A size given by the caller bypasses the loop (step 3 to 5) but not the guard
+(steps 6 and 7), and a size whose predicted node count is far above the ceiling
+is refused before any meshing.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from core import resource_policy as policy
+from core.logging_setup import PipelineError, get_logger
+
+log = get_logger(__name__)
+
+PREDICTION_REFUSAL_FACTOR = 1.5
+"""PROVISIONAL. A requested size is refused without meshing when its PREDICTED
+node count exceeds this multiple of the ceiling (the prediction is only
+accurate to about 20 percent; the actual count is checked after meshing)."""
+
+
+# --------------------------------------------------------------------------- #
+# Result types
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class SizingResult:
+    """Outcome of a sizing run."""
+    size: float                      # element size (tet) or representative size (hex), mm
+    nodes: int
+    iterations: int
+    kind: str
+    mesher: str
+    thinnest: float
+    volume: float
+    elements_across: float
+    history: list[tuple[int, float, int]] = field(default_factory=list)  # (iteration, size, nodes)
+    note: str = ""
+    divisions: tuple[int, int, int] | None = None   # hex: (axial, across_a, across_b)
+
+    def report_line(self) -> str:
+        """Step 8: the one-line report."""
+        label = "Mesh" if self.mesher == "tet" else "Mesh (hex)"
+        extra = ""
+        if self.divisions is not None:
+            extra = f" ({self.divisions[0]} x {self.divisions[1]} x {self.divisions[2]} divisions)"
+        return (f"{label}: element size {self.size:g} mm, {self.nodes:,} nodes, "
+                f"{self.iterations} iteration(s){extra}.")
+
+
+@dataclass
+class PartMeasure:
+    """Step 1: what is measured from the STEP file."""
+    volume: float
+    area: float
+    spans: list[float]               # sorted bounding-box spans, smallest first
+    thinnest: float
+    sweepable: bool
+    axis_index: int | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Step 1: measurement
+# --------------------------------------------------------------------------- #
+
+def thinnest_dimension(volume: float, area: float, spans: list[float], sweepable: bool,
+                       cross_spans: list[float] | None) -> float:
+    """The thinnest dimension t of the sizing procedure.
+
+    A SWEEPABLE part whose axis is aligned with a global axis: the smaller of
+    its two cross-section spans. Otherwise: the smaller of the smallest
+    bounding-box span and 2V/A (V volume, A total surface area).
+    """
+    if sweepable and cross_spans:
+        return float(min(cross_spans))
+    return float(min(spans[0], 2.0 * volume / area))
+
+
+def measure_part(step_path: Path) -> PartMeasure:
+    """Measure volume, surface area, bounding-box spans and the thinnest
+    dimension of a single-solid STEP file. Read-only; uses its own Gmsh session.
+
+    Raises:
+        PipelineError: a STEP file that is missing, has no solid or several
+            solids (from the classifier and the importer).
+    """
+    from meshing import gmsh_import
+    from tools.sweep_classifier import classify_sweepability
+
+    step_path = Path(step_path)
+    verdict = classify_sweepability(str(step_path))      # manages its own Gmsh session
+    gmsh = gmsh_import.import_step(step_path)
+    try:
+        x0, y0, z0, x1, y1, z1 = gmsh.model.getBoundingBox(-1, -1)
+        volume = sum(gmsh.model.occ.getMass(3, tag) for _, tag in gmsh.model.getEntities(3))
+        area = sum(gmsh.model.occ.getMass(2, tag) for _, tag in gmsh.model.getEntities(2))
+    finally:
+        gmsh_import.finalize_gmsh()
+    raw = [x1 - x0, y1 - y0, z1 - z0]
+    spans = sorted(raw)
+    sweepable = verdict.status == "SWEEPABLE"
+    axis_index = None
+    cross_spans = None
+    if sweepable and verdict.axis is not None:
+        axis = [abs(float(c)) for c in verdict.axis]
+        index = max(range(3), key=lambda i: axis[i])
+        if axis[index] >= math.cos(math.radians(1.0)):
+            axis_index = index
+            cross_spans = [raw[i] for i in range(3) if i != index]
+    thinnest = thinnest_dimension(volume, area, spans, sweepable, cross_spans)
+    return PartMeasure(volume=volume, area=area, spans=spans, thinnest=thinnest,
+                       sweepable=sweepable, axis_index=axis_index)
+
+
+# --------------------------------------------------------------------------- #
+# Steps 3 to 5: the loop (pure; the mesh builder is injected)
+# --------------------------------------------------------------------------- #
+
+def opening_size(volume: float, target_nodes: int, thinnest: float,
+                 c: float = policy.SIZING_C) -> float:
+    """Step 3: h = C (V / N_target)^(1/3), at least t/8, rounded to 0.001 mm."""
+    floor = round(thinnest / policy.FLOOR_DIVISOR, 3)
+    return max(round(c * (volume / target_nodes) ** (1.0 / 3.0), 3), floor)
+
+
+def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
+                thinnest: float, c: float = policy.SIZING_C,
+                first_size: float | None = None) -> tuple[float, int, list[tuple[int, float, int]], str]:
+    """Steps 3 to 5. `build(h)` meshes at size h and returns the node count.
+
+    Returns:
+        (size, nodes, history, note) for the LAST mesh built (the one on disk).
+        note says why the loop stopped: "within 30 percent of the target",
+        "at the finest allowed size (thickness / 8)", "no change in size" or
+        "iteration limit".
+    """
+    floor = round(thinnest / policy.FLOOR_DIVISOR, 3)
+    h = first_size if first_size is not None else opening_size(volume, target_nodes, thinnest, c)
+    history: list[tuple[int, float, int]] = []
+    note = "iteration limit"
+    for iteration in range(1, policy.MAX_ITERATIONS + 1):
+        h = max(round(h, 3), floor)
+        nodes = int(build(h))
+        history.append((iteration, h, nodes))
+        log.info("Sizing iteration %d: %g mm -> %d nodes (target %d)", iteration, h, nodes, target_nodes)
+        low = (1.0 - policy.ACCEPT_WINDOW) * target_nodes
+        high = (1.0 + policy.ACCEPT_WINDOW) * target_nodes
+        if low <= nodes <= high:
+            note = "within 30 percent of the target"
+            break
+        if h <= floor and nodes < low:
+            note = "at the finest allowed size (thickness / 8)"
+            break
+        h_new = max(round(h * (nodes / target_nodes) ** (1.0 / 3.0), 3), floor)
+        if h_new == h:
+            note = "no change in size"
+            break
+        h = h_new
+    size, nodes = history[-1][1], history[-1][2]
+    return size, nodes, history, note
+
+
+# --------------------------------------------------------------------------- #
+# Steps 6 and 7: the stops
+# --------------------------------------------------------------------------- #
+
+def thickness_stop(volume: float, thinnest: float, size: float, kind: str, mesher: str,
+                   c: float = policy.SIZING_C) -> None:
+    """Step 7: raise ResourceStop (reason 'thickness') if fewer than two elements
+    span the thinnest dimension. The message gives the choices the user is asked."""
+    across = thinnest / size
+    if across >= policy.MIN_ELEMENTS_ACROSS:
+        return
+    needed_size = thinnest / policy.MIN_ELEMENTS_ACROSS
+    needed_nodes = int(policy.predicted_nodes_from_size(volume, needed_size, c))
+    ceiling = policy.node_ceiling(kind)
+    fits = "fits within" if needed_nodes <= ceiling else "EXCEEDS"
+    raise policy.ResourceStop(
+        f"THICKNESS CHECK: only {across:.2f} elements span the thinnest dimension "
+        f"({thinnest:g} mm) at an element size of {size:g} mm; at least "
+        f"{policy.MIN_ELEMENTS_ACROSS} are required. Ask the user to choose: "
+        f"(a) raise the budget - about {needed_nodes:,} nodes would be needed (element "
+        f"size {needed_size:g} mm), which {fits} the {ceiling:,}-node ceiling for a "
+        f"{kind} run; or (b) accept the coarse mesh knowingly. Nothing is solved until "
+        f"the user answers.",
+        reason="thickness",
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Helpers shared by the tet and hex paths
+# --------------------------------------------------------------------------- #
+
+def _find_step(project_dir: Path) -> Path:
+    geometry = Path(project_dir) / "geometry"
+    files = sorted(p for p in geometry.glob("*") if p.suffix.lower() in (".step", ".stp"))
+    if not files:
+        raise PipelineError(f"No STEP file in {geometry}.")
+    if len(files) > 1:
+        raise PipelineError(
+            f"Multiple STEP files in {geometry}: {[p.name for p in files]}. "
+            f"A project holds exactly one geometry."
+        )
+    return files[0]
+
+
+def run_kind(project_dir: Path, run_name: str) -> str:
+    """Linear or nonlinear, read from the run's ANALYSIS block WITHOUT executing
+    run_config.py (a plain literal parse, so the bytecode-cache hazard cannot
+    apply)."""
+    from solving.analysis_options import parse_analysis
+    from tagging import copy_run
+
+    config = Path(project_dir) / "runs" / run_name / "run_config.py"
+    if not config.is_file():
+        raise PipelineError(
+            f"No run_config.py at {config}. Write the run configuration first "
+            f"(fea setup <project> <run> --config <file>); the mesher never invents "
+            f"physical inputs."
+        )
+    snapshot = copy_run.read_snapshot(config)
+    analysis = snapshot.analysis
+    if analysis is copy_run._UNREADABLE:
+        raise PipelineError(f"ANALYSIS in {config} is not a plain literal; cannot size the mesh.")
+    return policy.analysis_kind(parse_analysis(analysis))
+
+
+def hex_node_count(nx: int, ny: int, nz: int) -> int:
+    """Exact node count of a structured HEX20 (second-order incomplete) mesh with
+    nx x ny x nz elements: corner nodes plus edge mid-nodes (20x2x2 gives 621)."""
+    corners = (nx + 1) * (ny + 1) * (nz + 1)
+    mids = nx * (ny + 1) * (nz + 1) + ny * (nx + 1) * (nz + 1) + nz * (nx + 1) * (ny + 1)
+    return corners + mids
+
+
+def hex_divisions_for_size(h: float, axial: float, side_a: float, side_b: float) -> tuple[int, int, int]:
+    """Division counts for element size h: axial = round(L/h); across counts EVEN
+    and at least 4 (provisional rule: odd counts read low in plasticity)."""
+    def across(length: float) -> int:
+        return max(4, 2 * round(length / (2.0 * h)))
+    return max(1, round(axial / h)), across(side_a), across(side_b)
+
+
+# --------------------------------------------------------------------------- #
+# Public entry points
+# --------------------------------------------------------------------------- #
+
+def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = None,
+                  size: float | None = None, ram_bytes: int | None = None,
+                  build: Callable[[float], int] | None = None,
+                  measure: PartMeasure | None = None) -> SizingResult:
+    """Size and build the tetrahedral mesh of a run (the procedure of 9.3).
+
+    Args:
+        target_nodes: overrides the default target of the analysis kind.
+        size: a caller-chosen element size; bypasses the loop but not the guard.
+        build / measure: injection points for tests.
+
+    Raises:
+        ResourceStop: ceiling, memory budget, or thickness (ask the user).
+        PipelineError: anything the run, the geometry or the mesher refuses.
+    """
+    from tools import mesh_menu
+
+    project_dir = Path(project_dir)
+    kind = run_kind(project_dir, run_name)
+    if measure is None:
+        measure = measure_part(_find_step(project_dir))
+    if build is None:
+        def build(h: float) -> int:
+            return int(mesh_menu.build_run_mesh(project_dir, run_name, "tet", h)["nodes"])
+    ceiling = policy.node_ceiling(kind)
+
+    if size is not None:
+        if size <= 0:
+            raise PipelineError(f"element size must be positive, got {size}")
+        predicted = policy.predicted_nodes_from_size(measure.volume, size)
+        if predicted > PREDICTION_REFUSAL_FACTOR * ceiling:
+            raise policy.ResourceStop(
+                f"An element size of {size:g} mm is predicted to give about "
+                f"{predicted:,.0f} nodes, far above the {ceiling:,}-node ceiling for a "
+                f"{kind} run. Nothing was meshed. Ask the user for a coarser size.",
+                reason="node_ceiling",
+            )
+        nodes = build(round(size, 6))
+        history = [(1, size, nodes)]
+        final_size, note, iterations = size, "size given by the caller", 1
+    else:
+        target = int(target_nodes) if target_nodes else policy.target_nodes(kind)
+        final_size, nodes, history, note = sizing_loop(build, target, measure.volume, measure.thinnest)
+        iterations = len(history)
+
+    # Step 6 (and the memory estimate), then step 7.
+    policy.check_nodes(nodes, "tet", kind, ram_bytes)
+    thickness_stop(measure.volume, measure.thinnest, final_size, kind, "tet")
+    return SizingResult(size=final_size, nodes=nodes, iterations=iterations, kind=kind,
+                        mesher="tet", thinnest=measure.thinnest, volume=measure.volume,
+                        elements_across=measure.thinnest / final_size, history=history, note=note)
+
+
+def hex_geometry(step_path: Path) -> dict:
+    """Headless replacement for the hex menu's click-tagging: classify the part,
+    detect the rectangular cross-section, and return its side lengths, the axial
+    length, and one curve tag per cross-section direction.
+
+    Raises:
+        PipelineError: not SWEEPABLE, or not a rectangular cross-section.
+    """
+    from meshing import gmsh_import
+    from meshing import rectangular_cross_section as rcs
+    from tools.sweep_classifier import classify_sweepability
+
+    verdict = classify_sweepability(str(step_path))
+    if verdict.status != "SWEEPABLE":
+        raise PipelineError(
+            f"Hex meshing needs a simple prismatic sweep; the classifier reported "
+            f"{verdict.status}: {verdict.reason}"
+        )
+    gmsh_import.import_step(step_path)
+    try:
+        rect = rcs.detect_rectangle(verdict.cap_faces[0])
+        axial = rcs.axial_length_of(list(verdict.cap_faces))
+    finally:
+        gmsh_import.finalize_gmsh()
+    return {
+        "side_a_length": rect.side_a_length, "side_b_length": rect.side_b_length,
+        "side_a_tag": rect.side_a_tags[0], "side_b_tag": rect.side_b_tags[0],
+        "axial_length": axial,
+    }
+
+
+def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = None,
+                  size: float | None = None, ram_bytes: int | None = None,
+                  geometry: dict | None = None, build_hex: Callable[..., dict] | None = None,
+                  measure: PartMeasure | None = None) -> SizingResult:
+    """Size and build the hexahedral mesh of a run (only when hex is requested).
+
+    The same procedure as size_tet_mesh, run on division counts with an exact
+    node-count formula. Known hex defects (OPERATOR_MANUAL.txt Appendix D) are
+    handled elsewhere: the hex builder replaces mesh.msh only after its own check.
+    """
+    from tools import mesh_menu
+
+    project_dir = Path(project_dir)
+    kind = run_kind(project_dir, run_name)
+    step = _find_step(project_dir)
+    if geometry is None:
+        geometry = hex_geometry(step)
+    if measure is None:
+        measure = measure_part(step)
+    if build_hex is None:
+        def build_hex(nx, na, nb, tag_a, tag_b):
+            return mesh_menu.build_run_hex_mesh(project_dir, run_name, nx, na, nb, tag_a, tag_b)
+
+    axial, la, lb = geometry["axial_length"], geometry["side_a_length"], geometry["side_b_length"]
+    thinnest = min(la, lb)
+    ceiling = policy.node_ceiling(kind)
+
+    def nodes_for(h: float) -> int:
+        return hex_node_count(*hex_divisions_for_size(h, axial, la, lb))
+
+    if size is not None:
+        if size <= 0:
+            raise PipelineError(f"element size must be positive, got {size}")
+        if nodes_for(size) > PREDICTION_REFUSAL_FACTOR * ceiling:
+            raise policy.ResourceStop(
+                f"An element size of {size:g} mm gives {nodes_for(size):,} hex nodes, far "
+                f"above the {ceiling:,}-node ceiling for a {kind} run. Nothing was meshed.",
+                reason="node_ceiling",
+            )
+        final_size, history, note = size, [(1, size, nodes_for(size))], "size given by the caller"
+    else:
+        target = int(target_nodes) if target_nodes else policy.target_nodes(kind)
+        final_size, _, history, note = sizing_loop(nodes_for, target, measure.volume, thinnest)
+
+    divisions = hex_divisions_for_size(final_size, axial, la, lb)
+    predicted = hex_node_count(*divisions)
+    # Guard BEFORE meshing: the count is exact for a structured mesh.
+    policy.check_nodes(predicted, "hex", kind, ram_bytes)
+    thickness_stop(measure.volume, thinnest, final_size, kind, "hex")
+
+    stats = build_hex(divisions[0], divisions[1], divisions[2],
+                      geometry["side_a_tag"], geometry["side_b_tag"])
+    nodes = int(stats["nodes"])
+    if nodes != predicted:
+        log.warning("Hex node count %d differs from the predicted %d", nodes, predicted)
+    return SizingResult(size=final_size, nodes=nodes, iterations=len(history), kind=kind,
+                        mesher="hex", thinnest=thinnest, volume=measure.volume,
+                        elements_across=thinnest / final_size, history=history, note=note,
+                        divisions=divisions)

@@ -1,0 +1,350 @@
+"""
+Resource policy: ceilings, limits and the guard that enforces them.
+
+One module holds every provisional number of the run-mode resource policy
+(OPERATOR_MANUAL.txt, section 9) so that the agent no longer has to follow
+manual text to stay inside it: the code refuses.
+
+EVERY VALUE BELOW IS PROVISIONAL. The node ceilings, the time limits and the
+per-node memory figures were set from a small calibration (a 400 x 20 x 20 mm
+beam on an 8 GiB machine, 2026-10-08) and may be lowered as calibration shows;
+lower is always acceptable. They are not derived from theory.
+
+The guard has three jobs:
+
+  1. Preflight (before a solve): read the installed RAM, compute the solver
+     budget, count the nodes of the BUILT mesh, and refuse to solve above the
+     node ceiling or above the memory estimate.
+  2. Time limit (during a solve): solving/solve_runner.py terminates the solver
+     process when the limit for the analysis kind is exceeded and reports it as
+     a clean stop.
+  3. Prediction (before a mesh is built): a requested element size is converted
+     to a predicted node count so that a size that would exceed a ceiling can be
+     refused without meshing.
+
+A refusal raises ResourceStop (a PipelineError). run.py reports it as a clean
+stop with exit code 3 ("stopped by the resource policy; ask the user"), never as
+a crash and never as a completed run.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from core.logging_setup import PipelineError, get_logger
+
+log = get_logger(__name__)
+
+GIB = 1024 ** 3
+KIB = 1024
+
+# --------------------------------------------------------------------------- #
+# Provisional limits (all PROVISIONAL; lower is acceptable)
+# --------------------------------------------------------------------------- #
+
+NODE_CEILING_LINEAR = 100_000
+"""PROVISIONAL. Hard node ceiling for a linear run (measured: 100,636 nodes took
+2.5 GB and 37 s on the calibration beam)."""
+
+NODE_CEILING_NONLINEAR = 50_000
+"""PROVISIONAL. Hard node ceiling for a nonlinear (large deflection) or plastic
+run. Only 11,000-node nonlinear solves were measured in the calibration."""
+
+TARGET_NODES_LINEAR = 20_000
+"""PROVISIONAL. Target node count of the 'easy' density, linear runs."""
+
+TARGET_NODES_NONLINEAR = 10_000
+"""PROVISIONAL. Target node count of the 'easy' density, nonlinear or plastic."""
+
+TIME_LIMIT_LINEAR_S = 5 * 60
+"""PROVISIONAL. Per-solve time limit, linear runs (5 minutes)."""
+
+TIME_LIMIT_NONLINEAR_S = 30 * 60
+"""PROVISIONAL, pending a larger nonlinear measurement. Per-solve time limit,
+nonlinear or plastic runs (30 minutes)."""
+
+BUDGET_FRACTION = 0.5
+"""PROVISIONAL. The solver memory budget is this fraction of installed RAM
+(4 GiB on an 8 GiB machine)."""
+
+MINIMUM_RAM_BYTES = 8 * GIB
+"""PROVISIONAL. Registered minimum installed RAM. Below it nothing is run."""
+
+RAM_MINIMUM_TOLERANCE = 0.9
+"""PROVISIONAL. The installed-RAM minimum is compared with this fraction of
+MINIMUM_RAM_BYTES, because some systems report slightly less than the installed
+amount (Windows excludes hardware-reserved memory, so an 8 GB machine can read
+about 7.8 GiB). macOS reports exactly 8 GiB for an 8 GB machine."""
+
+MEMORY_BASE_BYTES = int(0.25 * GIB)
+"""PROVISIONAL. Fixed part of the memory estimate (Python and the solver's own
+baseline)."""
+
+KIB_PER_NODE_TET = 30
+"""PROVISIONAL. Memory estimate per node, tetrahedra (measured: 16 to 28 KiB per
+node total, 28 KiB marginal; earlier measurements up to 29 KiB)."""
+
+KIB_PER_NODE_HEX = 50
+"""PROVISIONAL. Memory estimate per node, hexahedra (earlier measurements up to
+47 KiB per node; not re-measured)."""
+
+SIZING_C = 2.08
+"""PROVISIONAL. Calibration constant of the mesh-sizing procedure,
+h = C * (V / N_target)^(1/3). Fitted on a prismatic beam; parts with curvature
+or thin walls depart from it and rely on the iteration."""
+
+ACCEPT_WINDOW = 0.30
+"""PROVISIONAL. A mesh within this fraction of the target node count is accepted."""
+
+FLOOR_DIVISOR = 8
+"""PROVISIONAL. Never mesh finer than (thinnest dimension) / FLOOR_DIVISOR."""
+
+MAX_ITERATIONS = 5
+"""PROVISIONAL. Maximum remesh iterations of the sizing procedure."""
+
+MIN_ELEMENTS_ACROSS = 2
+"""PROVISIONAL. At least this many elements across the thinnest dimension."""
+
+KIND_LINEAR = "linear"
+KIND_NONLINEAR = "nonlinear"
+
+EXIT_CODE_RESOURCE_STOP = 3
+"""run.py exit code for a clean stop by the resource policy (a refusal that asks
+the user, or a time/memory stop). Distinct from 1 (error) and 2 (untrusted
+result)."""
+
+
+class ResourceStop(PipelineError):
+    """The resource policy stopped the run (or a mesh size) cleanly.
+
+    Attributes:
+        reason: short machine-readable code, one of "ram_minimum",
+            "node_ceiling", "memory_budget", "time_limit", "memory_exceeded",
+            "thickness".
+    """
+
+    def __init__(self, message: str, reason: str = "resource_policy"):
+        super().__init__(message)
+        self.reason = reason
+
+
+# --------------------------------------------------------------------------- #
+# Analysis kind
+# --------------------------------------------------------------------------- #
+
+def analysis_kind(analysis_options) -> str:
+    """'nonlinear' when large deflection or plasticity is on, else 'linear'.
+
+    Args:
+        analysis_options: a solving.analysis_options.AnalysisOptions (or None).
+    """
+    if analysis_options is not None and (
+        getattr(analysis_options, "nlgeom", False)
+        or getattr(analysis_options, "plasticity", False)
+    ):
+        return KIND_NONLINEAR
+    return KIND_LINEAR
+
+
+def node_ceiling(kind: str) -> int:
+    return NODE_CEILING_NONLINEAR if kind == KIND_NONLINEAR else NODE_CEILING_LINEAR
+
+
+def target_nodes(kind: str) -> int:
+    return TARGET_NODES_NONLINEAR if kind == KIND_NONLINEAR else TARGET_NODES_LINEAR
+
+
+def time_limit_seconds(kind: str) -> int:
+    return TIME_LIMIT_NONLINEAR_S if kind == KIND_NONLINEAR else TIME_LIMIT_LINEAR_S
+
+
+# --------------------------------------------------------------------------- #
+# Installed RAM and budget (OS dependent)
+# --------------------------------------------------------------------------- #
+
+def installed_ram_bytes() -> int:
+    """Installed physical RAM in bytes.
+
+    macOS: `sysctl -n hw.memsize`. Linux: /proc/meminfo MemTotal. Windows:
+    GlobalMemoryStatusEx through ctypes.
+
+    Raises:
+        PipelineError: if the amount cannot be read. The pipeline never guesses.
+    """
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True,
+                                 text=True, timeout=10, check=True).stdout
+            return int(out.strip())
+        if sys.platform == "win32":
+            # WINDOWS-UNTESTED [W-036]: installed RAM is read with GlobalMemoryStatusEx through ctypes (kernel32): the structure layout and the call follow the Win32 documentation and are exercised only through a stub on the Mac | RISK: MEDIUM | VERIFY: on a real Windows machine run python -c "from core import resource_policy as r; print(r.installed_ram_bytes())" and compare with Settings > System > About (installed RAM)
+            import ctypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            status = MEMORYSTATUSEX()
+            status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                raise OSError("GlobalMemoryStatusEx failed")
+            return int(status.ullTotalPhys)
+        # Linux and other POSIX systems.
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024
+        raise OSError("MemTotal not found in /proc/meminfo")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise PipelineError(
+            f"Installed RAM could not be read ({type(exc).__name__}: {exc}). The "
+            f"resource policy needs it to set the solver memory budget, so the run "
+            f"is stopped rather than guessing."
+        ) from exc
+
+
+def solver_budget_bytes(ram_bytes: int | None = None) -> int:
+    """The solver memory budget: BUDGET_FRACTION of the installed RAM.
+
+    Raises:
+        ResourceStop: if the installed RAM is below the registered minimum.
+    """
+    ram = installed_ram_bytes() if ram_bytes is None else int(ram_bytes)
+    if ram < MINIMUM_RAM_BYTES * RAM_MINIMUM_TOLERANCE:
+        raise ResourceStop(
+            f"This machine has {ram / GIB:.1f} GiB of RAM, below the registered "
+            f"minimum of {MINIMUM_RAM_BYTES / GIB:.0f} GiB. The run is stopped "
+            f"before anything is done; tell the user.",
+            reason="ram_minimum",
+        )
+    return int(ram * BUDGET_FRACTION)
+
+
+def memory_estimate_bytes(nodes: int, mesher: str) -> int:
+    """Estimated solver memory: 0.25 GiB plus 30 KiB per node (tet) or 50 KiB (hex)."""
+    per_node = KIB_PER_NODE_HEX if mesher == "hex" else KIB_PER_NODE_TET
+    return MEMORY_BASE_BYTES + int(nodes) * per_node * KIB
+
+
+# --------------------------------------------------------------------------- #
+# Counting nodes of a built mesh
+# --------------------------------------------------------------------------- #
+
+def count_mesh_nodes(mesh_path: Path) -> int:
+    """Number of nodes of a Gmsh .msh file, read from its $Nodes header.
+
+    Supports format 4.x (header: entityBlocks numNodes minTag maxTag) and 2.x
+    (header: numNodes). Only the header is read, so the call is instant.
+
+    Raises:
+        PipelineError: if the file is missing or has no readable $Nodes header.
+    """
+    mesh_path = Path(mesh_path)
+    if not mesh_path.is_file():
+        raise PipelineError(f"Mesh file not found: {mesh_path}")
+    version = None
+    with open(mesh_path, "r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            text = line.strip()
+            if text == "$MeshFormat":
+                version = handle.readline().split()[0]
+            elif text == "$Nodes":
+                fields = handle.readline().split()
+                if version is not None and version.startswith("4"):
+                    return int(fields[1])
+                return int(fields[0])
+    raise PipelineError(f"No $Nodes section found in {mesh_path}; cannot count its nodes.")
+
+
+# --------------------------------------------------------------------------- #
+# The guard
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class Preflight:
+    """What the guard established before a solve."""
+    kind: str
+    nodes: int
+    mesher: str
+    ceiling: int
+    ram_bytes: int
+    budget_bytes: int
+    estimate_bytes: int
+    time_limit_s: int
+
+    def summary(self) -> str:
+        return (
+            f"Resource check: {self.nodes:,} nodes ({self.mesher}, {self.kind}); "
+            f"ceiling {self.ceiling:,}; memory estimate {self.estimate_bytes / GIB:.2f} GiB "
+            f"of a {self.budget_bytes / GIB:.1f} GiB budget (installed "
+            f"{self.ram_bytes / GIB:.1f} GiB); time limit {self.time_limit_s // 60} min."
+        )
+
+
+def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None,
+                what: str = "The mesh") -> Preflight:
+    """Refuse a node count above the ceiling or above the memory budget.
+
+    Args:
+        nodes: node count (actual, or predicted for a size not yet built).
+        mesher: 'tet' or 'hex'.
+        kind: KIND_LINEAR or KIND_NONLINEAR.
+        ram_bytes: installed RAM (read from the machine when None).
+        what: the subject of the message ("The mesh", "A size of 2 mm" ...).
+
+    Raises:
+        ResourceStop: above the registered RAM minimum check, the ceiling, or the
+            budget. Never solves, never guesses; the message says what to ask.
+    """
+    ram = installed_ram_bytes() if ram_bytes is None else int(ram_bytes)
+    budget = solver_budget_bytes(ram)
+    ceiling = node_ceiling(kind)
+    estimate = memory_estimate_bytes(nodes, mesher)
+    if nodes > ceiling:
+        raise ResourceStop(
+            f"{what} has {nodes:,} nodes, above the {ceiling:,}-node ceiling for a "
+            f"{kind} run. It is NOT solved. Ask the user: a coarser mesh or a smaller "
+            f"model. (The ceiling is provisional; see core/resource_policy.py.)",
+            reason="node_ceiling",
+        )
+    if estimate > budget:
+        raise ResourceStop(
+            f"{what} has {nodes:,} nodes ({mesher}); the memory estimate "
+            f"{estimate / GIB:.2f} GiB exceeds the solver budget of "
+            f"{budget / GIB:.2f} GiB (50 percent of {ram / GIB:.1f} GiB installed). It is "
+            f"NOT solved, so that the machine never swaps. Ask the user: a coarser mesh.",
+            reason="memory_budget",
+        )
+    return Preflight(kind=kind, nodes=int(nodes), mesher=mesher, ceiling=ceiling,
+                     ram_bytes=ram, budget_bytes=budget, estimate_bytes=estimate,
+                     time_limit_s=time_limit_seconds(kind))
+
+
+def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = None) -> Preflight:
+    """The preflight run.py calls before solving: count the BUILT mesh's nodes and
+    apply check_nodes with the run's mesher type and analysis kind."""
+    from meshing import mesh_run_state
+
+    run_dir = Path(run_dir)
+    state = mesh_run_state.load_state(run_dir)
+    mesher = state["mesher_type"] if state else "tet"
+    nodes = count_mesh_nodes(run_dir / "mesh.msh")
+    return check_nodes(nodes, mesher, analysis_kind(analysis_options), ram_bytes)
+
+
+def predicted_nodes_from_size(volume_mm3: float, size_mm: float, c: float = SIZING_C) -> float:
+    """Predicted tet node count of element size h: V * C^3 / h^3 (the calibration
+    relation of the sizing procedure)."""
+    return volume_mm3 * c ** 3 / size_mm ** 3
+
+
+def predicted_nodes_from_base(base_nodes: int, base_size: float, size: float) -> float:
+    """Predicted node count at `size`, scaled from a measured mesh: nodes grow with
+    the cube of the refinement."""
+    return base_nodes * (base_size / size) ** 3

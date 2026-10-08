@@ -298,6 +298,8 @@ def _run_with_elapsed_indicator(
     working_dir: Path | None = None,
     mesh_path: Path | None = None,
     quiet: bool = False,
+    time_limit_s: float | None = None,
+    memory_limit_bytes: int | None = None,
 ) -> subprocess.CompletedProcess:
     """
     Run a subprocess, printing a live progress line while it runs.
@@ -337,6 +339,14 @@ def _run_with_elapsed_indicator(
             display exactly as before, since callers pass quiet=False by
             default.
 
+    time_limit_s / memory_limit_bytes: the resource policy's limits
+    (core/resource_policy.py). When the elapsed time exceeds the first, or the
+    solver's resident memory (sampled with `ps`, POSIX only) exceeds the second,
+    the solver process is terminated and the result carries .stopped_reason
+    ("time_limit" or "memory_exceeded"); solve() turns that into a clean
+    ResourceStop. None means no limit. The result also carries
+    .peak_rss_bytes (None where memory cannot be sampled).
+
     Returns an object exposing the same .returncode, .stdout and .stderr
     attributes subprocess.run(capture_output=True) would have returned, plus
     a .total_elapsed float (seconds) so the caller can record it for next
@@ -350,6 +360,37 @@ def _run_with_elapsed_indicator(
 
     stop_ticking = threading.Event()
     start_time = time.monotonic()
+    watch = {"stopped_reason": None, "peak_rss": None}
+
+    def watch_limits() -> None:
+        # WINDOWS-UNTESTED [W-037]: the resident memory of the solver is sampled with `ps -o rss= -p <pid>`, which exists on macOS and Linux only; on win32 no sampling is done (peak memory is reported as unavailable and only the time limit is enforced), and the time-limit stop uses Popen.terminate() then kill(), which on Windows call TerminateProcess: neither is exercised on Windows | RISK: MEDIUM | VERIFY: on a real Windows machine solve a run with core.resource_policy.TIME_LIMIT_LINEAR_S temporarily set to 1 second in a scratch copy and confirm the run stops with the TIME LIMIT message and no CalculiX process is left in Task Manager
+        sample = sys.platform != "win32"
+        while not stop_ticking.is_set() and process.poll() is None:
+            elapsed = time.monotonic() - start_time
+            if sample:
+                try:
+                    out = subprocess.run(["ps", "-o", "rss=", "-p", str(process.pid)],
+                                         capture_output=True, text=True, timeout=5).stdout.strip()
+                    rss = int(out) * 1024 if out else None
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    rss = None
+                if rss is not None:
+                    watch["peak_rss"] = max(watch["peak_rss"] or 0, rss)
+                    if memory_limit_bytes is not None and rss > memory_limit_bytes:
+                        watch["stopped_reason"] = "memory_exceeded"
+            if watch["stopped_reason"] is None and time_limit_s is not None and elapsed > time_limit_s:
+                watch["stopped_reason"] = "time_limit"
+            if watch["stopped_reason"] is not None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                return
+            stop_ticking.wait(0.5)
+
+    watcher = threading.Thread(target=watch_limits, daemon=True)
+    watcher.start()
 
     rough_reference_seconds: float | None = None
     rough_source: str | None = None
@@ -401,6 +442,7 @@ def _run_with_elapsed_indicator(
     stdout, stderr = process.communicate()
 
     stop_ticking.set()
+    watcher.join(timeout=15.0)
     if console:
         ticker.join(timeout=2.0)
     total = time.monotonic() - start_time
@@ -420,11 +462,14 @@ def _run_with_elapsed_indicator(
         args=command, returncode=process.returncode, stdout=stdout, stderr=stderr
     )
     result.total_elapsed = total
+    result.stopped_reason = watch["stopped_reason"]
+    result.peak_rss_bytes = watch["peak_rss"]
     return result
 
 
 def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM_THREADS,
-         verbose: bool = False, quiet: bool = False) -> Path:
+         verbose: bool = False, quiet: bool = False,
+         time_limit_s: float | None = None, memory_limit_bytes: int | None = None) -> Path:
     """
     Write the CalculiX input file and run the solver.
 
@@ -439,6 +484,9 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             parameter for symmetry with the rest of the pipeline's
             verbosity plumbing and in case a future change needs it here
             directly.
+        time_limit_s, memory_limit_bytes: the resource policy's per-solve limits
+            (core/resource_policy.py); None for no limit. A solve that exceeds
+            one is terminated and raises ResourceStop - a clean stop, not a crash.
         quiet: Replaces the percentage/elapsed-time progress ticker with a
             plain "Solving..." indicator - see
             _run_with_elapsed_indicator()'s own docstring. Does not affect
@@ -492,6 +540,8 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         working_dir=working_dir,
         mesh_path=working_dir.parent / "mesh.msh",
         quiet=quiet,
+        time_limit_s=time_limit_s,
+        memory_limit_bytes=memory_limit_bytes,
     )
 
     solver_log.write_text(
@@ -499,6 +549,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         f"cwd: {working_dir}\n"
         f"exit status: {completed.returncode}\n"
         f"elapsed seconds: {completed.total_elapsed:.3f}\n"
+        f"peak resident MB: {'unavailable' if completed.peak_rss_bytes is None else format(completed.peak_rss_bytes / 1024 ** 2, '.0f')}\n"
         f"OMP_NUM_THREADS: {num_threads}\n"
         f"CCX_NPROC_EQUATION_SOLVER: {cfg.CCX_EQUATION_SOLVER_THREADS}\n"
         f"{'=' * 70}\nSTDOUT\n{'=' * 70}\n{completed.stdout}\n"
@@ -515,6 +566,24 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     # requiring someone to go find the separate solver log too.
     log.info("CalculiX raw output:\n%s\nSTDOUT:\n%s\nSTDERR:\n%s",
              "=" * 70, completed.stdout, completed.stderr)
+
+    if completed.stopped_reason is not None:
+        from core.resource_policy import ResourceStop
+        if completed.stopped_reason == "time_limit":
+            raise ResourceStop(
+                f"TIME LIMIT EXCEEDED: the solver was stopped after "
+                f"{completed.total_elapsed:.0f} s (limit {time_limit_s:.0f} s). The run is "
+                f"INCOMPLETE and its results must not be used. See {solver_log}. Ask the user "
+                f"before trying again (a coarser mesh or a longer limit).",
+                reason="time_limit",
+            )
+        raise ResourceStop(
+            f"MEMORY BUDGET EXCEEDED: the solver was stopped at "
+            f"{(completed.peak_rss_bytes or 0) / 1024 ** 3:.2f} GiB (budget "
+            f"{(memory_limit_bytes or 0) / 1024 ** 3:.2f} GiB), so that the machine never "
+            f"swaps. The run is INCOMPLETE. See {solver_log}.",
+            reason="memory_exceeded",
+        )
 
     combined = f"{completed.stdout}\n{completed.stderr}"
 
