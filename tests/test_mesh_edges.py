@@ -75,21 +75,35 @@ class EdgeSettingTests(unittest.TestCase):
         plotter = _scene(off_screen=True, vtu=self.vtu)
         self.assertNotIn(quick_view.EDGE_TOGGLE_KEY, plotter.iren._key_press_event_callbacks)
 
-    def test_hint_text_names_the_key_in_the_window_only(self):
-        texts = {}
-        original = pv.Plotter.add_text
+    def test_window_has_a_mesh_edges_checkbox_on_by_default_and_the_label_names_the_key(self):
+        plotter = _scene(off_screen=False, vtu=self.vtu)
+        widgets = list(plotter.widgets.button_widgets)
+        self.assertEqual(len(widgets), 1)
+        self.assertEqual(widgets[0].GetRepresentation().GetState(), 1)
+        label = plotter.renderer.actors["mesh_edges_label"]
+        self.assertIn("Mesh edges", label.GetInput())
+        self.assertIn(quick_view.EDGE_TOGGLE_KEY.upper(), label.GetInput())
 
-        def spy(self_, text, *args, **kwargs):
-            texts["last"] = text
-            return original(self_, text, *args, **kwargs)
+    def test_checkbox_and_key_switch_the_same_overlay_and_stay_in_step(self):
+        plotter = _scene(off_screen=False, vtu=self.vtu)
+        actor = plotter.renderer.actors["mesh_edges"]
+        widget = list(plotter.widgets.button_widgets)[0]
+        key = plotter.iren._key_press_event_callbacks[quick_view.EDGE_TOGGLE_KEY][0]
+        key()                                              # key: off, the box follows
+        self.assertFalse(actor.GetVisibility())
+        self.assertEqual(widget.GetRepresentation().GetState(), 0)
+        key()
+        self.assertTrue(actor.GetVisibility())
+        self.assertEqual(widget.GetRepresentation().GetState(), 1)
+        widget.GetRepresentation().SetState(0)             # a click: the widget's callback
+        widget.InvokeEvent("StateChangedEvent")
+        self.assertFalse(actor.GetVisibility())
 
-        with mock.patch.object(pv.Plotter, "add_text", spy):
-            _scene(off_screen=False, vtu=self.vtu)
-            window_text = texts["last"]
-            _scene(off_screen=True, vtu=self.vtu)
-            png_text = texts["last"]
-        self.assertIn(f"press {quick_view.EDGE_TOGGLE_KEY.upper()}: mesh edges on / off", window_text)
-        self.assertNotIn("press", png_text)
+    def test_off_screen_render_has_no_widget_and_edges_stay_on(self):
+        plotter = _scene(off_screen=True, vtu=self.vtu)
+        self.assertEqual(len(list(plotter.widgets.button_widgets)), 0)
+        self.assertNotIn("mesh_edges_label", plotter.renderer.actors)
+        self.assertTrue(plotter.renderer.actors["mesh_edges"].GetVisibility())
 
     def test_toggle_key_is_not_a_default_pyvista_binding_nor_a_vtk_style_key(self):
         defaults = set(pv.Plotter(off_screen=True).iren._key_press_event_callbacks.keys())

@@ -77,6 +77,11 @@ live plotter) and not bound by VTK's default interactor style (which uses m, q, 
 p and 3); checked by sending the key to a plotter in tests/test_mesh_edges.py."""
 
 
+CHECKBOX_POSITION = (20, 130)
+CHECKBOX_SIZE = 28
+"""Pixels: bottom-left corner of the "Mesh edges" checkbox and its side, above the axes widget."""
+
+
 def edge_opacity(n_faces: int) -> float:
     """Opacity of the mesh edges for a surface of `n_faces` faces (see EDGE_FULL_OPACITY_FACES)."""
     if n_faces <= EDGE_FULL_OPACITY_FACES:
@@ -224,8 +229,6 @@ def _build_scene(pv, mesh, warped, scalar_name: str, field_label: str, unit: str
     ]
     if increment_caption:
         lines.append(increment_caption)
-    if not off_screen:
-        lines.append(f"press {EDGE_TOGGLE_KEY.upper()}: mesh edges on / off")
     plotter.add_text(
         "\n".join(lines),
         position="upper_left",
@@ -243,11 +246,27 @@ def _build_scene(pv, mesh, warped, scalar_name: str, field_label: str, unit: str
     edge_actor.GetMapper().SetRelativeCoincidentTopologyLineOffsetParameters(-2.0, -2.0)
     edge_actor.SetVisibility(bool(show_edges))
     if not off_screen:
-        def toggle_edges() -> None:
-            edge_actor.SetVisibility(not edge_actor.GetVisibility())
+        # A visible checkbox (bottom left, above the axes) with its label, and the key as a
+        # shortcut. Both go through set_edges(), and the key also moves the checkbox.
+        checkbox = None
+
+        def set_edges(visible: bool) -> None:
+            edge_actor.SetVisibility(bool(visible))
+            if checkbox is not None:
+                checkbox.GetRepresentation().SetState(1 if visible else 0)
             plotter.render()
 
-        plotter.add_key_event(EDGE_TOGGLE_KEY, toggle_edges)
+        checkbox = plotter.add_checkbox_button_widget(
+            set_edges, value=bool(show_edges), position=CHECKBOX_POSITION, size=CHECKBOX_SIZE,
+            border_size=2, color_on="black", color_off="white", background_color="lightgrey",
+        )
+        plotter.add_text(
+            f"Mesh edges  (key {EDGE_TOGGLE_KEY.upper()})",
+            position=(CHECKBOX_POSITION[0] + CHECKBOX_SIZE + 10, CHECKBOX_POSITION[1] + 6),
+            font_size=12, color="black", name="mesh_edges_label",
+        )
+        plotter.add_key_event(
+            EDGE_TOGGLE_KEY, lambda: set_edges(not edge_actor.GetVisibility()))
     plotter.add_axes(color="black")
     plotter.view_isometric()
     return plotter
