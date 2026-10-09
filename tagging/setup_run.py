@@ -1183,7 +1183,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             nlgeom_choice = ask_choice(
                 "Should this analysis allow for large deflection?",
                 [("no", "No - small deflections only (the standard analysis)"),
-                 ("yes", "Yes - the part bends or rotates enough that its shape changes noticeably")],
+                 ("yes", "Yes - Geometric Nonlinearity - the part bends or rotates enough that its shape changes noticeably")],
                 default=nlgeom_default,
             )
             if nlgeom_choice == "no":

@@ -86,6 +86,15 @@ class NewSetupStepBackTests(SetupFixture):
         self.assertEqual(scripted.remaining, [])
         return path, out.getvalue()
 
+    def test_the_large_deflection_question_names_geometric_nonlinearity(self):
+        yes = PRELUDE + ["1", "3", "2", "-300", "1", "6", "1", "2", "1"]
+        path, text = self.run_setup(yes)
+        self.assertIn("2. Yes - Geometric Nonlinearity - the part bends or rotates enough "
+                      "that its shape changes noticeably", text)
+        self.assertIn("1. No - small deflections only (the standard analysis)", text)
+        # only the shown text changed: the answer is stored as before
+        self.assertIn('ANALYSIS = {"nlgeom": True, "max_increments": 100}', path.read_text())
+
     def test_stepping_back_writes_the_identical_file(self):
         straight_path, _ = self.run_setup(STRAIGHT)
         stepped_path, text = self.run_setup(STEPPED)
