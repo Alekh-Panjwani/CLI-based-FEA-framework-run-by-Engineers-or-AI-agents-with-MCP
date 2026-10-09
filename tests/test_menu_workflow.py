@@ -2,9 +2,10 @@
 
 Main menu = Project; project screen = Run (the runs, "Set up a new run") and Others (project
 level things); run screen = Setup, Mesh, Solve, Results, Checks and studies. No Export group:
-Export is not built. The tag, untag and check-tags entries live on the run screen and act on that
-run; the project level has none. The capability map below lists every capability the menu offered
-before this step and where it lives now; a test walks both screens and calls each entry.
+Export is not built. Setup is ONE entry, "Edit setup", which opens a screen with the tag, tag from
+a coordinate table, check tags, remove a tag and edit values entries; they act on that run, the
+project level has none. The capability map below lists every capability the menu offered before
+step 4 and where it lives now; a test walks the three screens and calls each entry.
 
 Run with:
     python -m unittest tests.test_menu_workflow -v
@@ -26,17 +27,19 @@ from tests.test_menu_unreadable_config import _two_run_project
 
 # The capabilities of the old project menu (Phase A, A2), and where each one is now:
 # capability -> (screen, key).  "main" capabilities (pick a project, create one) are the main menu.
+# Screens: "project", "run" and "setup" (the Edit setup screen opened by the run screen's one Setup
+# entry).
 CAPABILITIES = {
     "View geometry": ("project", "geometry"),
     "Set up a new run": ("project", "setup"),
     "Copy a run": ("project", "copy_run"),
     "Delete a run": ("project", "delete_run"),
     "Delete a project": ("project", "delete_project"),
-    "Tag by clicking": ("run", "tag"),
-    "Tag from a coordinate table": ("run", "taglist"),
-    "Check tagged faces": ("run", "tags"),
-    "Remove a tag": ("run", "untag"),
-    "Edit this run's values": ("run", "edit_run"),
+    "Tag by clicking": ("setup", "tag"),
+    "Tag from a coordinate table": ("setup", "taglist"),
+    "Check tagged faces": ("setup", "tags"),
+    "Remove a tag": ("setup", "untag"),
+    "Edit this run's values": ("setup", "edit_run"),
     "Mesh (Create/Edit)": ("run", "mesh_state"),
     "View the mesh": ("run", "mesh"),
     "Run an analysis": ("run", "run"),
@@ -50,7 +53,8 @@ CAPABILITIES = {
 }
 PROJECT_ORDER = ["run:run1", "run:run2", "setup", "geometry", "copy_run", "delete_run",
                  "delete_project"]
-RUN_ORDER = ["tag", "taglist", "tags", "untag", "edit_run", "mesh_state", "mesh", "run",
+SETUP_ORDER = ["tag", "taglist", "tags", "untag", "edit_run"]
+RUN_ORDER = ["edit_setup", "mesh_state", "mesh", "run",
              "summary", "results", "report", "open_report", "paraview", "converge", "check"]
 
 
@@ -99,7 +103,7 @@ class OrderAndHeadingsTests(_Screens):
     def test_the_run_screen_order_and_headings(self):
         prompt, options, headings, text = self.screen(cli.run_menu, "proj", "run1")
         self.assertEqual([key for key, _ in options], RUN_ORDER)
-        self.assertEqual(headings, {"tag": "SETUP", "mesh_state": "MESH", "run": "SOLVE",
+        self.assertEqual(headings, {"edit_setup": "SETUP", "mesh_state": "MESH", "run": "SOLVE",
                                     "summary": "RESULTS", "converge": "CHECKS AND STUDIES"})
         self.assertNotIn("EXPORT", "".join(headings.values()))
         self.assertIn("proj / run1  -  mesh state: BUILT (tet, 5 mm)", text)
@@ -118,7 +122,7 @@ class OrderAndHeadingsTests(_Screens):
         # run2: no results, no summary, no report (and its mesh is built, so Solve stays)
         _, options, headings, _ = self.screen(cli.run_menu, "proj", "run2")
         self.assertEqual([key for key, _ in options],
-                         ["tag", "taglist", "tags", "untag", "edit_run", "mesh_state", "mesh", "run"])
+                         ["edit_setup", "mesh_state", "mesh", "run"])
         self.assertEqual(set(headings.values()), {"SETUP", "MESH", "SOLVE"})
 
     def test_a_run_without_a_mesh_has_no_solve_group(self):
@@ -140,7 +144,7 @@ class OrderAndHeadingsTests(_Screens):
         _, options, _, _ = self.screen(cli.project_menu, "proj")
         self.assertEqual([key for key, _ in options],
                          ["run:run1", "run:run2", "copy_run", "delete_run", "delete_project"])
-        _, options, _, _ = self.screen(cli.run_menu, "proj", "run1")
+        _, options, _, _ = self.screen(cli.setup_menu, "proj", "run1")
         self.assertNotIn("tag", [key for key, _ in options])
         self.assertNotIn("taglist", [key for key, _ in options])
 
@@ -154,7 +158,7 @@ class OrderAndHeadingsTests(_Screens):
     def test_a_run_without_tags_offers_to_tag_but_not_to_check_or_remove(self):
         import shutil
         shutil.rmtree(self.proj.project_dir / "runs" / "run2" / "tagging")
-        _, options, _, _ = self.screen(cli.run_menu, "proj", "run2")
+        _, options, _, _ = self.screen(cli.setup_menu, "proj", "run2")
         keys = [key for key, _ in options]
         self.assertIn("tag", keys)
         self.assertNotIn("tags", keys)
@@ -183,7 +187,7 @@ class RemovedFromTheProjectLevelTests(_Screens):
         self.assertNotIn("TEMPORARY", view)
 
     def test_the_old_wording_changed_only_where_decided(self):
-        _, options, _, _ = self.screen(cli.run_menu, "proj", "run1")
+        _, options, _, _ = self.screen(cli.setup_menu, "proj", "run1")
         labels = dict(options)
         self.assertEqual(labels["edit_run"], "Edit this run's values")
         self.assertEqual(labels["tags"], "Check tagged faces - confirm the BCs are right")
@@ -194,7 +198,7 @@ class CapabilityMapTests(_Screens):
     """Every capability of the old menu is reachable at its new place, once, through a real
     handler; each entry is driven through the real menu function and its call is recorded."""
 
-    HANDLERS = ("copy_run_menu", "delete_run_menu", "delete_project_menu", "untag_menu",
+    HANDLERS = ("copy_run_menu", "delete_run_menu", "delete_project_menu", "untag_menu", "setup_menu",
                 "mesh_menu_run", "view_run_mesh", "show_run_summary", "view_results_menu",
                 "generate_report_menu", "open_saved_report", "convergence_menu")
 
@@ -226,11 +230,15 @@ class CapabilityMapTests(_Screens):
     def test_the_two_screens_hold_every_capability_once(self):
         _, project_options, _, _ = self.screen(cli.project_menu, "proj")
         _, run_options, _, _ = self.screen(cli.run_menu, "proj", "run1")
+        _, setup_options, _, _ = self.screen(cli.setup_menu, "proj", "run1")
+        # "run:<name>" (open a run) and "edit_setup" (open the Edit setup screen) are ways to a
+        # screen, not capabilities
         found = ([("project", key) for key, _ in project_options if not key.startswith("run:")]
-                 + [("run", key) for key, _ in run_options])
+                 + [("setup", key) for key, _ in setup_options]
+                 + [("run", key) for key, _ in run_options if key != "edit_setup"])
         self.assertEqual(sorted(found), sorted(CAPABILITIES.values()))
         self.assertEqual(len(found), len(set(found)))
-        labels = [label for _, label in project_options + run_options]
+        labels = [label for _, label in project_options + run_options + setup_options]
         self.assertEqual(len(labels), len(set(labels)))
 
     def test_each_project_screen_entry_calls_its_handler(self):
@@ -257,12 +265,7 @@ class CapabilityMapTests(_Screens):
     def test_each_run_screen_entry_acts_on_the_chosen_run(self):
         from meshing import mesh_run_state as state
         expected = {
-            "tag": [("execute_module", "tagging.interactive", ["projects/proj", "--run", "run1"])],
-            "taglist": [("execute_module", "tagging.pick", ["projects/proj", "--run", "run1"])],
-            "tags": [("execute", "view.py", ["projects/proj", "run1", "--tags"])],
-            "untag": [("untag_menu", ("proj", "run1"))],
-            "edit_run": [("execute_module", "tagging.setup_run",
-                          ["projects/proj", "run1", "--edit"])],
+            "edit_setup": [("setup_menu", ("proj", "run1"))],
             "mesh_state": [("mesh_menu_run", ("proj", "run1", state))],
             "mesh": [("view_run_mesh", ("proj", "run1"))],
             "summary": [("show_run_summary", ("proj", "run1"))],
@@ -277,6 +280,20 @@ class CapabilityMapTests(_Screens):
         for key, calls in expected.items():
             with self.subTest(key=key):
                 self.assertEqual(self.drive(cli.run_menu, ("proj", "run1"), key), calls)
+
+    def test_each_setup_screen_entry_acts_on_the_chosen_run(self):
+        expected = {
+            "tag": [("execute_module", "tagging.interactive", ["projects/proj", "--run", "run1"])],
+            "taglist": [("execute_module", "tagging.pick", ["projects/proj", "--run", "run1"])],
+            "tags": [("execute", "view.py", ["projects/proj", "run1", "--tags"])],
+            "untag": [("untag_menu", ("proj", "run1"))],
+            "edit_run": [("execute_module", "tagging.setup_run",
+                          ["projects/proj", "run1", "--edit"])],
+        }
+        self.assertEqual(list(expected), SETUP_ORDER)
+        for key, calls in expected.items():
+            with self.subTest(key=key):
+                self.assertEqual(self.drive(cli.setup_menu, ("proj", "run1"), key), calls)
 
     def test_run_an_analysis_asks_the_terminal_output_question_for_this_run(self):
         self.assertEqual(self.drive(cli.run_menu, ("proj", "run1"), "run", ""),
@@ -302,7 +319,7 @@ class CapabilityMapTests(_Screens):
         self.assertNotIn("RUN", text)
 
 
-class EditBlockOnTheRunScreenTests(unittest.TestCase):
+class EditBlockOnTheSetupScreenTests(unittest.TestCase):
     def test_the_editing_entries_stay_visible_on_a_solved_run_and_refuse(self):
         from tagging import paths as tag_paths
         from tests import _project_builder as builder
@@ -316,9 +333,9 @@ class EditBlockOnTheRunScreenTests(unittest.TestCase):
                 with redirect_stdout(io.StringIO()), mock.patch.object(
                         cli, "choose", side_effect=lambda p, o, **k: seen.append(o)):
                     cli.run_menu("beamcopy", "r1")
-                keys = [key for key, _ in seen[0]]
-                for key in ("tag", "taglist", "tags", "untag", "edit_run"):
-                    self.assertIn(key, keys)
+                    cli.setup_menu("beamcopy", "r1")
+                self.assertEqual([key for key, _ in seen[0]][0], "edit_setup")
+                self.assertEqual([key for key, _ in seen[1]], SETUP_ORDER)
                 before = tag_paths.manifest_path(run_dir).read_bytes()
                 out = io.StringIO()
                 with redirect_stdout(out):

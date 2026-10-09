@@ -356,9 +356,10 @@ def _project_action(project: str, action: str) -> bool:
 
 
 def run_menu(project: str, run: str) -> None:
-    """The run screen: everything that acts on one run, in the order of the work - Setup (tags
-    and values), Mesh, Solve, Results, Checks and studies. An entry that does not apply to this
-    run is not shown. "/b" returns to the project screen."""
+    """The run screen: everything that acts on one run, in the order of the work - Setup (one
+    entry, "Edit setup", which opens the tags and values of the run), Mesh, Solve, Results,
+    Checks and studies. An entry that does not apply to this run is not shown. "/b" returns to
+    the project screen."""
     from meshing import mesh_run_state
 
     while True:
@@ -366,14 +367,9 @@ def run_menu(project: str, run: str) -> None:
             return                                  # the run is gone (deleted elsewhere)
         print(f"\n  {project} / {run}  -  mesh state: "
               f"{mesh_run_state.mesh_label(mesh_status(project, run))}")
-        tagged = tag_paths.manifest_exists(run_dir_of(project, run))
         options, headings = _flatten_groups([
             ("SETUP",
-             ([("tag", "Tag faces and edges  -  click them in Gmsh"),
-               ("taglist", "Tag from a coordinate table instead")] if has_geometry(project) else [])
-             + ([("tags", "Check tagged faces - confirm the BCs are right"),
-                 ("untag", "Remove a tag")] if tagged else [])
-             + [("edit_run", "Edit this run's values")]),
+             [("edit_setup", "Edit setup  -  tags and values of this run")]),
             ("MESH",
              [("mesh_state", "Mesh (Create/Edit)")]
              + ([("mesh", "View the mesh")] if has_mesh(project, run) else [])),
@@ -398,10 +394,37 @@ def run_menu(project: str, run: str) -> None:
         )
 
 
+def setup_menu(project: str, run: str) -> None:
+    """The Edit setup screen of one run: tag by clicking, tag from a coordinate table, check the
+    tags, remove a tag, edit the run's values. After an action the screen is shown again (the
+    one the action was started from); "/b" returns to the run screen."""
+    while True:
+        if not (run_dir_of(project, run) / "run_config.py").is_file():
+            return                                  # the run is gone (deleted elsewhere)
+        tagged = tag_paths.manifest_exists(run_dir_of(project, run))
+        options = (
+            ([("tag", "Tag faces and edges  -  click them in Gmsh"),
+              ("taglist", "Tag from a coordinate table instead")] if has_geometry(project) else [])
+            + ([("tags", "Check tagged faces - confirm the BCs are right"),
+                ("untag", "Remove a tag")] if tagged else [])
+            + [("edit_run", "Edit this run's values")]
+        )
+        print(f"\n  {project} / {run}  -  edit setup")
+        action = choose("What would you like to do?", options)
+        if action is None:
+            return
+        prompts.cancelled_guard(
+            lambda: _run_action(project, run, action), "Cancelled - nothing was changed."
+        )
+
+
 def _run_action(project: str, run: str, action: str) -> None:
-    """Run one run-screen action on the run. A prompts.GoBack / ChainCancelled escaping from here
-    is a normal return to the run screen (see prompts.cancelled_guard), not an error."""
-    if action == "tag":
+    """Run one run-screen or Edit setup action on the run. A prompts.GoBack / ChainCancelled
+    escaping from here is a normal return to the screen the action was started from (see
+    prompts.cancelled_guard), not an error."""
+    if action == "edit_setup":
+        setup_menu(project, run)
+    elif action == "tag":
         execute_module("tagging.interactive", [f"projects/{project}", "--run", run])
     elif action == "taglist":
         print("\n  Listing every face and edge. Note the numbers you want, then")
