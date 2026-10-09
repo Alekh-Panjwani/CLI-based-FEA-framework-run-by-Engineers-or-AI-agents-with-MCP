@@ -30,7 +30,7 @@ def resolve_increment(results_dir: Path, jobname: str,
     available = vtu_export.list_increments(results_dir, jobname)
     if not available:
         raise PipelineError(
-            f"No .vtu file for jobname '{jobname}' in {results_dir}."
+            f"No .vtu file for jobname '{jobname}' in {run_layout.raw_of_results(results_dir)}."
         )
     if requested == "last":
         return available[-1]

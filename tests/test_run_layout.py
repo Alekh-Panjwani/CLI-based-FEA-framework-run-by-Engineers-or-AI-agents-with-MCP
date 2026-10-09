@@ -52,7 +52,7 @@ EXPECTED = {
     "study_dir": (lambda: L.study_dir(R), "/w/projects/beam/runs/r1/studies/convergence"),
     "study_manifest_file": (lambda: L.study_manifest_file(R), "/w/projects/beam/runs/r1/studies/convergence/convergence_study.json"),
     "solve_failed_file": (lambda: L.solve_failed_file(RES), "/w/projects/beam/runs/r1/results/SOLVE_FAILED.txt"),
-    "parsed_results_file": (lambda: L.parsed_results_file(RES), "/w/projects/beam/runs/r1/results/parsed_results.npz"),
+    "parsed_results_file": (lambda: L.parsed_results_file(RES), "/w/projects/beam/runs/r1/results/raw/parsed_results.npz"),
     "solve_report_file": (lambda: L.solve_report_file(RES), "/w/projects/beam/runs/r1/results/solve_report.json"),
     "plasticity_report_file": (lambda: L.plasticity_report_file(RES), "/w/projects/beam/runs/r1/results/plasticity_report.json"),
     "results_summary_file": (lambda: L.results_summary_file(RES), "/w/projects/beam/runs/r1/results/summary.txt"),
@@ -66,7 +66,7 @@ EXPECTED = {
     "sta_file": (lambda: L.sta_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.sta"),
     "cvg_file": (lambda: L.cvg_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.cvg"),
     "solver_log_file": (lambda: L.solver_log_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1_solver.log"),
-    "vtu_for_frd": (lambda: L.vtu_for_frd(RAW / "beam_r1.frd"), "/w/projects/beam/runs/r1/results/beam_r1.vtu"),
+    "vtu_for_frd": (lambda: L.vtu_for_frd(RAW / "beam_r1.frd"), "/w/projects/beam/runs/r1/results/raw/beam_r1.vtu"),
     "inp_for_frd": (lambda: L.inp_for_frd(RAW / "beam_r1.frd"), "/w/projects/beam/runs/r1/results/raw/beam_r1.inp"),
     "project_dir_of": (lambda: L.project_dir_of(R), "/w/projects/beam"),
     "projects_root_of": (lambda: L.projects_root_of(R), "/w/projects"),
@@ -78,7 +78,7 @@ OTHER = {"list_runs", "run_folders", "all_solver_logs", "mesh_files", "solver_lo
          "inp_files", "vtu_files", "vtu_siblings", "vtu_pattern", "ref_of", "child_ref", "child_size",
          "file_stem", "jobname", "stem_of", "link_from_report", "setup_folder_name",
          "manifest_exists", "require_manifest", "is_child_root", "ensure_stage_dirs", "ensure_parent", "is_old_layout",
-         "old_layout_message", "require_current_layout", "converter_outputs", "converted_destination",
+         "old_layout_message", "require_current_layout", "raw_of_results",
          "study_sizes", "require_existing_run"}
 
 

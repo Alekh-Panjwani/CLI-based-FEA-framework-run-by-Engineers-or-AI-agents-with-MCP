@@ -207,9 +207,10 @@ class FindVtuJobnameTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.results_dir = Path(self._tmp.name)
+        run_layout.raw_of_results(self.results_dir).mkdir()
 
     def _touch(self, name: str):
-        (self.results_dir / name).write_text("x", encoding="utf-8")
+        (run_layout.raw_of_results(self.results_dir) / name).write_text("x", encoding="utf-8")
 
     def test_picks_correct_file_and_ignores_others(self):
         self._touch("proj_0_1.1.vtu")
@@ -222,9 +223,9 @@ class FindVtuJobnameTests(unittest.TestCase):
     def test_no_deletion_of_other_jobname_files(self):
         self._touch("proj_0_1.6.vtu")
         self._touch("proj_3.1.vtu")
-        before = sorted(p.name for p in self.results_dir.glob("*.vtu"))
+        before = sorted(p.name for p in run_layout.raw_of_results(self.results_dir).glob("*.vtu"))
         find_vtu(self.results_dir, jobname="proj_3")
-        after = sorted(p.name for p in self.results_dir.glob("*.vtu"))
+        after = sorted(p.name for p in run_layout.raw_of_results(self.results_dir).glob("*.vtu"))
         self.assertEqual(before, after)
 
     def test_raises_when_no_match(self):

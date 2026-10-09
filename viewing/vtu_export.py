@@ -20,7 +20,6 @@ too coarse for the stress result to be believed - which is exactly the
 information a contour plot alone will not give you.
 """
 
-import os
 import re
 from pathlib import Path
 
@@ -174,11 +173,6 @@ def frd_to_vtu(frd_path: Path) -> Path:
     log.info("Converting %s to VTU...", frd_path.name)
     # WINDOWS-UNTESTED [W-023]: ccx2paraview conversion of a .frd file works on Windows: verified headless on Windows Server 2025 and 2022 (T18, run 10): frd_to_vtu converted the real .frd of the 5 mm tet case in 1.8 s into a 2590324 byte .vtu with 13165 points and the fields U, S, S_Mises, S_Principal, RF and ERROR; pyvista read it without a window and the largest displacement in it equals the pipeline's own result (relative 1e-4); ParaView opening the file is unchecked | RISK: LOW | VERIFY: open the .vtu in ParaView on a real Windows desktop (checklist item D7)
     Converter(str(frd_path), ["vtu"]).run()
-    # ccx2paraview writes next to the .frd (it has no output-folder option); the files a person
-    # opens in ParaView belong in the results folder, so they are moved there.
-    for written in run_layout.converter_outputs(frd_path):
-        run_layout.converted_destination(frd_path, written).parent.mkdir(parents=True, exist_ok=True)
-        os.replace(written, run_layout.converted_destination(frd_path, written))
 
     vtu_path = run_layout.vtu_for_frd(frd_path)
     if not vtu_path.is_file():
@@ -205,7 +199,7 @@ def find_vtu(results_dir: Path, jobname: str | None = None) -> Path:
 
     Args:
         jobname: When given, only files named exactly "<jobname>.vtu" or
-            "<jobname>.<N>.vtu" are considered - a results/ folder can hold
+            "<jobname>.<N>.vtu" are considered - a results/raw/ folder can hold
             output from more than one jobname (e.g. a copied run folder
             whose results/ was never cleaned, or an earlier solve under a
             different run name reusing the same results directory), and
@@ -231,18 +225,18 @@ def find_vtu(results_dir: Path, jobname: str | None = None) -> Path:
             log.warning(
                 "%s also contains .vtu file(s) from a different jobname, "
                 "ignored (possible leftovers from copying a run folder): %s",
-                results_dir, ", ".join(others),
+                run_layout.raw_of_results(results_dir), ", ".join(others),
             )
             print(
-                f"  Note: ignoring {len(others)} .vtu file(s) in this results "
-                f"folder that do not belong to this run's own jobname "
+                f"  Note: ignoring {len(others)} .vtu file(s) in "
+                f"{run_layout.raw_of_results(results_dir)} that do not belong to this run's own jobname "
                 f"('{jobname}') - possible leftovers from copying a run "
                 f"folder: {', '.join(others)}"
             )
         if not candidates:
             raise PipelineError(
                 f"No .vtu file matching '{jobname}.vtu' or '{jobname}.<N>.vtu' "
-                f"in {results_dir}. Re-run the analysis, or convert an "
+                f"in {run_layout.raw_of_results(results_dir)}. Re-run the analysis, or convert an "
                 f"existing result with:  python view.py <project> <run> --export-vtu"
             )
         return sorted(candidates, key=vtu_increment_key)[-1]
@@ -252,7 +246,7 @@ def find_vtu(results_dir: Path, jobname: str | None = None) -> Path:
     candidates = sorted(run_layout.vtu_files(results_dir), key=vtu_increment_key)
     if not candidates:
         raise PipelineError(
-            f"No .vtu file in {results_dir}. Re-run the analysis, or convert an "
+            f"No .vtu file in {run_layout.raw_of_results(results_dir)}. Re-run the analysis, or convert an "
             f"existing result with:  python view.py <project> <run> --export-vtu"
         )
     return candidates[-1]
@@ -281,7 +275,7 @@ def find_vtu_for_increment(results_dir: Path, jobname: str,
         available = ", ".join(str(n) for n in sorted(found)) or "none"
         raise PipelineError(
             f"Increment {increment} has no .vtu file for jobname '{jobname}' "
-            f"in {results_dir}. Available increments: {available}"
+            f"in {run_layout.raw_of_results(results_dir)}. Available increments: {available}"
         )
     return found[increment]
 

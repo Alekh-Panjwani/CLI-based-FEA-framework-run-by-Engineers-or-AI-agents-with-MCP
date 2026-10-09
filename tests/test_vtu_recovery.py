@@ -38,8 +38,8 @@ class VtuRecoveryTests(unittest.TestCase):
         return result, out.getvalue()
 
     def _fake_convert(self, frd_path):
-        # like the real converter: written next to the .frd (results/raw), then moved to results/
-        vtu = run_layout.converted_destination(frd_path, Path(frd_path).with_suffix(".6.vtu"))
+        # like the real converter: written next to the .frd, in results/raw
+        vtu = Path(frd_path).with_suffix(".6.vtu")
         vtu.write_text("x")
         return vtu
 
@@ -53,13 +53,13 @@ class VtuRecoveryTests(unittest.TestCase):
              mock.patch("viewing.fields.available_fields", return_value=[spec]):
             choices, text = self._call(cli._vtu_field_choices)
         conv.assert_called_once()
-        self.assertTrue((self.results / f"{JOB}.6.vtu").is_file())
+        self.assertTrue((run_layout.raw_of_results(self.results) / f"{JOB}.6.vtu").is_file())
         self.assertEqual([k for k, _ in choices], ["PEEQ"])
         self.assertEqual(text.count("view file for this run is missing"), 1)
         self.assertNotIn("Traceback", text)
 
     def test_existing_vtu_does_not_convert(self):
-        existing = self.results / f"{JOB}.6.vtu"
+        existing = run_layout.ensure_parent(run_layout.raw_of_results(self.results) / f"{JOB}.6.vtu")
         existing.write_text("x")
         with mock.patch("viewing.vtu_export.frd_to_vtu") as conv:
             path, text = self._call()
@@ -83,7 +83,7 @@ class VtuRecoveryTests(unittest.TestCase):
         conv.assert_not_called()
         self.assertIsNone(path)
         self.assertIn("last solve for this run failed", text)
-        self.assertEqual(list(self.results.glob("*.vtu")), [])
+        self.assertEqual(list(run_layout.raw_of_results(self.results).glob("*.vtu")), [])
 
     def test_conversion_error_is_plain_message(self):
         run_layout.ensure_parent(run_layout.frd_file(self.results, JOB)).write_text("frd")

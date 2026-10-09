@@ -38,7 +38,7 @@ def _fake_run(exit_codes: dict[float, int]):
     def fake(project_dir, run_name, export_vtu=True, verbose=False, quiet=False):
         size = run_layout.child_size(run_name)
         results = run_layout.results_dir(run_layout.run_root(Path(project_dir), run_name))
-        results.mkdir(parents=True, exist_ok=True)
+        run_layout.raw_of_results(results).mkdir(parents=True, exist_ok=True)
         nodes = int(1000 / size)
         np.savez(run_layout.parsed_results_file(results),
                  node_ids=np.arange(nodes), disp_magnitude=np.full(nodes, 10.0 + 1.0 / size))

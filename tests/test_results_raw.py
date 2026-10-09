@@ -1,6 +1,6 @@
 """results/raw/: solver files, logs and machine state go there; results/ keeps what a person reads.
 
-Covers: the real solve (solver runs in results/raw/, the .vtu/.pvd end up in results/), the move after
+Covers: the real solve (solver runs in results/raw/, the .vtu/.pvd end up beside the .frd in raw/), the conversion output
 ccx2paraview, and the "has results" / edit-block / leftover-folder rules at the new layout.
 
 Run with:
@@ -24,7 +24,7 @@ from viewing import vtu_export
 from tests import _project_builder as beam
 
 # what a person reads or uses stays directly in results/
-READABLE = {"summary.txt", "equilibrium.txt", "solve_report.json", "parsed_results.npz", "validation.txt",
+READABLE = {"summary.txt", "equilibrium.txt", "solve_report.json", "validation.txt",
             "validation_report.json", "plasticity_report.json", "symmetry.txt", "SOLVE_FAILED.txt"}
 
 
@@ -66,15 +66,16 @@ class RealSolveTests(unittest.TestCase):
         self.assertTrue(any(n.endswith("_solver.log") for n in raw), raw)
         self.assertTrue(any(n.startswith("pipeline_") and n.endswith(".log") for n in raw), raw)
 
-    def test_results_keeps_only_readable_files_and_vtu(self):
+    def test_results_keeps_only_what_a_person_reads(self):
         for name in self.names(self.results):
-            self.assertTrue(name in READABLE or name.endswith((".vtu", ".pvd")), name)
-        self.assertTrue(any(n.endswith(".vtu") for n in self.names(self.results)))
-        for suffix in (".inp", ".frd", ".dat", ".sta", ".cvg", ".12d", ".log", "spooles.out"):
+            self.assertIn(name, READABLE)
+        for suffix in (".inp", ".frd", ".dat", ".sta", ".cvg", ".12d", ".log", ".vtu", ".pvd", ".npz", "spooles.out"):
             self.assertFalse([n for n in self.names(self.results) if n.endswith(suffix)], suffix)
 
-    def test_no_vtu_or_pvd_is_left_in_raw(self):
-        self.assertEqual([n for n in self.names(self.raw) if n.endswith((".vtu", ".pvd"))], [])
+    def test_vtu_and_parsed_results_are_in_raw(self):
+        raw = self.names(self.raw)
+        self.assertTrue(any(n.endswith(".vtu") for n in raw), raw)
+        self.assertIn("parsed_results.npz", raw)
 
     def test_the_run_root_holds_only_the_config_the_summary_and_folders(self):
         names = sorted(p.name for p in self.run_dir.iterdir())
@@ -84,8 +85,8 @@ class RealSolveTests(unittest.TestCase):
         self.assertEqual(list(self.run_dir.rglob("__pycache__")), [])
 
 
-class ConversionMovesOutputsTests(unittest.TestCase):
-    def test_vtu_and_pvd_are_moved_from_raw_to_results(self):
+class ConversionWritesIntoRawTests(unittest.TestCase):
+    def test_vtu_and_pvd_stay_beside_the_frd_in_raw(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = _results_with(tmp, "proj_r1.frd")
             frd = run_layout.frd_file(run_layout.results_dir(run_dir), "proj_r1")
@@ -101,11 +102,11 @@ class ConversionMovesOutputsTests(unittest.TestCase):
             with mock.patch("ccx2paraview.Converter", FakeConverter), \
                  mock.patch.object(vtu_export, "_patch_ccx2paraview_principal_stress"):
                 vtu = vtu_export.frd_to_vtu(frd)
-            results = run_layout.results_dir(run_dir)
-            self.assertEqual(vtu, results / "proj_r1.2.vtu")
-            self.assertEqual(sorted(p.name for p in results.iterdir() if p.is_file()),
-                             ["proj_r1.1.vtu", "proj_r1.2.vtu", "proj_r1.pvd"])
-            self.assertEqual(sorted(p.name for p in run_layout.raw_dir(run_dir).iterdir()), ["proj_r1.frd"])
+            raw = run_layout.raw_dir(run_dir)
+            self.assertEqual(vtu, raw / "proj_r1.2.vtu")
+            self.assertEqual(sorted(p.name for p in raw.iterdir()),
+                             ["proj_r1.1.vtu", "proj_r1.2.vtu", "proj_r1.frd", "proj_r1.pvd"])
+            self.assertEqual(sorted(p.name for p in run_layout.results_dir(run_dir).iterdir()), ["raw"])
 
 
 class DepthDependentCodeTests(unittest.TestCase):

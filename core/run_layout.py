@@ -49,7 +49,6 @@ RAW_FOLDER = "raw"
 # key -> file name, for the files that a person reads or uses, directly inside the results folder
 _RESULT_FILES = {
     "solve_failed": "SOLVE_FAILED.txt",
-    "parsed_results": "parsed_results.npz",
     "solve_report": "solve_report.json",
     "plasticity_report": "plasticity_report.json",
     "results_summary": "summary.txt",
@@ -60,6 +59,7 @@ _RESULT_FILES = {
 }
 # key -> file name, for the files in results/raw/ (their names are the same in every layout)
 _RAW_FILES = {
+    "parsed_results": "parsed_results.npz",
     "inp": "{job}.inp",
     "frd": "{job}.frd",
     "sta": "{job}.sta",
@@ -354,7 +354,7 @@ def solve_failed_file(results_folder) -> Path:
 
 
 def parsed_results_file(results_folder) -> Path:
-    return _result(results_folder, "parsed_results")
+    return _raw(results_folder, "parsed_results")
 
 
 def solve_report_file(results_folder) -> Path:
@@ -429,31 +429,15 @@ def inp_files(results_folder) -> list[Path]:
     return sorted((Path(results_folder) / RAW_FOLDER).glob(_RAW_FILES["inp"].format(job="*")))
 
 
-def _results_of_frd(frd_path) -> Path:
-    return Path(frd_path).parent.parent
-
-
-def converter_outputs(frd_path) -> list[Path]:
-    """The files ccx2paraview writes next to a .frd (it has no output-folder option): the .vtu
-    file(s) and, for several increments, the .pvd. They are moved into the results folder."""
-    frd_path = Path(frd_path)
-    return sorted(frd_path.parent.glob(f"{frd_path.stem}*.vtu")) + sorted(frd_path.parent.glob(f"{frd_path.stem}.pvd"))
-
-
-def converted_destination(frd_path, written) -> Path:
-    """Where a file ccx2paraview wrote next to a .frd belongs: the same name in the results folder."""
-    return _results_of_frd(frd_path) / Path(written).name
-
-
 def vtu_for_frd(frd_path) -> Path:
-    """The .vtu a .frd converts to when ccx2paraview writes one file (in the results folder)."""
-    return _results_of_frd(frd_path) / Path(frd_path).with_suffix(".vtu").name
+    """The .vtu a .frd converts to when ccx2paraview writes one file (it writes next to the .frd)."""
+    return Path(frd_path).with_suffix(".vtu")
 
 
 def vtu_siblings(frd_path) -> list[Path]:
-    """The numbered .vtu files (job.1.vtu ...) of a multi-increment .frd, in the results folder."""
+    """The numbered .vtu files (job.1.vtu ...) ccx2paraview writes next to a multi-increment .frd."""
     frd_path = Path(frd_path)
-    return list(_results_of_frd(frd_path).glob(f"{frd_path.stem}*.vtu"))
+    return list(frd_path.parent.glob(f"{frd_path.stem}*.vtu"))
 
 
 def inp_for_frd(frd_path) -> Path:
@@ -466,9 +450,14 @@ def vtu_pattern(job: str) -> "re.Pattern[str]":
     return re.compile(rf"^{re.escape(job)}(?:\.(\d+))?\.vtu$")
 
 
+def raw_of_results(results_folder) -> Path:
+    """The raw folder (results/raw) of a results folder."""
+    return Path(results_folder) / RAW_FOLDER
+
+
 def vtu_files(results_folder) -> list[Path]:
-    """Every .vtu file of a results folder, unsorted (the caller orders them by increment)."""
-    return list(Path(results_folder).glob("*.vtu"))
+    """Every .vtu file of a results folder (they live in raw/), unsorted (the caller orders them by increment)."""
+    return list(raw_of_results(results_folder).glob("*.vtu"))
 
 
 # ----------------------------------------------------------------------------- studies

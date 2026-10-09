@@ -322,7 +322,7 @@ class ValidatorPlasticGateTests(unittest.TestCase):
         import tempfile
         tmp = Path(tempfile.mkdtemp())
         project_dir = tmp / "proj"
-        run_layout.results_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
+        run_layout.raw_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
         np.savez_compressed(
             run_layout.parsed_results_file(run_layout.results_dir(run_layout.run_root(project_dir, "control_40N"))),
             **{k: v for k, v in parsed_control.items() if isinstance(v, np.ndarray)}
@@ -373,7 +373,7 @@ class ValidatorPlasticGateTests(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         project_dir = tmp / "proj"
         run_dir = run_layout.run_root(project_dir, "p104N")
-        run_layout.results_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
+        run_layout.raw_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
         run_dir.mkdir(parents=True)
         parsed_control, _ = _dense_slab_parsed(20.0, -40.0)
         np.savez_compressed(
@@ -401,7 +401,7 @@ class ValidatorPlasticGateTests(unittest.TestCase):
         project_dir = tmp / "proj"
         control_run_dir = run_layout.run_root(project_dir, "control_40N")
         plastic_run_dir = run_layout.run_root(project_dir, "p104N")
-        run_layout.results_dir(control_run_dir).mkdir(parents=True)
+        run_layout.raw_dir(control_run_dir).mkdir(parents=True)
         plastic_run_dir.mkdir(parents=True)
         parsed_control, _ = _dense_slab_parsed(20.0, -40.0)
         np.savez_compressed(
@@ -467,7 +467,7 @@ class OutputTests(unittest.TestCase):
         import tempfile
         tmp = Path(tempfile.mkdtemp())
         project_dir = tmp / "proj"
-        run_layout.results_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
+        run_layout.raw_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
         parsed_control, _ = _dense_slab_parsed(20.0, -40.0)
         np.savez_compressed(
             run_layout.parsed_results_file(run_layout.results_dir(run_layout.run_root(project_dir, "control_40N"))),
@@ -489,7 +489,7 @@ class OutputTests(unittest.TestCase):
         import tempfile
         tmp = Path(tempfile.mkdtemp())
         project_dir = tmp / "proj"
-        run_layout.results_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
+        run_layout.raw_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
         parsed_control, _ = _dense_slab_parsed(20.0, -40.0)
         np.savez_compressed(
             run_layout.parsed_results_file(run_layout.results_dir(run_layout.run_root(project_dir, "control_40N"))),
@@ -508,7 +508,7 @@ class OutputTests(unittest.TestCase):
         import tempfile
         tmp = Path(tempfile.mkdtemp())
         project_dir = tmp / "proj"
-        run_layout.results_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
+        run_layout.raw_dir(run_layout.run_root(project_dir, "control_40N")).mkdir(parents=True)
         parsed_control, _ = _dense_slab_parsed(20.0, -40.0)
         np.savez_compressed(
             run_layout.parsed_results_file(run_layout.results_dir(run_layout.run_root(project_dir, "control_40N"))),

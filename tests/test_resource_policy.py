@@ -274,7 +274,7 @@ class ConvergenceGuardTests(unittest.TestCase):
         def fake_run(project_dir, run_name, export_vtu=True, verbose=False, quiet=False):
             size = run_layout.child_size(run_name)
             results = run_layout.results_dir(run_layout.run_root(Path(project_dir), run_name))
-            results.mkdir(parents=True, exist_ok=True)
+            run_layout.raw_of_results(results).mkdir(parents=True, exist_ok=True)
             np.savez(run_layout.parsed_results_file(results), node_ids=np.arange(int(1000 / size)),
                      disp_magnitude=np.full(int(1000 / size), 10.0 + 1.0 / size))
             return 0
@@ -309,7 +309,7 @@ class ConvergenceGuardTests(unittest.TestCase):
             if size == 4.0:
                 raise policy.ResourceStop("TIME LIMIT EXCEEDED: test", reason="time_limit")
             results = run_layout.results_dir(run_layout.run_root(Path(project_dir), run_name))
-            results.mkdir(parents=True, exist_ok=True)
+            run_layout.raw_of_results(results).mkdir(parents=True, exist_ok=True)
             np.savez(run_layout.parsed_results_file(results), node_ids=np.arange(100),
                      disp_magnitude=np.full(100, 10.0 + 1.0 / size))
             return 0

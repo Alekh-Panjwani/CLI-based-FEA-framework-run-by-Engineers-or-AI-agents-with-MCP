@@ -135,18 +135,18 @@ def find_frd(results_dir: Path, jobname: str | None = None) -> Path:
         others = [p.name for p in run_layout.frd_files(results_dir)]
         if others:
             print(
-                f"  Note: ignoring {len(others)} .frd file(s) in this results "
-                f"folder that do not belong to this run's own jobname "
+                f"  Note: ignoring {len(others)} .frd file(s) in "
+                f"{run_layout.raw_of_results(results_dir)} that do not belong to this run's own jobname "
                 f"('{jobname}'): {', '.join(others)}"
             )
         raise PipelineError(
-            f"No .frd file named '{jobname}.frd' in {results_dir}. Run the "
+            f"No .frd file named '{jobname}.frd' in {run_layout.raw_of_results(results_dir)}. Run the "
             f"analysis first."
         )
     candidates = run_layout.frd_files(results_dir)
     if not candidates:
         raise PipelineError(
-            f"No .frd result file in {results_dir}. Run the analysis first."
+            f"No .frd result file in {run_layout.raw_of_results(results_dir)}. Run the analysis first."
         )
     return candidates[-1]
 

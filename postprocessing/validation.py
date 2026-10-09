@@ -1786,7 +1786,7 @@ def validate_cantilever_plastic_increment(
             state="inconclusive", passed=False, tolerance=float("nan"),
             reason=(
                 f"The control run '{control_run_name}' has no readable saved "
-                f"results (results/parsed_results.npz missing or unreadable). "
+                f"results (results/raw/parsed_results.npz missing or unreadable). "
                 f"Solve the control run first."
             ),
             station=x1, slab_half_width=slab_half_width,
