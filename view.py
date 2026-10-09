@@ -46,8 +46,10 @@ POST-PROCESSING
         every field present in this run's result file.
 
     python view.py projects/beam_cantilever run_01 --paraview
-        Convert if needed and print the path to open in ParaView, for clipping,
-        slicing, node probing and comparing runs.
+        Convert if needed, hand the file to ParaView (viewing/paraview_launcher.py:
+        "Sent to ParaView" when the launch command succeeded; otherwise the reason and
+        the path to open by hand, exit code 1), for clipping, slicing, node probing and
+        comparing runs.
 
     python view.py projects/beam_cantilever run_01 --export-vtu
         Conversion only, no viewer.
@@ -282,9 +284,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.paraview:
+        from viewing import paraview_launcher
+
         print()
         print("Open this file in ParaView:")
         print(f"  {vtu_path}")
+        print()
+        launched, message = paraview_launcher.launch(vtu_path)
+        print(message)
         print()
         print("Once open:")
         print("  - Press Apply in the Properties panel to render it.")
@@ -295,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         print("  - The ERROR field shows the estimated stress discretisation error;")
         print("    high values mark regions where the mesh is too coarse to trust.")
         print()
-        return 0
+        return 0 if launched else 1
 
     run_name = args.run_name
     from viewing import increments, quick_view, view_settings
