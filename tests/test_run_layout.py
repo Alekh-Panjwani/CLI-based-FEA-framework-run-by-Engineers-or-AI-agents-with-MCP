@@ -73,7 +73,7 @@ EXPECTED = {
 OTHER = {"list_runs", "run_folders", "all_solver_logs", "mesh_files", "solver_log_files", "frd_files",
          "inp_files", "vtu_files", "vtu_siblings", "vtu_pattern", "ref_of", "child_ref", "child_size",
          "file_stem", "jobname", "stem_of", "link_from_report", "setup_folder_name",
-         "manifest_exists", "require_manifest", "ensure_stage_dirs", "ensure_parent", "is_old_layout",
+         "manifest_exists", "require_manifest", "is_child_root", "ensure_stage_dirs", "ensure_parent", "is_old_layout",
          "old_layout_message", "require_current_layout"}
 
 
@@ -92,9 +92,9 @@ class PinnedPaths(unittest.TestCase):
         self.assertEqual(L.ref_of(R), "r1")
         self.assertEqual(L.jobname(P, "r1"), "beam_r1")
         self.assertEqual(L.file_stem("r1"), "r1")
-        self.assertEqual(L.child_ref("r1", 10), "r1_converge_10mm")
-        self.assertEqual(L.child_ref("r1", 2.5), "r1_converge_2.5mm")
-        self.assertEqual(L.child_size("r1_converge_2.5mm"), 2.5)
+        self.assertEqual(L.child_ref("r1", 10), "r1/10mm")
+        self.assertEqual(L.child_ref("r1", 2.5), "r1/2.5mm")
+        self.assertEqual(L.child_size("r1/2.5mm"), 2.5)
         self.assertEqual(L.link_from_report(R, RES / "x.png"), "results/x.png")
         self.assertEqual(L.link_from_report(R, L.study_dir(R) / "p.png"), "studies/convergence/p.png")
         self.assertEqual(L.setup_folder_name(), "setup")
@@ -102,6 +102,19 @@ class PinnedPaths(unittest.TestCase):
                                            R / "mesh" / "mesh_state.json"])
         self.assertEqual([p.name for p in L.mesh_files(R)],
                          ["mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json"])
+
+    def test_child_references(self):
+        child = P / "runs" / "r1" / "studies" / "convergence" / "10mm"
+        self.assertEqual(L.run_root(P, "r1/10mm"), child)
+        self.assertEqual(L.ref_of(child), "r1/10mm")
+        self.assertEqual(L.project_dir_of(child), P)
+        self.assertEqual(L.projects_root_of(child), P.parent)
+        self.assertEqual(L.file_stem("r1/10mm"), "r1_converge_10mm")
+        self.assertEqual(L.jobname(P, "r1/10mm"), "beam_r1_converge_10mm")
+        self.assertEqual(L.report_file(child, "r1/10mm"), child / "report_r1_converge_10mm.html")
+        self.assertEqual(L.run_of_results(L.results_dir(child)), child)
+        self.assertTrue(L.is_child_root(child))
+        self.assertFalse(L.is_child_root(R))
 
     def test_vtu_pattern(self):
         pattern = L.vtu_pattern("beam_r1")

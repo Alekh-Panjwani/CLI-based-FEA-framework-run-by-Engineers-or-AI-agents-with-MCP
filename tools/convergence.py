@@ -89,6 +89,7 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
 
     persisted_name = run_layout.child_ref(run_name, element_size)
     target_dir = run_layout.run_root(project_dir, persisted_name)
+    # WINDOWS-UNTESTED [W-040]: a convergence child now lives inside its base run (<run>/studies/convergence/<size>mm), which makes every path of a child about 23 characters longer than a run at the runs/ level (the file names inside it are unchanged); a long project name, run name and size on Windows could therefore reach the path length limit sooner | RISK: MEDIUM | VERIFY: on a real Windows machine run a convergence study of a run with a 40-character name in a project with a 40-character name and confirm the child is created and solved
     if target_dir.exists():
         remove_tree(target_dir)
     target_dir.mkdir(parents=True)

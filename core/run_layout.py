@@ -84,7 +84,11 @@ def runs_dir(project_dir) -> Path:
 
 
 def run_root(project_dir, ref: str) -> Path:
-    """The run folder of a run reference (the folder may not exist yet)."""
+    """The run folder of a run reference (the folder may not exist yet). A reference is a run name
+    ("r_lin") or a convergence-study child of a run ("r_lin/10mm"), which lives inside its base run."""
+    if "/" in ref:
+        base, child = ref.split("/", 1)
+        return study_dir(runs_dir(project_dir) / base) / child
     return runs_dir(project_dir) / ref
 
 
@@ -102,14 +106,33 @@ def run_folders(project_dir) -> list[Path]:
     return sorted(folder.iterdir()) if folder.is_dir() else []
 
 
+def _is_child_root(run_folder: Path) -> bool:
+    parts = Path(run_folder).parts
+    study = _FOLDERS["study"]
+    n = len(study)
+    return (len(parts) > n + 3 and tuple(parts[-n - 1:-1]) == study and parts[-n - 3] == RUNS_FOLDER
+            and parts[-1].endswith("mm"))
+
+
+def is_child_root(run_folder) -> bool:
+    """True for the folder of a convergence-study child run."""
+    return _is_child_root(Path(run_folder))
+
+
 def project_dir_of(run_folder) -> Path:
     """The project folder a run folder belongs to."""
-    return Path(run_folder).parent.parent
+    run_folder = Path(run_folder)
+    if _is_child_root(run_folder):
+        return run_folder.parents[len(_FOLDERS["study"]) + 2]
+    return run_folder.parent.parent
 
 
 def ref_of(run_folder) -> str:
     """The run reference of a run folder."""
-    return Path(run_folder).name
+    run_folder = Path(run_folder)
+    if _is_child_root(run_folder):
+        return f"{run_folder.parents[len(_FOLDERS['study'])].name}/{run_folder.name}"
+    return run_folder.name
 
 
 def projects_root_of(run_folder) -> Path:
@@ -125,22 +148,30 @@ def run_of_results(results_folder) -> Path:
 def all_solver_logs(projects_root) -> list[Path]:
     """The solver log of every solved run of every project under a projects folder (unordered)."""
     results = "/".join(_FOLDERS["results"])
-    return list(Path(projects_root).glob(
-        f"*/{RUNS_FOLDER}/*/{results}/{_RESULT_FILES['solver_log'].format(job='*')}"))
+    study = "/".join(_FOLDERS["study"])
+    log = _RESULT_FILES["solver_log"].format(job="*")
+    root = Path(projects_root)
+    return (list(root.glob(f"*/{RUNS_FOLDER}/*/{results}/{log}"))
+            + list(root.glob(f"*/{RUNS_FOLDER}/*/{study}/*/{results}/{log}")))
 
 
 def child_ref(base_ref: str, size: float) -> str:
     """The run reference of the convergence-study child of a run at an element size (mm)."""
-    return f"{base_ref}_converge_{size:g}mm"
+    return f"{base_ref}/{size:g}mm"
 
 
 def child_size(ref: str) -> float:
     """The element size (mm) a convergence-study child reference stands for."""
-    return float(ref.rsplit("_converge_", 1)[1][:-2])
+    return float(ref.rsplit("/", 1)[1][:-2])
 
 
 def file_stem(ref: str) -> str:
-    """The part of a file name that stands for the run (report_<stem>.html and the like)."""
+    """The part of a file name that stands for the run (report_<stem>.html and the like). A child
+    reference "r_lin/10mm" gives "r_lin_converge_10mm", so the files inside a child keep the names
+    they always had."""
+    if "/" in ref:
+        base, child = ref.split("/", 1)
+        return f"{base}_converge_{child}"
     return ref
 
 
