@@ -197,14 +197,23 @@ def choose(prompt: str, options: list[tuple[str, str]], *,
     headings (off by default, so every existing menu prints exactly as before): a mapping from
     the key of an option to a group heading printed on its own line just above that option. A
     heading is not selectable and takes no number; the numbering continues across headings.
+
+    Layout: one blank line before every heading except the first, and one between the last
+    option and the hint line (here and in choose_with_default). Typed-value prompts
+    (read_answer) are not menus and keep their hint directly above the prompt line.
     """
     print()
     print(prompt)
     print("-" * max(len(prompt), 40))
+    first_heading = True
     for index, (key, label) in enumerate(options, start=1):
         if headings and key in headings:
+            if not first_heading:
+                print()
+            first_heading = False
             print(f"  {headings[key]}")
         print(f"  {index:>2}. {label}")
+    print()
     print_hint(show_back=show_back)
     print()
 
@@ -240,6 +249,7 @@ def choose_with_default(prompt: str, options: list[tuple[str, str]],
     for index, (_, label) in enumerate(options, start=1):
         marker = " (default)" if index == default_index else ""
         print(f"  {index:>2}. {label}{marker}")
+    print()
     print_hint(show_back=show_back)
     print()
 

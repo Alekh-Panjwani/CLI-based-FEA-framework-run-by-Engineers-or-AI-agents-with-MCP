@@ -66,7 +66,8 @@ class RunScreenTests(_Drive):
         # SETUP is the only group with one entry and directly followed by MESH
         setup_at = lines.index("  SETUP")
         self.assertEqual(lines[setup_at + 1].strip(), "1. Edit setup  -  tags and values of this run")
-        self.assertEqual(lines[setup_at + 2].strip(), "MESH")
+        self.assertEqual(lines[setup_at + 2], "")
+        self.assertEqual(lines[setup_at + 3].strip(), "MESH")
 
     def test_none_of_the_five_entries_is_on_the_run_screen_any_more(self):
         text, _ = self.drive("/b")

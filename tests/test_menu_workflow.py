@@ -354,7 +354,7 @@ class HeadingsOfTheChooserTests(unittest.TestCase):
 
     def test_off_by_default_the_output_is_what_it_always_was(self):
         expected = ("\nWhat?\n----------------------------------------\n"
-                    "   1. First\n   2. Second\n   3. Third\n  /b back      /q quit\n\n")
+                    "   1. First\n   2. Second\n   3. Third\n\n  /b back      /q quit\n\n")
         self.assertEqual(self.printed(), expected)
         self.assertEqual(self.printed(headings=None), expected)
         self.assertEqual(self.printed(headings={}), expected)
@@ -362,8 +362,24 @@ class HeadingsOfTheChooserTests(unittest.TestCase):
     def test_headings_are_printed_above_their_option_and_the_numbering_continues(self):
         text = self.printed(headings={"a": "ONE", "c": "TWO"})
         self.assertEqual(text, "\nWhat?\n----------------------------------------\n"
-                               "  ONE\n   1. First\n   2. Second\n  TWO\n   3. Third\n"
-                               "  /b back      /q quit\n\n")
+                               "  ONE\n   1. First\n   2. Second\n\n  TWO\n   3. Third\n"
+                               "\n  /b back      /q quit\n\n")
+
+    def test_exactly_one_blank_line_before_the_hint_and_between_groups(self):
+        text = self.printed(headings={"a": "ONE", "c": "TWO"})
+        lines = text.split("\n")
+        hint_at = lines.index("  /b back      /q quit")
+        self.assertEqual(lines[hint_at - 1], "")
+        self.assertNotEqual(lines[hint_at - 2], "")
+        self.assertEqual(lines[lines.index("  TWO") - 1], "")
+        self.assertNotEqual(lines[lines.index("  TWO") - 2], "")
+        self.assertNotEqual(lines[lines.index("  ONE") - 1], "")  # none before the first
+        self.assertNotIn("\n\n\n", text.lstrip("\n"))
+
+    def test_the_default_chooser_has_the_gap_before_its_hint_too(self):
+        with typed("") as (_, out):
+            prompts.choose_with_default("What?", self.OPTIONS)
+        self.assertIn("   3. Third\n\n  /b back      /q quit\n\n", out.getvalue())
 
     def test_a_heading_cannot_be_chosen(self):
         with typed("4", "2") as (_, out):
