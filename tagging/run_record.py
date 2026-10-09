@@ -28,6 +28,10 @@ KIND_CONVERGENCE_CHILD = "convergence_child"
 KIND_COPY = "copy"
 TAGS_NEW = "new"
 
+KNOWN_KINDS = (KIND_NORMAL, KIND_COPY, KIND_CONVERGENCE_CHILD)
+"""Every kind a run record can carry: the one place that lists them. A record of any other kind
+is invalid."""
+
 # Kinds that can be "the previous run". Convergence children never qualify.
 _PREVIOUS_KINDS = (KIND_NORMAL, KIND_COPY)
 
@@ -39,7 +43,7 @@ def record_path(run_dir: Path) -> Path:
 def _read(run_dir: Path) -> tuple[dict | None, str | None]:
     """(record, None) for a valid record; (None, None) when the run has no record file;
     (None, reason) when the file cannot be read or is not a valid record. A boolean is not a
-    sequence number, although Python counts it as an int."""
+    sequence number, although Python counts it as an int; the kind must be one of KNOWN_KINDS."""
     path = record_path(run_dir)
     if not path.is_file():
         return None, None
@@ -50,8 +54,11 @@ def _read(run_dir: Path) -> tuple[dict | None, str | None]:
     sequence = data.get("sequence") if isinstance(data, dict) else None
     if not isinstance(sequence, int) or isinstance(sequence, bool):
         return None, f"Run record {path} has no creation sequence"
-    if not isinstance(data.get("kind"), str):
+    kind = data.get("kind")
+    if not isinstance(kind, str):
         return None, f"Run record {path} has no valid kind"
+    if kind not in KNOWN_KINDS:
+        return None, f"Run record {path} has an unknown kind {kind!r}"
     return data, None
 
 

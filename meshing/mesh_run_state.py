@@ -217,15 +217,6 @@ def mesh_label(status: MeshStatus) -> str:
     return f"BUILT ({status.previous})"
 
 
-def picker_annotation(status: MeshStatus) -> str:
-    """The short note after a run's name in the "Run an analysis" picker."""
-    if status.state == CANNOT_CHECK:
-        return "   (CANNOT CHECK - see the message above)"
-    if status.state == STALE:
-        return "   (OUT OF DATE)"
-    return ""
-
-
 def offers_analysis(status: MeshStatus) -> bool:
     """Whether "Run an analysis" is offered for this run. A stale or
     unreadable-check mesh is offered: run.py then refuses it with its own

@@ -646,14 +646,45 @@ class KindRuleTests(_Tmp):
         self.assertEqual(run_record.previous_run(project, warn=lines.append), "later")
         self.assertEqual(lines, [])
 
-    def test_an_unknown_string_kind_is_valid_but_never_a_tag_source(self):
-        # Reported, not changed: the record reads fine, and previous_run only offers "normal" and
-        # "copy" runs, so a run of any other kind is skipped without a warning.
+    def test_an_unknown_string_kind_is_an_invalid_record(self):
+        # Like every other invalid record: one warning line, the run is skipped and not offered
+        # as a tag source. (Before 2026-10-09 it was a valid record that was silently skipped.)
         project = self.project_with('{"sequence": 9, "kind": "banana"}')
         lines = []
         self.assertEqual(run_record.previous_run(project, warn=lines.append), "good")
-        self.assertEqual(lines, [])
-        self.assertEqual(run_record.read_record(project / "runs" / "bad")["kind"], "banana")
+        self.assertEqual(lines, [self.WARNING])
+        self.assertIsNone(run_record.read_record(project / "runs" / "bad"))
+
+    def test_the_known_kinds_are_listed_in_one_place_and_all_are_valid(self):
+        self.assertEqual(set(run_record.KNOWN_KINDS), {"normal", "copy", "convergence_child"})
+        self.assertEqual(len(run_record.KNOWN_KINDS), 3)
+        for kind in run_record.KNOWN_KINDS:
+            with self.subTest(kind):
+                project = self.project_with('{"sequence": 9, "kind": "%s"}' % kind)
+                lines = []
+                run_record.previous_run(project, warn=lines.append)
+                self.assertEqual(lines, [])
+                self.assertEqual(run_record.read_record(project / "runs" / "bad")["kind"], kind)
+
+    def test_only_normal_and_copy_runs_are_tag_sources_the_child_kind_is_valid_but_skipped(self):
+        for kind, expected in (("normal", "bad"), ("copy", "bad"), ("convergence_child", "good")):
+            with self.subTest(kind):
+                project = self.project_with('{"sequence": 9, "kind": "%s"}' % kind)
+                lines = []
+                self.assertEqual(run_record.previous_run(project, warn=lines.append), expected)
+                self.assertEqual(lines, [])
+
+    def test_no_second_list_of_kinds_exists_in_production_code(self):
+        root = Path(run_record.__file__).resolve().parent.parent
+        sources = list(root.glob("*.py"))
+        for package in ("core", "tagging", "meshing", "solving", "postprocessing", "tools",
+                        "viewing"):
+            sources += (root / package).rglob("*.py")
+        offenders = [str(path.relative_to(root)) for path in sources
+                     if path.name != "run_record.py"
+                     and '"convergence_child"' in path.read_text(encoding="utf-8")
+                     and '"copy"' in path.read_text(encoding="utf-8")]
+        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":

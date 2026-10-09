@@ -195,7 +195,7 @@ class NoCallerWordsItsOwnStatusTests(unittest.TestCase):
             and id(node) not in docstrings and self.WORDS.search(node.value)
         ]
         self.assertEqual(offenders, [], "cli.py words a mesh status itself; "
-                         "use meshing.mesh_run_state.mesh_label / picker_annotation")
+                         "use meshing.mesh_run_state.mesh_label")
 
 
 if __name__ == "__main__":
