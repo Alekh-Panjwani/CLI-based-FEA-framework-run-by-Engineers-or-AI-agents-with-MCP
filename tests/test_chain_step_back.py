@@ -36,7 +36,7 @@ class CopyRunStepBackTests(unittest.TestCase):
         for patcher in (
             mock.patch.object(cli, "PROJECTS_DIR", self.projects),
             mock.patch.object(cli, "mesh_menu_run",
-                              lambda *a: self.mesh_menu_calls.append(a)),
+                              lambda *a, **k: self.mesh_menu_calls.append(a)),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

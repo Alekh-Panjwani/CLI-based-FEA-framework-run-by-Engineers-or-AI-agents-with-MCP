@@ -418,7 +418,7 @@ def tag_interactively(project_dir: Path, run_dir: Path) -> dict[str, Any]:
     print(f"  Written to {manifest_path}")
     print()
     print("  Check them visually before solving:")
-    print(f"      fea view {project_dir.name} --tags")
+    print(f"      fea view {project_dir.name} {run_dir.name} --tags")
     print()
 
     return entries

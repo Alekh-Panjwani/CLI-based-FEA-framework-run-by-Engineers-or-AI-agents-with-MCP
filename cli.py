@@ -556,7 +556,7 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
             centroid = ", ".join(f"{v:.1f}" for v in fingerprint.entry_centroid(entry))
             print(f"  {name:<20} {kind:<10} at ({centroid})")
         print("  " + "-" * 56)
-        print(f"\n  Remove one with:  fea untag {project} <n>\n")
+        print(f"\n  Remove one with:  fea untag {project} <NAME> --run {run_dir.name}\n")
         return 0
 
     wanted = [n.strip().upper() for n in names]
@@ -569,7 +569,7 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
     if len(wanted) >= len(entries):
         print(f"\n  That would remove every tag from {project}, leaving a manifest")
         print("  the pipeline cannot read. Re-tag the part instead:")
-        print(f"      fea tag {project}\n")
+        print(f"      fea tag {project} --run {run_dir.name}\n")
         return 1
 
     for name in wanted:
@@ -590,7 +590,7 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
         print("  it is rebuilt the next time you tag, so nothing is lost.")
 
     print(f"\n  {len(entries)} tag(s) remain: {', '.join(sorted(entries))}")
-    print(f"\n  Check them:  fea view {project} --tags\n")
+    print(f"\n  Check them:  fea view {project} {run_dir.name} --tags\n")
     return 0
 
 
@@ -1281,7 +1281,7 @@ def copy_run_menu(project: str) -> None:
 
     print("  Now build its mesh.\n")
     from meshing import mesh_run_state
-    mesh_menu_run(project, new_name, mesh_run_state)
+    mesh_menu_run(project, new_name, mesh_run_state, show_status=False)
 
     if not copy_run.has_built_mesh(project_dir, new_name):
         print(f"\n  '{new_name}' has no mesh yet. Build one later via 'Mesh (Create/Edit)' "
@@ -1438,10 +1438,12 @@ def convergence_menu(project: str, run: str) -> None:
 # restructure.
 # --------------------------------------------------------------------------- #
 
-def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
+def mesh_menu_run(project: str, run: str, mesh_run_state, show_status: bool = True) -> None:
     """Build (first time) or edit (regenerate) a single run's mesh. After a successful build at a
     terminal the mesh viewer opens by itself and, when it is closed, this returns to the screen it
-    was called from (see _open_built_mesh); without a terminal the status screen comes back."""
+    was called from (see _open_built_mesh); without a terminal the status screen comes back.
+    show_status=False leaves out the header status line: Copy a run, which opens the run screen
+    (with its own status line) right after this screen, passes it."""
     run_dir = run_dir_of(project, run)
 
     while True:
@@ -1450,8 +1452,9 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
             state = mesh_run_state.load_state(run_dir)
         except PipelineError:
             state = None  # unreadable state: the status line already says so
-        print(f"\n  {project} / {run}  -  mesh state: {mesh_run_state.mesh_label(status)}")
-        print()
+        if show_status:
+            print(f"\n  {project} / {run}  -  mesh state: {mesh_run_state.mesh_label(status)}")
+            print()
 
         if mesh_run_state.offers_build_not_edit(status):
             # No mesh to edit: the edit path would ask the same questions and
@@ -2142,7 +2145,7 @@ underlying options still work:
 
   fea run beam run_01 --verbose
   fea view le10 run_01 --results --field U
-  fea view le10 --tags
+  fea view le10 run_01 --tags
 """
 
 

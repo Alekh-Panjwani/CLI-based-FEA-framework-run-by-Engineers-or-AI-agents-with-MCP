@@ -1337,7 +1337,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     print(f"  Written: {config_path}")
     print()
     print("  Check the boundary conditions are on the right faces, then run it:")
-    print(f"      fea view {project} --tags")
+    print(f"      fea view {project} {run_name} --tags")
     print(f"      fea run {project} {run_name}")
     print()
     return config_path
