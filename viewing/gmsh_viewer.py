@@ -58,25 +58,11 @@ def _has_hex_elements(gmsh_module) -> bool:
     """
     Whether the currently-merged mesh contains any HEX20 elements.
 
-    Drives Mesh.VolumeEdges (see view_mesh() below): a tet mesh's every
-    solid face carries a genuine 2D surface mesh (mesher.py's tet path
-    always creates one per named face, plus the BODY volume), so
-    Mesh.SurfaceEdges alone draws every element boundary cleanly and
-    Mesh.VolumeEdges=0 avoids visual clutter from internal tetrahedra
-    edges. A hex mesh built via the guided transfinite path
-    (meshing/hex_mesher.py) is different: only the tagged BC/load faces
-    (FIXED_END, LOAD_FACE, ...) get a real 2D physical group - the long
-    side walls have no 2D surface mesh at all, only 3D volume elements.
-    With Mesh.VolumeEdges=0, those side walls render as a solid, uniform-
-    looking block with no visible element boundaries at all, even though
-    the underlying mesh is genuinely, correctly subdivided - confirmed
-    directly: a real 100x5x5 hex mesh (2500 elements, independently
-    verified via element centroid positions) rendered as an apparently
-    undivided green block on its long faces, while its two end caps
-    (which DO carry a real 2D surface mesh, from their FIXED_END/
-    LOAD_FACE physical groups) showed a correct, crisp 5x5 grid. This
-    was a display-option bug, not a mesh-generation bug - the mesh data
-    itself was already correct.
+    Passed to the display options (geo_writer.mesh_display_options). Mesh.VolumeEdges is on for
+    tet and hex alike since the 2026-10-09 measurement (see that function's docstring): the saved
+    mesh holds 2D elements only for the tagged faces, every other wall is drawn from the volume
+    elements and gets its edges from VolumeEdges. The element-type check is kept so the options
+    can still depend on the mesh type.
     """
     elem_types, _, _ = gmsh_module.model.mesh.getElements(dim=3)
     return _ELEM_TYPE_HEX20 in {int(t) for t in elem_types}

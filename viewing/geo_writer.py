@@ -62,17 +62,19 @@ def mesh_display_options(is_hex: bool) -> tuple[dict[str, float], dict[str, tupl
     """
     The Gmsh display options of the mesh viewer: (numeric options, colour options).
 
-    The only option that depends on the element type is Mesh.VolumeEdges: a tet
-    mesh carries a real 2D surface mesh on every face, so Mesh.SurfaceEdges draws
-    every element boundary and VolumeEdges stays off to avoid clutter from the
-    internal tetrahedra; a hex mesh built by the guided transfinite path has no
-    2D mesh on the side walls, so those walls need VolumeEdges on (07 item 16,
-    gmsh_viewer._has_hex_elements). Everything else is the same for both.
+    Mesh.VolumeEdges is ON for tet and hex alike. Only the tagged faces carry 2D elements in the
+    saved mesh (FIXED, LOAD, ...); every other wall is drawn as the faces of the volume elements,
+    and Mesh.SurfaceEdges applies to 2D elements only, so with VolumeEdges off those walls show no
+    element edges at all (measured on a 6 mm tet beam, Testing Reports/viewer_edges_2026-10-09:
+    solid wall with VolumeEdges 0, clean black edges with 1, polygon offset changes nothing).
+    This corrects the earlier belief (07 item 16) that a tet mesh carries a 2D mesh on every face
+    and so needs VolumeEdges off: that holds for the named faces only. `is_hex` is kept as a
+    parameter so callers and tests still state which mesh type they mean.
     """
     numbers = {
         "Mesh.SurfaceFaces": 1,
         "Mesh.SurfaceEdges": 1,
-        "Mesh.VolumeEdges": 1 if is_hex else 0,
+        "Mesh.VolumeEdges": 1,
         # Without this only the tagged faces carry 2D elements and the rest of
         # the part renders as bare wireframe.
         "Mesh.VolumeFaces": 1,
@@ -183,22 +185,9 @@ def write_mesh_geo(mesh_path: Path, geo_path: Path, show_volume_edges: bool = Fa
     Args:
         mesh_path: The .msh file.
         geo_path: Where to write the script.
-        show_volume_edges: Whether to draw Mesh.VolumeEdges. False (the
-            default) matches this project's original tet-only behaviour:
-            every tet solid face carries a genuine 2D surface mesh, so
-            Mesh.SurfaceEdges alone draws every element boundary cleanly,
-            and suppressing VolumeEdges avoids visual clutter from
-            internal tetrahedra edges. A hex mesh built via the guided
-            transfinite path (meshing/hex_mesher.py) is different: only
-            the tagged BC/load faces get a real 2D physical group - the
-            long side walls have no 2D surface mesh at all, only 3D
-            volume elements - so with VolumeEdges off, those walls render
-            as an apparently undivided solid block even when genuinely,
-            correctly subdivided (confirmed directly: a real, independently-
-            verified 100x5x5 hex mesh rendered this way). Callers viewing a
-            hex mesh must pass True. See viewing/gmsh_viewer.py's own
-            _has_hex_elements() for how view_mesh() decides this
-            automatically from the mesh's own element types.
+        show_volume_edges: True for a hex mesh (see _has_hex_elements in gmsh_viewer). Mesh.VolumeEdges
+            is on either way (mesh_display_options), so the value no longer changes the output; it
+            is kept so callers still state the mesh type.
 
     Returns:
         The path written.

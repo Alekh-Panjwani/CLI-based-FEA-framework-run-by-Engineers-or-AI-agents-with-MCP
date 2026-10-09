@@ -86,17 +86,45 @@ class MeshDisplayOptionTests(unittest.TestCase):
         self.assertFalse(self._detect("tet"))
         self.assertTrue(self._detect("hex"))
 
-    def test_options_dictionary_depends_on_element_type_only_in_volume_edges(self):
+    def test_volume_edges_are_on_for_tet_and_hex(self):
+        # Walls without 2D elements get their edges from Mesh.VolumeEdges only (measured, see the
+        # docstring of geo_writer.mesh_display_options); so it is on for both mesh types.
         tet, tet_colours = geo_writer.mesh_display_options(False)
         hexa, hex_colours = geo_writer.mesh_display_options(True)
-        self.assertEqual(tet["Mesh.VolumeEdges"], 0)
+        self.assertEqual(tet["Mesh.VolumeEdges"], 1)
         self.assertEqual(hexa["Mesh.VolumeEdges"], 1)
-        self.assertEqual({k: v for k, v in tet.items() if k != "Mesh.VolumeEdges"},
-                         {k: v for k, v in hexa.items() if k != "Mesh.VolumeEdges"})
+        self.assertEqual(tet, hexa)
         self.assertEqual(tet_colours, hex_colours)
 
+    def test_a_mesh_with_one_tagged_face_has_2d_elements_on_that_face_only(self):
+        # The cause of the solid-looking wall: a saved mesh holds 2D elements for the tagged
+        # faces only (as the pipeline's tet mesher does), so no other wall can get surface edges.
+        path = Path(self.tmp.name) / "tagged.msh"
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.model.add("tagged")
+            gmsh.model.occ.addBox(0, 0, 0, 10, 2, 2)
+            gmsh.model.occ.synchronize()
+            gmsh.model.addPhysicalGroup(3, [1], name="BODY")
+            gmsh.model.addPhysicalGroup(2, [1], name="FIXED")
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 2.0)
+            gmsh.model.mesh.generate(3)
+            gmsh.write(str(path))
+        finally:
+            gmsh.finalize()
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.merge(str(path))
+            two_d = [tag for _d, tag in gmsh.model.getEntities(2)
+                     if any(len(e) for e in gmsh.model.mesh.getElements(2, tag)[1])]
+            self.assertEqual(len(two_d), 1)
+        finally:
+            gmsh.finalize()
+
     def test_in_process_path_resolves_for_tet_and_hex(self):
-        for kind, volume_edges in (("tet", 0), ("hex", 1)):
+        for kind, volume_edges in (("tet", 1), ("hex", 1)):
             with self.subTest(kind=kind):
                 gmsh.initialize()
                 try:
@@ -115,7 +143,7 @@ class MeshDisplayOptionTests(unittest.TestCase):
                     gmsh.finalize()
 
     def test_native_geo_path_resolves_for_tet_and_hex(self):
-        for kind, volume_edges in (("tet", 0), ("hex", 1)):
+        for kind, volume_edges in (("tet", 1), ("hex", 1)):
             with self.subTest(kind=kind):
                 geo = Path(self.tmp.name) / f"{kind}.geo"
                 geo_writer.write_mesh_geo(self.meshes[kind], geo, show_volume_edges=self._detect(kind))
