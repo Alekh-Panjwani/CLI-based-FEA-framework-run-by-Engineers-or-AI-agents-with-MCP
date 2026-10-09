@@ -228,7 +228,7 @@ def run_marks(project: str, run: str) -> list[str]:
 
 def show_run_summary(project: str, run: str) -> bool:
     """Print the run's run_summary.txt. False (with a message) when there is none.
-    Non-interactive: the menu entry "Show run summary" calls exactly this."""
+    Non-interactive: the menu entry "Run Summary" calls exactly this."""
     path = run_dir_of(project, run) / "run_summary.txt"
     if not path.is_file():
         print(f"\n  {project}/{run} has no run_summary.txt (it is written at the end of "
@@ -376,7 +376,7 @@ def run_menu(project: str, run: str) -> None:
             ("SOLVE",
              [("run", "Run an analysis")] if has_built_mesh(project, run) else []),
             ("RESULTS",
-             ([("summary", "Show run summary  -  what a run did and found")]
+             ([("summary", "Run Summary  -  what a run did and found")]
               if has_summary(project, run) else [])
              + ([("results", "View results"), ("report", "Generate report")]
                 if has_results(project, run) else [])
@@ -1501,15 +1501,12 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
 
 
 def _open_built_mesh(project: str, run: str, mesh_run_state, settle: bool = False) -> None:
-    """After a successful interactive build: print the mesh status line, then open the mesh
-    viewer - the same function the "View the mesh" entry uses - once. It returns when the window
-    is closed; a viewer that cannot be opened costs one line. The caller then returns to the
-    screen the mesh entry was chosen from. settle: a short pause first, because a Gmsh window (the
+    """After a successful interactive build: open the mesh viewer - the same function the "View the
+    mesh" entry uses - once. It returns when the window is closed; a viewer that cannot be opened
+    costs one line. The caller then returns to the screen the mesh entry was chosen from, and that
+    screen prints the mesh status once. settle: a short pause first, because a Gmsh window (the
     hex cross-section tagging) was only just closed and a new native window opened at once may
     not be raised (see native_gmsh.launch)."""
-    print(f"\n  {project} / {run}  -  mesh state: "
-          f"{mesh_run_state.mesh_label(mesh_status(project, run))}")
-    print()
     if settle:
         import time
         time.sleep(0.5)

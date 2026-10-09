@@ -22,7 +22,7 @@ from tagging import run_record, setup_config, setup_run
 from tests import _project_builder as builder
 from tests._scripted import typed
 
-WARNING = ("Note: run 'bad' has an unreadable run record and is not offered as a tag "
+WARNING = ("Note: run 'bad' has an unreadable or invalid run record and is not offered as a tag "
            "source.")
 CONFIG = {"material": "ss304",
           "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]}],

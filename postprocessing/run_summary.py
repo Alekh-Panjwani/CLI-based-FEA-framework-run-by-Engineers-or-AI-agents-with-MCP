@@ -2,7 +2,7 @@
 run_summary.txt: one plain-text record of a run, written into the run folder at
 the end of EVERY run (a pass, an untrusted result, a resource stop or an error),
 so that what happened is readable later from the project itself and through the
-./fea menu ("Show run summary"), not only from the console.
+./fea menu ("Run Summary"), not only from the console.
 
 run.py collects the facts into a plain dictionary while it works and hands it to
 write_run_summary() from a wrapper that always runs, so a failure in any later

@@ -117,7 +117,7 @@ def previous_run(project_dir: Path, warn=None) -> str | None:
         runs_dir = Path(project_dir) / "runs"
         for run_dir in sorted(runs_dir.iterdir()) if runs_dir.is_dir() else []:
             if run_dir.is_dir() and _read(run_dir)[1] is not None:
-                warn(f"Note: run '{run_dir.name}' has an unreadable run record and is not "
+                warn(f"Note: run '{run_dir.name}' has an unreadable or invalid run record and is not "
                      f"offered as a tag source.")
     candidates = [
         (record["sequence"], run_dir.name)

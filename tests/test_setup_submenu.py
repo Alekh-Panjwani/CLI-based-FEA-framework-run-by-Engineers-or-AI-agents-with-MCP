@@ -76,7 +76,7 @@ class RunScreenTests(_Drive):
     def test_the_results_and_checks_entries_are_what_they_were(self):
         _, options, headings, _ = self.screen(cli.run_menu, "proj", "run1")
         labels = dict(options)
-        self.assertEqual(labels["summary"], "Show run summary  -  what a run did and found")
+        self.assertEqual(labels["summary"], "Run Summary  -  what a run did and found")
         self.assertEqual(labels["results"], "View results")
         self.assertEqual(labels["report"], "Generate report")
         self.assertEqual(labels["open_report"], "Open a saved report")

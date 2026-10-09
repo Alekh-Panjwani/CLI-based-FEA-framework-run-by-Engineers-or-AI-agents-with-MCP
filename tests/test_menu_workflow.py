@@ -43,7 +43,7 @@ CAPABILITIES = {
     "Mesh (Create/Edit)": ("run", "mesh_state"),
     "View the mesh": ("run", "mesh"),
     "Run an analysis": ("run", "run"),
-    "Show run summary": ("run", "summary"),
+    "Run Summary": ("run", "summary"),
     "View results": ("run", "results"),
     "Generate report": ("run", "report"),
     "Open a saved report": ("run", "open_report"),

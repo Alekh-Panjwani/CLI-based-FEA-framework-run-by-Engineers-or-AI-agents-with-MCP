@@ -1,9 +1,9 @@
 """The mesh viewer opens by itself after an interactive mesh build.
 
 After a successful build from "Mesh (Create/Edit)" (tet or hex, first build or "Edit and
-regenerate") at a terminal, the menu prints "Mesh built: ..." and the mesh status line, opens the
+regenerate") at a terminal, the menu prints "Mesh built: ...", opens the
 mesh viewer (the function "View the mesh" uses) once, and when its window is closed returns to the
-run screen - no "Edit and regenerate" screen in between. A failed or cancelled build opens
+run screen, which prints the mesh status once - no "Edit and regenerate" screen in between. A failed or cancelled build opens
 nothing. A viewer that cannot be opened costs one line. Without a terminal no viewer is launched
 and the old flow runs (the status screen comes back). "fea mesh" never opens a viewer.
 
@@ -114,7 +114,7 @@ class TetBuildTests(_Menu):
         self.assertIn("1. Edit setup", after[run_screen:])
         self.assertIn("3. View the mesh", after[run_screen:])        # the mesh now exists
 
-    def test_the_order_is_built_line_status_line_viewer_run_screen(self):
+    def test_the_order_is_built_line_viewer_status_line_once(self):
         class Marking(Viewer):
             def __call__(self, mesh_path, show_quality=False):
                 print("[VIEWER OPENED]")
@@ -122,12 +122,13 @@ class TetBuildTests(_Menu):
 
         text, viewer, _ = self.drive(*self.ANSWERS, viewer=Marking())
         built_at = text.index("Mesh built:")
-        status_at = text.index(BUILT_LINE, built_at)
-        viewer_at = text.index("[VIEWER OPENED]", status_at)
-        screen_at = text.index("What would you like to do?", viewer_at)
-        self.assertLess(built_at, status_at)
-        self.assertLess(status_at, viewer_at)
-        self.assertLess(viewer_at, screen_at)
+        viewer_at = text.index("[VIEWER OPENED]", built_at)
+        status_at = text.index(BUILT_LINE, viewer_at)
+        self.assertLess(built_at, viewer_at)
+        self.assertLess(viewer_at, status_at)
+        # the status line is printed once after the build: not before the viewer, once after it
+        self.assertEqual(text[built_at:].count(BUILT_LINE), 1)
+        self.assertNotIn(BUILT_LINE, text[built_at:viewer_at])
         self.assertEqual(text.count("[VIEWER OPENED]"), 1)
 
     def test_edit_and_regenerate_opens_it_too(self):

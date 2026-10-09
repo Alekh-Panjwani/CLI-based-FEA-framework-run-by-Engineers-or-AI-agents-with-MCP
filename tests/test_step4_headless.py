@@ -613,7 +613,7 @@ class LeftoverRuleTests(_Tmp):
 
 
 class KindRuleTests(_Tmp):
-    WARNING = ("Note: run 'bad' has an unreadable run record and is not offered as a tag "
+    WARNING = ("Note: run 'bad' has an unreadable or invalid run record and is not offered as a tag "
                "source.")
 
     def project_with(self, body):
