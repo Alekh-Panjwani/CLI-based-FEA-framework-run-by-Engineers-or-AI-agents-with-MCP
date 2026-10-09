@@ -14,6 +14,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from core.fs_safety import remove_tree
 from core.logging_setup import PipelineError, get_logger
 from tagging import paths as tag_paths
 
@@ -49,6 +50,8 @@ def _read(run_dir: Path) -> tuple[dict | None, str | None]:
     sequence = data.get("sequence") if isinstance(data, dict) else None
     if not isinstance(sequence, int) or isinstance(sequence, bool):
         return None, f"Run record {path} has no creation sequence"
+    if not isinstance(data.get("kind"), str):
+        return None, f"Run record {path} has no valid kind"
     return data, None
 
 
@@ -78,13 +81,16 @@ def next_sequence(runs_dir: Path) -> int:
     return max((record["sequence"] for _, record in _records(runs_dir)), default=0) + 1
 
 
-def write_record(run_dir: Path, kind: str, tags_source: str, parent: str | None = None) -> dict:
-    """Write the record of a run that is being created in <project>/runs/<run>."""
+def write_record(run_dir: Path, kind: str, tags_source: str, parent: str | None = None,
+                 runs_dir: Path | None = None) -> dict:
+    """Write the record of a run that is being created in <project>/runs/<run>. runs_dir is the
+    folder whose runs set the sequence number; it is the run folder's parent unless the run is
+    built elsewhere first (the headless creation builds it in a staging folder)."""
     run_dir = Path(run_dir)
     record = {
         "record_version": RECORD_VERSION,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "sequence": next_sequence(run_dir.parent),
+        "sequence": next_sequence(Path(runs_dir) if runs_dir is not None else run_dir.parent),
         "kind": kind,
         "parent": parent,
         "tags_source": tags_source,
@@ -141,16 +147,89 @@ def refuse_tag_edit_if_results(run_dir: Path) -> None:
         )
 
 
-def target_run_dir(project_dir: Path, run_name: str | None) -> Path:
-    """The run folder a tag command acts on: the named run, or the previous run when no name is
-    given. Raises when neither exists. The folder itself need not exist yet."""
+def complete_runs(project_dir: Path) -> list[str]:
+    """The names of the runs that exist as complete runs (they have a run_config.py), sorted."""
+    runs_dir = Path(project_dir) / "runs"
+    if not runs_dir.is_dir():
+        return []
+    return sorted(d.name for d in runs_dir.iterdir()
+                  if d.is_dir() and (d / "run_config.py").is_file())
+
+
+HEADLESS_ROUTE = ('fea setup <project> <run> --config FILE.json, with the "tags" setting of the '
+                  'configuration (see tagging/setup_config.py)')
+
+
+def require_run_name(project_dir: Path, run_name: str | None, how: str = "--run NAME") -> str:
+    """The run name a command that acts on a run's tags was given. There is no default: without
+    a name this raises PipelineError saying how to give one (`how`) and listing the runs of the
+    project."""
     project_dir = Path(project_dir)
     if run_name:
-        return project_dir / "runs" / run_name
-    previous = previous_run(project_dir)
-    if previous is None:
+        return run_name
+    available = complete_runs(project_dir)
+    if available:
         raise PipelineError(
-            "Create a run first: tags live inside each run, and this project has no earlier run "
-            "to default to. Name the run these tags belong to with --run NAME."
-        )
-    return project_dir / "runs" / previous
+            f"Name the run (tags live inside each run): {how}.\n"
+            f"Runs of {project_dir.name}: {', '.join(available)}.")
+    raise PipelineError(
+        f"{project_dir.name} has no runs yet, and tags live inside each run. Create the first "
+        f"run with the menu (Set up a new run) or headlessly with {HEADLESS_ROUTE}.")
+
+
+def target_run_dir(project_dir: Path, run_name: str | None, how: str = "--run NAME") -> Path:
+    """The run folder a tag command acts on. The run must be named (see require_run_name) and
+    must exist as a complete run (it has a run_config.py): a command that edits tags never
+    creates a run, so no folder that nothing can finish is left behind. Raises PipelineError."""
+    project_dir = Path(project_dir)
+    available = complete_runs(project_dir)
+    run_name = require_run_name(project_dir, run_name, how)
+    run_dir = project_dir / "runs" / run_name
+    if not (run_dir / "run_config.py").is_file():
+        raise PipelineError(
+            f"Run {run_name!r} does not exist as a complete run (no run_config.py in {run_dir}), "
+            f"and a tag command never creates one.\n"
+            f"Create a run headlessly with {HEADLESS_ROUTE}; in a terminal use the menu "
+            f"(Set up a new run).\n"
+            + (f"Runs of {project_dir.name}: {', '.join(available)}." if available
+               else f"{project_dir.name} has no runs yet."))
+    return run_dir
+
+
+def is_leftover_run_folder(run_dir: Path) -> bool:
+    """True for the remains of an unfinished new-run setup: a real folder (never a symbolic
+    link) that holds nothing, or only a real folder named "tagging" (with or without files in it).
+    A folder with a run_config.py, a run_meta.json, a results folder or any other entry is not
+    one."""
+    run_dir = Path(run_dir)
+    try:
+        if run_dir.is_symlink() or not run_dir.is_dir():
+            return False
+        return all(entry.name == tag_paths.TAG_FOLDER_NAME and entry.is_dir()
+                   and not entry.is_symlink() for entry in run_dir.iterdir())
+    except OSError:
+        return False
+
+
+def taken_run_names(project_dir: Path) -> list[str]:
+    """The names of the folders under runs/ a new run may not use: every folder that is not a
+    leftover (a leftover is removed when its name is used, see remove_leftover_run_folder)."""
+    runs_dir = Path(project_dir) / "runs"
+    if not runs_dir.is_dir():
+        return []
+    return [d.name for d in runs_dir.iterdir() if d.is_dir() and not is_leftover_run_folder(d)]
+
+
+def remove_leftover_run_folder(project_dir: Path, run_name: str, say=print) -> bool:
+    """Remove runs/<run_name> when it is a leftover (is_leftover_run_folder), saying so in one
+    line; True when it was removed. Anything else, including a symbolic link, is left alone and
+    False is returned. The removal goes through core.fs_safety.remove_tree with the runs folder
+    as the only place it may delete in. Call it immediately before the run folder is created."""
+    runs_dir = Path(project_dir) / "runs"
+    run_dir = runs_dir / run_name
+    if not is_leftover_run_folder(run_dir):
+        return False
+    remove_tree(run_dir, allowed_root=runs_dir)
+    say(f"  Removed the leftover folder runs/{run_dir.name}: it held only a tagging folder or "
+        f"nothing, the remains of an unfinished setup, so the name can be used.")
+    return True

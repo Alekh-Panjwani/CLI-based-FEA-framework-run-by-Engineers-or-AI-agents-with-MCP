@@ -90,7 +90,7 @@ class ConsistencyTests(unittest.TestCase):
           with self.subTest(situation=name), self.in_situation(situation):
             label_re, *_ = TABLE[name]
             with typed("b") as (_, out):
-                cli.mesh_menu_project("proj")
+                cli.project_menu("proj")
             picker = self.lines_with(out.getvalue(), "run1  ")
             self.assertEqual(len(picker), 1, out.getvalue())
             self.assertRegex(picker[0].split("run1", 1)[1].strip(), label_re)
@@ -109,34 +109,30 @@ class ConsistencyTests(unittest.TestCase):
             other = "Edit and regenerate" if ACTION[name] == "Build the mesh" else "Build the mesh"
             self.assertNotIn(other, text)
 
-    def test_project_menu_entries_and_run_picker_follow_the_table(self):
+    def test_run_screen_entries_and_project_screen_line_follow_the_table(self):
+        # The run screen (where "Run an analysis" and "View the mesh" live now) offers them as
+        # the table says; the project screen's run line carries the whole status, which replaced
+        # the old "Run an analysis" picker's note (annotation column, no longer printed).
         for name, situation in self.each():
           with self.subTest(situation=name), self.in_situation(situation):
-            _, offered, annotation, _ = TABLE[name]
+            label_re, offered, annotation, _ = TABLE[name]
             seen = []
 
-            def fake_choose(prompt, options):
+            def fake_choose(prompt, options, **kwargs):
                 seen.append((prompt, list(options)))
-                return "run" if len(seen) == 1 and offered else None
+                return None
 
             with redirect_stdout(io.StringIO()), \
                     mock.patch.object(cli, "choose", side_effect=fake_choose), \
                     mock.patch.object(cli, "execute"):
+                cli.run_menu("proj", "run1")
                 cli.project_menu("proj")
             labels = [label for _, label in seen[0][1]]
             self.assertEqual(any("Run an analysis" in l for l in labels), offered, labels)
             self.assertEqual(any("View the mesh" in l for l in labels),
                              VIEW_OFFERED[name], labels)
-            if offered:
-                picker_labels = [label for _, label in seen[1][1]] if len(seen) > 1 and \
-                    seen[1][0].startswith("Which run of") else None
-                if annotation:
-                    self.assertTrue(all(l.endswith(annotation) for l in picker_labels),
-                                    picker_labels)
-                else:
-                    if picker_labels is not None:
-                        self.assertFalse(any("OUT OF DATE" in l or "CANNOT CHECK" in l
-                                             for l in picker_labels))
+            line = dict(seen[1][1])["run:run1"]
+            self.assertRegex(line.split("run1", 1)[1].strip(), label_re)
 
     def test_run_py_agrees_with_whether_run_an_analysis_is_offered(self):
         for name, situation in self.each():
@@ -169,7 +165,7 @@ class OneStatusLineTests(unittest.TestCase):
                 situation = Situation(Path(tmp), name)
                 with mock.patch.object(cli, "PROJECTS_DIR", situation.proj.root):
                     with typed("1", "b", "b") as (_, out):
-                        cli.mesh_menu_project("proj")
+                        cli.project_menu("proj")
                 for line in out.getvalue().splitlines():
                     if "OUT OF DATE" in line or "CANNOT CHECK" in line:
                         self.assertRegex(line, r"BUILT \(tet, 5 mm\), ")

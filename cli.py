@@ -112,29 +112,10 @@ def has_geometry(project: str) -> bool:
 
 
 def has_manifest(project: str) -> bool:
-    """TEMPORARY (step 3 of 5, per-run tags): tags live inside runs, so this asks whether ANY run
-    of the project has a manifest. Step 4 moves the tag entries into the run menu, which removes
-    the need for a project-level answer."""
+    """Whether at least one run of the project has tags (a tag manifest of its own): what
+    "fea list" shows as "not tagged" when it is False."""
     return any(tag_paths.manifest_exists(PROJECTS_DIR / project / "runs" / run)
                for run in list_runs(project))
-
-
-def _choose_tag_run(project: str, only_with_manifest: bool = False) -> str | None:
-    """TEMPORARY (step 3 of 5, per-run tags): the project-level tag entries first ask which run
-    they act on, defaulting to the previous run. Step 4 moves them into the run menu, which
-    removes this question."""
-    runs = list_runs(project)
-    if only_with_manifest:
-        runs = [r for r in runs if tag_paths.manifest_exists(PROJECTS_DIR / project / "runs" / r)]
-    if not runs:
-        print(f"\n  Create a run first: tags live inside each run, and {project} has no run "
-              f"{'with tags ' if only_with_manifest else ''}yet.\n")
-        return None
-    if len(runs) == 1:
-        return runs[0]
-    previous = run_record.previous_run(PROJECTS_DIR / project)
-    options = [(r, f"{r}   (previous run)" if r == previous else r) for r in runs]
-    return choose_with_default("Which run's tags?", options, _default_index(options, previous))
 
 
 def resolve_project(name: str) -> str:
@@ -180,7 +161,8 @@ def execute_module(module: str, arguments: list[str]) -> int:
 # --------------------------------------------------------------------------- #
 
 def choose(prompt: str, options: list[tuple[str, str]], *,
-           show_back: bool = True, chain: bool = False) -> str | None:
+           show_back: bool = True, chain: bool = False,
+           headings: dict[str, str] | None = None) -> str | None:
     """
     Present a numbered menu and return the chosen key.
 
@@ -190,11 +172,16 @@ def choose(prompt: str, options: list[tuple[str, str]], *,
         show_back: False on the main menu, where only "/q quit" is shown.
         chain: True when the menu is one question of a chain: back then raises
             prompts.GoBack and quit raises prompts.ChainCancelled.
+        headings: Optional group headings: option key -> heading line printed above
+            that option (not selectable, numbering continues).
 
     Returns:
         The chosen key, or None if the user went back. Quit leaves the
         program (exit code 0). The reading rules live in core.prompts.
     """
+    if headings:
+        return prompts.choose(prompt, options, show_back=show_back, chain=chain,
+                              headings=headings)
     return prompts.choose(prompt, options, show_back=show_back, chain=chain)
 
 
@@ -297,46 +284,52 @@ def choose_run(project: str, require_results: bool = False) -> str | None:
     return choose_run_from(project, runs)
 
 
-def project_menu(project: str) -> None:
-    while True:
-        actions: list[tuple[str, str]] = []
-        if has_geometry(project):
-            actions.append(("geometry", "View geometry, with face numbers labelled"))
-            actions.append(("tag", "Tag faces and edges  -  click them in Gmsh"))
-            actions.append(("taglist", "Tag from a coordinate table instead"))
-        if has_manifest(project):
-            actions.append(("tags", "Check tagged faces - confirm the BCs are right"))
-            actions.append(("untag", "Remove a tag"))
-        if has_geometry(project):
-            actions.append(("setup", "Set up a new run  -  answer a few questions"))
-        if list_runs(project):
-            actions.append(("edit_run", "Edit an existing run's values"))
-            actions.append(("copy_run", "Copy a run  -  reuse an existing run's settings"))
-            actions.append(("mesh_state", "Mesh (Create/Edit)"))
-        if any(has_built_mesh(project, r) for r in list_runs(project)):
-            # Hidden entirely (no error state) unless at least one run has a
-            # mesh built via "Mesh (Create/Edit)" - per Alekh's own explicit
-            # decision. Solving no longer meshes implicitly (see run.py).
-            actions.append(("run", "Run an analysis"))
-        if any(has_mesh(project, r) for r in list_runs(project)):
-            actions.append(("mesh", "View the mesh"))
-        if any(has_summary(project, r) for r in list_runs(project)):
-            actions.append(("summary", "Show run summary  -  what a run did and found"))
-        if any(has_results(project, r) for r in list_runs(project)):
-            actions.append(("results", "View results"))
-            actions.append(("report", "Generate report"))
-            if any(has_report(project, r) for r in list_runs(project)):
-                actions.append(("open_report", "Open a saved report"))
-            actions.append(("paraview", "Open results in ParaView"))
-            actions.append(("converge", "Check mesh convergence  -  is the mesh fine enough?"))
-            actions.append(("check", "Check solver determinism"))
-        if list_runs(project):
-            actions.append(("delete_run", "Delete a run"))
-        actions.append(("delete_project", "Delete this project"))
+def _flatten_groups(groups: list[tuple[str, list[tuple[str, str]]]]):
+    """Turn [(heading, [(key, label), ...]), ...] into the options and the headings of
+    choose(): a group with no entries is left out, its heading with it."""
+    options: list[tuple[str, str]] = []
+    headings: dict[str, str] = {}
+    for heading, entries in groups:
+        if entries:
+            headings[entries[0][0]] = heading
+            options.extend(entries)
+    return options, headings
 
-        action = choose(f"{project}  -  what would you like to do?", actions)
+
+def _run_line(project: str, run: str) -> str:
+    """One run on the project screen: its mesh status (the one wording of every screen,
+    mesh_run_state.mesh_label) and what it holds."""
+    from meshing import mesh_run_state
+
+    marks = [m for m in run_marks(project, run) if m != "meshed"]
+    return (f"{run:<24} {mesh_run_state.mesh_label(mesh_status(project, run))}"
+            + (f"   ({', '.join(marks)})" if marks else ""))
+
+
+def project_menu(project: str) -> None:
+    """The project screen: pick a run (it opens the run screen), set up a new run, or one of
+    the things that belong to the project and not to a run (Others)."""
+    while True:
+        runs = list_runs(project)
+        options, headings = _flatten_groups([
+            ("RUN",
+             [(f"run:{run}", _run_line(project, run)) for run in runs]
+             + ([("setup", "Set up a new run  -  answer a few questions")]
+                if has_geometry(project) else [])),
+            ("OTHERS",
+             ([("geometry", "View geometry, with face numbers labelled")]
+              if has_geometry(project) else [])
+             + ([("copy_run", "Copy a run  -  reuse an existing run's settings"),
+                 ("delete_run", "Delete a run")] if runs else [])
+             + [("delete_project", "Delete this project")]),
+        ])
+
+        action = choose(f"{project}  -  which run?", options, headings=headings)
         if action is None:
             return
+        if action.startswith("run:"):
+            run_menu(project, action[len("run:"):])
+            continue
 
         deleted = prompts.cancelled_guard(
             lambda: _project_action(project, action), "Cancelled - nothing was changed."
@@ -346,119 +339,118 @@ def project_menu(project: str) -> None:
 
 
 def _project_action(project: str, action: str) -> bool:
-    """Run one project-menu action. True means the project was deleted. A
+    """Run one project-screen action. True means the project was deleted. A
     prompts.GoBack / ChainCancelled escaping from here is a normal return to
     the menu (see prompts.cancelled_guard), not an error."""
     if action == "geometry":
         execute("view.py", [f"projects/{project}", "--geometry"])
-    elif action == "tags":
-        run = _choose_tag_run(project, only_with_manifest=True)
-        if run:
-            execute("view.py", [f"projects/{project}", run, "--tags"])
-    elif action == "tag":
-        run = _choose_tag_run(project)
-        if run:
-            execute_module("tagging.interactive", [f"projects/{project}", "--run", run])
-    elif action == "untag":
-        untag_menu(project)
-    elif action == "taglist":
-        print("\n  Listing every face and edge. Note the numbers you want, then")
-        print("  record them all in one command - see the example printed at the end.\n")
-        execute_module("tagging.pick", [f"projects/{project}"])
     elif action == "setup":
         execute_module("tagging.setup_run", [f"projects/{project}"])
-    elif action == "edit_run":
-        run = choose_run(project)
-        if run:
-            execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
     elif action == "copy_run":
         copy_run_menu(project)
-    elif action == "mesh_state":
-        # Reuses meshing.mesh_run_state's persistent per-run state
-        # model and tools.mesh_menu's build/edit logic, unchanged
-        # from Part 1 - this is a menu-placement fix only. Already
-        # inside this project's own menu, so no project re-selection
-        # is needed, unlike the old top-level placement.
-        mesh_menu_project(project)
-    elif action == "run":
-        # Only runs with a built mesh are offered - this menu item is
-        # itself hidden unless at least one exists (see the action list
-        # above), and here the individual-run choice is restricted the
-        # same way, so an unmeshed run can never be selected to solve.
-        from meshing import mesh_run_state
-
-        statuses = {r: mesh_status(project, r) for r in list_runs(project)}
-        meshed_runs = [r for r, st in statuses.items() if mesh_run_state.offers_analysis(st)]
-        annotations = {r: mesh_run_state.picker_annotation(statuses[r]) for r in meshed_runs}
-        if len(meshed_runs) > 1:
-            # Say why a run could not be checked (once per distinct message).
-            for message in dict.fromkeys(
-                statuses[r].reason for r in meshed_runs
-                if statuses[r].state == mesh_run_state.CANNOT_CHECK
-            ):
-                print(f"\n{message}\n")
-        if len(meshed_runs) > 1 and any(annotations.values()):
-            run = choose(
-                f"Which run of {project}?",
-                [(r, f"{r}{annotations[r]}") for r in meshed_runs],
-            )
-        else:
-            run = choose_run_from(project, meshed_runs)
-        if run:
-            # Enter takes the labelled default (Clean); "/b" and "/q" cancel
-            # and return to the project menu WITHOUT starting the solve (the
-            # GoBack / ChainCancelled they raise is handled by
-            # prompts.cancelled_guard around this action).
-            verbosity = choose_with_default(
-                "Terminal output?",
-                [("clean", "Clean (default) - full detail still goes to the run's log file"),
-                 ("verbose", "Verbose - print everything to the terminal too")],
-                default_index=1,
-            )
-            arguments = [f"projects/{project}", run]
-            if verbosity == "verbose":
-                arguments.append("--verbose")
-            execute("run.py", arguments)
-    elif action == "mesh":
-        run = choose_run(project)
-        if run:
-            view_run_mesh(project, run)
-    elif action == "results":
-        run = choose_run(project, require_results=True)
-        if run:
-            view_results_menu(project, run)
-    elif action == "report":
-        run = choose_run(project, require_results=True)
-        if run:
-            generate_report_menu(project, run)
-    elif action == "summary":
-        runs = [r for r in list_runs(project) if has_summary(project, r)]
-        run = choose_run_from(project, runs)
-        if run:
-            show_run_summary(project, run)
-    elif action == "open_report":
-        runs = [r for r in list_runs(project) if has_report(project, r)]
-        run = choose_run_from(project, runs)
-        if run:
-            open_saved_report(project, run)
-    elif action == "paraview":
-        run = choose_run(project, require_results=True)
-        if run:
-            execute("view.py", [f"projects/{project}", run, "--paraview"])
-    elif action == "converge":
-        run = choose_run(project, require_results=True)
-        if run:
-            convergence_menu(project, run)
-    elif action == "check":
-        run = choose_run(project, require_results=True)
-        if run:
-            execute_module("tools.check_solver_determinism",
-                           [f"projects/{project}", run, "--sweep"])
     elif action == "delete_run":
         delete_run_menu(project)
     elif action == "delete_project":
         return bool(delete_project_menu(project))
     return False
+
+
+def run_menu(project: str, run: str) -> None:
+    """The run screen: everything that acts on one run, in the order of the work - Setup (tags
+    and values), Mesh, Solve, Results, Checks and studies. An entry that does not apply to this
+    run is not shown. "/b" returns to the project screen."""
+    from meshing import mesh_run_state
+
+    while True:
+        if not (run_dir_of(project, run) / "run_config.py").is_file():
+            return                                  # the run is gone (deleted elsewhere)
+        print(f"\n  {project} / {run}  -  mesh state: "
+              f"{mesh_run_state.mesh_label(mesh_status(project, run))}")
+        tagged = tag_paths.manifest_exists(run_dir_of(project, run))
+        options, headings = _flatten_groups([
+            ("SETUP",
+             ([("tag", "Tag faces and edges  -  click them in Gmsh"),
+               ("taglist", "Tag from a coordinate table instead")] if has_geometry(project) else [])
+             + ([("tags", "Check tagged faces - confirm the BCs are right"),
+                 ("untag", "Remove a tag")] if tagged else [])
+             + [("edit_run", "Edit this run's values")]),
+            ("MESH",
+             [("mesh_state", "Mesh (Create/Edit)")]
+             + ([("mesh", "View the mesh")] if has_mesh(project, run) else [])),
+            ("SOLVE",
+             [("run", "Run an analysis")] if has_built_mesh(project, run) else []),
+            ("RESULTS",
+             ([("summary", "Show run summary  -  what a run did and found")]
+              if has_summary(project, run) else [])
+             + ([("results", "View results"), ("report", "Generate report")]
+                if has_results(project, run) else [])
+             + ([("open_report", "Open a saved report")] if has_report(project, run) else [])
+             + ([("paraview", "Open results in ParaView")] if has_results(project, run) else [])),
+            ("CHECKS AND STUDIES",
+             [("converge", "Check mesh convergence  -  is the mesh fine enough?"),
+              ("check", "Check solver determinism")] if has_results(project, run) else []),
+        ])
+        action = choose("What would you like to do?", options, headings=headings)
+        if action is None:
+            return
+        prompts.cancelled_guard(
+            lambda: _run_action(project, run, action), "Cancelled - nothing was changed."
+        )
+
+
+def _run_action(project: str, run: str, action: str) -> None:
+    """Run one run-screen action on the run. A prompts.GoBack / ChainCancelled escaping from here
+    is a normal return to the run screen (see prompts.cancelled_guard), not an error."""
+    if action == "tag":
+        execute_module("tagging.interactive", [f"projects/{project}", "--run", run])
+    elif action == "taglist":
+        print("\n  Listing every face and edge. Note the numbers you want, then")
+        print("  record them all in one command - see the example printed at the end.\n")
+        execute_module("tagging.pick", [f"projects/{project}", "--run", run])
+    elif action == "tags":
+        execute("view.py", [f"projects/{project}", run, "--tags"])
+    elif action == "untag":
+        untag_menu(project, run)
+    elif action == "edit_run":
+        execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
+    elif action == "mesh_state":
+        # Reuses meshing.mesh_run_state's persistent per-run state model and
+        # tools.mesh_menu's build/edit logic, unchanged.
+        from meshing import mesh_run_state
+
+        mesh_menu_run(project, run, mesh_run_state)
+    elif action == "mesh":
+        view_run_mesh(project, run)
+    elif action == "run":
+        # Offered only when this run has a built mesh (see run_menu). Enter takes the
+        # labelled default (Clean); "/b" and "/q" cancel and return to the run screen
+        # WITHOUT starting the solve (the GoBack / ChainCancelled they raise is handled
+        # by prompts.cancelled_guard around this action).
+        verbosity = choose_with_default(
+            "Terminal output?",
+            [("clean", "Clean (default) - full detail still goes to the run's log file"),
+             ("verbose", "Verbose - print everything to the terminal too")],
+            default_index=1,
+        )
+        arguments = [f"projects/{project}", run]
+        if verbosity == "verbose":
+            arguments.append("--verbose")
+        execute("run.py", arguments)
+    elif action == "summary":
+        show_run_summary(project, run)
+    elif action == "results":
+        view_results_menu(project, run)
+    elif action == "report":
+        generate_report_menu(project, run)
+    elif action == "open_report":
+        open_saved_report(project, run)
+    elif action == "paraview":
+        execute("view.py", [f"projects/{project}", run, "--paraview"])
+    elif action == "converge":
+        convergence_menu(project, run)
+    elif action == "check":
+        execute_module("tools.check_solver_determinism",
+                       [f"projects/{project}", run, "--sweep"])
 
 
 def interactive() -> int:
@@ -514,10 +506,8 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
     from core.logging_setup import PipelineError
     from tagging import fingerprint
 
-    # TEMPORARY (step 3 of 5, per-run tags): the run is named with --run or defaults to the
-    # previous run; step 4 moves this into the run menu.
     try:
-        run_dir = run_record.target_run_dir(PROJECTS_DIR / project, run)
+        run_dir = run_record.target_run_dir(PROJECTS_DIR / project, run, "--run NAME")
         manifest_path = tag_paths.require_manifest(run_dir)
         manifest = fingerprint.load_manifest(manifest_path)
         if names:
@@ -586,9 +576,9 @@ def geometry_folder_hint(slug: str, platform: str | None = None) -> str:
     return f"open projects/{slug}/geometry"
 
 
-def untag_menu(project: str, run: str | None = None) -> None:
+def untag_menu(project: str, run: str) -> None:
     """
-    Remove a tag by picking it from a list.
+    Remove a tag of a run by picking it from a list.
 
     Typing a name works, but a name is easy to mistype and awkward to quote if
     it contains anything unusual. Choosing a number cannot go wrong.
@@ -596,10 +586,6 @@ def untag_menu(project: str, run: str | None = None) -> None:
     from core.logging_setup import PipelineError
     from tagging import fingerprint
 
-    if run is None:
-        run = _choose_tag_run(project, only_with_manifest=True)
-        if run is None:
-            return
     try:
         run_dir = PROJECTS_DIR / project / "runs" / run
         manifest = fingerprint.load_manifest(tag_paths.require_manifest(run_dir))
@@ -1428,33 +1414,6 @@ def convergence_menu(project: str, run: str) -> None:
 # restructure.
 # --------------------------------------------------------------------------- #
 
-def mesh_menu_project(project: str) -> None:
-    """List every run of a project with its current mesh state (NOT BUILT
-    or BUILT, per meshing.mesh_run_state), including runs that have never
-    been meshed at all - shown explicitly, never hidden or omitted, per
-    Alekh's own instruction. Called from within project_menu(), so the
-    project is already known - no project re-selection here."""
-    from meshing import mesh_run_state
-
-    while True:
-        runs = list_runs(project)
-        if not runs:
-            print(f"\n  {project} has no runs yet. Create one first: "
-                  f"from the project's own menu, 'Set up a new run'.\n")
-            return
-
-        labels = []
-        for run in runs:
-            run_dir = PROJECTS_DIR / project / "runs" / run
-            state = mesh_run_state.load_state(run_dir)
-            labels.append((run, f"{run:<24} {mesh_run_state.mesh_label(mesh_status(project, run))}"))
-
-        run = choose(f"Mesh (Create/Edit)  -  {project}  -  which run?", labels)
-        if run is None:
-            return
-        mesh_menu_run(project, run, mesh_run_state)
-
-
 def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
     """Build (first time) or edit (regenerate) a single run's mesh."""
     run_dir = PROJECTS_DIR / project / "runs" / run
@@ -2131,13 +2090,18 @@ fea - FEA pipeline
                                built mesh - use "fea mesh" below or the interactive
                                menu's own "Mesh (Create/Edit)" entry to build one)
   fea view <project> [run]     view geometry, mesh or results
-  fea tag <project>            click faces and edges in Gmsh to tag them
-  fea tag <project> --list     tag from a coordinate table instead
-  fea untag <project> [NAME]   remove a tag, or list them if no name given
+                               (fea view <project> <run> --tags shows that run's tags)
+  fea tag <project> --run R    click faces and edges in Gmsh to tag run R (a terminal)
+  fea tag <project> --list     list the faces and edges (the coordinate table route);
+                               record with: fea tag <project> --run R --tag NAME=<n>
+  fea untag <project> [NAME] --run R
+                               remove a tag of run R, or list them if no name given
   fea setup <project> [run]    build a run configuration by answering questions
   fea setup <project> <run> --config FILE.json
                                no questions: write the run from a JSON file; every
-                               missing field is listed at once, nothing is defaulted
+                               missing field is listed at once, nothing is defaulted;
+                               its "tags" setting gives the run's tags ("replicate" or new
+                               ones as entity numbers), so a first run needs no window
   fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]
                                headless mesh of a run (sizing procedure, tet by
                                default); prints one line; exit 3 = ask the user
@@ -2217,10 +2181,12 @@ def main(argv: list[str]) -> int:
         return execute_module("tagging.setup_run", [f"projects/{project}", *remainder])
 
     if command == "tag":
-        # Default to clicking; --list and friends fall through to the table tool.
-        if remainder:
+        # The coordinate route (--list, --tag, ...) goes to the table tool; anything else
+        # (--run NAME) clicks in Gmsh. Editing tags needs the run named with --run.
+        if any(argument in ("--list", "--list-edges", "--tag", "--tag-edge")
+               for argument in remainder):
             return execute_module("tagging.pick", [f"projects/{project}", *remainder])
-        return execute_module("tagging.interactive", [f"projects/{project}"])
+        return execute_module("tagging.interactive", [f"projects/{project}", *remainder])
 
     # Separate a run name from pass-through options.
     run = None

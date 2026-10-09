@@ -21,11 +21,26 @@ JSON format (all keys lower case):
       "loads": [{"target": "LOAD_FACE", "type": "force", "vector": [0, -500, 0]}],
       "analysis": {"nlgeom": true, "plasticity": false, "max_increments": 100},
       "symmetry_plane": "XY",
-      "validation": {"case": "cantilever_end_load", "target": "LOAD_FACE", ...}
+      "validation": {"case": "cantilever_end_load", "target": "LOAD_FACE", ...},
+      "tags": "replicate"
     }
 
 Required: material, constraints, loads. Optional: analysis, symmetry_plane,
-validation. A load is {"target", "type": "force", "vector": [fx, fy, fz],
+validation, tags.
+
+The "tags" setting says where the run's tags come from (tags live inside each run):
+
+    "tags": "replicate"      the tags of the previous run, copied byte for byte (the default
+                             when the key is absent; refused when no run can be replicated)
+    "tags": {"new": {"faces": {"FIXED_END": [1], "OUTER": [3, 7]}, "edges": {"EDGE_A": [5]}}}
+                             new tags given as entity numbers, the numbers that
+                             `fea tag <project> --list` prints (the same description as the
+                             coordinate route, tagging/pick.py); at least one tag; faces and
+                             edges are both optional
+
+A run made with new tags is created in ONE step: everything is validated first (including that
+every entity number exists in the geometry), the run is built in a staging folder next to runs/
+and renamed into place, so a failure leaves no run folder behind. It records tags_source "new". A load is {"target", "type": "force", "vector": [fx, fy, fz],
 optional "offset": [dx, dy, dz]} or {"target", "type": "pressure", "magnitude"}.
 """
 
@@ -52,7 +67,7 @@ from solving.analysis_options import (
 log = get_logger(__name__)
 
 REQUIRED_KEYS = ("material", "constraints", "loads")
-OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation")
+OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags")
 SYMMETRY_PLANES = ("XY", "YZ", "XZ")
 VALIDATION_CASES = (
     "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
@@ -177,6 +192,101 @@ def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str]) -
                             f"(the pipeline would silently ignore them).")
 
 
+def _check_tag_setting(config: dict[str, Any], problems: list[str]) -> tuple[str | None, dict | None]:
+    """The "tags" setting of a configuration: ("replicate", None) when absent or "replicate",
+    ("new", {"faces": {NAME: [numbers]}, "edges": {NAME: [numbers]}}) with normalised names for
+    new tags, or (None, None) after adding the reasons to `problems`."""
+    from tagging import fingerprint
+    from meshing.physical_groups import BODY_GROUP_NAME
+
+    if "tags" not in config:
+        return "replicate", None
+    value = config["tags"]
+    form = ('"tags" must be "replicate" or {"new": {"faces": {"NAME": [entity numbers]}, '
+            '"edges": {"NAME": [entity numbers]}}}.')
+    if value == "replicate":
+        return "replicate", None
+    if not isinstance(value, dict) or set(value) != {"new"} or not isinstance(value["new"], dict):
+        problems.append(f"tags: {form}")
+        return None, None
+    section = value["new"]
+    unknown = sorted(set(section) - {"faces", "edges"})
+    if unknown:
+        problems.append(f"tags.new: unknown key(s) {', '.join(map(repr, unknown))}; allowed: "
+                        f"faces, edges.")
+        return None, None
+    found = {"faces": {}, "edges": {}}
+    seen: set[str] = set()
+    count = 0
+    bad = False
+    for kind in ("faces", "edges"):
+        group = section.get(kind, {})
+        if not isinstance(group, dict):
+            problems.append(f"tags.new.{kind}: must be an object {{\"NAME\": [entity numbers]}}.")
+            bad = True
+            continue
+        for raw_name, numbers in group.items():
+            label = f"tags.new.{kind}[{raw_name!r}]"
+            count += 1
+            try:
+                name = fingerprint.normalise_name(str(raw_name))
+            except PipelineError as exc:
+                problems.append(f"{label}: {exc}")
+                bad = True
+                continue
+            if name == BODY_GROUP_NAME:
+                problems.append(f"{label}: the name {BODY_GROUP_NAME} is reserved for the whole body.")
+                bad = True
+            if name in seen:
+                problems.append(f"{label}: the tag name {name!r} is given more than once (names are "
+                                f"normalised to upper case; a name is wholly faces or wholly edges).")
+                bad = True
+            seen.add(name)
+            if (not isinstance(numbers, list) or not numbers
+                    or not all(isinstance(n, int) and not isinstance(n, bool) and n >= 1
+                               for n in numbers)):
+                problems.append(f"{label}: must be a non-empty list of entity numbers (whole "
+                                f"numbers from 1).")
+                bad = True
+            elif len(set(numbers)) != len(numbers):
+                problems.append(f"{label}: lists the same entity number more than once.")
+                bad = True
+            else:
+                found[kind][name] = list(numbers)
+    if count == 0:
+        problems.append("tags.new: at least one tag is required (a run without tags cannot hold "
+                        "a constraint or a load).")
+        bad = True
+    return (None, None) if bad else ("new", found)
+
+
+def _pick_arguments(new_tags: dict) -> tuple[list[str], list[str]]:
+    """The new tags as the coordinate route takes them ("NAME=3,7"), for tagging.pick."""
+    def arguments(group: dict) -> list[str]:
+        return [f"{name}={','.join(str(n) for n in numbers)}" for name, numbers in group.items()]
+    return arguments(new_tags["faces"]), arguments(new_tags["edges"])
+
+
+def _replicable_tags(project_dir: Path, previous: str | None, problems: list[str]) -> dict[str, int] | None:
+    """The tag names (and dimensions) of the previous run, or None after adding why not."""
+    from tagging import fingerprint
+
+    if previous is None:
+        problems.append(
+            "Tags: this project has no earlier run whose tags could be replicated (a run needs "
+            "both a run record and a tag manifest). Give the run its own tags with "
+            "\"tags\": {\"new\": {\"faces\": {\"NAME\": [entity numbers]}}} (the numbers "
+            "printed by fea tag <project> --list), or create the first run through the menu.")
+        return None
+    try:
+        manifest_path = tag_paths.require_manifest(Path(project_dir) / "runs" / previous)
+        manifest = fingerprint.load_manifest(manifest_path)
+        return {str(k).upper(): int(v["dim"]) for k, v in manifest["tags"].items()}
+    except PipelineError as exc:
+        problems.append(f"The tag manifest of run {previous!r} cannot be used: {exc}")
+        return None
+
+
 def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
     """Every problem with this configuration, as plain sentences (empty = valid)."""
     from tagging import config_patch, fingerprint
@@ -197,33 +307,32 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
     # run name
     project_dir = Path(project_dir)
     runs_dir = project_dir / "runs"
-    existing = [d.name for d in runs_dir.iterdir() if d.is_dir()] if runs_dir.is_dir() else []
-    if (runs_dir / run_name).exists():
+    existing = run_record.taken_run_names(project_dir)
+    if (runs_dir / run_name).exists() and not run_record.is_leftover_run_folder(runs_dir / run_name):
         problems.append(f"Run {run_name!r} already exists; a run is never overwritten. Choose a new name.")
     else:
         reason = names.check_directory_name(run_name, existing)
         if reason:
             problems.append(f"Invalid run name {run_name!r}: {reason}.")
 
-    # tag manifest
-    # A run made headlessly replicates the tags of the previous run (an explicit "replicate" or
-    # "new" setting in the configuration is planned, step 4 of the per-run tags work).
+    # tags: replicate the previous run's, or new ones given in the configuration
     tags: dict[str, int] | None = None
-    previous = run_record.previous_run(
-        project_dir, warn=lambda line: print(line, file=sys.stderr))
-    if previous is None:
-        problems.append(
-            "Tags: this project has no earlier run whose tags could be replicated (a run needs "
-            "both a run record and a tag manifest). Create the first run through the menu "
-            "(Set up a new run, then New tags); there is no headless way to create tags for a "
-            "first run yet.")
-    else:
+    mode, new_tags = _check_tag_setting(config, problems)
+    if mode == "new":
+        tags = {name: fingerprint.DIM_FACE for name in new_tags["faces"]}
+        tags.update({name: fingerprint.DIM_EDGE for name in new_tags["edges"]})
+        face_args, edge_args = _pick_arguments(new_tags)
         try:
-            manifest_path = tag_paths.require_manifest(runs_dir / previous)
-            manifest = fingerprint.load_manifest(manifest_path)
-            tags = {str(k).upper(): int(v["dim"]) for k, v in manifest["tags"].items()}
+            from tagging import pick
+            pick.entries_for_project(project_dir, face_args, edge_args)
         except PipelineError as exc:
-            problems.append(f"The tag manifest of run {previous!r} cannot be used: {exc}")
+            problems.append(f"tags: the new tags cannot be recorded: {exc}")
+    elif mode is None:
+        pass        # the setting itself was refused; the problems say why
+    else:
+        previous = run_record.previous_run(
+            project_dir, warn=lambda line: print(line, file=sys.stderr))
+        tags = _replicable_tags(project_dir, previous, problems)
 
     # material
     material = None
@@ -356,15 +465,52 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
     for created in project_files.ensure_project_files(project_dir):
         log.info("Created %s in %s (the menu needs it to list the project)", created, project_dir.name)
         print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
-    run_dir = project_dir / "runs" / run_name
-    previous = run_record.previous_run(project_dir)
-    run_dir.mkdir(parents=True)
-    # Manifest and record first, run_config.py last: a listed run always has its tags.
-    run_record.replicate_manifest(project_dir / "runs" / previous, run_dir)
-    run_record.write_record(run_dir, run_record.KIND_NORMAL, tags_source=previous)
-    path = run_dir / "run_config.py"
-    path.write_text(text, encoding="utf-8")
-    return path
+    mode, new_tags = _check_tag_setting(config, [])
+    entries = geometry_file = previous = None
+    if mode == "new":
+        from tagging import pick
+        entries, geometry_file = pick.entries_for_project(project_dir, *_pick_arguments(new_tags))
+    else:
+        previous = run_record.previous_run(project_dir)
+    return _create_run(project_dir, run_name, text, previous, entries, geometry_file)
+
+
+def _create_run(project_dir: Path, run_name: str, text: str, previous: str | None,
+                entries: dict | None, geometry_file: str | None) -> Path:
+    """Create a validated run in one step. The run is built complete (manifest, record,
+    run_config.py) in a staging folder inside the project folder, outside runs/, and renamed into
+    place as the last step: nothing is ever listed as a run before it is whole, and any failure
+    removes the staging folder and leaves no run folder. A leftover folder of the same name (only
+    a tagging folder, or nothing) is removed immediately before the rename. `previous` is the run
+    whose tags are replicated; `entries` (with the STEP file name) are new tags."""
+    from core.fs_safety import remove_tree
+    from tagging import fingerprint
+
+    runs_dir = project_dir / "runs"
+    staging = project_dir / f".creating_{run_name}"
+    if staging.exists() or staging.is_symlink():
+        remove_tree(staging, allowed_root=project_dir)      # left by an interrupted earlier attempt
+    staging.mkdir()
+    try:
+        if entries is None:
+            run_record.replicate_manifest(runs_dir / previous, staging)
+            source = previous
+        else:
+            fingerprint.save_manifest(tag_paths.manifest_path(staging), entries,
+                                      geometry_file=geometry_file)
+            source = run_record.TAGS_NEW
+        run_record.write_record(staging, run_record.KIND_NORMAL, tags_source=source,
+                                runs_dir=runs_dir)
+        (staging / "run_config.py").write_text(text, encoding="utf-8")
+        run_record.remove_leftover_run_folder(project_dir, run_name)
+        run_dir = runs_dir / run_name
+        if run_dir.exists() or run_dir.is_symlink():
+            raise PipelineError(f"Run {run_name!r} already exists; a run is never overwritten.")
+        staging.rename(run_dir)
+    except BaseException:
+        remove_tree(staging, allowed_root=project_dir, best_effort=True)
+        raise
+    return run_dir / "run_config.py"
 
 
 def write_run_from_config_file(project_dir: Path, run_name: str, config_path: Path) -> Path:

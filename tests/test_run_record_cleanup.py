@@ -93,7 +93,7 @@ class SequenceRuleTests(_Base):
         self.count = getattr(self, "count", 0) + 1
         project = builder.make_project(self.root, f"s{self.count}")
         builder.write_run(project, "r")
-        (project / "runs" / "r" / "run_meta.json").write_text(json.dumps({"sequence": value}))
+        (project / "runs" / "r" / "run_meta.json").write_text(json.dumps({"sequence": value, "kind": "normal"}))
         return run_record.read_record(project / "runs" / "r")
 
     def test_booleans_are_invalid(self):

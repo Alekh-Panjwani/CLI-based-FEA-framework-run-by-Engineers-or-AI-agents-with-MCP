@@ -442,7 +442,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--run", default=None, metavar="NAME",
-        help="The run whose manifest --tag adds to. Defaults to the previous run.",
+        help="The run whose manifest --tag adds to. Required with --tag; the run must exist "
+             "(it has a run_config.py).",
     )
     args = parser.parse_args(argv)
 

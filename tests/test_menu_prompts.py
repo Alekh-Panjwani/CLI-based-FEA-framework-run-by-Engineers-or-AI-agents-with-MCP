@@ -284,25 +284,25 @@ class TerminalOutputQuestionTests(MenuTestCase):
 
     def run_action(self, *answers):
         with typed(*answers) as (scripted, out):
-            prompts.cancelled_guard(lambda: cli._project_action("proj", "run"))
+            prompts.cancelled_guard(lambda: cli._run_action("proj", "r1", "run"))
         return out.getvalue()
 
     def test_enter_runs_clean(self):
-        self.run_action("1", "")
+        self.run_action("")
         self.assertEqual(self.calls, [("run.py", ["projects/proj", "r1"])])
 
     def test_option_two_runs_verbose(self):
-        self.run_action("1", "2")
+        self.run_action("2")
         self.assertEqual(self.calls, [("run.py", ["projects/proj", "r1", "--verbose"])])
 
     def test_slash_b_and_slash_q_cancel_without_solving(self):
         for command in ("/b", "/q", "b", "q"):
-            text = self.run_action("1", command)
+            text = self.run_action(command)
             self.assertEqual(self.calls, [], command)
             self.assertIn("Cancelled", text)
 
     def test_the_question_shows_the_hint_and_no_back_menu_word(self):
-        text = self.run_action("1", "")
+        text = self.run_action("")
         self.assertIn("/b back      /q quit", text)
 
 
@@ -357,8 +357,9 @@ class BuiltMeshRuleTests(MenuTestCase):
                               '"element_size": 5.0, "stats": {}}', encoding="utf-8")
 
     def menu_text(self):
+        # "Run an analysis" is on the run screen
         with typed("/q") as (_, out), self.assertRaises(SystemExit):
-            cli.project_menu("proj")
+            cli.run_menu("proj", "r1")
         return out.getvalue()
 
     def test_state_without_mesh_file_is_not_built(self):

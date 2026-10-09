@@ -70,6 +70,7 @@ class TagSessionWritesNothingWhenDiscardedTests(unittest.TestCase):
         fake_model = SimpleNamespace(model=SimpleNamespace(getEntities=lambda dim: [(2, 1)]))
         saved = self.saved = []
         with mock.patch("viewing.native_gmsh.find_native_gmsh", lambda: "gmsh"), \
+                mock.patch.object(interactive, "_stdin_is_terminal", lambda: True), \
                 mock.patch("viewing.native_gmsh.launch", lambda *a: None), \
                 mock.patch.object(interactive, "_write_tagging_geo", lambda *a, **k: None), \
                 mock.patch.object(interactive, "_existing_group_lines", lambda *a: []), \

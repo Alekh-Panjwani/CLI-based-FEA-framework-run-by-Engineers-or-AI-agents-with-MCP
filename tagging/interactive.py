@@ -35,6 +35,7 @@ a tag covering three faces is exactly as strict as one covering a single face.
 """
 
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -310,6 +311,15 @@ def review(entries: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         print(f"  Enter a number from 1 to {len(ordered)}, or press Enter to save.")
 
 
+def _stdin_is_terminal() -> bool:
+    """True when standard input is a terminal. A closed, redirected or piped input is not one;
+    the Gmsh pick is never launched then (an agent or a script has no one to click)."""
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (ValueError, AttributeError, OSError):
+        return False
+
+
 def tag_interactively(project_dir: Path, run_dir: Path) -> dict[str, Any]:
     """
     Run a click-to-tag session and write the resulting manifest.
@@ -344,6 +354,14 @@ def tag_interactively(project_dir: Path, run_dir: Path) -> dict[str, Any]:
             + native_gmsh.INSTALL_HINT
             + "\nUntil then, tag from the command line instead:\n"
             f"    fea tag {project_dir.name} --list"
+        )
+
+    if not _stdin_is_terminal():
+        raise PipelineError(
+            "The Gmsh tag pick needs a terminal, and standard input is not one here (it is "
+            "closed, a file or a pipe), so no Gmsh window was opened and nothing was written.\n"
+            "Run it from a terminal. Without one, create the run headlessly: "
+            f"{run_record.HEADLESS_ROUTE}."
         )
 
     geo_path = tag_paths.tag_dir(run_dir) / "_tagging.geo"
@@ -416,7 +434,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Click faces and edges to tag them.")
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("--run", default=None, metavar="NAME",
-                        help="The run whose tags are edited. Defaults to the previous run.")
+                        help="The run whose tags are edited (required; the run must exist, it has a "
+                             "run_config.py).")
     args = parser.parse_args(argv)
 
     setup_logging()

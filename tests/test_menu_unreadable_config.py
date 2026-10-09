@@ -95,48 +95,47 @@ class StatusLineTests(_MenuTestBase):
 
 
 class RunPickerTests(_MenuTestBase):
-    def _pick(self):
-        """Run 'Run an analysis' and capture the picker's labels. The picker
-        is answered 'back', then the project menu is answered 'back'."""
+    """The project screen's run lines (they replaced the "Run an analysis" picker: each run
+    carries its whole mesh status, the reason of a CANNOT CHECK included)."""
+
+    def _screen(self):
+        """Draw the project screen once and capture its run lines; answered 'back'."""
         seen = []
 
-        def fake_choose(prompt, options):
+        def fake_choose(prompt, options, **kwargs):
             seen.append((prompt, list(options)))
-            if len(seen) == 1:
-                return "run"
             return None
 
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(cli, "choose", side_effect=fake_choose), \
              mock.patch.object(cli, "execute") as execute:
             cli.project_menu("proj")
-        return seen, out.getvalue(), execute
+        runs = [(key, label) for key, label in seen[0][1] if key.startswith("run:")]
+        return seen[0][0], runs, out.getvalue(), execute
 
     def test_unreadable_project_config_labels_every_run_and_nothing_crashes(self):
         self.proj.project_config_path.write_text(BROKEN)
-        seen, text, execute = self._pick()
-        picker_prompt, labels = seen[1]
-        self.assertIn("Which run of proj?", picker_prompt)
-        self.assertEqual([key for key, _ in labels], ["run1", "run2"])
+        prompt, labels, text, execute = self._screen()
+        self.assertIn("which run?", prompt)
+        self.assertEqual([key for key, _ in labels], ["run:run1", "run:run2"])
         for _, label in labels:
             self.assertIn("CANNOT CHECK", label)
             self.assertNotIn("OUT OF DATE", label)
-        self.assertEqual(text.count("Could not read CURVATURE_ELEMENTS"), 1)
-        self.assertIn("project_config.py", text)
+            self.assertIn("Could not read CURVATURE_ELEMENTS", label)
+            self.assertIn("project_config.py", label)
         self.assertNotIn("Traceback", text)
         execute.assert_not_called()
 
-    def test_readable_config_picker_is_unchanged(self):
-        seen, text, execute = self._pick()
+    def test_readable_config_screen_is_unchanged(self):
+        prompt, labels, text, execute = self._screen()
         self.assertNotIn("CANNOT CHECK", text)
-        # no stale run: the plain picker is used, not the labelled one
-        self.assertNotIn("(OUT OF DATE)", "".join(label for _, label in seen[1][1]))
+        self.assertNotIn("OUT OF DATE", "".join(label for _, label in labels))
 
     def test_stale_run_keeps_its_out_of_date_label(self):
         self.proj.write_project_config(30)
-        seen, text, execute = self._pick()
-        for _, label in seen[1][1]:
-            self.assertIn("(OUT OF DATE)", label)
+        prompt, labels, text, execute = self._screen()
+        for _, label in labels:
+            self.assertIn("OUT OF DATE", label)
             self.assertNotIn("CANNOT CHECK", label)
 
 

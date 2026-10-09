@@ -943,11 +943,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             index = 1
             while f"run_{index:02d}" in existing_names:
                 index += 1
-            existing_run_names = (
-                [entry.name for entry in runs_dir.iterdir() if entry.is_dir()]
-                if runs_dir.is_dir()
-                else []
-            )
+            # A leftover folder (only a tagging folder, or nothing) is not a taken name: it is
+            # removed when its name is used (run_record.remove_leftover_run_folder).
+            existing_run_names = run_record.taken_run_names(project_dir)
             state["run_name"] = ask_valid_name(
                 ask_text,
                 "Name for this run",
@@ -957,7 +955,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
         def tags_step(_state: dict):
             chosen_name = run_name if run_name is not None else state["run_name"]
-            if (runs_dir / chosen_name).is_dir():
+            if (runs_dir / chosen_name).is_dir() and not run_record.is_leftover_run_folder(
+                    runs_dir / chosen_name):
                 state["tags"] = "own"       # an existing run keeps its own tags
                 return prompts.SKIP
             if previous is None:
@@ -989,6 +988,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             problem = check_directory_name(run_name)
             if problem is not None:
                 raise PipelineError(f"Invalid run name {run_name!r}: {problem}.")
+            run_record.remove_leftover_run_folder(project_dir, run_name)
             new_run_dir.mkdir(parents=True)
             created.append(new_run_dir)
             from tagging import interactive
@@ -1285,7 +1285,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     run_dir = runs_dir / run_name
     config_path = run_dir / "run_config.py"
 
-    if not run_dir.exists():
+    if not run_dir.exists() or run_record.is_leftover_run_folder(run_dir):
         problem = check_directory_name(run_name)
         if problem is not None:
             raise PipelineError(f"Invalid run name {run_name!r}: {problem}.")
@@ -1304,6 +1304,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         _verify_rendered(rendered, expected, carried[1])
 
     _flush_setup_log(project_dir, log_lines)
+    if tags_choice == "replicate":
+        # Immediately before the folder is made: a cancel before this point deleted nothing.
+        run_record.remove_leftover_run_folder(project_dir, run_name)
     run_dir.mkdir(parents=True, exist_ok=True)
     if tags_choice == "replicate":
         run_record.replicate_manifest(tags_run_dir, run_dir)

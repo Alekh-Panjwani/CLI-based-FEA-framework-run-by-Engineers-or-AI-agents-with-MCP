@@ -1,8 +1,8 @@
 """Test helper: builds throw-away projects from STEP files and declarative specs.
 
 Every project is created in a temporary folder at test time, through the
-pipeline's own public routes: tagging/pick.py (the coordinate-table route) writes
-the tag manifest, core/project_files.ensure_project_files makes the project
+pipeline's own public routes: tagging/pick.py (the coordinate-table route, its
+record_tags function) writes the tag manifest, core/project_files.ensure_project_files makes the project
 skeleton and project_config.py, tagging/setup_run.render_config writes run
 configurations and tagging/run_record writes the run record. NOTHING here reads the
 tracked project folders. The on-disk layout of a project (folder names, where the tags
@@ -55,14 +55,11 @@ def _built_manifest(case_key: str) -> Path:
         return _tag_cache[case_key]
     case = specs.CASES[case_key]
     work = _skeleton(Path(_tag_cache_dir.name) / case_key, case["step"])
-    argv = [str(work), "--run", "tags"]
-    for name, tag in case["tags"].items():
-        argv += ["--tag", f"{name}={tag['entity']}"]
+    tag_args = [f"{name}={tag['entity']}" for name, tag in case["tags"].items()]
+    # pick.record_tags is what the command "tagging.pick --run R --tag ..." calls once it has
+    # checked that the run exists; the scratch run "tags" here is never a real run.
     with contextlib.redirect_stdout(io.StringIO()):
-        code = pick.main(argv)
-    if code != 0:
-        raise RuntimeError(f"tagging.pick returned {code} for case {case_key}")
-    manifest_file = tag_paths.manifest_path(run_dir_of(work, "tags"))
+        manifest_file = pick.record_tags(work, run_dir_of(work, "tags"), tag_args, [])
     manifest = fingerprint.load_manifest(manifest_file)
     for name, tag in case["tags"].items():
         got = fingerprint.entry_centroid(manifest["tags"][name])

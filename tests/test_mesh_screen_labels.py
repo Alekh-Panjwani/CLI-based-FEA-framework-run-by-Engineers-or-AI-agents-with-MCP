@@ -30,8 +30,9 @@ class MeshScreenTests(MenuTestCase):
             (self.dir / "mesh.msh").write_text("mesh")
 
     def picker(self):
+        # the project screen: its run lines carry the mesh status
         with typed("b") as (_, out):
-            cli.mesh_menu_project("proj")
+            cli.project_menu("proj")
         return out.getvalue()
 
     def status(self, current=(True, "the mesh is current")):
@@ -84,7 +85,7 @@ class MeshScreenTests(MenuTestCase):
     # -- state absent
     def test_state_absent(self):
         self.make(state=False, mesh=False)
-        self.assertIn("r1                       NOT BUILT\n", self.picker())
+        self.assertIn("r1                       NOT BUILT   (solved)\n", self.picker())
         text = self.status()
         self.assertIn("mesh state: NOT BUILT\n", text)
         self.assertIn("Build the mesh", text)

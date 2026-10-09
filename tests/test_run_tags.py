@@ -47,9 +47,7 @@ def _pick_stand_in(seen):
     def stand_in(project_dir, run_dir):
         seen.append(tag_paths.manifest_exists(run_dir))
         with redirect_stdout(io.StringIO()):
-            code = pick.main([str(project_dir), "--run", Path(run_dir).name,
-                              "--tag", "FIXED_END=1", "--tag", "LOAD_FACE=2"])
-        assert code == 0
+            pick.record_tags(project_dir, run_dir, ["FIXED_END=1", "LOAD_FACE=2"], [])
     return stand_in
 
 
@@ -428,15 +426,15 @@ class MissingManifestTests(unittest.TestCase):
             tag_paths.manifest_path(builder_run).unlink()
             self.assertFalse(cli.has_manifest("beamcopy"))     # the project-level file is ignored
 
-    def test_the_tag_entries_say_to_create_a_run_first(self):
+    def test_the_tag_commands_say_how_to_create_a_run_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             empty = builder.make_project(Path(tmp))
             with mock.patch.object(cli, "PROJECTS_DIR", Path(tmp)):
                 out = io.StringIO()
                 with redirect_stdout(out):
-                    self.assertIsNone(cli._choose_tag_run("beamcopy"))
                     self.assertEqual(cli.untag("beamcopy", []), 1)
-                self.assertIn("Create a run first", out.getvalue())
+                self.assertIn("has no runs yet", out.getvalue())
+                self.assertIn("fea setup <project> <run> --config", out.getvalue())
 
     def test_a_new_project_gets_no_project_level_tag_folder(self):
         with tempfile.TemporaryDirectory() as tmp:

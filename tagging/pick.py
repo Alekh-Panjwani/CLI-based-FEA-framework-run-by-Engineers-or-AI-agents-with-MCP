@@ -49,6 +49,90 @@ def _find_step_file(project_dir: Path) -> Path:
     return step_files[0]
 
 
+def build_entries(faces: list[dict], edges: list[dict], tag_args: list[str],
+                  tag_edge_args: list[str]) -> dict[str, dict]:
+    """The manifest entries for tags given the way the coordinate route takes them: "NAME=3" or
+    "NAME=3,7" (faces, option --tag) and the same for edges (option --tag-edge). faces and edges
+    are the lists of fingerprint.list_faces / list_edges. Raises PipelineError for a malformed
+    item, a repeated name or an entity number that does not exist. The one place that turns tag
+    numbers into entries: tagging.pick, the headless run creation and the tests all use it."""
+    faces_by_tag = {f["tag"]: f for f in faces}
+    edges_by_tag = {e["tag"]: e for e in edges}
+    entries: dict[str, dict] = {}
+
+    def record(items: list[str], by_tag: dict, option: str, kind: str) -> None:
+        for item in items:
+            if "=" not in item:
+                raise PipelineError(f"{option} expects NAME=TAG, got '{item}'")
+            name, raw_tag = item.split("=", 1)
+            name = fingerprint.normalise_name(name)
+            if name in entries:
+                raise PipelineError(
+                    f"Tag name '{name}' was given more than once. To cover several "
+                    f"entities with one name, list them together: {option} "
+                    f"{name}=3,7"
+                )
+
+            members = []
+            chosen: list[int] = []
+            for piece in raw_tag.split(","):
+                piece = piece.strip()
+                try:
+                    entity_tag = int(piece)
+                except ValueError as exc:
+                    raise PipelineError(
+                        f"{option} values must be integers, got '{piece}'"
+                    ) from exc
+                if entity_tag not in by_tag:
+                    raise PipelineError(
+                        f"{kind.capitalize()} tag {entity_tag} does not exist. "
+                        f"Available: {sorted(by_tag)}"
+                    )
+                member = dict(by_tag[entity_tag])
+                member.pop("tag", None)
+                members.append(member)
+                chosen.append(entity_tag)
+
+            dim = fingerprint.DIM_FACE if kind == "face" else fingerprint.DIM_EDGE
+            entries[name] = fingerprint.make_entry(dim, members)
+            log.info(
+                "Tagged '%s' -> %s %s, centroid %s, total size %.4f",
+                name, kind, chosen,
+                [round(v, 3) for v in fingerprint.entry_centroid(entries[name])],
+                fingerprint.entry_size(entries[name]),
+            )
+
+    record(tag_args, faces_by_tag, "--tag", "face")
+    record(tag_edge_args, edges_by_tag, "--tag-edge", "edge")
+    return entries
+
+
+def entries_for_project(project_dir: Path, tag_args: list[str],
+                        tag_edge_args: list[str]) -> tuple[dict[str, dict], str]:
+    """Import the project's STEP file (no window), build the entries with build_entries and
+    return (entries, the STEP file's name). Writes nothing."""
+    step_path = _find_step_file(Path(project_dir))
+    gmsh = gmsh_import.import_step(step_path)
+    try:
+        entries = build_entries(fingerprint.list_faces(gmsh), fingerprint.list_edges(gmsh),
+                                tag_args, tag_edge_args)
+    finally:
+        gmsh_import.finalize_gmsh()
+    return entries, step_path.name
+
+
+def record_tags(project_dir: Path, run_dir: Path, tag_args: list[str],
+                tag_edge_args: list[str]) -> Path:
+    """Write the manifest of a run from tags given as the coordinate route takes them. The
+    internal call behind the command (and behind stand-ins for the Gmsh pick): it does not check
+    that the run exists and does not apply the edit block, so only code that has already made
+    those decisions calls it. Returns the manifest path."""
+    entries, geometry_file = entries_for_project(project_dir, tag_args, tag_edge_args)
+    manifest_path = tag_paths.manifest_path(run_dir)
+    fingerprint.save_manifest(manifest_path, entries, geometry_file=geometry_file)
+    return manifest_path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Identify and fingerprint geometry faces.")
     parser.add_argument("project_dir", type=Path, help="Path to the project directory.")
@@ -73,8 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--run", default=None, metavar="NAME",
-        help="The run whose tags are recorded (it is created if it does not exist yet). Defaults "
-             "to the previous run. Not needed for --list.",
+        help="The run whose tags are recorded. Required with --tag and --tag-edge; the run "
+             "must exist (it has a run_config.py). Not needed for --list.",
     )
     args = parser.parse_args(argv)
 
@@ -112,65 +196,19 @@ def main(argv: list[str] | None = None) -> int:
             print()
 
         if not recording:
+            run_label = args.run or "NAME"
             print(
-                "Record the entities you need, for example:\n"
-                f"  python -m tagging.pick {args.project_dir} --run NAME "
+                "Record the entities you need into an existing run, for example:\n"
+                f"  python -m tagging.pick {args.project_dir} --run {run_label} "
                 "--tag FIXED_END=1 --tag LOAD_FACE=2\n"
-                f"  python -m tagging.pick {args.project_dir} --run NAME "
+                f"  python -m tagging.pick {args.project_dir} --run {run_label} "
                 "--tag OUTER=5 --tag-edge MIDPLANE_LINE=14\n\n"
                 "Every entity a run needs must be recorded in ONE invocation - each "
                 "run of this command rewrites the manifest in full.\n"
             )
             return 0
 
-        faces_by_tag = {f["tag"]: f for f in faces}
-        edges_by_tag = {e["tag"]: e for e in edges}
-        entries: dict[str, dict] = {}
-
-        def record(items: list[str], by_tag: dict, option: str, kind: str) -> None:
-            for item in items:
-                if "=" not in item:
-                    raise PipelineError(f"{option} expects NAME=TAG, got '{item}'")
-                name, raw_tag = item.split("=", 1)
-                name = fingerprint.normalise_name(name)
-                if name in entries:
-                    raise PipelineError(
-                        f"Tag name '{name}' was given more than once. To cover several "
-                        f"entities with one name, list them together: {option} "
-                        f"{name}=3,7"
-                    )
-
-                members = []
-                chosen: list[int] = []
-                for piece in raw_tag.split(","):
-                    piece = piece.strip()
-                    try:
-                        entity_tag = int(piece)
-                    except ValueError as exc:
-                        raise PipelineError(
-                            f"{option} values must be integers, got '{piece}'"
-                        ) from exc
-                    if entity_tag not in by_tag:
-                        raise PipelineError(
-                            f"{kind.capitalize()} tag {entity_tag} does not exist. "
-                            f"Available: {sorted(by_tag)}"
-                        )
-                    member = dict(by_tag[entity_tag])
-                    member.pop("tag", None)
-                    members.append(member)
-                    chosen.append(entity_tag)
-
-                dim = fingerprint.DIM_FACE if kind == "face" else fingerprint.DIM_EDGE
-                entries[name] = fingerprint.make_entry(dim, members)
-                log.info(
-                    "Tagged '%s' -> %s %s, centroid %s, total size %.4f",
-                    name, kind, chosen,
-                    [round(v, 3) for v in fingerprint.entry_centroid(entries[name])],
-                    fingerprint.entry_size(entries[name]),
-                )
-
-        record(args.tag, faces_by_tag, "--tag", "face")
-        record(args.tag_edge, edges_by_tag, "--tag-edge", "edge")
+        entries = build_entries(faces, edges, args.tag, args.tag_edge)
 
         manifest_path = tag_paths.manifest_path(run_dir)
         fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)

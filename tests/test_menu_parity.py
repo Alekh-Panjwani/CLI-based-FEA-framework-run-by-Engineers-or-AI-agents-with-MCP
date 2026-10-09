@@ -120,7 +120,7 @@ class MenuFunctionTests(unittest.TestCase):
 
             with mock.patch.object(cli, "PROJECTS_DIR", Path(tmp)), \
                  mock.patch.object(cli, "choose", side_effect=fake_choose):
-                cli.project_menu("beamcopy")
+                cli.run_menu("beamcopy", "t1")      # the entries moved onto the run screen
             self.assertIn("summary", seen["keys"])
             self.assertIn("open_report", seen["keys"])
             self.assertIn("report", seen["keys"])
