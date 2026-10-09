@@ -480,7 +480,7 @@ def _create_run(project_dir: Path, run_name: str, text: str, previous: str | Non
     run_config.py) in a staging folder inside the project folder, outside runs/, and renamed into
     place as the last step: nothing is ever listed as a run before it is whole, and any failure
     removes the staging folder and leaves no run folder. A leftover folder of the same name (only
-    a tagging folder, or nothing) is removed immediately before the rename. `previous` is the run
+    a setup folder, or nothing) is removed immediately before the rename. `previous` is the run
     whose tags are replicated; `entries` (with the STEP file name) are new tags."""
     from core.fs_safety import remove_tree
     from tagging import fingerprint

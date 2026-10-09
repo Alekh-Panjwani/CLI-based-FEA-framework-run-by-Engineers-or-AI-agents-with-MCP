@@ -6,10 +6,9 @@ last time that field was viewed interactively - so re-opening the same
 field reuses the same view instead of starting from scratch, and the
 multi-field report can reuse a single field's own saved view too.
 
-File: projects/<project>/runs/<run>/view_settings.json (the run folder, not
-results/ - it is not a solver output, and results/ is gitignored wholesale
-while this file is meant to be inspectable/removable independently of a
-re-solve).
+File: projects/<project>/runs/<run>/results/raw/view_settings.json (in the
+raw/ folder with the other files nobody reads; it is the user's saved view, not
+a solver output, and it is keyed to the sha256 and size of the .frd).
 
 STALENESS
 ---------

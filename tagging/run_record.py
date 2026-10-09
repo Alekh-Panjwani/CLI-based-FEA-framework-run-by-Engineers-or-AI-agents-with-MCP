@@ -1,6 +1,6 @@
 """The record every run carries, and the rules that depend on it.
 
-A small file, run_meta.json, is written when a run is created. It decides which run
+A small file, setup/run_meta.json, is written when a run is created. It decides which run
 is "the previous run" (the default source of tags for the next new run) and what a
 run's tags were copied from. Folder modification times and run names are never used
 for either: order comes only from the creation sequence number stored here.
@@ -132,7 +132,7 @@ def replicate_manifest(source_run_dir: Path, target_run_dir: Path) -> Path:
 
 
 def run_has_results(run_dir: Path) -> bool:
-    """True when the run holds a solver result file (results/*.frd), the same test the menu
+    """True when the run holds a solver result file (results/raw/*.frd), the same test the menu
     uses to mark a run as solved."""
     return any(run_layout.frd_files(run_layout.results_dir(run_dir)))
 
@@ -190,7 +190,7 @@ def target_run_dir(project_dir: Path, run_name: str | None, how: str = "--run NA
 
 def is_leftover_run_folder(run_dir: Path) -> bool:
     """True for the remains of an unfinished new-run setup: a real folder (never a symbolic
-    link) that holds nothing, or only the real setup folder (named "tagging"; with or without files in it).
+    link) that holds nothing, or only the real setup folder (named "setup"; with or without files in it).
     A folder with a run_config.py, a run_meta.json, a results folder or any other entry is not
     one."""
     run_dir = Path(run_dir)
@@ -221,6 +221,6 @@ def remove_leftover_run_folder(project_dir: Path, run_name: str, say=print) -> b
     if not is_leftover_run_folder(run_dir):
         return False
     remove_tree(run_dir, allowed_root=run_layout.runs_dir(project_dir))
-    say(f"  Removed the leftover folder runs/{run_dir.name}: it held only a tagging folder or "
+    say(f"  Removed the leftover folder runs/{run_dir.name}: it held only a setup folder or "
         f"nothing, the remains of an unfinished setup, so the name can be used.")
     return True

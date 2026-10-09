@@ -20,12 +20,11 @@ type" as a concept at all, and was never meant to.
 STORAGE FORMAT
 --------------
 A plain, git-trackable JSON file inside the run's own directory,
-runs/<run_name>/mesh_state.json - matching this project's own standing
+runs/<run_name>/mesh/mesh_state.json - matching this project's own standing
 "config format is the real interface" discipline (Agentic Discipline
 Check 1): readable, diffable, editable by hand if genuinely needed, no
-binary or opaque format. Lives alongside run_config.py (the run's other
-persistent, human-readable configuration), not inside results/ or
-elsewhere, since it is describing the RUN's own mesh choice, not a
+binary or opaque format. Lives in the run's mesh/ folder with the mesh it describes,
+not inside results/, since it is describing the RUN's own mesh choice, not a
 generated artifact of a solve.
 
 Not merged into run_config.py itself: run_config.py is written by the

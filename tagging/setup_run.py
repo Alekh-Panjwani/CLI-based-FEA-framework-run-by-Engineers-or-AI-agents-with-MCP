@@ -961,7 +961,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             index = 1
             while f"run_{index:02d}" in existing_names:
                 index += 1
-            # A leftover folder (only a tagging folder, or nothing) is not a taken name: it is
+            # A leftover folder (only a setup folder, or nothing) is not a taken name: it is
             # removed when its name is used (run_record.remove_leftover_run_folder).
             existing_run_names = run_record.taken_run_names(project_dir)
             state["run_name"] = ask_valid_name(

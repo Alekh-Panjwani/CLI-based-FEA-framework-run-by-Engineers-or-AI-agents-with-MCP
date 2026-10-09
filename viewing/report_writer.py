@@ -1209,8 +1209,8 @@ def write_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
     Build and save both the HTML report and its mirrored JSON data file,
     named to match this project's pipeline_<run_name>.log convention:
 
-        run_dir/report_<run_name>.html
-        run_dir/report_data_<run_name>.json
+        run_dir/report/report_<run_name>.html
+        run_dir/report/report_data_<run_name>.json
 
     Detailed progress goes through the existing logging channel (log.info -
     file-only unless --verbose); a single clean confirmation line is

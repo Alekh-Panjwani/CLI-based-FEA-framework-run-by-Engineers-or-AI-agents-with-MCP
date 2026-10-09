@@ -1736,7 +1736,7 @@ def _mesh_menu_build_hex(project: str, run: str) -> bool:
         except prompts.BackAtStart:
             print(
                 "\n  Going back. The cross-section tagging in Gmsh cannot be undone: "
-                "its scratch file tagging/_hex_cross_section.geo is on disk, but no "
+                "its scratch file mesh/_hex_cross_section.geo is on disk, but no "
                 "mesh has been built and no run file was changed. If you continue, "
                 "Gmsh opens again for the tagging.\n"
             )

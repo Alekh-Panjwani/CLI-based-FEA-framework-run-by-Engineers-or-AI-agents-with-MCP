@@ -10,12 +10,12 @@ WHITELIST, NOT A DIRECTORY COPY
 Exactly four possible source files are ever copied, named explicitly, never
 discovered by globbing the source folder:
     run_config.py                           - always
-    mesh.msh, mesh.mesh_inputs.json,
-    mesh_state.json                         - only when keeping the mesh
+    mesh/mesh.msh, mesh/mesh.mesh_inputs.json,
+    mesh/mesh_state.json                    - only when keeping the mesh
 
 Nothing else is ever copied, regardless of what sits in the source run's
-folder - not results/, not render_*.png, report_*.html, report_data_*.json,
-pipeline_*.log, view_settings.json, run_log.txt, __pycache__/, or any file
+folder - not results/ (raw/ included), not report/ (report_*.html, report_data_*.json, render_*.png),
+not studies/, not pipeline_*.log, view_settings.json, run_log.txt, __pycache__/, or any file
 this module has never heard of. The source run is never written to.
 """
 
