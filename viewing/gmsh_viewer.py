@@ -211,7 +211,8 @@ def view_geometry(
 
         print(native_gmsh.INSTALL_HINT)
         print("Close the Gmsh window to return to the terminal.")
-        gmsh.fltk.run()
+        with native_gmsh.hide_graphics_noise():
+            gmsh.fltk.run()
     finally:
         gmsh_import.finalize_gmsh()
 
@@ -240,6 +241,9 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
 
     if not _gmsh.isInitialized():
         _gmsh.initialize()
+        # Gmsh's own "Info : Reading ..." lines would otherwise reach the terminal; real errors
+        # still raise as exceptions (gmsh_import does the same).
+        _gmsh.option.setNumber("General.Terminal", 0)
 
     if VIEWER_MODEL_NAME in _gmsh.model.list():
         _gmsh.model.setCurrent(VIEWER_MODEL_NAME)
@@ -254,16 +258,12 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
 
         geo_writer.apply_mesh_display_options(_gmsh, is_hex)
 
-        groups = _gmsh.model.getPhysicalGroups()
-        print()
-        print(f"MESH: {mesh_path.name}")
-        print("-" * 52)
-        for dim, tag in groups:
-            name = _gmsh.model.getPhysicalName(dim, tag)
+        # The mesh file and its physical groups go to the log file only; the terminal
+        # shows nothing but the close line (printed by native_gmsh.launch or below).
+        log.info("MESH: %s", mesh_path.name)
+        for dim, tag in _gmsh.model.getPhysicalGroups():
             kind = {0: "point", 1: "curve", 2: "surface", 3: "volume"}.get(dim, str(dim))
-            print(f"  {name:<20} {kind}")
-        print("-" * 52)
-        print("Toggle groups individually in the tree at Tools > Visibility.")
+            log.info("  group %s (%s)", _gmsh.model.getPhysicalName(dim, tag), kind)
 
         if show_quality:
             _add_quality_view(_gmsh)
@@ -278,7 +278,8 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
         print(native_gmsh.INSTALL_HINT)
         print("Close the Gmsh window to return to the terminal.")
         print()
-        _gmsh.fltk.run()
+        with native_gmsh.hide_graphics_noise():
+            _gmsh.fltk.run()
     finally:
         if _gmsh.isInitialized() and VIEWER_MODEL_NAME in _gmsh.model.list():
             _gmsh.model.setCurrent(VIEWER_MODEL_NAME)

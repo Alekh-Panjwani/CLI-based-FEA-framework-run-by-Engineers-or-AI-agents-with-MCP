@@ -43,10 +43,13 @@ WRITTEN TO SPEC, NOT TESTED - no Windows machine has been available to
 verify it. See 05_ENVIRONMENT_AND_QUIRKS.txt.
 """
 
+import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from core.logging_setup import PipelineError, get_logger
@@ -72,6 +75,73 @@ WINDOWS_APP_PATHS = [
     r"C:\Program Files\gmsh\bin\gmsh.exe",
     r"C:\gmsh\gmsh.exe",
 ]
+
+
+# The one kind of line hidden from the terminal while a Gmsh window is open: Gmsh's own graphics
+# layer on macOS prints "FALLBACK (log once): Fallback to SW vertex ..." lines that mean nothing
+# to the person. Exactly those lines are dropped; every other line (a real Gmsh error or
+# warning) is passed through unchanged. The pattern is anchored so that no error line that
+# merely mentions a fallback can match.
+_GRAPHICS_NOISE = re.compile(rb"^\s*FALLBACK \(log once\): Fallback to SW")
+
+
+def is_graphics_noise(line: bytes | str) -> bool:
+    """Whether one output line is the graphics-layer FALLBACK noise (and nothing else)."""
+    if isinstance(line, str):
+        line = line.encode("utf-8", "replace")
+    return _GRAPHICS_NOISE.match(line) is not None
+
+
+def _pump_filtered(read_line, write) -> None:
+    """Copy lines from read_line() to write(), dropping the graphics noise, until end of input."""
+    while True:
+        line = read_line()
+        if not line:
+            return
+        if is_graphics_noise(line):
+            log.debug("Hidden Gmsh graphics message: %s", line.strip())
+            continue
+        write(line)
+
+
+@contextlib.contextmanager
+def hide_graphics_noise():
+    """
+    Drop the FALLBACK lines of Gmsh's graphics layer from this process's own stdout and stderr
+    while the in-process Gmsh window is open (gmsh.fltk.run()); all other output is forwarded
+    to the original streams unchanged. Works on the file descriptors, because the lines are
+    written by the C++ library and not through Python's sys.stdout. If the descriptors cannot be
+    redirected, nothing is hidden and nothing is lost.
+
+    WINDOWS-UNTESTED [W-041]: os.dup, os.dup2 and os.pipe on descriptors 1 and 2 are assumed to behave as on macOS, and the Windows Gmsh build may print no such lines at all | RISK: LOW | VERIFY: on Windows open the in-process viewer (no native Gmsh), confirm the window opens, ordinary output still appears and the terminal is usable afterwards
+    """
+    saved: list[tuple[int, int, threading.Thread]] = []
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        for fd in (1, 2):
+            keep = os.dup(fd)
+            read_end, write_end = os.pipe()
+            os.dup2(write_end, fd)
+            os.close(write_end)
+            reader = os.fdopen(read_end, "rb", buffering=0)
+            thread = threading.Thread(
+                target=_pump_filtered,
+                args=(reader.readline, lambda line, keep=keep: os.write(keep, line)),
+                daemon=True,
+            )
+            thread.start()
+            saved.append((fd, keep, thread))
+    except OSError as exc:
+        log.debug("Could not redirect output to hide the graphics messages: %s", exc)
+    try:
+        yield
+    finally:
+        for fd, keep, thread in saved:
+            os.dup2(keep, fd)          # closes the pipe's write end: the reader sees end of input
+        for _fd, keep, thread in saved:
+            thread.join(timeout=2.0)
+            os.close(keep)
 
 
 def _is_native_executable(path: Path) -> bool:
@@ -240,7 +310,27 @@ def launch(executable: Path, geo_path: Path) -> int:
     # nothing. Waiting for it to finish afterwards makes this behave exactly
     # like subprocess.run() did before from the caller's point of view: this
     # function still blocks until the window is closed.
-    process = subprocess.Popen([str(executable), str(geo_path)])
+    # stdout and stderr are read through pipes so that the graphics-layer FALLBACK lines can be
+    # dropped; every other line is forwarded to the terminal as it arrives (a real Gmsh error
+    # is never hidden). Which of the two streams carries those lines was not reproducible on
+    # the build machine, so both are filtered.
+    process = subprocess.Popen(
+        [str(executable), str(geo_path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    forwarders = [
+        threading.Thread(
+            target=_pump_filtered,
+            args=(lambda pipe=pipe: pipe.readline().encode("utf-8", "replace"),
+                  lambda line, target=target: (target.write(line.decode("utf-8", "replace")),
+                                               target.flush())),
+            daemon=True,
+        )
+        for pipe, target in ((process.stdout, sys.stdout), (process.stderr, sys.stderr))
+    ]
+    for forwarder in forwarders:
+        forwarder.start()
 
     # Give the application a moment to register as a running process before
     # asking the OS to raise it. `open -a` targets an application that is
@@ -275,6 +365,8 @@ def launch(executable: Path, geo_path: Path) -> int:
             )
 
     returncode = process.wait()
+    for forwarder in forwarders:
+        forwarder.join(timeout=2.0)
 
     if returncode != 0:
         log.warning(
