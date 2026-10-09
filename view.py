@@ -83,6 +83,19 @@ def find_step_file(project_dir: Path) -> Path:
     return step_files[0]
 
 
+def show_geometry(project_dir: Path) -> None:
+    """Open the part in Gmsh with its face numbers drawn and no tags, and return when the
+    window is closed. The project screen's "View geometry" (view.py --geometry) and the /g
+    command of the run setup chains both call exactly this."""
+    from viewing import gmsh_viewer
+    gmsh_viewer.view_geometry(
+        step_path=find_step_file(project_dir),
+        run_dir=None,
+        show_tags=False,
+        show_labels=True,
+    )
+
+
 def load_run_material(run_dir: Path) -> dict | None:
     """
     Find which material a run used, so results can be checked against its yield.
@@ -220,19 +233,19 @@ def main(argv: list[str] | None = None) -> int:
     results_dir = run_dir / "results" if run_dir else None
 
     # ------------------------------------------------------------ geometry
-    if args.geometry or args.tags:
+    if args.geometry:
+        show_geometry(project_dir)
+        return 0
+    if args.tags:
+        from tagging import run_record
         from viewing import gmsh_viewer
-        tags_run_dir = None
-        if args.tags:
-            from tagging import run_record
-            tags_run_name = run_record.require_run_name(
-                project_dir, args.run_name, "fea view <project> <run> --tags")
-            tags_run_dir = project_dir / "runs" / tags_run_name
+        tags_run_name = run_record.require_run_name(
+            project_dir, args.run_name, "fea view <project> <run> --tags")
         gmsh_viewer.view_geometry(
             step_path=find_step_file(project_dir),
-            run_dir=tags_run_dir,
-            show_tags=args.tags,
-            show_labels=not args.tags,
+            run_dir=project_dir / "runs" / tags_run_name,
+            show_tags=True,
+            show_labels=False,
         )
         return 0
 

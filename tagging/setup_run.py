@@ -41,6 +41,19 @@ itself. Matches postprocessing.symmetry.PLANES."""
 # Prompting helpers
 # --------------------------------------------------------------------------- #
 
+_chain_geometry = None
+"""The function that opens the geometry viewer for the setup chain that is running (its /g
+command), or None when no chain is running. setup_run() sets it for the length of the chain
+and clears it again; every prompt of this module offers /g while it is set."""
+
+
+def _geometry_opener(project_dir: Path):
+    def open_geometry() -> None:
+        import view
+        view.show_geometry(Path(project_dir))
+    return open_geometry
+
+
 def ask_choice(question: str, options: list[tuple[str, str]], default: int = 1) -> str:
     """
     Ask a numbered multiple-choice question and return the chosen key.
@@ -49,14 +62,17 @@ def ask_choice(question: str, options: list[tuple[str, str]], default: int = 1) 
     along, typing "x" is the obvious thing to do, and being told to use a number
     instead is a small insult from a tool that clearly understood.
     """
-    print()
-    print(f"  {question}")
-    for index, (_, label) in enumerate(options, start=1):
-        marker = " (default)" if index == default else ""
-        print(f"      {index}. {label}{marker}")
+    def show() -> None:
+        print()
+        print(f"  {question}")
+        for index, (_, label) in enumerate(options, start=1):
+            marker = " (default)" if index == default else ""
+            print(f"      {index}. {label}{marker}")
 
+    show()
     while True:
-        answer = prompts.read_answer(f"  > [{default}] ", reader=_reader)
+        answer = prompts.read_answer(f"  > [{default}] ", reader=_reader,
+                                     geometry=_chain_geometry, redraw=show)
         if not answer:
             return options[default - 1][0]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
@@ -98,14 +114,17 @@ def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) ->
     and yes/no confirms, none of which should treat a leading "-" as
     anything but wrong input.
     """
-    print()
-    print(f"  {question}")
-    for index, (_, label) in enumerate(options, start=1):
-        marker = " (default)" if index == default else ""
-        print(f"      {index}. {label}{marker}")
+    def show() -> None:
+        print()
+        print(f"  {question}")
+        for index, (_, label) in enumerate(options, start=1):
+            marker = " (default)" if index == default else ""
+            print(f"      {index}. {label}{marker}")
 
+    show()
     while True:
-        answer = prompts.read_answer(f"  > [{default}] ", reader=_reader)
+        answer = prompts.read_answer(f"  > [{default}] ", reader=_reader,
+                                     geometry=_chain_geometry, redraw=show)
         if not answer:
             return options[default - 1][0]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
@@ -130,11 +149,12 @@ def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) ->
 def ask_number(question: str, default: float | None = None,
                allow_negative: bool = True) -> float:
     """Ask for a number, with an optional default."""
-    return prompts.ask_number(question, default, allow_negative, reader=_reader)
+    return prompts.ask_number(question, default, allow_negative, reader=_reader,
+                              geometry=_chain_geometry)
 
 
 def ask_text(question: str, default: str = "") -> str:
-    return prompts.ask_text(question, default, reader=_reader)
+    return prompts.ask_text(question, default, reader=_reader, geometry=_chain_geometry)
 
 
 def _reader(prompt: str) -> str:
@@ -857,11 +877,15 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     from core.fs_safety import remove_tree
     from viewing import native_gmsh
 
+    global _chain_geometry
+
     launched: list = []
     created: list = []
+    _chain_geometry = _geometry_opener(project_dir)
     try:
         return _setup_run(project_dir, run_name, edit, verbose, launched, created)
     finally:
+        _chain_geometry = None
         for process in launched:
             native_gmsh.close_launched(process)
         # A new run folder made for a Gmsh tag pick is removed again unless the run was

@@ -11,6 +11,19 @@ run or project name (core.names allows letters, digits, "_" and "-" only), and
 it cannot be a number or a menu choice, so a command can never be mistaken for
 an answer.
 
+A third command exists only where a caller turns it on (the optional `geometry`
+argument of read_answer, ask_text and ask_number; off by default, so every other
+prompt reads and prints exactly as before):
+
+    /g, /geometry   open the part in the geometry viewer, wait until its window
+                    is closed, then show the SAME prompt again. It is neither an
+                    answer nor a step: the earlier answers, the step-back history
+                    and what is finally written are not affected. The hint line
+                    lists it only on the prompts where it works. Without a
+                    terminal on standard input it prints a one-line refusal and
+                    opens nothing; if the viewer cannot be opened it prints one
+                    line and asks again - the chain is never aborted.
+
 What a command does depends on where it is typed:
 
     in a chain of questions   /b raises GoBack (the chain steps back one
@@ -38,9 +51,14 @@ T = TypeVar("T")
 
 BACK_COMMANDS = ("/b", "/back")
 QUIT_COMMANDS = ("/q", "/quit")
+GEOMETRY_COMMANDS = ("/g", "/geometry")
 
 HINT_FULL = "/b back      /q quit"
 HINT_QUIT_ONLY = "/q quit"
+HINT_GEOMETRY = "      /g geometry"
+"""Appended to the hint line of a prompt that offers /g."""
+
+GEOMETRY_NEEDS_TERMINAL = "The geometry viewer needs a terminal."
 
 MENU_BACK_WORDS = ("b", "back")
 MENU_QUIT_WORDS = ("q", "quit", "exit")
@@ -77,12 +95,42 @@ def _reader(reader: Reader | None) -> Reader:
     return reader if reader is not None else default_reader
 
 
-def hint_line(*, show_back: bool = True) -> str:
-    return HINT_FULL if show_back else HINT_QUIT_ONLY
+def hint_line(*, show_back: bool = True, show_geometry: bool = False) -> str:
+    line = HINT_FULL if show_back else HINT_QUIT_ONLY
+    return line + HINT_GEOMETRY if show_geometry else line
 
 
-def print_hint(*, show_back: bool = True) -> None:
-    print(f"  {hint_line(show_back=show_back)}")
+def print_hint(*, show_back: bool = True, show_geometry: bool = False) -> None:
+    print(f"  {hint_line(show_back=show_back, show_geometry=show_geometry)}")
+
+
+def stdin_is_terminal() -> bool:
+    """True when standard input is a terminal. A closed, redirected or piped input is not one."""
+    import sys
+
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (ValueError, AttributeError, OSError):
+        return False
+
+
+def is_geometry_command(answer: str) -> bool:
+    """Whether the answer is the /g command. Only asked on a prompt that offers it."""
+    return answer.strip().lower() in GEOMETRY_COMMANDS
+
+
+def open_geometry(opener: Callable[[], None]) -> None:
+    """Carry out /g: call `opener` (it returns when the viewer window is closed). Never raises
+    for a viewer that cannot be opened and never opens anything without a terminal: it prints
+    one line instead, and the caller asks the same question again."""
+    if not stdin_is_terminal():
+        print(f"  {GEOMETRY_NEEDS_TERMINAL}")
+        return
+    try:
+        opener()
+    except Exception as exc:  # noqa: BLE001 - a viewer that fails must not end the chain
+        reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+        print(f"  The geometry viewer could not be opened: {reason}")
 
 
 def command_of(answer: str) -> str | None:
@@ -104,15 +152,28 @@ def _apply_command(command: str, *, chain: bool):
 
 
 def read_answer(prompt: str, *, reader: Reader | None = None,
-                show_back: bool = True) -> str:
+                show_back: bool = True,
+                geometry: Callable[[], None] | None = None,
+                redraw: Callable[[], None] | None = None) -> str:
     """Print the permanent hint line, read one line, and raise GoBack or
-    ChainCancelled if it is a command. Returns the stripped text otherwise."""
-    print_hint(show_back=show_back)
-    answer = _reader(reader)(prompt).strip()
-    command = command_of(answer)
-    if command is not None:
-        _apply_command(command, chain=True)
-    return answer
+    ChainCancelled if it is a command. Returns the stripped text otherwise.
+
+    geometry (off by default): the function that opens the geometry viewer. Given, the hint
+    line lists "/g geometry" and typing /g calls it (open_geometry), then asks again. redraw:
+    prints the question and options that stand above this prompt, so the same prompt is shown
+    again after the viewer is closed."""
+    while True:
+        print_hint(show_back=show_back, show_geometry=geometry is not None)
+        answer = _reader(reader)(prompt).strip()
+        if geometry is not None and is_geometry_command(answer):
+            open_geometry(geometry)
+            if redraw is not None:
+                redraw()
+            continue
+        command = command_of(answer)
+        if command is not None:
+            _apply_command(command, chain=True)
+        return answer
 
 
 # --------------------------------------------------------------------------- #
@@ -203,22 +264,24 @@ def choose_with_default(prompt: str, options: list[tuple[str, str]],
 # --------------------------------------------------------------------------- #
 
 def ask_text(question: str, default: str = "", *,
-             reader: Reader | None = None, show_back: bool = True) -> str:
+             reader: Reader | None = None, show_back: bool = True,
+             geometry: Callable[[], None] | None = None) -> str:
     suffix = f" [{default}]" if default else ""
     answer = read_answer(f"  {question}{suffix} > ", reader=reader,
-                         show_back=show_back)
+                         show_back=show_back, geometry=geometry)
     return answer or default
 
 
 def ask_number(question: str, default: float | None = None,
                allow_negative: bool = True, *, integer: bool = False,
-               reader: Reader | None = None, show_back: bool = True) -> float:
+               reader: Reader | None = None, show_back: bool = True,
+               geometry: Callable[[], None] | None = None) -> float:
     """Ask for a number until a valid one is given. integer=True returns an
     int and refuses anything that is not a whole number."""
     suffix = f" [{default:g}]" if default is not None else ""
     while True:
         answer = read_answer(f"  {question}{suffix} > ", reader=reader,
-                             show_back=show_back)
+                             show_back=show_back, geometry=geometry)
         if not answer and default is not None:
             return int(default) if integer else float(default)
         try:
