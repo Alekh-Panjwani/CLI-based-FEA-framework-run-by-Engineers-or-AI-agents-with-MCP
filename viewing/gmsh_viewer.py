@@ -252,10 +252,7 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
         _gmsh.merge(str(mesh_path))
         is_hex = _has_hex_elements(_gmsh)
 
-        _gmsh.option.setNumber("Mesh.SurfaceFaces", 1)
-        _gmsh.option.setNumber("Mesh.SurfaceEdges", 1)
-        _gmsh.option.setNumber("Mesh.VolumeEdges", 1 if is_hex else 0)
-        _gmsh.option.setNumber("General.Axes", 3)
+        geo_writer.apply_mesh_display_options(_gmsh, is_hex)
 
         groups = _gmsh.model.getPhysicalGroups()
         print()
