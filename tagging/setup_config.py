@@ -53,10 +53,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from core import names
+from core import names, run_layout
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
-from tagging import paths as tag_paths
 from tagging import run_record
 from solving.analysis_options import (
     check_material_matches_analysis,
@@ -279,7 +278,7 @@ def _replicable_tags(project_dir: Path, previous: str | None, problems: list[str
             "printed by fea tag <project> --list), or create the first run through the menu.")
         return None
     try:
-        manifest_path = tag_paths.require_manifest(Path(project_dir) / "runs" / previous)
+        manifest_path = run_layout.require_manifest(run_layout.run_root(project_dir, previous))
         manifest = fingerprint.load_manifest(manifest_path)
         return {str(k).upper(): int(v["dim"]) for k, v in manifest["tags"].items()}
     except PipelineError as exc:
@@ -306,9 +305,9 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
 
     # run name
     project_dir = Path(project_dir)
-    runs_dir = project_dir / "runs"
     existing = run_record.taken_run_names(project_dir)
-    if (runs_dir / run_name).exists() and not run_record.is_leftover_run_folder(runs_dir / run_name):
+    run_folder = run_layout.run_root(project_dir, run_name)
+    if run_folder.exists() and not run_record.is_leftover_run_folder(run_folder):
         problems.append(f"Run {run_name!r} already exists; a run is never overwritten. Choose a new name.")
     else:
         reason = names.check_directory_name(run_name, existing)
@@ -486,31 +485,31 @@ def _create_run(project_dir: Path, run_name: str, text: str, previous: str | Non
     from core.fs_safety import remove_tree
     from tagging import fingerprint
 
-    runs_dir = project_dir / "runs"
+    runs_dir = run_layout.runs_dir(project_dir)
     staging = project_dir / f".creating_{run_name}"
     if staging.exists() or staging.is_symlink():
         remove_tree(staging, allowed_root=project_dir)      # left by an interrupted earlier attempt
     staging.mkdir()
     try:
         if entries is None:
-            run_record.replicate_manifest(runs_dir / previous, staging)
+            run_record.replicate_manifest(run_layout.run_root(project_dir, previous), staging)
             source = previous
         else:
-            fingerprint.save_manifest(tag_paths.manifest_path(staging), entries,
+            fingerprint.save_manifest(run_layout.manifest_file(staging), entries,
                                       geometry_file=geometry_file)
             source = run_record.TAGS_NEW
         run_record.write_record(staging, run_record.KIND_NORMAL, tags_source=source,
                                 runs_dir=runs_dir)
-        (staging / "run_config.py").write_text(text, encoding="utf-8")
+        run_layout.config_file(staging).write_text(text, encoding="utf-8")
         run_record.remove_leftover_run_folder(project_dir, run_name)
-        run_dir = runs_dir / run_name
+        run_dir = run_layout.run_root(project_dir, run_name)
         if run_dir.exists() or run_dir.is_symlink():
             raise PipelineError(f"Run {run_name!r} already exists; a run is never overwritten.")
         staging.rename(run_dir)
     except BaseException:
         remove_tree(staging, allowed_root=project_dir, best_effort=True)
         raise
-    return run_dir / "run_config.py"
+    return run_layout.config_file(run_dir)
 
 
 def write_run_from_config_file(project_dir: Path, run_name: str, config_path: Path) -> Path:

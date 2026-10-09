@@ -27,31 +27,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.fs_safety import remove_tree
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
 from solving import analysis_options
 from tagging import config_patch
-from tagging import paths as tag_paths
 from tagging import run_record
 
 log = get_logger(__name__)
 
-MESH_FILES = ("mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json")
-"""The exact, complete whitelist of a run's own mesh files - see
-P3a of the task that introduced this module: neither file's own content
-names the run, the run folder path, or the jobname, so a byte-for-byte
-copy of all three is accepted by run.py's mesh precondition unconditionally."""
-
-
-def source_run_dir(project_dir: Path, run_name: str) -> Path:
-    return Path(project_dir) / "runs" / run_name
+# The exact, complete whitelist of a run's own mesh files is run_layout.mesh_files() - see
+# P3a of the task that introduced this module: neither file's own content
+# names the run, the run folder path, or the jobname, so a byte-for-byte
+# copy of all three is accepted by run.py's mesh precondition unconditionally.
 
 
 def has_built_mesh(project_dir: Path, run_name: str) -> bool:
-    run_dir = source_run_dir(project_dir, run_name)
-    return all((run_dir / name).is_file() for name in MESH_FILES)
+    run_dir = run_layout.run_root(project_dir, run_name)
+    return all(path.is_file() for path in run_layout.mesh_files(run_dir))
 
 
 @dataclass
@@ -77,15 +72,15 @@ def copy_run_files(project_dir: Path, source_run: str, new_run: str,
     never touched by this function in any way.
     """
     project_dir = Path(project_dir)
-    src_dir = source_run_dir(project_dir, source_run)
-    dst_dir = source_run_dir(project_dir, new_run)
-    runs_dir = project_dir / "runs"
+    src_dir = run_layout.run_root(project_dir, source_run)
+    dst_dir = run_layout.run_root(project_dir, new_run)
+    runs_dir = run_layout.runs_dir(project_dir)
 
-    if not (src_dir / "run_config.py").is_file():
+    if not run_layout.config_file(src_dir).is_file():
         return CopyResult(False, reason=f"Source run '{source_run}' has no run_config.py.")
     if dst_dir.exists():
         return CopyResult(False, reason=f"'{new_run}' already exists.")
-    if not tag_paths.manifest_exists(src_dir):
+    if not run_layout.manifest_exists(src_dir):
         return CopyResult(
             False,
             reason=f"Source run '{source_run}' has no tag manifest, so there are no tags to "
@@ -95,17 +90,19 @@ def copy_run_files(project_dir: Path, source_run: str, new_run: str,
         return CopyResult(
             False,
             reason=f"Source run '{source_run}' has no built mesh (all of "
-                   f"{', '.join(MESH_FILES)} must be present) - 'keep the same mesh' "
+                   f"{', '.join(p.name for p in run_layout.mesh_files(src_dir))} must be present) - 'keep the same mesh' "
                    f"is unavailable.",
         )
 
     try:
         dst_dir.mkdir(parents=True, exist_ok=False)
         run_record.replicate_manifest(src_dir, dst_dir)
-        shutil.copy2(src_dir / "run_config.py", dst_dir / "run_config.py")
+        shutil.copy2(run_layout.config_file(src_dir), run_layout.config_file(dst_dir))
         if keep_mesh:
-            for name in MESH_FILES:
-                shutil.copy2(src_dir / name, dst_dir / name)
+            run_layout.mesh_dir(dst_dir).mkdir(parents=True, exist_ok=True)
+            for src_file, dst_file in zip(run_layout.mesh_files(src_dir),
+                                          run_layout.mesh_files(dst_dir)):
+                shutil.copy2(src_file, dst_file)
         run_record.write_record(dst_dir, run_record.KIND_COPY, tags_source=source_run,
                                 parent=source_run)
     except OSError as exc:

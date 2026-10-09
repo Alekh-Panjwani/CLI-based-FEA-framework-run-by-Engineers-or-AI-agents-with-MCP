@@ -40,6 +40,7 @@ from typing import Any
 
 import numpy as np
 
+from core import run_layout
 from core.fs_safety import remove_file, remove_tree
 from core.logging_setup import PipelineError, get_logger
 
@@ -51,12 +52,6 @@ DISPLACEMENT_TOLERANCE = 0.02
 STRESS_TOLERANCE = 0.05
 """Stress converges more slowly than displacement, so it gets more room."""
 
-STUDY_MANIFEST_NAME = "convergence_study.json"
-"""Lives inside the base run's own folder (runs/<run_name>/), not a temporary
-location - Prompts C and D read this to know whether a study exists for a
-given run and what is in it, so its schema is depended on exactly as written
-here."""
-
 NODE_CEILING = 250_000
 """Refuse to attempt a mesh larger than this without being asked explicitly.
 
@@ -65,13 +60,8 @@ finest mesh before solving anything, and stopping if it looks unreasonable, is
 better than discovering the problem two solves in."""
 
 
-def _format_size(size: float) -> str:
-    """Render a mesh size for a folder name: e.g. 2.5 -> "2.5", 5 -> "5"."""
-    return f"{size:g}"
-
-
 def _study_manifest_path(project_dir: Path, run_name: str) -> Path:
-    return project_dir / "runs" / run_name / STUDY_MANIFEST_NAME
+    return run_layout.study_manifest_file(run_layout.run_root(project_dir, run_name))
 
 
 def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tuple[str, Path]:
@@ -87,18 +77,17 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
     run_convergence_study() below - rather than by relying on run.py's old
     implicit "mesh if not already meshed" behaviour, which no longer exists.
     """
-    source = project_dir / "runs" / run_name / "run_config.py"
+    parent_dir = run_layout.run_root(project_dir, run_name)
+    source = run_layout.config_file(parent_dir)
     if not source.is_file():
         raise PipelineError(f"No run configuration at {source}")
 
-    from tagging import paths as tag_paths
     from tagging import run_record
 
-    parent_dir = source.parent
-    tag_paths.require_manifest(parent_dir)
+    run_layout.require_manifest(parent_dir)
 
-    persisted_name = f"{run_name}_converge_{_format_size(element_size)}mm"
-    target_dir = project_dir / "runs" / persisted_name
+    persisted_name = run_layout.child_ref(run_name, element_size)
+    target_dir = run_layout.run_root(project_dir, persisted_name)
     if target_dir.exists():
         remove_tree(target_dir)
     target_dir.mkdir(parents=True)
@@ -106,7 +95,7 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
     # The child has the tags of the run it studies, byte for byte, and a record of kind
     # "convergence_child" (never "the previous run").
     run_record.replicate_manifest(parent_dir, target_dir)
-    shutil.copy2(source, target_dir / "run_config.py")
+    shutil.copy2(source, run_layout.config_file(target_dir))
     run_record.write_record(target_dir, run_record.KIND_CONVERGENCE_CHILD,
                             tags_source=run_name, parent=run_name)
     return persisted_name, target_dir
@@ -136,7 +125,7 @@ def delete_convergence_study(project_dir: Path, run_name: str) -> None:
         folder_name = size_entry.get("run_name")
         if not folder_name:
             continue
-        folder = project_dir / "runs" / folder_name
+        folder = run_layout.run_root(project_dir, folder_name)
         if folder.exists():
             remove_tree(folder, best_effort=True)
 
@@ -456,8 +445,8 @@ def _clean_peak_stress(
     import run as run_module
     from postprocessing import clean_stress
 
-    archive = results_dir / "parsed_results.npz"
-    inp_files = sorted(results_dir.glob("*.inp"))
+    archive = run_layout.parsed_results_file(results_dir)
+    inp_files = run_layout.inp_files(results_dir)
     if not archive.is_file() or not inp_files:
         return None
 
@@ -473,7 +462,7 @@ def _clean_peak_stress(
     except (KeyError, OSError, ValueError):
         return None
 
-    config_path = run_dir / "run_config.py"
+    config_path = run_layout.config_file(run_dir)
     if not config_path.is_file():
         return None
     module = run_module.load_config_module(config_path, "_convergence_clean_stress_config")
@@ -546,7 +535,7 @@ def run_convergence_study(
     from tools import mesh_menu
 
     project_dir = Path(project_dir).resolve()
-    base_config = project_dir / "runs" / run_name / "run_config.py"
+    base_config = run_layout.config_file(run_layout.run_root(project_dir, run_name))
     if not base_config.is_file():
         raise PipelineError(f"No run configuration at {base_config}")
 
@@ -558,7 +547,7 @@ def run_convergence_study(
     # file no longer carries ELEMENT_SIZE at all (Part 2 of the mesh-menu
     # restructure: a run's mesh, including its size, is owned exclusively
     # by the "Mesh (Create/Edit)" menu).
-    base_run_dir = project_dir / "runs" / run_name
+    base_run_dir = run_layout.run_root(project_dir, run_name)
     base_state = mesh_run_state.load_state(base_run_dir)
     if base_state is None:
         raise PipelineError(
@@ -632,7 +621,7 @@ def run_convergence_study(
           f"mesh.")
     print()
 
-    existing_results = project_dir / "runs" / run_name / "results" / "parsed_results.npz"
+    existing_results = run_layout.parsed_results_file(run_layout.results_dir(base_run_dir))
     if existing_results.is_file() and not force:
         try:
             current_nodes = int(len(np.load(existing_results)["node_ids"]))
@@ -723,7 +712,7 @@ def run_convergence_study(
             continue
         persisted.append((size, persisted_name))
 
-        archive = target_dir / "results" / "parsed_results.npz"
+        archive = run_layout.parsed_results_file(run_layout.results_dir(target_dir))
         data = np.load(archive)
         record = {
             "element_size": size,
@@ -742,7 +731,7 @@ def run_convergence_study(
         # be computed (e.g. a run with no CONSTRAINTS at all).
         clean = None
         if "mises" in data:
-            clean = _clean_peak_stress(target_dir, target_dir / "results", size)
+            clean = _clean_peak_stress(target_dir, run_layout.results_dir(target_dir), size)
         if clean is not None and not clean["all_excluded"]:
             record["peak_mises"] = clean["peak_clean"]
             record["peak_node"] = clean["peak_clean_node"]
@@ -809,7 +798,7 @@ def run_convergence_study(
         return {"records": [], "report": "", "plots": {}, "failed": failed}
 
     plot_paths = generate_convergence_plots(
-        records, project_dir / "runs" / run_name / "results"
+        records, run_layout.results_dir(base_run_dir)
     )
 
     # Extrapolation is computed here, once, using the exact same guarded
@@ -847,7 +836,7 @@ def run_convergence_study(
         ),
         "updated_at": datetime.now(timezone.utc).isoformat(),
         # WINDOWS-UNTESTED [W-018]: the convergence manifest stores each plot path relative to the run folder with forward slashes (it stored an absolute, machine-specific path before Prompt 20), and viewing/report_writer.py resolves a relative entry against the run folder (an old absolute entry inside the run folder still works; one outside it is omitted with a warning, as before): verified headless on Windows Server 2025 and 2022 (T16, run 10: entries relative with forward slashes and no drive letter; after the folder was copied elsewhere the entry still resolved with the real resolver; an old absolute entry pointing at the first location was refused) | RISK: MEDIUM | VERIFY: copy a project containing a real convergence study between macOS and Windows and open its report
-        "plots": manifest_plot_entries(plot_paths, project_dir / "runs" / run_name),
+        "plots": manifest_plot_entries(plot_paths, base_run_dir),
         "records": records,
         "displacement_extrapolation": displacement_extrapolation,
         "stress_extrapolation": stress_extrapolation,

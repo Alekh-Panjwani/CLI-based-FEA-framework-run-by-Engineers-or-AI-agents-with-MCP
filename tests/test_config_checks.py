@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from core import run_layout
 from core.logging_setup import PipelineError
 from tagging import config_patch
 
@@ -210,7 +211,7 @@ class MaterialErrorTests(unittest.TestCase):
             dst = builder.make_project(Path(tmp), "scratch_beam")
             run_dir = builder.write_run_text(
                 dst, "my_first_run", builder.run_config_text("linear_beam"))
-            config_path = run_dir / "run_config.py"
+            config_path = run_layout.config_file(run_dir)
             text = config_path.read_text(encoding="utf-8")
             lines = [ln for ln in text.splitlines(keepends=True) if not ln.startswith("MATERIAL = ")]
             config_path.write_text("".join(lines), encoding="utf-8")

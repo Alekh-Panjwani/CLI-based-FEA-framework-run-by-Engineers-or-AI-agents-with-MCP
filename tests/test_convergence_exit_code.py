@@ -16,6 +16,7 @@ from unittest import mock
 
 import numpy as np
 
+from core import run_layout
 from tests import _project_builder as builder
 from tools import convergence
 
@@ -24,9 +25,9 @@ BASE_RUN = "base"
 
 def _make_project(root: Path) -> Path:
     project = root / "proj"
-    run_dir = project / "runs" / BASE_RUN
+    run_dir = run_layout.run_root(project, BASE_RUN)
     run_dir.mkdir(parents=True)
-    (run_dir / "run_config.py").write_text('MATERIAL = "ss304"\n', encoding="utf-8")
+    run_layout.config_file(run_dir).write_text('MATERIAL = "ss304"\n', encoding="utf-8")
     builder.install_tags(run_dir)
     return project
 
@@ -35,11 +36,11 @@ def _fake_run(exit_codes: dict[float, int]):
     """A stand-in for run.run(): writes results for the persisted run and
     returns the exit code chosen for its element size."""
     def fake(project_dir, run_name, export_vtu=True, verbose=False, quiet=False):
-        size = float(run_name.rsplit("_converge_", 1)[1][:-2])
-        results = Path(project_dir) / "runs" / run_name / "results"
+        size = run_layout.child_size(run_name)
+        results = run_layout.results_dir(run_layout.run_root(Path(project_dir), run_name))
         results.mkdir(parents=True, exist_ok=True)
         nodes = int(1000 / size)
-        np.savez(results / "parsed_results.npz",
+        np.savez(run_layout.parsed_results_file(results),
                  node_ids=np.arange(nodes), disp_magnitude=np.full(nodes, 10.0 + 1.0 / size))
         return exit_codes.get(size, 0)
     return fake
@@ -53,7 +54,7 @@ def _study(project: Path, sizes: list[float], exit_codes: dict[float, int]):
 
 
 def _manifest(project: Path) -> dict:
-    return json.loads((project / "runs" / BASE_RUN / "convergence_study.json").read_text())
+    return json.loads(run_layout.study_manifest_file(run_layout.run_root(project, BASE_RUN)).read_text())
 
 
 class ConvergenceExitCodeTests(unittest.TestCase):
@@ -67,9 +68,9 @@ class ConvergenceExitCodeTests(unittest.TestCase):
             self.assertEqual([s["size"] for s in manifest["sizes"]], [5.0, 3.0])
             self.assertEqual([r["element_size"] for r in outcome["records"]], [5.0, 3.0])
             self.assertEqual(outcome["failed"], [
-                {"element_size": 4.0, "run_name": f"{BASE_RUN}_converge_4mm", "exit_code": 2}])
+                {"element_size": 4.0, "run_name": run_layout.child_ref(BASE_RUN, 4), "exit_code": 2}])
             # The failed run folder is kept for inspection.
-            self.assertTrue((project / "runs" / f"{BASE_RUN}_converge_4mm").is_dir())
+            self.assertTrue(run_layout.run_root(project, run_layout.child_ref(BASE_RUN, 4)).is_dir())
             text = convergence.failure_summary(outcome["failed"])
             self.assertIn("4 mm  exit code 2", text)
 
@@ -97,7 +98,7 @@ class ConvergenceExitCodeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = _make_project(Path(tmp))
             outcome = _study(project, [5.0, 4.0], {5.0: 2, 4.0: 2})
-            self.assertFalse((project / "runs" / BASE_RUN / "convergence_study.json").exists())
+            self.assertFalse(run_layout.study_manifest_file(run_layout.run_root(project, BASE_RUN)).exists())
             self.assertEqual(outcome["records"], [])
             self.assertEqual(len(outcome["failed"]), 2)
 
@@ -114,12 +115,12 @@ class ConvergenceExitCodeTests(unittest.TestCase):
                                                 "records", "run_name", "sizes",
                                                 "stress_extrapolation", "updated_at"])
             self.assertEqual(manifest["records"], [
-                {"element_size": s, "run_name": f"{BASE_RUN}_converge_{s:g}mm",
+                {"element_size": s, "run_name": run_layout.child_ref(BASE_RUN, s),
                  "nodes": int(1000 / s), "max_displacement": 10.0 + 1.0 / s,
                  "peak_mises": None, "peak_node": None, "peak_on_boundaries": None}
                 for s in (5.0, 4.0, 3.0)])
             self.assertEqual(manifest["sizes"], [
-                {"size": s, "run_name": f"{BASE_RUN}_converge_{s:g}mm"} for s in (5.0, 4.0, 3.0)])
+                {"size": s, "run_name": run_layout.child_ref(BASE_RUN, s)} for s in (5.0, 4.0, 3.0)])
             self.assertEqual(manifest["displacement_extrapolation"],
                              convergence.richardson_extrapolate(
                                  [5.0, 4.0, 3.0], [10.0 + 1.0 / s for s in (5.0, 4.0, 3.0)]))

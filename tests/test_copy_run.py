@@ -12,10 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from core import run_layout
 from core.logging_setup import PipelineError
 from core.names import check_directory_name
 from tagging import config_patch, copy_run
-from tagging import paths as tag_paths
 from tagging import run_record
 from tests import _project_builder as builder
 
@@ -215,27 +215,27 @@ class CopyRunFilesTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.project_dir = Path(self._tmp.name)
-        self.runs_dir = self.project_dir / "runs"
+        self.runs_dir = run_layout.runs_dir(self.project_dir)
         self.src_dir = self.runs_dir / "source_run"
         self.src_dir.mkdir(parents=True)
-        (self.src_dir / "run_config.py").write_text(
+        run_layout.config_file(self.src_dir).write_text(
             'MATERIAL = "ss304"\nCONSTRAINTS = []\nLOADS = []\n', encoding="utf-8",
         )
         builder.install_tags(self.src_dir)
 
     def _add_mesh_files(self):
-        (self.src_dir / "mesh.msh").write_text("mesh data", encoding="utf-8")
-        (self.src_dir / "mesh.mesh_inputs.json").write_text("{}", encoding="utf-8")
-        (self.src_dir / "mesh_state.json").write_text('{"built": true}', encoding="utf-8")
+        run_layout.mesh_file(self.src_dir).write_text("mesh data", encoding="utf-8")
+        run_layout.mesh_inputs_file(self.src_dir).write_text("{}", encoding="utf-8")
+        run_layout.mesh_state_file(self.src_dir).write_text('{"built": true}', encoding="utf-8")
 
     def _add_unwanted_files(self):
-        (self.src_dir / "results").mkdir()
-        (self.src_dir / "results" / "job.frd").write_text("frd", encoding="utf-8")
-        (self.src_dir / "render_source_run.png").write_bytes(b"\x89PNG")
-        (self.src_dir / "report_source_run.html").write_text("<html></html>", encoding="utf-8")
-        (self.src_dir / "report_data_source_run.json").write_text("{}", encoding="utf-8")
-        (self.src_dir / "pipeline_source_run.log").write_text("log", encoding="utf-8")
-        (self.src_dir / "view_settings.json").write_text("{}", encoding="utf-8")
+        run_layout.results_dir(self.src_dir).mkdir()
+        run_layout.frd_file(run_layout.results_dir(self.src_dir), "job").write_text("frd", encoding="utf-8")
+        run_layout.render_whole_file(self.src_dir, "source_run").write_bytes(b"\x89PNG")
+        run_layout.report_file(self.src_dir, "source_run").write_text("<html></html>", encoding="utf-8")
+        run_layout.report_data_file(self.src_dir, "source_run").write_text("{}", encoding="utf-8")
+        run_layout.pipeline_log_file(self.src_dir, "source_run").write_text("log", encoding="utf-8")
+        run_layout.view_settings_file(self.src_dir).write_text("{}", encoding="utf-8")
         (self.src_dir / "run_log.txt").write_text("log", encoding="utf-8")
         (self.src_dir / "__pycache__").mkdir()
         (self.src_dir / "__pycache__" / "run_config.cpython-312.pyc").write_bytes(b"\x00")
@@ -247,15 +247,19 @@ class CopyRunFilesTests(unittest.TestCase):
         result = copy_run.copy_run_files(self.project_dir, "source_run", "new_run", keep_mesh=True)
         self.assertTrue(result.ok, result.reason)
         new_files = {p.name for p in result.new_run_dir.iterdir()}
-        self.assertEqual(new_files, {"run_config.py", "mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json",
-                                     tag_paths.TAG_FOLDER_NAME, run_record.RECORD_NAME})
+        new = result.new_run_dir
+        expected = {run_layout.config_file(new), run_layout.record_file(new), run_layout.manifest_file(new),
+                    *run_layout.mesh_files(new)}
+        self.assertEqual(new_files, {p.relative_to(new).parts[0] for p in expected})
 
     def test_new_mesh_copies_no_mesh_files(self):
         self._add_mesh_files()
         result = copy_run.copy_run_files(self.project_dir, "source_run", "new_run", keep_mesh=False)
         self.assertTrue(result.ok, result.reason)
         new_files = {p.name for p in result.new_run_dir.iterdir()}
-        self.assertEqual(new_files, {"run_config.py", tag_paths.TAG_FOLDER_NAME, run_record.RECORD_NAME})
+        new = result.new_run_dir
+        expected = {run_layout.config_file(new), run_layout.record_file(new), run_layout.manifest_file(new)}
+        self.assertEqual(new_files, {p.relative_to(new).parts[0] for p in expected})
 
     def test_keep_mesh_without_built_mesh_refused(self):
         result = copy_run.copy_run_files(self.project_dir, "source_run", "new_run", keep_mesh=True)
@@ -282,7 +286,7 @@ class CopyRunFilesTests(unittest.TestCase):
 
         def flaky_copy2(src, dst, *, orig=copy_run.shutil.copy2):
             calls.append(Path(dst).name)
-            if Path(dst).name == "mesh.mesh_inputs.json":
+            if Path(dst).name == run_layout.mesh_inputs_file(self.src_dir).name:
                 raise OSError("simulated disk failure")
             return orig(src, dst)
 
@@ -292,7 +296,7 @@ class CopyRunFilesTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertFalse((self.runs_dir / "new_run").exists())
         self.assertTrue(self.src_dir.is_dir())
-        self.assertTrue((self.src_dir / "mesh.msh").is_file())
+        self.assertTrue(run_layout.mesh_file(self.src_dir).is_file())
 
 
 # --------------------------------------------------------------------------- #

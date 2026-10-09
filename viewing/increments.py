@@ -11,7 +11,7 @@ cumulative time was.
 from pathlib import Path
 from typing import Any
 
-from core import pipeline_config as cfg
+from core import pipeline_config as cfg, run_layout
 from core.logging_setup import PipelineError
 from solving.solve_status import parse_sta
 from viewing import vtu_export
@@ -52,7 +52,7 @@ def load_fraction(results_dir: Path, jobname: str, increment: int) -> float | No
     matching row - never raises, since this is caption/display information,
     not something that should block a view.
     """
-    sta_path = Path(results_dir) / f"{jobname}.sta"
+    sta_path = run_layout.sta_file(results_dir, jobname)
     if not sta_path.is_file():
         return None
     rows = parse_sta(sta_path)

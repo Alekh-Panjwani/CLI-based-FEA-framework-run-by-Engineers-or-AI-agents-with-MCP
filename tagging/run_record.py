@@ -14,13 +14,12 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from core import run_layout
 from core.fs_safety import remove_tree
 from core.logging_setup import PipelineError, get_logger
-from tagging import paths as tag_paths
 
 log = get_logger(__name__)
 
-RECORD_NAME = "run_meta.json"
 RECORD_VERSION = 1
 
 KIND_NORMAL = "normal"
@@ -36,15 +35,11 @@ is invalid."""
 _PREVIOUS_KINDS = (KIND_NORMAL, KIND_COPY)
 
 
-def record_path(run_dir: Path) -> Path:
-    return Path(run_dir) / RECORD_NAME
-
-
 def _read(run_dir: Path) -> tuple[dict | None, str | None]:
     """(record, None) for a valid record; (None, None) when the run has no record file;
     (None, reason) when the file cannot be read or is not a valid record. A boolean is not a
     sequence number, although Python counts it as an int; the kind must be one of KNOWN_KINDS."""
-    path = record_path(run_dir)
+    path = run_layout.record_file(run_dir)
     if not path.is_file():
         return None, None
     try:
@@ -97,12 +92,13 @@ def write_record(run_dir: Path, kind: str, tags_source: str, parent: str | None 
     record = {
         "record_version": RECORD_VERSION,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "sequence": next_sequence(Path(runs_dir) if runs_dir is not None else run_dir.parent),
+        "sequence": next_sequence(Path(runs_dir) if runs_dir is not None
+                                  else run_layout.runs_dir(run_layout.project_dir_of(run_dir))),
         "kind": kind,
         "parent": parent,
         "tags_source": tags_source,
     }
-    record_path(run_dir).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    run_layout.record_file(run_dir).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return record
 
 
@@ -114,23 +110,22 @@ def previous_run(project_dir: Path, warn=None) -> str | None:
     because its record is unreadable or invalid (a run with no record at all is not an error
     and is not reported), so a changed default tag source is never silent."""
     if warn is not None:
-        runs_dir = Path(project_dir) / "runs"
-        for run_dir in sorted(runs_dir.iterdir()) if runs_dir.is_dir() else []:
+        for run_dir in run_layout.run_folders(project_dir):
             if run_dir.is_dir() and _read(run_dir)[1] is not None:
                 warn(f"Note: run '{run_dir.name}' has an unreadable or invalid run record and is not "
                      f"offered as a tag source.")
     candidates = [
         (record["sequence"], run_dir.name)
-        for run_dir, record in _records(Path(project_dir) / "runs")
-        if record.get("kind") in _PREVIOUS_KINDS and tag_paths.manifest_exists(run_dir)
+        for run_dir, record in _records(run_layout.runs_dir(project_dir))
+        if record.get("kind") in _PREVIOUS_KINDS and run_layout.manifest_exists(run_dir)
     ]
     return max(candidates)[1] if candidates else None
 
 
 def replicate_manifest(source_run_dir: Path, target_run_dir: Path) -> Path:
     """Copy a run's manifest into another run, byte for byte."""
-    source = tag_paths.require_manifest(source_run_dir)
-    target = tag_paths.manifest_path(target_run_dir)
+    source = run_layout.require_manifest(source_run_dir)
+    target = run_layout.manifest_file(target_run_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
     return target
@@ -139,8 +134,7 @@ def replicate_manifest(source_run_dir: Path, target_run_dir: Path) -> Path:
 def run_has_results(run_dir: Path) -> bool:
     """True when the run holds a solver result file (results/*.frd), the same test the menu
     uses to mark a run as solved."""
-    results = Path(run_dir) / "results"
-    return results.is_dir() and any(results.glob("*.frd"))
+    return any(run_layout.frd_files(run_layout.results_dir(run_dir)))
 
 
 def refuse_tag_edit_if_results(run_dir: Path) -> None:
@@ -156,11 +150,7 @@ def refuse_tag_edit_if_results(run_dir: Path) -> None:
 
 def complete_runs(project_dir: Path) -> list[str]:
     """The names of the runs that exist as complete runs (they have a run_config.py), sorted."""
-    runs_dir = Path(project_dir) / "runs"
-    if not runs_dir.is_dir():
-        return []
-    return sorted(d.name for d in runs_dir.iterdir()
-                  if d.is_dir() and (d / "run_config.py").is_file())
+    return run_layout.list_runs(project_dir)
 
 
 HEADLESS_ROUTE = ('fea setup <project> <run> --config FILE.json, with the "tags" setting of the '
@@ -191,8 +181,8 @@ def target_run_dir(project_dir: Path, run_name: str | None, how: str = "--run NA
     project_dir = Path(project_dir)
     available = complete_runs(project_dir)
     run_name = require_run_name(project_dir, run_name, how)
-    run_dir = project_dir / "runs" / run_name
-    if not (run_dir / "run_config.py").is_file():
+    run_dir = run_layout.run_root(project_dir, run_name)
+    if not run_layout.config_file(run_dir).is_file():
         raise PipelineError(
             f"Run {run_name!r} does not exist as a complete run (no run_config.py in {run_dir}), "
             f"and a tag command never creates one.\n"
@@ -205,14 +195,14 @@ def target_run_dir(project_dir: Path, run_name: str | None, how: str = "--run NA
 
 def is_leftover_run_folder(run_dir: Path) -> bool:
     """True for the remains of an unfinished new-run setup: a real folder (never a symbolic
-    link) that holds nothing, or only a real folder named "tagging" (with or without files in it).
+    link) that holds nothing, or only the real setup folder (named "tagging"; with or without files in it).
     A folder with a run_config.py, a run_meta.json, a results folder or any other entry is not
     one."""
     run_dir = Path(run_dir)
     try:
         if run_dir.is_symlink() or not run_dir.is_dir():
             return False
-        return all(entry.name == tag_paths.TAG_FOLDER_NAME and entry.is_dir()
+        return all(entry.name == run_layout.setup_folder_name() and entry.is_dir()
                    and not entry.is_symlink() for entry in run_dir.iterdir())
     except OSError:
         return False
@@ -221,10 +211,8 @@ def is_leftover_run_folder(run_dir: Path) -> bool:
 def taken_run_names(project_dir: Path) -> list[str]:
     """The names of the folders under runs/ a new run may not use: every folder that is not a
     leftover (a leftover is removed when its name is used, see remove_leftover_run_folder)."""
-    runs_dir = Path(project_dir) / "runs"
-    if not runs_dir.is_dir():
-        return []
-    return [d.name for d in runs_dir.iterdir() if d.is_dir() and not is_leftover_run_folder(d)]
+    return [d.name for d in run_layout.run_folders(project_dir)
+            if d.is_dir() and not is_leftover_run_folder(d)]
 
 
 def remove_leftover_run_folder(project_dir: Path, run_name: str, say=print) -> bool:
@@ -232,11 +220,10 @@ def remove_leftover_run_folder(project_dir: Path, run_name: str, say=print) -> b
     line; True when it was removed. Anything else, including a symbolic link, is left alone and
     False is returned. The removal goes through core.fs_safety.remove_tree with the runs folder
     as the only place it may delete in. Call it immediately before the run folder is created."""
-    runs_dir = Path(project_dir) / "runs"
-    run_dir = runs_dir / run_name
+    run_dir = run_layout.run_root(project_dir, run_name)
     if not is_leftover_run_folder(run_dir):
         return False
-    remove_tree(run_dir, allowed_root=runs_dir)
+    remove_tree(run_dir, allowed_root=run_layout.runs_dir(project_dir))
     say(f"  Removed the leftover folder runs/{run_dir.name}: it held only a tagging folder or "
         f"nothing, the remains of an unfinished setup, so the name can be used.")
     return True

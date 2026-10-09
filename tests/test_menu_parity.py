@@ -18,7 +18,7 @@ from unittest import mock
 
 import cli
 import run as run_module
-from core import project_files
+from core import project_files, run_layout
 from tagging import setup_config
 from tools import mesh_cli
 
@@ -55,7 +55,7 @@ class ProjectListingTests(unittest.TestCase):
             with self.assertRaises(setup_config.ConfigRefused):
                 setup_config.write_run_from_config(project, "t1", {})
             self.assertFalse((project / "project_config.py").exists())
-            self.assertEqual(sorted(p.name for p in (project / "runs").iterdir()), ["t0"])
+            self.assertEqual(sorted(p.name for p in run_layout.runs_dir(project).iterdir()), ["t0"])
 
     def test_fea_mesh_also_creates_what_the_menu_needs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -111,7 +111,7 @@ class MenuFunctionTests(unittest.TestCase):
     def test_menu_offers_summary_and_saved_report_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = self._solved(tmp)
-            (project / "runs" / "t1" / "report_t1.html").write_text("<html></html>", encoding="utf-8")
+            run_layout.report_file(run_layout.run_root(project, "t1"), "t1").write_text("<html></html>", encoding="utf-8")
             seen = {}
 
             def fake_choose(prompt, options, **kwargs):
@@ -128,7 +128,7 @@ class MenuFunctionTests(unittest.TestCase):
     def test_saved_report_opens_through_the_menu_function(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = self._solved(tmp)
-            path = project / "runs" / "t1" / "report_t1.html"
+            path = run_layout.report_file(run_layout.run_root(project, "t1"), "t1")
             path.write_text("<html></html>", encoding="utf-8")
             opened = []
             with mock.patch.object(cli, "PROJECTS_DIR", Path(tmp)), redirect_stdout(io.StringIO()):
@@ -148,12 +148,12 @@ class NoBrowserTests(unittest.TestCase):
                     mesh_cli.run([str(project), "t1", "--size", "10"])
                     code = run_module.run(project, "t1", export_vtu=True, quiet=True, report=True)
             self.assertEqual(code, 0)
-            run_dir = project / "runs" / "t1"
-            self.assertTrue((run_dir / "report_t1.html").is_file())
-            self.assertTrue((run_dir / "report_data_t1.json").is_file())
+            run_dir = run_layout.run_root(project, "t1")
+            self.assertTrue(run_layout.report_file(run_dir, "t1").is_file())
+            self.assertTrue(run_layout.report_data_file(run_dir, "t1").is_file())
             opener.assert_not_called()
             self.assertIn("written without opening a browser",
-                          (run_dir / "run_summary.txt").read_text(encoding="utf-8"))
+                          run_layout.summary_file(run_dir).read_text(encoding="utf-8"))
 
     def test_the_menu_report_path_still_opens_the_browser(self):
         # view.py without --no-open is what the menu's "Generate report" runs

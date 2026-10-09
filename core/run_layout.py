@@ -1,0 +1,421 @@
+"""Where everything of a run lives - the ONE place that knows the folder layout.
+
+Every reader and writer of a run's files builds its paths with the functions below, so a change
+of where a file lives is a change of the table at the top of this module and nowhere else.
+
+Words used here:
+  project folder   projects/<project>
+  run folder       the RUN ROOT, projects/<project>/runs/<run>
+  ref              the name a person types for a run ("r_lin"); one string everywhere a run name is
+                   accepted
+  jobname          the CalculiX job name, "<project>_<run>"; every solver file starts with it
+
+The table _LAYOUT maps a file key to (folder parts below the run root, file name). The file name may
+contain {stem} (the run's file stem), {job} (the jobname) or {field} (a result field).
+"""
+
+import re
+from pathlib import Path
+
+RUNS_FOLDER = "runs"
+
+# key -> (folder parts below the run root, file name)
+_LAYOUT = {
+    "config":            ((), "run_config.py"),
+    "summary":           ((), "run_summary.txt"),
+    "report":            ((), "report_{stem}.html"),
+    "report_data":       ((), "report_data_{stem}.json"),
+    "pipeline_log":      ((), "pipeline_{stem}.log"),
+    "render":            ((), "render_{stem}_{field}.png"),
+    "render_whole":      ((), "render_{stem}.png"),
+    "view_settings":     ((), "view_settings.json"),
+    "record":            ((), "run_meta.json"),
+    "manifest":          (("tagging",), "tag_manifest.json"),
+    "tagging_geo":       (("tagging",), "_tagging.geo"),
+    "hex_geo":           (("tagging",), "_hex_cross_section.geo"),
+    "mesh":              ((), "mesh.msh"),
+    "mesh_inputs":       ((), "mesh.mesh_inputs.json"),
+    "mesh_state":        ((), "mesh_state.json"),
+    "mesh_building":     ((), "mesh.building.msh"),
+    "mesh_view_geo":     ((), "_view_mesh.geo"),
+    "study_manifest":    ((), "convergence_study.json"),
+}
+# key -> file name, for the files inside the results folder (their names are the same in every layout)
+_RESULT_FILES = {
+    "solve_failed": "SOLVE_FAILED.txt",
+    "parsed_results": "parsed_results.npz",
+    "solve_report": "solve_report.json",
+    "plasticity_report": "plasticity_report.json",
+    "results_summary": "summary.txt",
+    "equilibrium": "equilibrium.txt",
+    "symmetry": "symmetry.txt",
+    "validation": "validation.txt",
+    "validation_report": "validation_report.json",
+    "inp": "{job}.inp",
+    "frd": "{job}.frd",
+    "sta": "{job}.sta",
+    "cvg": "{job}.cvg",
+    "solver_log": "{job}_solver.log",
+}
+# key -> folder parts below the run root, for the folders themselves
+_FOLDERS = {
+    "setup":   ("tagging",),
+    "mesh":    (),
+    "results": ("results",),
+    "studies": (),
+}
+
+
+def _file(run_root, key: str, **names) -> Path:
+    parts, name = _LAYOUT[key]
+    return Path(run_root).joinpath(*parts, name.format(**names))
+
+
+def _result(results_folder, key: str, **names) -> Path:
+    return Path(results_folder) / _RESULT_FILES[key].format(**names)
+
+
+# ----------------------------------------------------------------------------- project level
+def runs_dir(project_dir) -> Path:
+    """The folder that holds every run of a project."""
+    return Path(project_dir) / RUNS_FOLDER
+
+
+def run_root(project_dir, ref: str) -> Path:
+    """The run folder of a run reference (the folder may not exist yet)."""
+    return runs_dir(project_dir) / ref
+
+
+def list_runs(project_dir) -> list[str]:
+    """The names of the runs of a project (folders that hold a run_config.py), sorted."""
+    folder = runs_dir(project_dir)
+    if not folder.is_dir():
+        return []
+    return sorted(d.name for d in folder.iterdir() if d.is_dir() and config_file(d).is_file())
+
+
+def run_folders(project_dir) -> list[Path]:
+    """Every folder directly under the project's runs folder, sorted (a run, or a leftover)."""
+    folder = runs_dir(project_dir)
+    return sorted(folder.iterdir()) if folder.is_dir() else []
+
+
+def project_dir_of(run_folder) -> Path:
+    """The project folder a run folder belongs to."""
+    return Path(run_folder).parent.parent
+
+
+def ref_of(run_folder) -> str:
+    """The run reference of a run folder."""
+    return Path(run_folder).name
+
+
+def projects_root_of(run_folder) -> Path:
+    """The folder that holds all projects."""
+    return project_dir_of(run_folder).parent
+
+
+def run_of_results(results_folder) -> Path:
+    """The run folder a results folder belongs to."""
+    return Path(results_folder).parents[len(_FOLDERS["results"]) - 1]
+
+
+def all_solver_logs(projects_root) -> list[Path]:
+    """The solver log of every solved run of every project under a projects folder (unordered)."""
+    results = "/".join(_FOLDERS["results"])
+    return list(Path(projects_root).glob(
+        f"*/{RUNS_FOLDER}/*/{results}/{_RESULT_FILES['solver_log'].format(job='*')}"))
+
+
+def child_ref(base_ref: str, size: float) -> str:
+    """The run reference of the convergence-study child of a run at an element size (mm)."""
+    return f"{base_ref}_converge_{size:g}mm"
+
+
+def child_size(ref: str) -> float:
+    """The element size (mm) a convergence-study child reference stands for."""
+    return float(ref.rsplit("_converge_", 1)[1][:-2])
+
+
+def file_stem(ref: str) -> str:
+    """The part of a file name that stands for the run (report_<stem>.html and the like)."""
+    return ref
+
+
+def jobname(project_dir, ref: str) -> str:
+    """The CalculiX job name of a run: the one construction every writer and reader of solver
+    files uses, so a result file's own name and a caller's expectation of it cannot drift apart."""
+    return f"{Path(project_dir).name}_{file_stem(ref)}"
+
+
+def stem_of(run_folder, ref: str | None = None) -> str:
+    """The file stem of a run folder; ref is the run reference when the caller has it (it need not
+    be the folder's own name)."""
+    return file_stem(ref if ref is not None else ref_of(run_folder))
+
+
+def setup_log_file(project_dir, run_folder=None) -> Path:
+    """The log the setup chain appends its notes to."""
+    return Path(project_dir) / "setup.log"
+
+
+# ----------------------------------------------------------------------------- folders
+def setup_folder_name() -> str:
+    """The name of the folder directly under a run folder that holds the run's setup files."""
+    return _FOLDERS["setup"][0]
+
+
+def setup_dir(run_folder) -> Path:
+    return Path(run_folder).joinpath(*_FOLDERS["setup"])
+
+
+def mesh_dir(run_folder) -> Path:
+    return Path(run_folder).joinpath(*_FOLDERS["mesh"])
+
+
+def results_dir(run_folder) -> Path:
+    return Path(run_folder).joinpath(*_FOLDERS["results"])
+
+
+def studies_dir(run_folder) -> Path:
+    return Path(run_folder).joinpath(*_FOLDERS["studies"])
+
+
+# ----------------------------------------------------------------------------- run root
+def config_file(run_folder) -> Path:
+    return _file(run_folder, "config")
+
+
+def summary_file(run_folder) -> Path:
+    return _file(run_folder, "summary")
+
+
+def report_file(run_folder, ref: str | None = None) -> Path:
+    return _file(run_folder, "report", stem=stem_of(run_folder, ref))
+
+
+def report_data_file(run_folder, ref: str | None = None) -> Path:
+    return _file(run_folder, "report_data", stem=stem_of(run_folder, ref))
+
+
+def pipeline_log_file(run_folder, ref: str | None = None) -> Path:
+    return _file(run_folder, "pipeline_log", stem=stem_of(run_folder, ref))
+
+
+def render_file(run_folder, field: str, ref: str | None = None) -> Path:
+    return _file(run_folder, "render", stem=stem_of(run_folder, ref), field=field)
+
+
+def render_whole_file(run_folder, ref: str | None = None) -> Path:
+    return _file(run_folder, "render_whole", stem=stem_of(run_folder, ref))
+
+
+def link_from_report(run_folder, path) -> str:
+    """The text the report (an HTML file at the run root) uses to link to a file inside the run
+    folder: the path relative to the run root, with forward slashes."""
+    return Path(path).relative_to(run_folder).as_posix()
+
+
+def view_settings_file(run_folder) -> Path:
+    return _file(run_folder, "view_settings")
+
+
+# ----------------------------------------------------------------------------- setup
+def record_file(run_folder) -> Path:
+    return _file(run_folder, "record")
+
+
+def manifest_file(run_folder) -> Path:
+    return _file(run_folder, "manifest")
+
+
+def tagging_geo_file(run_folder) -> Path:
+    return _file(run_folder, "tagging_geo")
+
+
+# ----------------------------------------------------------------------------- mesh
+def mesh_file(run_folder) -> Path:
+    return _file(run_folder, "mesh")
+
+
+def mesh_inputs_file(run_folder) -> Path:
+    return _file(run_folder, "mesh_inputs")
+
+
+def mesh_inputs_for_mesh(mesh_path) -> Path:
+    """The record of what a mesh was built from, next to the mesh file."""
+    return Path(mesh_path).with_suffix(".mesh_inputs.json")
+
+
+def mesh_building_for_mesh(mesh_path) -> Path:
+    """The temporary file a mesh is written to before it replaces the mesh file."""
+    mesh_path = Path(mesh_path)
+    return mesh_path.with_name(f"{mesh_path.stem}.building{mesh_path.suffix}")
+
+
+def mesh_view_geo_for_mesh(mesh_path) -> Path:
+    """The scratch .geo file the native Gmsh window opens to show a mesh, next to the mesh file."""
+    return Path(mesh_path).parent / "_view_mesh.geo"
+
+
+def mesh_state_file(run_folder) -> Path:
+    return _file(run_folder, "mesh_state")
+
+
+def mesh_building_file(run_folder) -> Path:
+    return _file(run_folder, "mesh_building")
+
+
+def mesh_view_geo_file(run_folder) -> Path:
+    return _file(run_folder, "mesh_view_geo")
+
+
+def hex_geo_file(run_folder) -> Path:
+    return _file(run_folder, "hex_geo")
+
+
+def mesh_files(run_folder) -> list[Path]:
+    """The files a copy of a run's mesh carries (mesh, its input record, its state)."""
+    return [mesh_file(run_folder), mesh_inputs_file(run_folder), mesh_state_file(run_folder)]
+
+
+# ----------------------------------------------------------------------------- results
+# The functions of this section take the RESULTS folder (results_dir(run_folder)).
+def solve_failed_file(results_folder) -> Path:
+    return _result(results_folder, "solve_failed")
+
+
+def parsed_results_file(results_folder) -> Path:
+    return _result(results_folder, "parsed_results")
+
+
+def solve_report_file(results_folder) -> Path:
+    return _result(results_folder, "solve_report")
+
+
+def plasticity_report_file(results_folder) -> Path:
+    return _result(results_folder, "plasticity_report")
+
+
+def results_summary_file(results_folder) -> Path:
+    return _result(results_folder, "results_summary")
+
+
+def equilibrium_file(results_folder) -> Path:
+    return _result(results_folder, "equilibrium")
+
+
+def symmetry_file(results_folder) -> Path:
+    return _result(results_folder, "symmetry")
+
+
+def validation_file(results_folder) -> Path:
+    return _result(results_folder, "validation")
+
+
+def validation_report_file(results_folder) -> Path:
+    return _result(results_folder, "validation_report")
+
+
+def misplaced_equilibrium_file(run_folder) -> Path:
+    """KNOWN DEFECT (manual D12): where postprocessing/validation.py looks for the equilibrium text.
+    It looks in the RUN FOLDER, but run.py writes equilibrium.txt into the results folder
+    (equilibrium_file), so the file is never found and the validator's reported-only
+    equilibrium_residual_rel is always None. This function pins the wrong location on purpose so
+    that no validator number changes; fixing it is a separate task."""
+    return Path(run_folder) / "equilibrium.txt"
+
+
+def inp_file(results_folder, job: str) -> Path:
+    return _result(results_folder, "inp", job=job)
+
+
+def frd_file(results_folder, job: str) -> Path:
+    return _result(results_folder, "frd", job=job)
+
+
+def sta_file(results_folder, job: str) -> Path:
+    return _result(results_folder, "sta", job=job)
+
+
+def cvg_file(results_folder, job: str) -> Path:
+    return _result(results_folder, "cvg", job=job)
+
+
+def solver_log_file(results_folder, job: str) -> Path:
+    return _result(results_folder, "solver_log", job=job)
+
+
+def solver_log_files(results_folder) -> list[Path]:
+    """Every solver log of a results folder (there is one per solve)."""
+    return sorted(Path(results_folder).glob(_RESULT_FILES["solver_log"].format(job="*")))
+
+
+def frd_files(results_folder) -> list[Path]:
+    """Every .frd result file of a results folder."""
+    return sorted(Path(results_folder).glob(_RESULT_FILES["frd"].format(job="*")))
+
+
+def inp_files(results_folder) -> list[Path]:
+    """Every solver input deck of a results folder."""
+    return sorted(Path(results_folder).glob(_RESULT_FILES["inp"].format(job="*")))
+
+
+def vtu_for_frd(frd_path) -> Path:
+    """The .vtu a .frd converts to when ccx2paraview writes one file."""
+    return Path(frd_path).with_suffix(".vtu")
+
+
+def vtu_siblings(frd_path) -> list[Path]:
+    """The numbered .vtu files (job.1.vtu ...) ccx2paraview writes next to a multi-increment .frd."""
+    frd_path = Path(frd_path)
+    return list(frd_path.parent.glob(f"{frd_path.stem}*.vtu"))
+
+
+def inp_for_frd(frd_path) -> Path:
+    """The solver input deck that belongs to a .frd."""
+    return Path(frd_path).with_suffix(".inp")
+
+
+def vtu_pattern(job: str) -> "re.Pattern[str]":
+    """Matches the .vtu file names of one jobname: <job>.vtu and <job>.<increment>.vtu."""
+    return re.compile(rf"^{re.escape(job)}(?:\.(\d+))?\.vtu$")
+
+
+def vtu_files(results_folder) -> list[Path]:
+    """Every .vtu file of a results folder, unsorted (the caller orders them by increment)."""
+    return list(Path(results_folder).glob("*.vtu"))
+
+
+# ----------------------------------------------------------------------------- studies
+def study_manifest_file(run_folder) -> Path:
+    return _file(run_folder, "study_manifest")
+
+
+# ----------------------------------------------------------------------------- tags
+NO_MANIFEST_REASON = "this run has no tag manifest (tags live inside each run)"
+
+
+def manifest_exists(run_folder) -> bool:
+    """True when the run has a tag manifest file."""
+    return manifest_file(run_folder).is_file()
+
+
+def require_manifest(run_folder) -> Path:
+    """The run's manifest path, or a clear PipelineError when the run has none.
+
+    There is deliberately no fallback to a project-level manifest: a run made with the
+    older layout (one manifest for the whole project) has no tags of its own and is
+    refused here rather than read through a file that no longer belongs to it.
+    """
+    from core.logging_setup import PipelineError
+
+    path = manifest_file(run_folder)
+    if not path.is_file():
+        raise PipelineError(
+            f"The run {Path(run_folder).name!r} has no tag manifest (expected {path}).\n"
+            f"Tags live inside each run. A run with the older layout (tags at the project level) or "
+            f"whose tag folder was removed has none; a project-level file is never used.\n"
+            f"Create a new run: its tags are replicated from an earlier run, or picked in Gmsh."
+        )
+    return path

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from core import pipeline_config as cfg
+from core import pipeline_config as cfg, run_layout
 from core.logging_setup import PipelineError
 from postprocessing import validation
 
@@ -275,7 +275,7 @@ class RegistrationTests(unittest.TestCase):
 
     def test_structured_report_is_written_only_for_results_that_provide_it(self):
         self.assertIn('hasattr(result, "as_data")', self.text)
-        self.assertIn("validation_report.json", self.text)
+        self.assertIn("run_layout.validation_report_file(", self.text)
 
 
 if __name__ == "__main__":

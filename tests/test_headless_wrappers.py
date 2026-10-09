@@ -20,7 +20,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from core import resource_policy as policy
+from core import resource_policy as policy, run_layout
 from core.logging_setup import PipelineError
 from tagging import setup_config
 from tagging.setup_run import render_config
@@ -105,7 +105,7 @@ class SetupConfigRefusesTests(unittest.TestCase):
     def _refused(self, config, run="r1"):
         with self.assertRaises(setup_config.ConfigRefused) as ctx:
             setup_config.write_run_from_config(self.project, run, config)
-        self.assertFalse((self.project / "runs" / run).exists(), "a refusal must write nothing")
+        self.assertFalse(run_layout.run_root(self.project, run).exists(), "a refusal must write nothing")
         return ctx.exception
 
     def test_all_missing_fields_are_listed_at_once(self):
@@ -185,11 +185,11 @@ class SetupConfigRefusesTests(unittest.TestCase):
 
     def test_an_existing_run_is_never_overwritten(self):
         setup_config.write_run_from_config(self.project, "r1", GOOD)
-        before = (self.project / "runs" / "r1" / "run_config.py").read_text(encoding="utf-8")
+        before = run_layout.config_file(run_layout.run_root(self.project, "r1")).read_text(encoding="utf-8")
         with self.assertRaises(setup_config.ConfigRefused) as ctx:
             setup_config.write_run_from_config(self.project, "r1", GOOD)
         self.assertIn("already exists", str(ctx.exception))
-        self.assertEqual((self.project / "runs" / "r1" / "run_config.py").read_text(encoding="utf-8"), before)
+        self.assertEqual(run_layout.config_file(run_layout.run_root(self.project, "r1")).read_text(encoding="utf-8"), before)
 
     def test_an_invalid_run_name_is_refused(self):
         self.assertIn("Invalid run name", str(self._refused(GOOD, run="bad name")))
@@ -225,14 +225,14 @@ class SetupCommandLineTests(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn("material, constraints, loads", done.stdout + done.stderr)
             self.assertIn("nothing was written", done.stdout + done.stderr)
-            self.assertFalse((project / "runs" / "r1").exists())
+            self.assertFalse(run_layout.run_root(project, "r1").exists())
 
     def test_a_valid_file_exits_zero_and_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = beam.make_project(Path(tmp), previous_run="base")
             done = self._run(project, "r1", _write_json(Path(tmp), GOOD))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertTrue((project / "runs" / "r1" / "run_config.py").is_file())
+            self.assertTrue(run_layout.config_file(run_layout.run_root(project, "r1")).is_file())
             self.assertIn("Written:", done.stdout)
 
     def test_config_without_a_run_name_is_refused(self):
@@ -252,14 +252,14 @@ class RunRejectsBadSymmetryPlaneTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = beam.make_project(Path(tmp))
             run_dir = beam.write_run(project, "r1", symmetry_plane="XY")
-            config = run_dir / "run_config.py"                           # hand-edit to a lower-case plane:
+            config = run_layout.config_file(run_dir)                           # hand-edit to a lower-case plane:
             config.write_text(config.read_text(encoding="utf-8").replace('"XY"', '"xy"'),   # it used to
                               encoding="utf-8")                          # KeyError only after the solve
             with self.assertRaises(PipelineError) as ctx:
                 run_module.run(project, "r1", export_vtu=False, quiet=True)
             self.assertIn("SYMMETRY_PLANE 'xy'", str(ctx.exception))
             self.assertIn("Nothing was meshed or solved", str(ctx.exception))
-            self.assertFalse((project / "runs" / "r1" / "results" / "SOLVE_FAILED.txt").exists())
+            self.assertFalse((run_layout.solve_failed_file(run_layout.results_dir(run_layout.run_root(project, "r1")))).exists())
 
 
 class MeshCommandTests(unittest.TestCase):
@@ -277,7 +277,7 @@ class MeshCommandTests(unittest.TestCase):
             code, out, err = self._main([str(project), "r1"])
             self.assertEqual(code, 0, err)
             self.assertRegex(out.splitlines()[0], r"^Mesh: element size [\d.]+ mm, [\d,]+ nodes, \d iteration\(s\)\.$")
-            self.assertTrue((project / "runs" / "r1" / "mesh.msh").is_file())
+            self.assertTrue(run_layout.mesh_file(run_layout.run_root(project, "r1")).is_file())
             self.assertIn("tet mesh for a linear run", out)
 
     def test_size_option_bypasses_the_loop(self):
@@ -296,7 +296,7 @@ class MeshCommandTests(unittest.TestCase):
             code, out, err = self._main([str(project), "r1", "--size", "0.5"])
             self.assertEqual(code, 3)
             self.assertIn("RESOURCE STOP", err)
-            self.assertFalse((project / "runs" / "r1" / "mesh.msh").exists())
+            self.assertFalse(run_layout.mesh_file(run_layout.run_root(project, "r1")).exists())
             code, out, err = self._main([str(project), "r1", "--size", "15"])
             self.assertEqual(code, 3)
             self.assertIn("THICKNESS CHECK", err)

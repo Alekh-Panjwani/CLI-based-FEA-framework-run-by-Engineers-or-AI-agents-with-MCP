@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from core import pipeline_config as cfg
+from core import pipeline_config as cfg, run_layout
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
@@ -219,25 +219,24 @@ def _estimate_from_other_runs(working_dir: Path, mesh_path: Path) -> tuple[float
     if this_size <= 0:
         return None
 
-    # working_dir is always <projects_root>/<project>/runs/<run>/results,
-    # so four parents up is the shared projects/ directory every project
-    # lives under - confirmed directly against the real on-disk layout,
-    # not assumed, since getting this one level wrong would make every
-    # cross-project search silently find nothing, forever, with no error.
-    projects_root = working_dir.parent.parent.parent.parent
-    this_run_dir = working_dir.parent
-    this_project_dir = this_run_dir.parent.parent
+    # working_dir is the results folder of a run; core.run_layout knows where the run folder,
+    # the project and the shared projects/ folder lie above it (a wrong level there would make
+    # every cross-project search silently find nothing, forever, with no error - G7 of the layout
+    # step shows real estimates).
+    this_run_dir = run_layout.run_of_results(working_dir)
+    projects_root = run_layout.projects_root_of(this_run_dir)
+    this_project_dir = run_layout.project_dir_of(this_run_dir)
 
     same_project_rates: list[tuple[float, Path]] = []
     any_project_rates: list[tuple[float, Path]] = []
-    for log_path in projects_root.glob("*/runs/*/results/*_solver.log"):
-        run_dir = log_path.parent.parent
+    for log_path in run_layout.all_solver_logs(projects_root):
+        run_dir = run_layout.run_of_results(log_path.parent)
         if run_dir == this_run_dir:
             continue
         elapsed = _read_previous_elapsed(log_path)
         if elapsed is None:
             continue
-        other_mesh = run_dir / "mesh.msh"
+        other_mesh = run_layout.mesh_file(run_dir)
         if not other_mesh.is_file():
             continue
         other_size = other_mesh.stat().st_size
@@ -245,7 +244,7 @@ def _estimate_from_other_runs(working_dir: Path, mesh_path: Path) -> tuple[float
             continue
         entry = (elapsed / other_size, run_dir)
         any_project_rates.append(entry)
-        if run_dir.parent.parent == this_project_dir:
+        if run_layout.project_dir_of(run_dir) == this_project_dir:
             same_project_rates.append(entry)
 
     rates = same_project_rates if same_project_rates else any_project_rates
@@ -507,7 +506,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     # WINDOWS-UNTESTED [W-029]: pygccx (third-party) writes the .inp with open(filename, 'w') and reads the .frd with open(filename), both without encoding=, so on Windows they use the platform default text encoding and text-mode newline translation: verified headless on Windows Server 2025 and 2022 (T10, run 6): every line of the .inp is written CRLF and the content is ASCII, the Windows CalculiX build solves it, this pipeline parses the .frd, the .inp of the Mac's mesh has exactly the Mac's size (985327 bytes) after CRLF is converted to LF, and the results equal the Mac's; a non-ASCII folder name worked too (T13, run 8); non-ASCII text inside a material display name is untested (project and run names are limited to ASCII by the name rules) | RISK: MEDIUM | VERIFY: put a non-ASCII character in a material display name (core/materials/library) and see whether the run still finishes
     model.write_ccx_input_file()
-    inp_path = working_dir / f"{jobname}.inp"
+    inp_path = run_layout.inp_file(working_dir, jobname)
     if not inp_path.is_file():
         raise PipelineError(f"pygccx did not produce an input file at {inp_path}")
     log.info("CalculiX input written: %s (%d lines)",
@@ -522,7 +521,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     # WINDOWS-UNTESTED [W-019]: the threaded equation-solver race (wrong answer, exit 0, no warning) is avoided by CCX_NPROC_EQUATION_SOLVER=1: measured on macOS arm64 (Homebrew CalculiX 2.23, SPOOLES solver) and on Windows with Guido Dhondt's CalculiX 2.23 build, which solves with PaStiX (T11, run 6, both Windows versions): with the pin the sweep at 1, 2, 4 and 8 threads reproduced exactly (6 trials each) and with the pin removed the same model at 4 threads was NON-DETERMINISTIC (recorded, not asserted); the pipeline pins the variable on every solve; other Windows builds and other or larger models are untested | RISK: HIGH | VERIFY: on any other Windows CalculiX build, or for a larger model, run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; results must reproduce exactly (tolerance 1e-12) at every thread count the pipeline uses
     env["CCX_NPROC_EQUATION_SOLVER"] = str(cfg.CCX_EQUATION_SOLVER_THREADS)
 
-    solver_log = working_dir / f"{jobname}_solver.log"
+    solver_log = run_layout.solver_log_file(working_dir, jobname)
     # Read this same run's own previous solve time BEFORE the write below
     # overwrites the same log path - reading after would read back the
     # current solve's own not-yet-known duration instead of the previous one.
@@ -538,7 +537,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         env=env,
         reference_seconds=reference_seconds,
         working_dir=working_dir,
-        mesh_path=working_dir.parent / "mesh.msh",
+        mesh_path=run_layout.mesh_file(run_layout.run_of_results(working_dir)),
         quiet=quiet,
         time_limit_s=time_limit_s,
         memory_limit_bytes=memory_limit_bytes,
@@ -662,7 +661,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         for line in warnings[:20]:
             log.info("  %s", line.strip())
 
-    frd_path = working_dir / f"{jobname}.frd"
+    frd_path = run_layout.frd_file(working_dir, jobname)
     if not frd_path.is_file() or frd_path.stat().st_size == 0:
         raise PipelineError(
             f"CalculiX exited cleanly but produced no usable result file at {frd_path}. "
@@ -680,7 +679,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     # large-deflection benchmark on Windows and compare .sta rows and vtu names
     from solving.solve_status import parse_sta
 
-    sta_path = working_dir / f"{jobname}.sta"
+    sta_path = run_layout.sta_file(working_dir, jobname)
     sta_rows = parse_sta(sta_path) if sta_path.is_file() else []
     if not sta_rows:
         raise PipelineError(

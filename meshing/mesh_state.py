@@ -38,8 +38,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import get_logger
-from tagging import paths as tag_paths
 
 log = get_logger(__name__)
 
@@ -158,8 +158,8 @@ def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, A
     from types import ModuleType
 
     project_dir = Path(project_dir).resolve()
-    run_dir = project_dir / "runs" / run_name
-    run_config_path = run_dir / "run_config.py"
+    run_dir = run_layout.run_root(project_dir, run_name)
+    run_config_path = run_layout.config_file(run_dir)
 
     def load_config_module(path: Path, name: str) -> ModuleType:
         spec = importlib.util.spec_from_file_location(name, path)
@@ -177,7 +177,7 @@ def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, A
         raise PipelineError(f"No STEP geometry file found in {geom_dir}")
     step_path = step_candidates[0]
 
-    manifest_path = tag_paths.manifest_path(run_dir)
+    manifest_path = run_layout.manifest_file(run_dir)
 
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
     loads = list(getattr(run_config, "LOADS", []))
@@ -193,12 +193,8 @@ def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, A
     }
 
 
-def fingerprint_path(mesh_path: Path) -> Path:
-    return Path(mesh_path).with_suffix(".mesh_inputs.json")
-
-
 def save_fingerprint(mesh_path: Path, fingerprint: dict[str, Any]) -> None:
-    path = fingerprint_path(mesh_path)
+    path = run_layout.mesh_inputs_for_mesh(mesh_path)
     path.write_text(json.dumps(fingerprint, indent=2) + "\n", encoding="utf-8")
 
 
@@ -261,7 +257,7 @@ def mesh_needs_rebuilding(
     if not mesh_path.is_file():
         return True, "no mesh exists yet"
 
-    record = fingerprint_path(mesh_path)
+    record = run_layout.mesh_inputs_for_mesh(mesh_path)
     if not record.is_file():
         return True, "the mesh has no record of what it was built from"
 
@@ -309,8 +305,8 @@ def check_mesh_current(project_dir: Path, run_name: str) -> tuple[bool, str]:
     """
     from meshing import mesh_run_state
 
-    run_dir = Path(project_dir) / "runs" / run_name
-    mesh_path = run_dir / "mesh.msh"
+    run_dir = run_layout.run_root(project_dir, run_name)
+    mesh_path = run_layout.mesh_file(run_dir)
 
     state = mesh_run_state.load_state(run_dir)
     if state is None:
@@ -318,7 +314,7 @@ def check_mesh_current(project_dir: Path, run_name: str) -> tuple[bool, str]:
     if not mesh_path.is_file():
         return False, "mesh state exists but mesh.msh is missing"
 
-    record_path = fingerprint_path(mesh_path)
+    record_path = run_layout.mesh_inputs_for_mesh(mesh_path)
     if not record_path.is_file():
         return False, "rebuild once to record the mesh inputs"
 
@@ -330,8 +326,8 @@ def check_mesh_current(project_dir: Path, run_name: str) -> tuple[bool, str]:
     if stored.get("fingerprint_version") != FINGERPRINT_VERSION:
         return False, "the mesh was built by an older version of the pipeline - rebuild once to record it"
 
-    if not tag_paths.manifest_exists(run_dir):
-        return False, tag_paths.NO_MANIFEST_REASON
+    if not run_layout.manifest_exists(run_dir):
+        return False, run_layout.NO_MANIFEST_REASON
 
     inputs = current_fingerprint_for_run(project_dir, run_name)
     current = compute_fingerprint(

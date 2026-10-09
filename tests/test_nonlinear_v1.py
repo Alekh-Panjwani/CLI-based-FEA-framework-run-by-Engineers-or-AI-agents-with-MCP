@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from core import run_layout
 from core.logging_setup import PipelineError
 from postprocessing.validation import elastica_tip
 from solving.analysis_options import (
@@ -209,7 +210,7 @@ class CompletionGateTests(unittest.TestCase):
         self.assertIn("20.0%", f"{fraction:.1%}")
 
     def test_missing_sta_file_distinguishable(self):
-        missing = Path(tempfile.mkdtemp()) / "does_not_exist.sta"
+        missing = run_layout.sta_file(Path(tempfile.mkdtemp()), "does_not_exist")
         self.assertFalse(missing.is_file())
 
     def test_empty_sta_has_no_rows(self):

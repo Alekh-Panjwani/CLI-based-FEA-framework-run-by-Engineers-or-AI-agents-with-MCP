@@ -63,10 +63,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger, setup_logging
 from meshing import gmsh_import
 from tagging import fingerprint
-from tagging import paths as tag_paths
 from tagging import run_record
 
 log = get_logger(__name__)
@@ -394,7 +394,7 @@ def tag_by_criteria(project_dir: Path, run_dir: Path, name: str, dim: int,
     run_record.refuse_tag_edit_if_results(run_dir)
     name = fingerprint.normalise_name(name)
 
-    manifest_path = tag_paths.manifest_path(run_dir)
+    manifest_path = run_layout.manifest_file(run_dir)
     existing_entries: dict[str, Any] = {}
     if manifest_path.is_file():
         existing_entries = fingerprint.load_manifest(manifest_path)["tags"]
@@ -463,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
         run_dir = run_record.target_run_dir(project_dir, args.run)
         tag_by_criteria(project_dir, run_dir, args.tag, dim, criteria)
         print(f"\nTagged '{fingerprint.normalise_name(args.tag)}'. "
-              f"Manifest written: {tag_paths.manifest_path(run_dir)}\n")
+              f"Manifest written: {run_layout.manifest_file(run_dir)}\n")
     else:
         entity = resolve_by_criteria(project_dir, dim, criteria)
         print(f"\nMatched: {_format_candidate(entity)}\n")

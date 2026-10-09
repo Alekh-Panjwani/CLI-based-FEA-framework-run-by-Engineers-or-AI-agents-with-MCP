@@ -22,10 +22,10 @@ from unittest import mock
 
 import cli
 import run as run_module
+from core import run_layout
 from core.logging_setup import PipelineError
 from meshing import mesh_state, tag_resolution
 from tagging import copy_run, interactive, pick, resolve, run_record, setup_config, setup_run
-from tagging import paths as tag_paths
 from tests import _project_builder as builder
 from tests._scripted import typed
 from tests.test_convergence_exit_code import BASE_RUN, _study
@@ -38,14 +38,14 @@ ROLES = ["1", "3", "2", "-300", "1", "6", "1", "1", "1"]
 
 
 def _bytes(run_dir):
-    return tag_paths.manifest_path(run_dir).read_bytes()
+    return run_layout.manifest_file(run_dir).read_bytes()
 
 
 def _pick_stand_in(seen):
     """Stands in for the Gmsh pick of a new run: records what the run folder held when the
     pick started, then writes the run's own manifest through the coordinate route."""
     def stand_in(project_dir, run_dir):
-        seen.append(tag_paths.manifest_exists(run_dir))
+        seen.append(run_layout.manifest_exists(run_dir))
         with redirect_stdout(io.StringIO()):
             pick.record_tags(project_dir, run_dir, ["FIXED_END=1", "LOAD_FACE=2"], [])
     return stand_in
@@ -68,12 +68,12 @@ class PreviousRunTests(unittest.TestCase):
     def test_neither_the_name_nor_the_folder_time_decides(self):
         builder.write_run(self.project, "zzz")
         builder.write_run(self.project, "aaa")           # created last, sorts first
-        os.utime(self.project / "runs" / "zzz", (4_000_000_000, 4_000_000_000))
+        os.utime(run_layout.run_root(self.project, "zzz"), (4_000_000_000, 4_000_000_000))
         self.assertEqual(run_record.previous_run(self.project), "aaa")
 
     def test_convergence_children_never_qualify(self):
         builder.write_run(self.project, "base")
-        builder.write_run(self.project, "base_converge_5mm",
+        builder.write_run(self.project, run_layout.child_ref("base", 5),
                           kind=run_record.KIND_CONVERGENCE_CHILD, parent="base",
                           tags_source="base")
         self.assertEqual(run_record.previous_run(self.project), "base")
@@ -87,13 +87,13 @@ class PreviousRunTests(unittest.TestCase):
     def test_a_run_without_a_manifest_is_skipped(self):
         builder.write_run(self.project, "a")
         builder.write_run(self.project, "b")
-        tag_paths.manifest_path(self.project / "runs" / "b").unlink()
+        run_layout.manifest_file(run_layout.run_root(self.project, "b")).unlink()
         self.assertEqual(run_record.previous_run(self.project), "a")
 
     def test_a_run_without_a_record_is_skipped(self):
         builder.write_run(self.project, "a")
         builder.write_run(self.project, "b")
-        run_record.record_path(self.project / "runs" / "b").unlink()
+        run_layout.record_file(run_layout.run_root(self.project, "b")).unlink()
         self.assertEqual(run_record.previous_run(self.project), "a")
 
     def test_a_deleted_newest_run_falls_back_to_the_next(self):
@@ -101,13 +101,13 @@ class PreviousRunTests(unittest.TestCase):
         builder.write_run(self.project, "b")
         builder.write_run(self.project, "c")
         import shutil
-        shutil.rmtree(self.project / "runs" / "c")
+        shutil.rmtree(run_layout.run_root(self.project, "c"))
         self.assertEqual(run_record.previous_run(self.project), "b")
 
     def test_the_sequence_never_ties(self):
         for name in ("a", "b", "c"):
             builder.write_run(self.project, name)
-        sequences = [run_record.read_record(self.project / "runs" / n)["sequence"] for n in "abc"]
+        sequences = [run_record.read_record(run_layout.run_root(self.project, n))["sequence"] for n in "abc"]
         self.assertEqual(sequences, [1, 2, 3])
 
 
@@ -129,14 +129,14 @@ class NewRunFlowTests(unittest.TestCase):
         path, text = self.setup("second", "", *ROLES)
         run_dir = path.parent
         self.assertIn("Replicate the tags of prev", text)
-        self.assertEqual(_bytes(run_dir), _bytes(self.project / "runs" / "prev"))
+        self.assertEqual(_bytes(run_dir), _bytes(run_layout.run_root(self.project, "prev")))
         record = run_record.read_record(run_dir)
         self.assertEqual((record["kind"], record["tags_source"]), ("normal", "prev"))
 
     def test_replicating_keeps_the_mesh_fingerprint_input_identical(self):
         path, _ = self.setup("second", "", *ROLES)
-        manifest_a = tag_paths.manifest_path(self.project / "runs" / "prev")
-        manifest_b = tag_paths.manifest_path(path.parent)
+        manifest_a = run_layout.manifest_file(run_layout.run_root(self.project, "prev"))
+        manifest_b = run_layout.manifest_file(path.parent)
         self.assertEqual(mesh_state._hash_file(manifest_a), mesh_state._hash_file(manifest_b))
 
     def test_the_run_record_is_not_an_input_of_the_mesh(self):
@@ -145,9 +145,9 @@ class NewRunFlowTests(unittest.TestCase):
         args = dict(step_path=step, element_size=5.0, curvature_elements=12,
                     required_tags={"FIXED_END", "LOAD_FACE"})
         first = mesh_state.compute_fingerprint(
-            manifest_path=tag_paths.manifest_path(self.project / "runs" / "prev"), **args)
-        run_record.record_path(path.parent).write_text(json.dumps({"sequence": 99}))
-        second = mesh_state.compute_fingerprint(manifest_path=tag_paths.manifest_path(path.parent),
+            manifest_path=run_layout.manifest_file(run_layout.run_root(self.project, "prev")), **args)
+        run_layout.record_file(path.parent).write_text(json.dumps({"sequence": 99}))
+        second = mesh_state.compute_fingerprint(manifest_path=run_layout.manifest_file(path.parent),
                                                 **args)
         self.assertEqual(first, second)
 
@@ -157,7 +157,7 @@ class NewRunFlowTests(unittest.TestCase):
             path, text = self.setup("third", "2", *ROLES)
         run_dir = path.parent
         self.assertEqual(seen, [False])                     # the pick started with no manifest
-        self.assertTrue(tag_paths.manifest_exists(run_dir))
+        self.assertTrue(run_layout.manifest_exists(run_dir))
         self.assertEqual(run_record.read_record(run_dir)["tags_source"], run_record.TAGS_NEW)
         self.assertEqual(run_record.previous_run(self.project), "third")
 
@@ -181,23 +181,23 @@ class NewRunFlowTests(unittest.TestCase):
     def test_stepping_back_from_the_tag_question_asks_the_name_again(self):
         path, _ = self.setup("first_try", "/b", "second", "", *ROLES)
         self.assertEqual(path.parent.name, "second")
-        self.assertFalse((self.project / "runs" / "first_try").exists())
+        self.assertFalse(run_layout.run_root(self.project, "first_try").exists())
 
     def test_cancel_before_the_pick_leaves_nothing(self):
-        before = sorted(os.listdir(self.project / "runs"))
+        before = sorted(os.listdir(run_layout.runs_dir(self.project)))
         for answers in (("x", "/q"), ("/q",), ("x", "")):
             with self.assertRaises(Exception):
                 self.setup(*answers)
-            self.assertEqual(sorted(os.listdir(self.project / "runs")), before, answers)
+            self.assertEqual(sorted(os.listdir(run_layout.runs_dir(self.project))), before, answers)
 
     def test_cancel_after_the_pick_removes_the_half_made_run(self):
-        before = sorted(os.listdir(self.project / "runs"))
+        before = sorted(os.listdir(run_layout.runs_dir(self.project)))
         seen = []
         for answers in (["third", "2", "/q"], ["third", "2", "1"], ["third", "2"]):
             with mock.patch.object(interactive, "tag_interactively", _pick_stand_in(seen)):
                 with self.assertRaises(Exception):
                     self.setup(*answers)
-            self.assertEqual(sorted(os.listdir(self.project / "runs")), before, answers)
+            self.assertEqual(sorted(os.listdir(run_layout.runs_dir(self.project))), before, answers)
         self.assertEqual(cli_runs(self.project), ["prev"])
 
 
@@ -211,13 +211,13 @@ class EditBlockTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.project = builder.make_project(Path(self._tmp.name), previous_run="r1")
-        self.run_dir = self.project / "runs" / "r1"
+        self.run_dir = run_layout.run_root(self.project, "r1")
         self.before = _bytes(self.run_dir)
 
     def give_results(self):
-        results = self.run_dir / "results"
+        results = run_layout.results_dir(self.run_dir)
         results.mkdir()
-        (results / "proj_r1.frd").write_text("frd")
+        run_layout.frd_file(results, "proj_r1").write_text("frd")
 
     def assertRefused(self, call):
         with self.assertRaises(PipelineError) as ctx:
@@ -242,8 +242,8 @@ class EditBlockTests(unittest.TestCase):
         self.give_results()
         self.assertRefused(lambda: pick.main([str(self.project), "--run", "r1",
                                               "--tag", "FIXED_END=1", "--tag", "LOAD_FACE=2"]))
-        os.remove(self.run_dir / "results" / "proj_r1.frd")
-        (self.run_dir / "results").rmdir()
+        os.remove(run_layout.frd_file(run_layout.results_dir(self.run_dir), "proj_r1"))
+        run_layout.results_dir(self.run_dir).rmdir()
         with redirect_stdout(io.StringIO()):
             self.assertEqual(pick.main([str(self.project), "--run", "r1",
                                         "--tag", "FIXED_END=1", "--tag", "LOAD_FACE=2"]), 0)
@@ -253,8 +253,8 @@ class EditBlockTests(unittest.TestCase):
         top = {"normal": [0, 0, 1], "tolerance_deg": 5}
         self.assertRefused(lambda: resolve.tag_by_criteria(
             self.project, self.run_dir, "TOP", 2, top))
-        os.remove(self.run_dir / "results" / "proj_r1.frd")
-        (self.run_dir / "results").rmdir()
+        os.remove(run_layout.frd_file(run_layout.results_dir(self.run_dir), "proj_r1"))
+        run_layout.results_dir(self.run_dir).rmdir()
         resolve.tag_by_criteria(self.project, self.run_dir, "TOP", 2, top)
         self.assertIn(b'"TOP"', _bytes(self.run_dir))
 
@@ -267,8 +267,8 @@ class EditBlockTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("This run has results. Create a new run", out.getvalue())
             self.assertEqual(_bytes(self.run_dir), self.before)
-            os.remove(self.run_dir / "results" / "proj_r1.frd")
-            (self.run_dir / "results").rmdir()
+            os.remove(run_layout.frd_file(run_layout.results_dir(self.run_dir), "proj_r1"))
+            run_layout.results_dir(self.run_dir).rmdir()
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.untag("beamcopy", ["LOAD_FACE"], run="r1"), 0)
             self.assertNotIn(b"LOAD_FACE", _bytes(self.run_dir))
@@ -301,12 +301,12 @@ class OtherRunCreatorsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             from tests.test_convergence_exit_code import _make_project
             project = _make_project(Path(tmp))
-            run_record.write_record(project / "runs" / BASE_RUN, run_record.KIND_NORMAL,
+            run_record.write_record(run_layout.run_root(project, BASE_RUN), run_record.KIND_NORMAL,
                                     tags_source=run_record.TAGS_NEW)
             _study(project, [5.0, 4.0], {})
-            parent = project / "runs" / BASE_RUN
+            parent = run_layout.run_root(project, BASE_RUN)
             for size in ("5", "4"):
-                child = project / "runs" / f"{BASE_RUN}_converge_{size}mm"
+                child = run_layout.run_root(project, run_layout.child_ref(BASE_RUN, float(size)))
                 self.assertEqual(_bytes(child), _bytes(parent))
                 record = run_record.read_record(child)
                 self.assertEqual((record["kind"], record["parent"], record["tags_source"]),
@@ -318,7 +318,7 @@ class OtherRunCreatorsTests(unittest.TestCase):
             project = builder.make_project(Path(tmp), previous_run="src")
             result = copy_run.copy_run_files(project, "src", "dup", keep_mesh=False)
             self.assertTrue(result.ok, result.reason)
-            self.assertEqual(_bytes(result.new_run_dir), _bytes(project / "runs" / "src"))
+            self.assertEqual(_bytes(result.new_run_dir), _bytes(run_layout.run_root(project, "src")))
             record = run_record.read_record(result.new_run_dir)
             self.assertEqual((record["kind"], record["parent"], record["tags_source"]),
                              ("copy", "src", "src"))
@@ -331,7 +331,7 @@ class OtherRunCreatorsTests(unittest.TestCase):
             result = copy_run.copy_run_files(project, "old", "dup", keep_mesh=False)
             self.assertFalse(result.ok)
             self.assertIn("no tag manifest", result.reason)
-            self.assertFalse((project / "runs" / "dup").exists())
+            self.assertFalse(run_layout.run_root(project, "dup").exists())
 
     def test_a_validation_control_run_reads_no_tags(self):
         import inspect
@@ -351,7 +351,7 @@ class HeadlessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = builder.make_project(Path(tmp), previous_run="prev")
             path = setup_config.write_run_from_config(project, "next", self.CONFIG)
-            self.assertEqual(_bytes(path.parent), _bytes(project / "runs" / "prev"))
+            self.assertEqual(_bytes(path.parent), _bytes(run_layout.run_root(project, "prev")))
             record = run_record.read_record(path.parent)
             self.assertEqual((record["kind"], record["tags_source"]), ("normal", "prev"))
 
@@ -361,7 +361,7 @@ class HeadlessTests(unittest.TestCase):
             with self.assertRaises(setup_config.ConfigRefused) as ctx:
                 setup_config.write_run_from_config(project, "first", self.CONFIG)
             self.assertIn("no earlier run whose tags could be replicated", str(ctx.exception))
-            self.assertFalse((project / "runs" / "first").exists())
+            self.assertFalse(run_layout.run_root(project, "first").exists())
 
     def test_the_command_line_exits_with_one(self):
         import subprocess
@@ -389,14 +389,14 @@ class MissingManifestTests(unittest.TestCase):
         self.project = builder.make_project(Path(self._tmp.name))
         self.run_dir = builder.write_run(self.project, "old", tags=None)
         # the old layout: one manifest at the project level
-        old = self.project / tag_paths.TAG_FOLDER_NAME
+        old = run_layout.setup_dir(self.project)                  # the OLD, project-level names: literal on purpose
         old.mkdir()
-        (old / tag_paths.MANIFEST_NAME).write_bytes(
-            tag_paths.manifest_path(builder.write_run(self.project, "donor")).read_bytes())
+        (old / "tag_manifest.json").write_bytes(
+            run_layout.manifest_file(builder.write_run(self.project, "donor")).read_bytes())
 
     def test_the_helper_names_the_problem(self):
         with self.assertRaises(PipelineError) as ctx:
-            tag_paths.require_manifest(self.run_dir)
+            run_layout.require_manifest(self.run_dir)
         self.assertIn("has no tag manifest", str(ctx.exception))
         self.assertIn("Create a new run", str(ctx.exception))
 
@@ -413,8 +413,8 @@ class MissingManifestTests(unittest.TestCase):
     def test_the_mesh_status_says_why(self):
         from meshing import mesh_run_state
         mesh_run_state.save_state(self.run_dir, "tet", 5.0, {"nodes": 1})
-        (self.run_dir / "mesh.msh").write_bytes(b"x")
-        mesh_state.save_fingerprint(self.run_dir / "mesh.msh", {"fingerprint_version": 1})
+        run_layout.mesh_file(self.run_dir).write_bytes(b"x")
+        mesh_state.save_fingerprint(run_layout.mesh_file(self.run_dir), {"fingerprint_version": 1})
         ok, reason = mesh_state.check_mesh_current(self.project, "old")
         self.assertFalse(ok)
         self.assertIn("no tag manifest", reason)
@@ -422,8 +422,8 @@ class MissingManifestTests(unittest.TestCase):
     def test_the_menu_does_not_count_the_project_level_file(self):
         with mock.patch.object(cli, "PROJECTS_DIR", self.project.parent):
             self.assertTrue(cli.has_manifest("beamcopy"))      # the donor run has tags
-            builder_run = self.project / "runs" / "donor"
-            tag_paths.manifest_path(builder_run).unlink()
+            builder_run = run_layout.run_root(self.project, "donor")
+            run_layout.manifest_file(builder_run).unlink()
             self.assertFalse(cli.has_manifest("beamcopy"))     # the project-level file is ignored
 
     def test_the_tag_commands_say_how_to_create_a_run_first(self):
@@ -443,7 +443,7 @@ class MissingManifestTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.new_project("fresh"), 0)
             self.assertEqual(sorted(p.name for p in (Path(tmp) / "fresh").iterdir()),
-                             ["geometry", "project_config.py", "runs"])
+                             builder.project_entries())
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 from meshing import mesh_run_state, mesher
 
@@ -32,10 +33,10 @@ log = get_logger(__name__)
 
 def _resolve_run_dir(project_dir: Path, run_name: str) -> Path:
     project_dir = Path(project_dir).resolve()
-    run_dir = project_dir / "runs" / run_name
-    if not (run_dir / "run_config.py").is_file():
+    run_dir = run_layout.run_root(project_dir, run_name)
+    if not run_layout.config_file(run_dir).is_file():
         raise PipelineError(
-            f"No run_config.py at {run_dir / 'run_config.py'}. Create the run "
+            f"No run_config.py at {run_layout.config_file(run_dir)}. Create the run "
             f"first via the existing 'Set up a new run' flow."
         )
     return run_dir
@@ -105,8 +106,8 @@ def build_run_mesh(
     from types import ModuleType
 
     project_dir = Path(project_dir).resolve()
-    run_dir = project_dir / "runs" / run_name
-    run_config_path = run_dir / "run_config.py"
+    run_dir = run_layout.run_root(project_dir, run_name)
+    run_config_path = run_layout.config_file(run_dir)
     if not run_config_path.is_file():
         raise PipelineError(
             f"No run_config.py at {run_config_path}. Create the run first via "
@@ -143,7 +144,7 @@ def build_run_mesh(
     step_path = inputs["step_path"]
     manifest_path = inputs["manifest_path"]
     required_tags = inputs["required_tags"]
-    mesh_path = run_dir / "mesh.msh"
+    mesh_path = run_layout.mesh_file(run_dir)
     if not required_tags:
         raise PipelineError(
             f"{run_config_path} defines neither constraints nor loads - "
@@ -236,7 +237,7 @@ def build_run_hex_mesh(
 
     run_dir = _resolve_run_dir(project_dir, run_name)
     project_dir = Path(project_dir).resolve()
-    mesh_path = run_dir / "mesh.msh"
+    mesh_path = run_layout.mesh_file(run_dir)
 
     inputs = mesh_state.current_fingerprint_for_run(project_dir, run_name)
     step_path = inputs["step_path"]
@@ -244,7 +245,7 @@ def build_run_hex_mesh(
     required_tags = inputs["required_tags"]
     if not required_tags:
         raise PipelineError(
-            f"{run_dir / 'run_config.py'} defines neither constraints nor loads - "
+            f"{run_layout.config_file(run_dir)} defines neither constraints nor loads - "
             f"nothing to tag/mesh against."
         )
 

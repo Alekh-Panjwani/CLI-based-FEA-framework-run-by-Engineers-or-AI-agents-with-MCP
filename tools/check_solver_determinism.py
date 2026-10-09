@@ -42,7 +42,7 @@ PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import pipeline_config as cfg  # noqa: E402
+from core import pipeline_config as cfg, run_layout  # noqa: E402
 from core.fs_safety import remove_tree  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from postprocessing import frd_parser  # noqa: E402
@@ -87,7 +87,7 @@ def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = Tru
             + "\n".join(completed.stdout.strip().splitlines()[-10:])
         )
 
-    frd_path = work_dir / f"{jobname}.frd"
+    frd_path = run_layout.frd_file(work_dir, jobname)
     if not frd_path.is_file():
         raise PipelineError(f"Trial {trial} produced no result file.")
 
@@ -165,8 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     import logging
     logging.getLogger("postprocessing.frd_parser").setLevel(logging.WARNING)
 
-    results_dir = args.project_dir.resolve() / "runs" / args.run_name / "results"
-    inp_files = sorted(results_dir.glob("*.inp"))
+    results_dir = run_layout.results_dir(run_layout.run_root(args.project_dir.resolve(), args.run_name))
+    inp_files = run_layout.inp_files(results_dir)
     if not inp_files:
         raise PipelineError(
             f"No CalculiX input file in {results_dir}. Run the analysis once first."

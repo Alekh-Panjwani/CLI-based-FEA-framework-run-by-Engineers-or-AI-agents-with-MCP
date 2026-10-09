@@ -37,16 +37,12 @@ import os
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import get_logger
 
 log = get_logger(__name__)
 
 SETTINGS_VERSION = 1
-SETTINGS_FILENAME = "view_settings.json"
-
-
-def _settings_path(run_dir: Path) -> Path:
-    return Path(run_dir) / SETTINGS_FILENAME
 
 
 def frd_fingerprint(frd_path: Path) -> tuple[str, int]:
@@ -65,7 +61,7 @@ def load_settings(run_dir: Path) -> dict[str, Any] | None:
     missing file, unreadable file, invalid JSON, or a structure missing the
     keys this module itself always writes. Never raises.
     """
-    path = _settings_path(run_dir)
+    path = run_layout.view_settings_file(run_dir)
     if not path.is_file():
         return None
     try:
@@ -159,7 +155,7 @@ def save_field_settings(run_dir: Path, frd_path: Path, field_key: str,
         "fields": fields,
     }
 
-    path = _settings_path(run_dir)
+    path = run_layout.view_settings_file(run_dir)
     # WINDOWS-UNTESTED [W-031]: atomic replace via a temporary file in the
     # same folder then os.replace() is assumed to behave the same as on
     # macOS (os.replace wraps MoveFileExW with MOVEFILE_REPLACE_EXISTING on

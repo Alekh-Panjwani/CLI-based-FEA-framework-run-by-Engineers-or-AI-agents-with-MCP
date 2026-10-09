@@ -9,6 +9,7 @@ Run with:
 import unittest
 from unittest import mock
 
+from core import run_layout
 import cli
 from meshing import mesh_run_state
 from tests._scripted import typed
@@ -25,9 +26,9 @@ class MeshScreenTests(MenuTestCase):
 
     def make(self, state=True, mesh=True):
         if state:
-            (self.dir / "mesh_state.json").write_text(STATE, encoding="utf-8")
+            run_layout.mesh_state_file(self.dir).write_text(STATE, encoding="utf-8")
         if mesh:
-            (self.dir / "mesh.msh").write_text("mesh")
+            run_layout.mesh_file(self.dir).write_text("mesh")
 
     def picker(self):
         # the project screen: its run lines carry the mesh status

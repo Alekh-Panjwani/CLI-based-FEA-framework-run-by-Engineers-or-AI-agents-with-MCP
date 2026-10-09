@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from core import run_layout
 import cli
 from tests._scripted import typed
 
@@ -58,7 +59,7 @@ class NoProjectsMenuTests(unittest.TestCase):
         project = self.projects / "first"
         self.assertTrue((project / "project_config.py").is_file())
         self.assertTrue((project / "geometry").is_dir())
-        self.assertTrue((project / "runs").is_dir())
+        self.assertTrue(run_layout.runs_dir(project).is_dir())
         text = out.getvalue()
         self.assertIn("Created projects/first", text)
         self.assertIn("first", text.split("Created projects/first")[1])  # listed afterwards

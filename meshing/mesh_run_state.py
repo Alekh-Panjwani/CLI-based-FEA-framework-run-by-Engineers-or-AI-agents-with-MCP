@@ -43,12 +43,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
 
 MESH_STATE_VERSION = 1
-STATE_FILENAME = "mesh_state.json"
 
 MESHER_TET = "tet"
 """meshing/mesh_config.py's Delaunay tet-generation path (unchanged by
@@ -64,10 +64,6 @@ shape of."""
 VALID_MESHER_TYPES = (MESHER_TET, MESHER_HEX)
 
 
-def state_path(run_dir: Path) -> Path:
-    return Path(run_dir) / STATE_FILENAME
-
-
 def load_state(run_dir: Path) -> dict[str, Any] | None:
     """
     Read a run's mesh-state record, or None if it has never been built.
@@ -77,7 +73,7 @@ def load_state(run_dir: Path) -> dict[str, Any] | None:
         that has not been meshed through this menu at all - shown as
         NOT BUILT).
     """
-    path = state_path(run_dir)
+    path = run_layout.mesh_state_file(run_dir)
     if not path.is_file():
         return None
     try:
@@ -129,7 +125,7 @@ def save_state(
         "element_size": float(element_size),
         "stats": stats,
     }
-    path = state_path(run_dir)
+    path = run_layout.mesh_state_file(run_dir)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     log.info("Wrote mesh state to %s", path)
 
@@ -151,8 +147,6 @@ STALE = "STALE"                # mesh.msh present, check_mesh_current says out o
 CANNOT_CHECK = "CANNOT_CHECK"  # the check (or reading the state) raised
 CURRENT = "CURRENT"            # mesh.msh present and current
 
-MESH_FILENAME = "mesh.msh"
-
 
 @dataclass(frozen=True)
 class MeshStatus:
@@ -162,7 +156,7 @@ class MeshStatus:
 
 
 def mesh_file_exists(run_dir: Path) -> bool:
-    return (Path(run_dir) / MESH_FILENAME).is_file()
+    return run_layout.mesh_file(run_dir).is_file()
 
 
 def _previous(state: dict[str, Any]) -> str:
@@ -194,7 +188,8 @@ def mesh_status(run_dir: Path) -> MeshStatus:
     from meshing import mesh_state
 
     try:
-        ok, reason = mesh_state.check_mesh_current(run_dir.parent.parent, run_dir.name)
+        ok, reason = mesh_state.check_mesh_current(
+            run_layout.project_dir_of(run_dir), run_layout.ref_of(run_dir))
     except PipelineError as exc:
         return MeshStatus(CANNOT_CHECK, str(exc), previous)
     if not ok:

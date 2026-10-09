@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import cli
+from core import run_layout
 from core.logging_setup import PipelineError
 
 JOB = "proj_r1"
@@ -24,7 +25,7 @@ class VtuRecoveryTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.results = self.root / "proj" / "runs" / "r1" / "results"
+        self.results = run_layout.results_dir(run_layout.run_root(self.root / "proj", "r1"))
         self.results.mkdir(parents=True)
         for patcher in (
             mock.patch.object(cli, "PROJECTS_DIR", self.root),
@@ -45,7 +46,7 @@ class VtuRecoveryTests(unittest.TestCase):
         return vtu
 
     def test_missing_vtu_is_created_and_field_choices_returned(self):
-        (self.results / f"{JOB}.frd").write_text("frd")
+        run_layout.frd_file(self.results, JOB).write_text("frd")
         spec = mock.Mock(key="PEEQ", label="Plastic strain")
         mesh = mock.Mock()
         mesh.point_data.keys.return_value = ["PEEQ"]
@@ -77,8 +78,8 @@ class VtuRecoveryTests(unittest.TestCase):
         self.assertNotIn("Traceback", text)
 
     def test_solve_failed_marker_blocks_conversion(self):
-        (self.results / f"{JOB}.frd").write_text("frd")
-        (self.results / "SOLVE_FAILED.txt").write_text("boom")
+        run_layout.frd_file(self.results, JOB).write_text("frd")
+        run_layout.solve_failed_file(self.results).write_text("boom")
         with mock.patch("viewing.vtu_export.frd_to_vtu") as conv:
             path, text = self._call()
         conv.assert_not_called()
@@ -87,7 +88,7 @@ class VtuRecoveryTests(unittest.TestCase):
         self.assertEqual(list(self.results.glob("*.vtu")), [])
 
     def test_conversion_error_is_plain_message(self):
-        (self.results / f"{JOB}.frd").write_text("frd")
+        run_layout.frd_file(self.results, JOB).write_text("frd")
         with mock.patch("viewing.vtu_export.frd_to_vtu", side_effect=PipelineError("no converter")):
             path, text = self._call(cli._vtu_field_choices)
         self.assertEqual(path, [])

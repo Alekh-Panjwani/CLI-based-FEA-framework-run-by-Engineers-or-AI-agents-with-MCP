@@ -14,6 +14,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from core import run_layout
 from core.logging_setup import PipelineError
 from tagging import setup_run
 from tests import _project_builder as builder
@@ -81,10 +82,10 @@ class EditPrecisionTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.project = Path(self._tmp.name) / "proj"
-        run_dir = self.project / "runs" / "r1"
+        run_dir = run_layout.run_root(self.project, "r1")
         run_dir.mkdir(parents=True)
         builder.install_tags(run_dir)
-        self.config = run_dir / "run_config.py"
+        self.config = run_layout.config_file(run_dir)
 
     def _edit(self, force=None):
         out = io.StringIO()

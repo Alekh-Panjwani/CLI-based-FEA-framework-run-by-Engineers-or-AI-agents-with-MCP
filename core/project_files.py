@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from core import pipeline_config as cfg
+from core import pipeline_config as cfg, run_layout
 
 PROJECT_CONFIG_NAME = "project_config.py"
 
@@ -52,7 +52,7 @@ def ensure_project_files(project_dir: Path) -> list[str]:
     """
     project_dir = Path(project_dir)
     created: list[str] = []
-    for folder in (project_dir / "geometry", project_dir / "runs"):
+    for folder in (project_dir / "geometry", run_layout.runs_dir(project_dir)):
         if not folder.is_dir():
             folder.mkdir(parents=True, exist_ok=True)
             created.append(f"{folder.name}/")

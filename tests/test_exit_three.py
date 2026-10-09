@@ -17,7 +17,7 @@ from unittest import mock
 
 import numpy as np
 
-from core import resource_policy as policy
+from core import resource_policy as policy, run_layout
 from meshing import mesh_sizing as sizing
 from tools import mesh_cli, mesh_menu
 
@@ -71,7 +71,7 @@ class MessageFormatTests(unittest.TestCase):
                 self.folder = folder
 
             def write_ccx_input_file(self):
-                (self.folder / "job.inp").write_text("*HEADING\n", encoding="utf-8")
+                run_layout.inp_file(self.folder, "job").write_text("*HEADING\n", encoding="utf-8")
 
         for reason, code in (("time_limit", "time_limit"), ("memory", "memory_exceeded")):
             stopped = subprocess.CompletedProcess(args=[], returncode=-15, stdout="", stderr="")

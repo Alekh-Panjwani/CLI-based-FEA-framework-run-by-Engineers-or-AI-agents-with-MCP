@@ -25,10 +25,10 @@ from unittest import mock
 
 import cli
 import view as view_module
+from core import run_layout
 from core.logging_setup import PipelineError
 from meshing import mesh_run_state, mesh_state
 from tagging import interactive, pick, resolve, run_record, setup_config, setup_run
-from tagging import paths as tag_paths
 from tests import _project_builder as builder
 from tests._scripted import typed
 
@@ -68,34 +68,33 @@ class HeadlessTagSettingTests(_Tmp):
         project = builder.geometry_only(self.root, "g")
         path = self.write(project, "first", config(tags=NEW))
         run_dir = path.parent
-        self.assertEqual(sorted(p.name for p in run_dir.iterdir()),
-                         ["run_config.py", "run_meta.json", "tagging"])
+        self.assertEqual(sorted(p.name for p in run_dir.iterdir()), builder.new_run_entries(run_dir))
         record = run_record.read_record(run_dir)
         self.assertEqual((record["kind"], record["tags_source"], record["sequence"]),
                          ("normal", "new", 1))
         self.assertEqual(run_record.previous_run(project), "first")
         self.assertEqual(sorted(p.name for p in project.iterdir()),
-                         ["geometry", "project_config.py", "runs"])      # no staging folder left
+                         builder.project_entries())      # no staging folder left
 
     def test_the_manifest_equals_what_the_coordinate_route_builds(self):
         project = builder.geometry_only(self.root, "g")
         path = self.write(project, "first", config(tags=NEW))
-        self.assertEqual(tag_paths.manifest_path(path.parent).read_bytes(),
+        self.assertEqual(run_layout.manifest_file(path.parent).read_bytes(),
                          builder._built_manifest("beam").read_bytes())
         # and through the real command route on a run that exists
         other = builder.make_project(self.root, "h", previous_run="r1")
         with redirect_stdout(io.StringIO()):
             self.assertEqual(pick.main([str(other), "--run", "r1", "--tag", "FIXED_END=1",
                                         "--tag", "LOAD_FACE=2"]), 0)
-        self.assertEqual(tag_paths.manifest_path(other / "runs" / "r1").read_bytes(),
-                         tag_paths.manifest_path(path.parent).read_bytes())
+        self.assertEqual(run_layout.manifest_file(run_layout.run_root(other, "r1")).read_bytes(),
+                         run_layout.manifest_file(path.parent).read_bytes())
 
     def test_edge_tags_and_a_name_over_several_faces(self):
         project = builder.geometry_only(self.root, "g")
         tags = {"new": {"faces": {"FIXED_END": [1], "LOAD_FACE": [2], "SIDES": [3, 4]},
                         "edges": {"EDGE_A": [1]}}}
         path = self.write(project, "first", config(tags=tags))
-        manifest = json.loads(tag_paths.manifest_path(path.parent).read_text())
+        manifest = json.loads(run_layout.manifest_file(path.parent).read_text())
         self.assertEqual(sorted(manifest["tags"]), ["EDGE_A", "FIXED_END", "LOAD_FACE", "SIDES"])
         self.assertEqual(len(manifest["tags"]["SIDES"]["members"]), 2)
         self.assertEqual(manifest["tags"]["EDGE_A"]["dim"], 1)
@@ -103,8 +102,8 @@ class HeadlessTagSettingTests(_Tmp):
             other = builder.make_project(self.root, "h", previous_run="r1")
             pick.main([str(other), "--run", "r1", "--tag", "FIXED_END=1", "--tag", "LOAD_FACE=2",
                        "--tag", "SIDES=3,4", "--tag-edge", "EDGE_A=1"])
-        self.assertEqual(tag_paths.manifest_path(other / "runs" / "r1").read_bytes(),
-                         tag_paths.manifest_path(path.parent).read_bytes())
+        self.assertEqual(run_layout.manifest_file(run_layout.run_root(other, "r1")).read_bytes(),
+                         run_layout.manifest_file(path.parent).read_bytes())
 
     def test_explicit_new_beats_the_replicate_default_when_a_previous_run_exists(self):
         project = builder.make_project(self.root, "g", previous_run="prev")
@@ -117,8 +116,8 @@ class HeadlessTagSettingTests(_Tmp):
             path = self.write(project, f"r{index}", cfg)
             self.assertEqual(run_record.read_record(path.parent)["tags_source"],
                              "prev" if index == 0 else "r0")
-            self.assertEqual(tag_paths.manifest_path(path.parent).read_bytes(),
-                             tag_paths.manifest_path(project / "runs" / "prev").read_bytes())
+            self.assertEqual(run_layout.manifest_file(path.parent).read_bytes(),
+                             run_layout.manifest_file(run_layout.run_root(project, "prev")).read_bytes())
 
     def test_replicate_with_none_refuses_and_names_the_headless_route(self):
         for cfg in (config(tags="replicate"), config()):
@@ -171,7 +170,7 @@ class HeadlessTagSettingTests(_Tmp):
         with self.assertRaises(setup_config.ConfigRefused) as ctx:
             self.write(project, "first", cfg)
         self.assertIn("LOAD_FACE", str(ctx.exception))
-        self.assertFalse((project / "runs").exists())
+        self.assertFalse(run_layout.runs_dir(project).exists())
 
     def test_every_problem_is_listed_at_once(self):
         project = builder.geometry_only(self.root, "g")
@@ -188,18 +187,18 @@ class HeadlessTagSettingTests(_Tmp):
                 with mock.patch.object(run_record, target, side_effect=RuntimeError("boom")), \
                         self.assertRaises(RuntimeError):
                     self.write(project, "first", config(tags=NEW))
-                self.assertEqual(os.listdir(project / "runs"), [])
+                self.assertEqual(os.listdir(run_layout.runs_dir(project)), [])
                 self.assertEqual(sorted(p.name for p in project.iterdir()),
-                                 ["geometry", "project_config.py", "runs"])
+                                 builder.project_entries())
 
     def test_a_failure_while_replicating_leaves_no_folder(self):
         project = builder.make_project(self.root, "g", previous_run="prev")
         with mock.patch.object(run_record, "replicate_manifest", side_effect=OSError("disk")), \
                 self.assertRaises(OSError):
             self.write(project, "second", config())
-        self.assertEqual(os.listdir(project / "runs"), ["prev"])
+        self.assertEqual(os.listdir(run_layout.runs_dir(project)), ["prev"])
         self.assertEqual(sorted(p.name for p in project.iterdir()),
-                         ["geometry", "project_config.py", "runs"])
+                         builder.project_entries())
 
     def test_a_stale_staging_folder_of_an_interrupted_attempt_is_cleared(self):
         project = builder.geometry_only(self.root, "g")
@@ -214,8 +213,8 @@ class HeadlessTagSettingTests(_Tmp):
         self.write(project, "first", config(tags=NEW))
         with redirect_stdout(io.StringIO()):
             mesh_menu.build_run_mesh(project, "first", "tet", 10.0)
-        run_dir = project / "runs" / "first"
-        inputs = json.loads((run_dir / "mesh.mesh_inputs.json").read_text())
+        run_dir = run_layout.run_root(project, "first")
+        inputs = json.loads(run_layout.mesh_inputs_file(run_dir).read_text())
         self.assertEqual(inputs["manifest_hash"],
                          mesh_state._hash_file(builder._built_manifest("beam")))
         self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.CURRENT)
@@ -236,18 +235,18 @@ class HeadlessTagSettingTests(_Tmp):
         refused = command("first", bad)
         self.assertEqual(refused.returncode, 1)
         self.assertIn("REFUSED", refused.stdout + refused.stderr)
-        self.assertFalse((project / "runs" / "first").exists())
+        self.assertFalse(run_layout.run_root(project, "first").exists())
         done = command("first", good)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("Written:", done.stdout)
-        self.assertTrue((project / "runs" / "first" / "run_config.py").is_file())
+        self.assertTrue(run_layout.config_file(run_layout.run_root(project, "first")).is_file())
 
 
 class NoOrphanTests(_Tmp):
     def setUp(self):
         super().setUp()
         self.project = builder.make_project(self.root, "p", previous_run="r1")
-        self.runs_before = sorted(os.listdir(self.project / "runs"))
+        self.runs_before = sorted(os.listdir(run_layout.runs_dir(self.project)))
 
     def assertRefusedWithoutAFolder(self, call, name="NEW"):
         with self.assertRaises(PipelineError) as ctx:
@@ -256,8 +255,8 @@ class NoOrphanTests(_Tmp):
         self.assertIn("does not exist as a complete run", text)
         self.assertIn("fea setup <project> <run> --config FILE.json", text)
         self.assertIn('"tags" setting', text)
-        self.assertEqual(sorted(os.listdir(self.project / "runs")), self.runs_before)
-        self.assertFalse((self.project / "runs" / name).exists())
+        self.assertEqual(sorted(os.listdir(run_layout.runs_dir(self.project))), self.runs_before)
+        self.assertFalse(run_layout.run_root(self.project, name).exists())
 
     def test_pick_refuses_a_run_that_does_not_exist(self):
         self.assertRefusedWithoutAFolder(lambda: pick.main(
@@ -273,7 +272,7 @@ class NoOrphanTests(_Tmp):
             lambda: interactive.main([str(self.project), "--run", "NEW"]))
 
     def test_a_folder_that_is_only_a_leftover_is_not_a_run_either(self):
-        (self.project / "runs" / "NEW" / "tagging").mkdir(parents=True)
+        run_layout.setup_dir(run_layout.run_root(self.project, "NEW")).mkdir(parents=True)
         before = tree(self.project)
         with self.assertRaises(PipelineError) as ctx:
             pick.main([str(self.project), "--run", "NEW", "--tag", "FIXED_END=1"])
@@ -281,11 +280,11 @@ class NoOrphanTests(_Tmp):
         self.assertEqual(tree(self.project), before)
 
     def test_the_internal_call_behind_the_pick_still_works_on_a_new_folder(self):
-        new = self.project / "runs" / "NEW"
+        new = run_layout.run_root(self.project, "NEW")
         new.mkdir()
         with redirect_stdout(io.StringIO()):
             pick.record_tags(self.project, new, ["FIXED_END=1", "LOAD_FACE=2"], [])
-        self.assertTrue(tag_paths.manifest_exists(new))
+        self.assertTrue(run_layout.manifest_exists(new))
 
     def test_list_stays_runnable_without_a_run_and_writes_nothing(self):
         before = tree(self.project)
@@ -365,7 +364,7 @@ class RunNamedExplicitlyTests(_Tmp):
 class NonTerminalTests(_Tmp):
     def test_the_pick_is_not_launched_without_a_terminal(self):
         project = builder.make_project(self.root, "p", previous_run="r1")
-        run_dir = project / "runs" / "r1"
+        run_dir = run_layout.run_root(project, "r1")
         before = tree(project)
         launched = []
         with mock.patch.object(interactive, "_stdin_is_terminal", lambda: False), \
@@ -391,7 +390,7 @@ class NonTerminalTests(_Tmp):
             setup_run.setup_run(project)
         self.assertEqual(launched, [])
         self.assertIn("needs a terminal", str(ctx.exception))
-        self.assertEqual(os.listdir(project / "runs"), [])
+        self.assertEqual(os.listdir(run_layout.runs_dir(project)), [])
 
     def test_a_real_process_with_closed_input_launches_nothing(self):
         project = builder.geometry_only(self.root, "empty")
@@ -417,7 +416,7 @@ class NonTerminalTests(_Tmp):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("needs a terminal", done.stdout + done.stderr)
         self.assertNotEqual(done.returncode, 99)
-        self.assertEqual(os.listdir(project / "runs"), [])
+        self.assertEqual(os.listdir(run_layout.runs_dir(project)), [])
 
     def test_the_check_is_only_a_terminal_test(self):
         class Closed:
@@ -445,25 +444,25 @@ class LeftoverRuleTests(_Tmp):
 
     REMOVABLE = {
         "an empty folder": lambda d: d.mkdir(),
-        "an empty tagging folder": lambda d: (d / "tagging").mkdir(parents=True),
+        "an empty tagging folder": lambda d: run_layout.setup_dir(d).mkdir(parents=True),
         "a tagging folder with a manifest": lambda d: (
-            (d / "tagging").mkdir(parents=True),
-            (d / "tagging" / "tag_manifest.json").write_text("{}"),
-            (d / "tagging" / "_tagging.geo").write_text("x")),
+            run_layout.setup_dir(d).mkdir(parents=True),
+            run_layout.manifest_file(d).write_text("{}"),
+            run_layout.tagging_geo_file(d).write_text("x")),
     }
     KEPT = {
-        "a run_config.py": lambda d: (d.mkdir(), (d / "run_config.py").write_text("x")),
-        "a run_meta.json": lambda d: ((d / "tagging").mkdir(parents=True),
-                                      (d / "run_meta.json").write_text("{}")),
-        "an empty results folder": lambda d: ((d / "tagging").mkdir(parents=True),
-                                              (d / "results").mkdir()),
-        "a result file": lambda d: ((d / "results").mkdir(parents=True),
-                                    (d / "results" / "x.frd").write_text("x")),
-        "an extra file next to tagging": lambda d: ((d / "tagging").mkdir(parents=True),
+        "a run_config.py": lambda d: (d.mkdir(), run_layout.config_file(d).write_text("x")),
+        "a run_meta.json": lambda d: (run_layout.setup_dir(d).mkdir(parents=True),
+                                      run_layout.record_file(d).write_text("{}")),
+        "an empty results folder": lambda d: (run_layout.setup_dir(d).mkdir(parents=True),
+                                              run_layout.results_dir(d).mkdir()),
+        "a result file": lambda d: (run_layout.results_dir(d).mkdir(parents=True),
+                                    run_layout.frd_file(run_layout.results_dir(d), "x").write_text("x")),
+        "an extra file next to tagging": lambda d: (run_layout.setup_dir(d).mkdir(parents=True),
                                                     (d / "notes.txt").write_text("x")),
-        "a file named tagging": lambda d: (d.mkdir(), (d / "tagging").write_text("x")),
-        "a mesh file": lambda d: ((d / "tagging").mkdir(parents=True),
-                                  (d / "mesh.msh").write_text("x")),
+        "a file named tagging": lambda d: (d.mkdir(), run_layout.setup_dir(d).write_text("x")),
+        "a mesh file": lambda d: (run_layout.setup_dir(d).mkdir(parents=True),
+                                  run_layout.mesh_file(d).write_text("x")),
     }
 
     def project(self):
@@ -487,18 +486,18 @@ class LeftoverRuleTests(_Tmp):
         for label, make in self.REMOVABLE.items():
             with self.subTest(label):
                 project = self.project()
-                make(project / "runs" / "first")
+                make(run_layout.run_root(project, "first"))
                 text = self.new_run(project, "first")
                 self.assertEqual(text.count("Removed the leftover folder runs/first"), 1)
-                self.assertTrue((project / "runs" / "first" / "run_config.py").is_file())
-                self.assertEqual(sorted(p.name for p in (project / "runs" / "first").iterdir()),
-                                 ["run_config.py", "run_meta.json", "tagging"])
+                self.assertTrue(run_layout.config_file(run_layout.run_root(project, "first")).is_file())
+                first = run_layout.run_root(project, "first")
+                self.assertEqual(sorted(p.name for p in first.iterdir()), builder.new_run_entries(first))
 
     def test_interactive_kept(self):
         for label, make in self.KEPT.items():
             with self.subTest(label):
                 project = self.project()
-                make(project / "runs" / "first")
+                make(run_layout.run_root(project, "first"))
                 before = tree(project)
                 text = self.refused_run(project, "first")
                 self.assertIn("already exists", text)
@@ -508,19 +507,19 @@ class LeftoverRuleTests(_Tmp):
     def test_interactive_a_symbolic_link_is_never_removed(self):
         project = self.project()
         elsewhere = self.root / "elsewhere"
-        (elsewhere / "tagging").mkdir(parents=True)
-        (elsewhere / "tagging" / "keep.txt").write_text("x")
-        (project / "runs" / "first").symlink_to(elsewhere, target_is_directory=True)
+        run_layout.setup_dir(elsewhere).mkdir(parents=True)
+        (run_layout.setup_dir(elsewhere) / "keep.txt").write_text("x")
+        run_layout.run_root(project, "first").symlink_to(elsewhere, target_is_directory=True)
         before, outside = tree(project), tree(elsewhere)
         text = self.refused_run(project, "first")
         self.assertNotIn("Removed the leftover", text)
         self.assertEqual(tree(project), before)
         self.assertEqual(tree(elsewhere), outside)
-        self.assertTrue((project / "runs" / "first").is_symlink())
+        self.assertTrue(run_layout.run_root(project, "first").is_symlink())
 
     def test_a_cancel_before_the_folder_is_made_deletes_nothing(self):
         project = self.project()
-        (project / "runs" / "first" / "tagging").mkdir(parents=True)
+        run_layout.setup_dir(run_layout.run_root(project, "first")).mkdir(parents=True)
         before = tree(project)
         for answers in (("first", "/q"), ("first", "", "/q"), ("first",)):
             with mock.patch("viewing.gmsh_viewer.view_geometry", lambda *a, **k: None), \
@@ -530,15 +529,15 @@ class LeftoverRuleTests(_Tmp):
 
     def test_a_leftover_name_is_offered_by_no_existing_name_check(self):
         project = self.project()
-        (project / "runs" / "first").mkdir()
-        (project / "runs" / "taken" / "tagging").mkdir(parents=True)
-        (project / "runs" / "taken" / "run_config.py").write_text("x")
+        run_layout.run_root(project, "first").mkdir()
+        run_layout.setup_dir(run_layout.run_root(project, "taken")).mkdir(parents=True)
+        run_layout.config_file(run_layout.run_root(project, "taken")).write_text("x")
         self.assertEqual(sorted(run_record.taken_run_names(project)), ["prev", "taken"])
 
     def test_a_new_tags_pick_removes_the_leftover_before_the_folder_is_made(self):
         project = self.project()
-        (project / "runs" / "third" / "tagging").mkdir(parents=True)
-        (project / "runs" / "third" / "tagging" / "old.json").write_text("{}")
+        run_layout.setup_dir(run_layout.run_root(project, "third")).mkdir(parents=True)
+        (run_layout.setup_dir(run_layout.run_root(project, "third")) / "old.json").write_text("{}")
         seen = []
 
         def stand_in(project_dir, run_dir):
@@ -552,26 +551,26 @@ class LeftoverRuleTests(_Tmp):
             setup_run.setup_run(project)
         self.assertEqual(seen, [[]])                        # the old tagging folder is gone
         self.assertIn("Removed the leftover folder runs/third", out.getvalue())
-        self.assertFalse((project / "runs" / "third" / "tagging" / "old.json").exists())
+        self.assertFalse((run_layout.setup_dir(run_layout.run_root(project, "third")) / "old.json").exists())
 
     # ---- the headless route
     def test_headless_removable(self):
         for label, make in self.REMOVABLE.items():
             with self.subTest(label):
                 project = self.project()
-                make(project / "runs" / "first")
+                make(run_layout.run_root(project, "first"))
                 out = io.StringIO()
                 with redirect_stdout(out):
                     setup_config.write_run_from_config(project, "first", config())
                 self.assertEqual(out.getvalue().count("Removed the leftover folder runs/first"), 1)
-                self.assertEqual(sorted(p.name for p in (project / "runs" / "first").iterdir()),
-                                 ["run_config.py", "run_meta.json", "tagging"])
+                first = run_layout.run_root(project, "first")
+                self.assertEqual(sorted(p.name for p in first.iterdir()), builder.new_run_entries(first))
 
     def test_headless_kept(self):
         for label, make in self.KEPT.items():
             with self.subTest(label):
                 project = self.project()
-                make(project / "runs" / "first")
+                make(run_layout.run_root(project, "first"))
                 before = tree(project)
                 with self.assertRaises(setup_config.ConfigRefused) as ctx:
                     self.write(project, "first", config())
@@ -581,8 +580,8 @@ class LeftoverRuleTests(_Tmp):
     def test_headless_a_symbolic_link_is_never_removed(self):
         project = self.project()
         elsewhere = self.root / "elsewhere"
-        (elsewhere / "tagging").mkdir(parents=True)
-        (project / "runs" / "first").symlink_to(elsewhere, target_is_directory=True)
+        run_layout.setup_dir(elsewhere).mkdir(parents=True)
+        run_layout.run_root(project, "first").symlink_to(elsewhere, target_is_directory=True)
         before, outside = tree(project), tree(elsewhere)
         with self.assertRaises(setup_config.ConfigRefused):
             self.write(project, "first", config())
@@ -591,7 +590,7 @@ class LeftoverRuleTests(_Tmp):
 
     def test_headless_a_refused_configuration_leaves_the_leftover_alone(self):
         project = self.project()
-        (project / "runs" / "first" / "tagging").mkdir(parents=True)
+        run_layout.setup_dir(run_layout.run_root(project, "first")).mkdir(parents=True)
         before = tree(project)
         with self.assertRaises(setup_config.ConfigRefused):
             self.write(project, "first", config(material="no_such_material"))
@@ -600,10 +599,10 @@ class LeftoverRuleTests(_Tmp):
     def test_the_removal_stays_inside_the_runs_folder(self):
         project = self.project()
         with mock.patch.object(run_record, "remove_tree") as remover:
-            (project / "runs" / "first").mkdir()
+            run_layout.run_root(project, "first").mkdir()
             run_record.remove_leftover_run_folder(project, "first", say=lambda line: None)
         args, kwargs = remover.call_args
-        self.assertEqual(Path(kwargs["allowed_root"]), project / "runs")
+        self.assertEqual(Path(kwargs["allowed_root"]), run_layout.runs_dir(project))
 
     def test_the_shared_function_is_the_only_copy(self):
         for module in (setup_run, setup_config):
@@ -620,7 +619,7 @@ class KindRuleTests(_Tmp):
         self.count = getattr(self, "count", 0) + 1
         project = builder.make_project(self.root, f"p{self.count}", previous_run="good")
         builder.write_run(project, "bad")
-        (project / "runs" / "bad" / "run_meta.json").write_text(body)
+        run_layout.record_file(run_layout.run_root(project, "bad")).write_text(body)
         return project
 
     def test_a_kind_that_is_not_a_string_is_invalid_and_warned_about_once(self):
@@ -631,7 +630,7 @@ class KindRuleTests(_Tmp):
                 lines = []
                 self.assertEqual(run_record.previous_run(project, warn=lines.append), "good")
                 self.assertEqual(lines, [self.WARNING])
-                self.assertIsNone(run_record.read_record(project / "runs" / "bad"))
+                self.assertIsNone(run_record.read_record(run_layout.run_root(project, "bad")))
 
     def test_a_record_without_a_kind_is_invalid(self):
         project = self.project_with('{"sequence": 9}')
@@ -653,7 +652,7 @@ class KindRuleTests(_Tmp):
         lines = []
         self.assertEqual(run_record.previous_run(project, warn=lines.append), "good")
         self.assertEqual(lines, [self.WARNING])
-        self.assertIsNone(run_record.read_record(project / "runs" / "bad"))
+        self.assertIsNone(run_record.read_record(run_layout.run_root(project, "bad")))
 
     def test_the_known_kinds_are_listed_in_one_place_and_all_are_valid(self):
         self.assertEqual(set(run_record.KNOWN_KINDS), {"normal", "copy", "convergence_child"})
@@ -664,7 +663,7 @@ class KindRuleTests(_Tmp):
                 lines = []
                 run_record.previous_run(project, warn=lines.append)
                 self.assertEqual(lines, [])
-                self.assertEqual(run_record.read_record(project / "runs" / "bad")["kind"], kind)
+                self.assertEqual(run_record.read_record(run_layout.run_root(project, "bad"))["kind"], kind)
 
     def test_only_normal_and_copy_runs_are_tag_sources_the_child_kind_is_valid_but_skipped(self):
         for kind, expected in (("normal", "bad"), ("copy", "bad"), ("convergence_child", "good")):

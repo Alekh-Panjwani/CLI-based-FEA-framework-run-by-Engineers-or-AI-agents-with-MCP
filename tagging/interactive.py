@@ -39,11 +39,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from core import prompts
+from core import prompts, run_layout
 from core.logging_setup import PipelineError, get_logger
 from meshing import gmsh_import
 from tagging import fingerprint
-from tagging import paths as tag_paths
 from tagging import run_record
 from viewing import native_gmsh
 
@@ -109,7 +108,7 @@ def _existing_group_lines(run_dir: Path, step_path: Path) -> list[str]:
     round trip, and can be added to. Without this, correcting one face would
     mean re-selecting every other one.
     """
-    manifest_path = tag_paths.manifest_path(run_dir)
+    manifest_path = run_layout.manifest_file(run_dir)
     if not manifest_path.is_file():
         return []
 
@@ -364,7 +363,7 @@ def tag_interactively(project_dir: Path, run_dir: Path) -> dict[str, Any]:
             f"{run_record.HEADLESS_ROUTE}."
         )
 
-    geo_path = tag_paths.tag_dir(run_dir) / "_tagging.geo"
+    geo_path = run_layout.tagging_geo_file(run_dir)
     existing = _existing_group_lines(run_dir, step_path)
     _write_tagging_geo(step_path, geo_path, existing=existing)
     if existing:
@@ -414,7 +413,7 @@ def tag_interactively(project_dir: Path, run_dir: Path) -> dict[str, Any]:
             "unchanged."
         )
 
-    manifest_path = tag_paths.manifest_path(run_dir)
+    manifest_path = run_layout.manifest_file(run_dir)
     fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)
     print(f"  Written to {manifest_path}")
     print()

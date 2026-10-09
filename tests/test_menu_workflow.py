@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 import cli
-from core import prompts
+from core import prompts, run_layout
 from meshing import mesh_run_state
 from tests._scripted import typed
 from tests.test_menu_unreadable_config import _two_run_project
@@ -62,11 +62,11 @@ def full_project(root: Path):
     """run1: tagged, meshed (current), solved, with a summary and a saved report; run2: tagged,
     meshed. The project has a STEP file."""
     proj = _two_run_project(root)
-    run1 = proj.project_dir / "runs" / "run1"
-    (run1 / "results").mkdir()
-    (run1 / "results" / "proj_run1.frd").write_text("frd")
-    (run1 / "run_summary.txt").write_text("summary\n")
-    (run1 / "report_run1.html").write_text("<html></html>")
+    run1 = run_layout.run_root(proj.project_dir, "run1")
+    run_layout.results_dir(run1).mkdir()
+    run_layout.frd_file(run_layout.results_dir(run1), "proj_run1").write_text("frd")
+    run_layout.summary_file(run1).write_text("summary\n")
+    run_layout.report_file(run1, "run1").write_text("<html></html>")
     return proj
 
 
@@ -126,7 +126,7 @@ class OrderAndHeadingsTests(_Screens):
         self.assertEqual(set(headings.values()), {"SETUP", "MESH", "SOLVE"})
 
     def test_a_run_without_a_mesh_has_no_solve_group(self):
-        (self.proj.project_dir / "runs" / "run2" / "mesh.msh").unlink()
+        run_layout.mesh_file(run_layout.run_root(self.proj.project_dir, "run2")).unlink()
         _, options, headings, _ = self.screen(cli.run_menu, "proj", "run2")
         self.assertNotIn("run", [key for key, _ in options])
         self.assertNotIn("mesh", [key for key, _ in options])
@@ -134,7 +134,7 @@ class OrderAndHeadingsTests(_Screens):
 
     def test_a_project_without_runs(self):
         for run in ("run1", "run2"):
-            (self.proj.project_dir / "runs" / run / "run_config.py").unlink()
+            run_layout.config_file(run_layout.run_root(self.proj.project_dir, run)).unlink()
         _, options, headings, _ = self.screen(cli.project_menu, "proj")
         self.assertEqual([key for key, _ in options], ["setup", "geometry", "delete_project"])
         self.assertEqual(headings, {"setup": "RUN", "geometry": "OTHERS"})
@@ -157,7 +157,7 @@ class OrderAndHeadingsTests(_Screens):
 
     def test_a_run_without_tags_offers_to_tag_but_not_to_check_or_remove(self):
         import shutil
-        shutil.rmtree(self.proj.project_dir / "runs" / "run2" / "tagging")
+        shutil.rmtree(run_layout.setup_dir(run_layout.run_root(self.proj.project_dir, "run2")))
         _, options, _, _ = self.screen(cli.setup_menu, "proj", "run2")
         keys = [key for key, _ in options]
         self.assertIn("tag", keys)
@@ -321,13 +321,12 @@ class CapabilityMapTests(_Screens):
 
 class EditBlockOnTheSetupScreenTests(unittest.TestCase):
     def test_the_editing_entries_stay_visible_on_a_solved_run_and_refuse(self):
-        from tagging import paths as tag_paths
         from tests import _project_builder as builder
         with tempfile.TemporaryDirectory() as tmp:
             project = builder.make_project(Path(tmp), "beamcopy", previous_run="r1")
-            run_dir = project / "runs" / "r1"
-            (run_dir / "results").mkdir()
-            (run_dir / "results" / "beamcopy_r1.frd").write_text("frd")
+            run_dir = run_layout.run_root(project, "r1")
+            run_layout.results_dir(run_dir).mkdir()
+            run_layout.frd_file(run_layout.results_dir(run_dir), "beamcopy_r1").write_text("frd")
             with mock.patch.object(cli, "PROJECTS_DIR", Path(tmp)):
                 seen = []
                 with redirect_stdout(io.StringIO()), mock.patch.object(
@@ -336,13 +335,13 @@ class EditBlockOnTheSetupScreenTests(unittest.TestCase):
                     cli.setup_menu("beamcopy", "r1")
                 self.assertEqual([key for key, _ in seen[0]][0], "edit_setup")
                 self.assertEqual([key for key, _ in seen[1]], SETUP_ORDER)
-                before = tag_paths.manifest_path(run_dir).read_bytes()
+                before = run_layout.manifest_file(run_dir).read_bytes()
                 out = io.StringIO()
                 with redirect_stdout(out):
                     cli.untag_menu("beamcopy", "r1")
                 self.assertIn("This run has results. Create a new run to change its tags.",
                               out.getvalue())
-                self.assertEqual(tag_paths.manifest_path(run_dir).read_bytes(), before)
+                self.assertEqual(run_layout.manifest_file(run_dir).read_bytes(), before)
 
 
 class HeadingsOfTheChooserTests(unittest.TestCase):

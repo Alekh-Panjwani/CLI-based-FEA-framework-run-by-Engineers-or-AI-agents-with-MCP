@@ -115,7 +115,7 @@ rec.check("W-012: the real remove_file passes the same 'gone afterwards' test", 
 # the study-delete site end to end: a study manifest that cannot be deleted
 proj = tmp / "projects" / "p"
 (proj / "runs" / "r").mkdir(parents=True)
-manifest = proj / "runs" / "r" / convergence.STUDY_MANIFEST_NAME
+manifest = proj / "runs" / "r" / "convergence_study.json"
 manifest.write_text('{"sizes": []}', encoding="utf-8")
 
 
@@ -135,7 +135,7 @@ else:
     original_unlink2 = Path.unlink
 
     def fake_unlink2(self, missing_ok=False):
-        if self.name == convergence.STUDY_MANIFEST_NAME:
+        if self.name == "convergence_study.json":
             raise PermissionError(13, "simulated lock")
         return original_unlink2(self, missing_ok=missing_ok)
 

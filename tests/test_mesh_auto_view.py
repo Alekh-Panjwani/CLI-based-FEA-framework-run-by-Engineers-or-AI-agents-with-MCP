@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import cli
-from core import prompts
+from core import prompts, run_layout
 from core.logging_setup import PipelineError
 from tests import _project_builder as builder
 from tests._scripted import typed
@@ -53,12 +53,12 @@ class _Menu(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.project = builder.make_project(self.root, "proj", previous_run="r1")
-        self.run_dir = self.project / "runs" / "r1"
+        self.run_dir = run_layout.run_root(self.project, "r1")
         self.built = []
 
     def leave_mesh_files(self, mesher="tet"):
-        (self.run_dir / "mesh.msh").write_text("mesh")
-        (self.run_dir / "mesh_state.json").write_text(STATE % mesher, encoding="utf-8")
+        run_layout.mesh_file(self.run_dir).write_text("mesh")
+        run_layout.mesh_state_file(self.run_dir).write_text(STATE % mesher, encoding="utf-8")
 
     def build_stub(self, fail=None):
         def build(project_dir, run, mesher, size):
@@ -103,7 +103,7 @@ class TetBuildTests(_Menu):
         text, viewer, scripted = self.drive(*self.ANSWERS)
         self.assertEqual(scripted.remaining, [])
         self.assertEqual(self.built, [("r1", "tet", 10.0)])
-        self.assertEqual(viewer.calls, [self.run_dir / "mesh.msh"])
+        self.assertEqual(viewer.calls, [run_layout.mesh_file(self.run_dir)])
         after = self.after(text, "Mesh built:")
         self.assertIn(BUILT_LINE, after)                  # the mesh status line, as today
         self.assertNotIn("Edit and regenerate", text)
@@ -226,7 +226,7 @@ class HexBuildTests(_Menu):
         text, viewer, scripted = self.drive(*self.ANSWERS, extra=self.hex_stubs())
         self.assertEqual(scripted.remaining, [])
         self.assertEqual(len(self.hex_built), 1)
-        self.assertEqual(viewer.calls, [self.run_dir / "mesh.msh"])     # once, not twice
+        self.assertEqual(viewer.calls, [run_layout.mesh_file(self.run_dir)])     # once, not twice
         self.assertIn("Hex mesh built:", text)
         self.assertNotIn("Edit and regenerate", text)
         after = self.after(text, "Hex mesh built:")
@@ -271,7 +271,7 @@ class CommandLineTests(_Menu):
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             code = mesh_cli.main([str(self.project), "r1", "--size", "10"])
         self.assertEqual(code, 0)
-        self.assertTrue((self.run_dir / "mesh.msh").is_file())
+        self.assertTrue(run_layout.mesh_file(self.run_dir).is_file())
         self.assertEqual(viewer.calls, [])
         self.assertEqual(launches, [])
 

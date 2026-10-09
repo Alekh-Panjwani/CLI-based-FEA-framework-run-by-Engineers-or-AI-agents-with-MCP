@@ -29,10 +29,10 @@ from typing import Any
 
 import gmsh as _gmsh
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 from meshing import gmsh_import
 from tagging import fingerprint
-from tagging import paths as tag_paths
 from viewing import geo_writer, native_gmsh
 
 log = get_logger(__name__)
@@ -151,7 +151,7 @@ def view_geometry(
         if show_tags:
             if run_dir is None:
                 raise PipelineError("run_dir is required when show_tags is True.")
-            manifest = fingerprint.load_manifest(tag_paths.require_manifest(run_dir))
+            manifest = fingerprint.load_manifest(run_layout.require_manifest(run_dir))
             resolved = fingerprint.resolve_tags(gmsh, manifest)
 
             print()
@@ -273,7 +273,7 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
 
         native = native_gmsh.find_native_gmsh()
         if native is not None:
-            geo_path = mesh_path.parent / "_view_mesh.geo"
+            geo_path = run_layout.mesh_view_geo_for_mesh(mesh_path)
             geo_writer.write_mesh_geo(mesh_path, geo_path, show_volume_edges=is_hex)
             native_gmsh.launch(native, geo_path)
             return

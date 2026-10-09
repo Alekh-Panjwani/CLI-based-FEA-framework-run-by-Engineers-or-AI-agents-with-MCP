@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core import prompts
+from core import prompts, run_layout
 from core.logging_setup import PipelineError
 from tagging import setup_run
 from tests._scripted import typed
@@ -75,7 +75,7 @@ class SetupFixture(unittest.TestCase):
 
     def assert_nothing_written(self, project):
         self.assertEqual(self.tree(project), self._before, "something was written or left behind")
-        self.assertFalse((project / "setup.log").exists())
+        self.assertFalse(run_layout.setup_log_file(project).exists())
 
 
 class NewSetupStepBackTests(SetupFixture):
@@ -137,7 +137,7 @@ class NewSetupStepBackTests(SetupFixture):
         answers = ["big", ""] + ["1", "3", "2", "-300", "2", "1", "5000", "6", "1", "1", "1"]
         with typed(*answers):
             setup_run.setup_run(project)
-        self.assertIn("NOTE:", (project / "setup.log").read_text())
+        self.assertIn("NOTE:", run_layout.setup_log_file(project).read_text())
 
     def test_hard_abort_by_end_of_input_still_writes_nothing(self):
         project = self.make_project()
@@ -186,12 +186,12 @@ class CancelledSetupIsNotAnErrorTests(SetupFixture):
 class EditStepBackTests(SetupFixture):
     def make_edit_project(self):
         project = self.make_project()
-        run_dir = project / "runs" / "r1"
+        run_dir = run_layout.run_root(project, "r1")
         run_dir.mkdir(parents=True)
         builder.install_tags(run_dir)
-        (run_dir / "run_config.py").write_text(
+        run_layout.config_file(run_dir).write_text(
             BASE_CONFIG + "\n" + VALIDATION_TEXT + "\n", encoding="utf-8")
-        return project, run_dir / "run_config.py"
+        return project, run_layout.config_file(run_dir)
 
     # FIXED_END role, LOAD_FACE role, axis, force, through, material,
     # symmetry, large deflection, "Overwrite it?" (2 = yes), write (1).
@@ -219,7 +219,7 @@ class EditStepBackTests(SetupFixture):
             with typed(*self.PLAIN[:depth], "/q"), self.assertRaises(prompts.ChainCancelled):
                 setup_run.setup_run(project, "r1", edit=True)
             self.assertEqual(config.read_bytes(), before)
-            self.assertFalse((project / "setup.log").exists())
+            self.assertFalse(run_layout.setup_log_file(project).exists())
 
     def test_slash_b_at_the_first_edit_question_cancels(self):
         project, config = self.make_edit_project()

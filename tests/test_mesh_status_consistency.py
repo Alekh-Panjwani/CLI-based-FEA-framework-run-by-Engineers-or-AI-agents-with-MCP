@@ -23,6 +23,7 @@ from unittest import mock
 
 import cli
 import run as run_module
+from core import run_layout
 from core.logging_setup import PipelineError
 from meshing import mesh_run_state
 from tests._scripted import typed
@@ -56,12 +57,12 @@ class Situation:
         self.proj = _two_run_project(root)
         self.name = name
         for run in ("run1", "run2"):
-            run_dir = self.proj.project_dir / "runs" / run
+            run_dir = run_layout.run_root(self.proj.project_dir, run)
             if name == "no_state":
-                (run_dir / "mesh_state.json").unlink()
-                (run_dir / "mesh.msh").unlink()
+                run_layout.mesh_state_file(run_dir).unlink()
+                run_layout.mesh_file(run_dir).unlink()
             elif name == "file_missing":
-                (run_dir / "mesh.msh").unlink()
+                run_layout.mesh_file(run_dir).unlink()
         if name == "stale":
             self.proj.write_project_config(30)
         elif name == "unreadable":

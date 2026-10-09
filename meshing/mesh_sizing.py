@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from core import resource_policy as policy
+from core import resource_policy as policy, run_layout
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
@@ -337,7 +337,7 @@ def run_kind(project_dir: Path, run_name: str) -> str:
     from solving.analysis_options import parse_analysis
     from tagging import copy_run
 
-    config = Path(project_dir) / "runs" / run_name / "run_config.py"
+    config = run_layout.config_file(run_layout.run_root(project_dir, run_name))
     if not config.is_file():
         raise PipelineError(
             f"No run_config.py at {config}. Write the run configuration first "

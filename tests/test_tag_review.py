@@ -13,9 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from core import prompts
+from core import prompts, run_layout
 from tagging import interactive
-from tagging import paths as tag_paths
 from tests._scripted import typed
 
 ENTRIES = {"A": {"dim": 2}, "B": {"dim": 2}}
@@ -64,8 +63,8 @@ class TagSessionWritesNothingWhenDiscardedTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         project = Path(tmp.name) / "proj"
         (project / "geometry").mkdir(parents=True)
-        run_dir = project / "runs" / "r1"
-        tag_paths.tag_dir(run_dir).mkdir(parents=True)
+        run_dir = run_layout.run_root(project, "r1")
+        run_layout.setup_dir(run_dir).mkdir(parents=True)
         (project / "geometry" / "p.step").write_text("x")
         fake_model = SimpleNamespace(model=SimpleNamespace(getEntities=lambda dim: [(2, 1)]))
         saved = self.saved = []

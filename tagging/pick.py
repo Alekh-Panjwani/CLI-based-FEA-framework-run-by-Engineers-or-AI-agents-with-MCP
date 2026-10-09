@@ -24,10 +24,10 @@ import argparse
 import sys
 from pathlib import Path
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger, setup_logging
 from meshing import gmsh_import
 from tagging import fingerprint
-from tagging import paths as tag_paths
 from tagging import run_record
 
 log = get_logger(__name__)
@@ -128,7 +128,7 @@ def record_tags(project_dir: Path, run_dir: Path, tag_args: list[str],
     that the run exists and does not apply the edit block, so only code that has already made
     those decisions calls it. Returns the manifest path."""
     entries, geometry_file = entries_for_project(project_dir, tag_args, tag_edge_args)
-    manifest_path = tag_paths.manifest_path(run_dir)
+    manifest_path = run_layout.manifest_file(run_dir)
     fingerprint.save_manifest(manifest_path, entries, geometry_file=geometry_file)
     return manifest_path
 
@@ -210,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
 
         entries = build_entries(faces, edges, args.tag, args.tag_edge)
 
-        manifest_path = tag_paths.manifest_path(run_dir)
+        manifest_path = run_layout.manifest_file(run_dir)
         fingerprint.save_manifest(manifest_path, entries, geometry_file=step_path.name)
         print(f"\nManifest written: {manifest_path}\n")
         return 0

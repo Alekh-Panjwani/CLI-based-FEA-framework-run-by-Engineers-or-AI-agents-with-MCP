@@ -41,6 +41,7 @@ import warnings
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 from viewing import fields as field_catalogue
 
@@ -70,7 +71,7 @@ def run_is_nlgeom(run_dir: Path) -> bool:
     """
     import importlib.util
 
-    config_path = Path(run_dir) / "run_config.py"
+    config_path = run_layout.config_file(run_dir)
     if not config_path.is_file():
         return False
     try:

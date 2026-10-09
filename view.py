@@ -67,6 +67,7 @@ PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from core import run_layout  # noqa: E402
 from core.logging_setup import PipelineError, setup_logging  # noqa: E402
 
 
@@ -104,7 +105,7 @@ def load_run_material(run_dir: Path) -> dict | None:
     skipped, not that viewing fails. Looking at a picture should never be
     blocked by a configuration problem.
     """
-    config_path = Path(run_dir) / "run_config.py"
+    config_path = run_layout.config_file(run_dir)
     if not config_path.is_file():
         return None
     try:
@@ -122,7 +123,7 @@ def load_run_material(run_dir: Path) -> dict | None:
 
 def load_equilibrium_report(results_dir: Path) -> str | None:
     """Read the equilibrium check saved when this run was solved."""
-    path = Path(results_dir) / "equilibrium.txt"
+    path = run_layout.equilibrium_file(results_dir)
     if not path.is_file():
         return None
     return path.read_text(encoding="utf-8")
@@ -131,10 +132,10 @@ def load_equilibrium_report(results_dir: Path) -> str | None:
 def find_frd(results_dir: Path, jobname: str | None = None) -> Path:
     results_dir = Path(results_dir)
     if jobname is not None:
-        candidate = results_dir / f"{jobname}.frd"
+        candidate = run_layout.frd_file(results_dir, jobname)
         if candidate.is_file():
             return candidate
-        others = sorted(p.name for p in results_dir.glob("*.frd"))
+        others = [p.name for p in run_layout.frd_files(results_dir)]
         if others:
             print(
                 f"  Note: ignoring {len(others)} .frd file(s) in this results "
@@ -145,7 +146,7 @@ def find_frd(results_dir: Path, jobname: str | None = None) -> Path:
             f"No .frd file named '{jobname}.frd' in {results_dir}. Run the "
             f"analysis first."
         )
-    candidates = sorted(results_dir.glob("*.frd"))
+    candidates = run_layout.frd_files(results_dir)
     if not candidates:
         raise PipelineError(
             f"No .frd result file in {results_dir}. Run the analysis first."
@@ -229,8 +230,8 @@ def main(argv: list[str] | None = None) -> int:
             f"    python view.py {args.project_dir} run_01 --results"
         )
 
-    run_dir = project_dir / "runs" / args.run_name if args.run_name else None
-    results_dir = run_dir / "results" if run_dir else None
+    run_dir = run_layout.run_root(project_dir, args.run_name) if args.run_name else None
+    results_dir = run_layout.results_dir(run_dir) if run_dir else None
 
     # ------------------------------------------------------------ geometry
     if args.geometry:
@@ -243,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             project_dir, args.run_name, "fea view <project> <run> --tags")
         gmsh_viewer.view_geometry(
             step_path=find_step_file(project_dir),
-            run_dir=project_dir / "runs" / tags_run_name,
+            run_dir=run_layout.run_root(project_dir, tags_run_name),
             show_tags=True,
             show_labels=False,
         )
@@ -252,17 +253,16 @@ def main(argv: list[str] | None = None) -> int:
     # ---------------------------------------------------------------- mesh
     if args.mesh:
         from viewing import gmsh_viewer
-        gmsh_viewer.view_mesh(run_dir / "mesh.msh", show_quality=args.quality)
+        gmsh_viewer.view_mesh(run_layout.mesh_file(run_dir), show_quality=args.quality)
         return 0
 
     # ------------------------------------------------------------- results
-    from core.names import solver_jobname
     from viewing import vtu_export
 
     if not results_dir.is_dir():
         raise PipelineError(f"No results directory at {results_dir}. Run the analysis first.")
 
-    solve_failed_marker = results_dir / "SOLVE_FAILED.txt"
+    solve_failed_marker = run_layout.solve_failed_file(results_dir)
     if solve_failed_marker.is_file():
         raise PipelineError(
             f"The last solve for this run failed. The results folder holds only "
@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             f"See {solve_failed_marker} for the error, and re-run the analysis."
         )
 
-    jobname = solver_jobname(project_dir, args.run_name) if args.run_name else None
+    jobname = run_layout.jobname(project_dir, args.run_name) if args.run_name else None
 
     try:
         vtu_path = vtu_export.find_vtu(results_dir, jobname=jobname)
@@ -326,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
             show_undeformed = (
                 saved["show_undeformed"] if (saved and args.scale is None) else not args.no_undeformed
             )
-            png_path = run_dir / f"render_{run_name}_{key}.png"
+            png_path = run_layout.render_file(run_dir, key, run_name)
             info = quick_view.render_isometric_png(
                 vtu_path=vtu_path,
                 png_path=png_path,
@@ -338,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             info["scale_source"] = scale_source
             info["increment_caption"] = caption
-            info["png_name"] = png_path.name
+            info["png_name"] = run_layout.link_from_report(run_dir, png_path)
             field_renders.append(info)
 
         report_writer.write_report(
@@ -392,7 +392,8 @@ def _frd_for(results_dir: Path, jobname: str | None) -> Path:
     """The .frd this run's own jobname should have, for fingerprinting -
     does not need to exist yet for the caller's purposes (view_settings
     treats a missing file as unconditionally stale)."""
-    return Path(results_dir) / f"{jobname}.frd" if jobname else Path(results_dir) / "missing.frd"
+    return (run_layout.frd_file(results_dir, jobname) if jobname
+            else Path(results_dir) / "missing.frd")
 
 
 def _parse_field_list(raw: str, results_dir: Path, vtu_path: Path) -> list[str]:

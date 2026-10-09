@@ -42,11 +42,10 @@ PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import pipeline_config as cfg  # noqa: E402
+from core import pipeline_config as cfg, run_layout  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop  # noqa: E402
 from core.materials import material_loader  # noqa: E402
-from core.names import solver_jobname  # noqa: E402
 from solving.analysis_options import (  # noqa: E402
     check_material_matches_analysis,
     parse_analysis,
@@ -170,7 +169,7 @@ def run(
     from postprocessing import run_summary
 
     project_dir = Path(project_dir).resolve()
-    run_dir = project_dir / "runs" / run_name
+    run_dir = run_layout.run_root(project_dir, run_name)
     collector = _WarningCollector()
     rec: dict = {"project": project_dir.name, "run": run_name, "_collector": collector}
     logging.getLogger().addHandler(collector)
@@ -194,7 +193,7 @@ def run(
                 if not export_vtu:
                     raise PipelineError("the HTML report needs the .vtu export (--no-vtu was given)")
                 _write_report(project_dir, run_name)
-                rec["report_note"] = f"HTML report: report_{run_name}.html (written without opening a browser)."
+                rec["report_note"] = f"HTML report: {run_layout.report_file(run_dir, run_name).name} (written without opening a browser)."
             except Exception as exc:  # noqa: BLE001 - the report is never load-bearing
                 rec["report_note"] = f"HTML report NOT written: {exc}"
                 log.warning("HTML report not written: %s", exc)
@@ -256,19 +255,19 @@ def _run_core(
     quiet: bool,
     rec: dict,
 ) -> int:
-    run_dir = project_dir / "runs" / run_name
-    results_dir = run_dir / "results"
+    run_dir = run_layout.run_root(project_dir, run_name)
+    results_dir = run_layout.results_dir(run_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
     # A failed solve must be unmistakable from outside this process (e.g. to
     # view.py, run later and separately) - not just absent from a clean exit
     # code nobody checked. Cleared at the start of every run so a SUCCESSFUL
     # re-run of a previously-failed one removes the stale marker.
-    solve_failed_marker = results_dir / "SOLVE_FAILED.txt"
+    solve_failed_marker = run_layout.solve_failed_file(results_dir)
     solve_failed_marker.unlink(missing_ok=True)
 
     import logging as _logging
-    pipeline_log = run_dir / f"pipeline_{run_name}.log"
+    pipeline_log = run_layout.pipeline_log_file(run_dir, run_name)
     setup_logging(pipeline_log,
                   level=_logging.ERROR if quiet else _logging.INFO,
                   verbose=verbose)
@@ -283,17 +282,15 @@ def _run_core(
     log.stage("Unit system: %s", cfg.UNIT_SYSTEM)
     log.stage("=" * 70)
 
-    run_config = load_config_module(run_dir / "run_config.py", "run_config")
+    run_config = load_config_module(run_layout.config_file(run_dir), "run_config")
 
     # Tags live inside each run: a run without its own manifest stops here, with a clear
     # message, and is never read through a project-level file.
-    from tagging import paths as tag_paths
-
-    tag_paths.require_manifest(run_dir)
+    run_layout.require_manifest(run_dir)
 
     step_path = find_step_file(project_dir)
     log_sweep_classification(step_path)
-    mesh_path = run_dir / "mesh.msh"
+    mesh_path = run_layout.mesh_file(run_dir)
 
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
     loads = list(getattr(run_config, "LOADS", []))
@@ -408,7 +405,7 @@ def _run_core(
 
     from tagging import fingerprint
 
-    manifest = fingerprint.load_manifest(tag_paths.manifest_path(run_dir))
+    manifest = fingerprint.load_manifest(run_layout.manifest_file(run_dir))
     entity_centroids = {
         name.upper(): fingerprint.entry_centroid(entry)
         for name, entry in manifest["tags"].items()
@@ -430,7 +427,7 @@ def _run_core(
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage ---")
-    jobname = solver_jobname(project_dir, run_name)
+    jobname = run_layout.jobname(project_dir, run_name)
 
     with pygccx_builder.create_model(
         ccx_path=cfg.CCX_PATH,
@@ -487,16 +484,16 @@ def _run_core(
     if analysis_options.nlgeom or analysis_options.plasticity:
         from solving import solve_status
 
-        sta_rows = solve_status.parse_sta(results_dir / f"{jobname}.sta")
-        cvg_rows = solve_status.parse_cvg(results_dir / f"{jobname}.cvg")
+        sta_rows = solve_status.parse_sta(run_layout.sta_file(results_dir, jobname))
+        cvg_rows = solve_status.parse_cvg(run_layout.cvg_file(results_dir, jobname))
         solve_report = solve_status.build_solve_report(
             sta_rows, cvg_rows, cfg.STEP_TIME_PERIOD
         )
-        (results_dir / "solve_report.json").write_text(
+        run_layout.solve_report_file(results_dir).write_text(
             json.dumps(solve_report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         solve_report_text = solve_status.solve_report_text(solve_report)
-        with open(results_dir / "summary.txt", "a", encoding="utf-8") as fh:
+        with open(run_layout.results_summary_file(results_dir), "a", encoding="utf-8") as fh:
             fh.write(solve_report_text.lstrip("\n") + "\n")
         print(solve_report_text)
         print(
@@ -539,13 +536,13 @@ def _run_core(
     if equilibrium_report:
         print(equilibrium_report)
         print()
-        (results_dir / "equilibrium.txt").write_text(
+        run_layout.equilibrium_file(results_dir).write_text(
             equilibrium_report.lstrip("\n") + "\n", encoding="utf-8"
         )
     if symmetry_report_text:
         print(symmetry_report_text)
         print()
-        (results_dir / "symmetry.txt").write_text(
+        run_layout.symmetry_file(results_dir).write_text(
             symmetry_report_text.lstrip("\n") + "\n", encoding="utf-8"
         )
 
@@ -672,8 +669,8 @@ def _run_core(
                 spec["plastic_force_n"] = this_force_y
                 control_run_name = spec.get("control_run")
                 if control_run_name:
-                    control_run_config_path = (
-                        project_dir / "runs" / str(control_run_name) / "run_config.py"
+                    control_run_config_path = run_layout.config_file(
+                        run_layout.run_root(project_dir, str(control_run_name))
                     )
                     if control_run_config_path.is_file():
                         control_config = load_config_module(
@@ -696,12 +693,12 @@ def _run_core(
         )
         report = result.report()
         rec["validation"] = report.strip()
-        (results_dir / "validation.txt").write_text(report, encoding="utf-8")
+        run_layout.validation_file(results_dir).write_text(report, encoding="utf-8")
         if hasattr(result, "as_data"):
             # Structured, machine-readable result. Only the newer validators
             # provide as_data(); an existing validator writes nothing extra, so
             # its outputs stay byte-for-byte unchanged.
-            (results_dir / "validation_report.json").write_text(
+            run_layout.validation_report_file(results_dir).write_text(
                 json.dumps(result.as_data(), indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",
             )

@@ -17,6 +17,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from core import run_layout
 from core.logging_setup import PipelineError
 from tagging import setup_run
 from tests import _project_builder as builder
@@ -60,10 +61,10 @@ class EditRunValidationTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.project = Path(self._tmp.name) / "proj"
-        self.run_dir = self.project / "runs" / "r1"
+        self.run_dir = run_layout.run_root(self.project, "r1")
         self.run_dir.mkdir(parents=True)
         builder.install_tags(self.run_dir)
-        self.config = self.run_dir / "run_config.py"
+        self.config = run_layout.config_file(self.run_dir)
 
     def _write(self, validation=VALIDATION_TEXT):
         text = BASE_CONFIG + (("\n" + validation + "\n") if validation else "")

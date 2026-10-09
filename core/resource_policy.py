@@ -34,6 +34,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
@@ -361,7 +362,7 @@ def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = N
     run_dir = Path(run_dir)
     state = mesh_run_state.load_state(run_dir)
     mesher = state["mesher_type"] if state else "tet"
-    nodes = count_mesh_nodes(run_dir / "mesh.msh")
+    nodes = count_mesh_nodes(run_layout.mesh_file(run_dir))
     return check_nodes(nodes, mesher, analysis_kind(analysis_options), ram_bytes)
 
 

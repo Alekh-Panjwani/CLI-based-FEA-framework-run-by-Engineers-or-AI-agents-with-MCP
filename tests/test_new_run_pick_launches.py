@@ -19,6 +19,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
+from core import run_layout
 from tagging import interactive, setup_run
 from tests import _project_builder as builder
 from tests._scripted import typed
@@ -82,7 +83,7 @@ class NewRunPickLaunchTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         project = builder.make_project(Path(tmp.name), "proj")
         picks = []
-        run_dir = project / "runs" / "r1"
+        run_dir = run_layout.run_root(project, "r1")
         run_dir.mkdir(parents=True)
         groups = {"FIXED_END": (2, [1])}
         with ExitStack() as stack:

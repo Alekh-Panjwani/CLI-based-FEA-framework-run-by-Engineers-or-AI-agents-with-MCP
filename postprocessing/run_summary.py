@@ -16,8 +16,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from core import run_layout
 
-SUMMARY_NAME = "run_summary.txt"
 
 STATUS_TRUSTED = "COMPLETED - result trusted"
 STATUS_UNTRUSTED = "COMPLETED - RESULT NOT TRUSTED"
@@ -28,7 +28,7 @@ STATUS_ERROR = "ERROR - run NOT completed"
 def _solver_facts(results_dir: Path) -> dict[str, str]:
     """Elapsed time, peak memory and exit status from the solver log header."""
     facts: dict[str, str] = {}
-    logs = sorted(Path(results_dir).glob("*_solver.log"))
+    logs = run_layout.solver_log_files(results_dir)
     if not logs:
         return facts
     try:
@@ -67,8 +67,8 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
         "RUN SUMMARY",
         "=" * 70,
         f"Written     : {datetime.now().astimezone().isoformat(timespec='seconds')}",
-        f"Project     : {rec.get('project', run_dir.parent.parent.name)}",
-        f"Run         : {rec.get('run', run_dir.name)}",
+        f"Project     : {rec.get('project', run_layout.project_dir_of(run_dir).name)}",
+        f"Run         : {rec.get('run', run_layout.ref_of(run_dir))}",
         f"Run folder  : {run_dir}",
         f"Exit code   : {code}",
         f"Status      : {status}",
@@ -96,7 +96,7 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
             f"Node count    : {rec.get('nodes', 'not reached')}"]
     out += _lines_for("MESH", mesh)
 
-    facts = _solver_facts(run_dir / "results")
+    facts = _solver_facts(run_layout.results_dir(run_dir))
     solver = [f"Solver time   : {facts.get('elapsed', 'not available')} s",
               f"Peak memory   : {facts.get('peak_mb', 'not available')} MB (solver process)",
               f"Solver status : {facts.get('exit_status', 'not available')}"]
@@ -132,8 +132,9 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
             out.append("")
     out += _lines_for("WARNINGS", warnings or ["none recorded"])
 
-    files = [name for name in ("results", "pipeline_%s.log" % run_dir.name,
-                               "report_%s.html" % run_dir.name) if (run_dir / name).exists()]
+    files = [path.name for path in (run_layout.results_dir(run_dir),
+                                    run_layout.pipeline_log_file(run_dir),
+                                    run_layout.report_file(run_dir)) if path.exists()]
     out += _lines_for("FILES IN THE RUN FOLDER", [", ".join(files) or "none"])
     if rec.get("report_note"):
         out.append(rec["report_note"])
@@ -142,6 +143,6 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
 
 def write_run_summary(rec: dict[str, Any], run_dir: Path) -> Path:
     """Write run_summary.txt (UTF-8) into the run folder and return its path."""
-    path = Path(run_dir) / SUMMARY_NAME
+    path = run_layout.summary_file(run_dir)
     path.write_text(build_text(rec, run_dir), encoding="utf-8")
     return path

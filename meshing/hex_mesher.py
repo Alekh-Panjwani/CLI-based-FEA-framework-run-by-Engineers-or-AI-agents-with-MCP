@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 from meshing import gmsh_import, rectangular_cross_section
 from tools.sweep_classifier import classify_sweepability
@@ -340,8 +341,7 @@ def build_hex_mesh(
         # The mesh is written to a temporary file next to its final place and moved
         # over mesh.msh ONLY after the all-HEX20 check below has passed, so a failed
         # build never leaves a bad mesh next to the state files of the previous one.
-        building_path = Path(mesh_path).with_name(
-            f"{Path(mesh_path).stem}.building{Path(mesh_path).suffix}")
+        building_path = run_layout.mesh_building_for_mesh(mesh_path)
         gmsh.write(str(building_path))
 
         elem_types, elem_tags, _ = gmsh.model.mesh.getElements(dim=3)
@@ -401,8 +401,7 @@ def build_hex_mesh(
     finally:
         # A failed build leaves no half-written temporary mesh behind.
         try:
-            Path(mesh_path).with_name(
-                f"{Path(mesh_path).stem}.building{Path(mesh_path).suffix}").unlink(missing_ok=True)
+            run_layout.mesh_building_for_mesh(mesh_path).unlink(missing_ok=True)
         except OSError:
             pass
         gmsh_import.finalize_gmsh()

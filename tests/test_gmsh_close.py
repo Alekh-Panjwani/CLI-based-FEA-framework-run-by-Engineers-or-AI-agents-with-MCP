@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import prompts
+from core import prompts, run_layout
 from core.logging_setup import PipelineError
 from tagging import setup_run
 from tests._scripted import typed
@@ -146,10 +146,10 @@ class SetupClosesGmshTests(unittest.TestCase):
 
     def test_closes_after_an_edit(self):
         from tests.test_edit_run_validation import BASE_CONFIG
-        run_dir = self.project / "runs" / "r1"
+        run_dir = run_layout.run_root(self.project, "r1")
         run_dir.mkdir(parents=True)
         builder.install_tags(run_dir)
-        (run_dir / "run_config.py").write_text(BASE_CONFIG, encoding="utf-8")
+        run_layout.config_file(run_dir).write_text(BASE_CONFIG, encoding="utf-8")
         self.setup("", "", "", "", "", "", "", "", "2", "", run_name="r1", edit=True)
         self.assert_closed()
 

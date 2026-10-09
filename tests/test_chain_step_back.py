@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import cli
-from core import prompts
+from core import prompts, run_layout
 from tests import _project_builder as builder
 from tests._scripted import typed
 from tests.test_edit_run_validation import BASE_CONFIG
@@ -26,12 +26,12 @@ class CopyRunStepBackTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.projects = Path(tmp.name) / "projects"
-        self.runs = self.projects / "proj" / "runs"
-        (self.runs / "r1").mkdir(parents=True)
+        self.project_dir = self.projects / "proj"
+        run_layout.run_root(self.project_dir, "r1").mkdir(parents=True)
         (self.projects / "proj" / "project_config.py").write_text("PROJECT_NAME='proj'\n")
-        self.source = self.runs / "r1" / "run_config.py"
+        self.source = run_layout.config_file(run_layout.run_root(self.project_dir, "r1"))
         self.source.write_text(BASE_CONFIG, encoding="utf-8")
-        builder.install_tags(self.runs / "r1")
+        builder.install_tags(run_layout.run_root(self.project_dir, "r1"))
         self.mesh_menu_calls = []
         for patcher in (
             mock.patch.object(cli, "PROJECTS_DIR", self.projects),
@@ -47,15 +47,15 @@ class CopyRunStepBackTests(unittest.TestCase):
         return scripted, out.getvalue()
 
     def folders(self):
-        return sorted(p.name for p in self.runs.iterdir())
+        return [p.name for p in run_layout.run_folders(self.project_dir)]
 
     # name, edit menu (1 = change a force; 5 = Done), value, create (1 = yes)
     STRAIGHT = ["my_copy", "1", "-200", "5", "1"]
 
     def test_stepping_back_gives_the_same_bytes(self):
         self.copy(*self.STRAIGHT)
-        straight = (self.runs / "my_copy" / "run_config.py").read_bytes()
-        (self.runs / "my_copy").rename(self.runs.parent / "moved")
+        straight = run_layout.config_file(run_layout.run_root(self.project_dir, "my_copy")).read_bytes()
+        run_layout.run_root(self.project_dir, "my_copy").rename(self.project_dir / "moved")
         detour = ["first_try",
                   "1", "/b",            # start an edit, /b undoes just that edit
                   "1", "-200",          # make the real edit
@@ -65,7 +65,7 @@ class CopyRunStepBackTests(unittest.TestCase):
                   "5", "1"]
         scripted, _ = self.copy(*detour)
         self.assertEqual(scripted.remaining, [])
-        self.assertEqual((self.runs / "my_copy" / "run_config.py").read_bytes(), straight)
+        self.assertEqual(run_layout.config_file(run_layout.run_root(self.project_dir, "my_copy")).read_bytes(), straight)
 
     def test_the_earlier_name_is_the_default_after_stepping_back(self):
         scripted, _ = self.copy("my_copy", "/b", "", "5", "1")
@@ -75,12 +75,12 @@ class CopyRunStepBackTests(unittest.TestCase):
     def test_slash_b_inside_one_edit_changes_nothing(self):
         scripted, out = self.copy("my_copy", "1", "/b", "5", "1")
         self.assertIn("No changes made", out)
-        self.assertEqual((self.runs / "my_copy" / "run_config.py").read_text(),
+        self.assertEqual(run_layout.config_file(run_layout.run_root(self.project_dir, "my_copy")).read_text(),
                          self.source.read_text())
 
     def test_edits_survive_stepping_back_out_of_the_edit_menu(self):
         self.copy("my_copy", "1", "-200", "/b", "", "5", "1")
-        self.assertIn("-200", (self.runs / "my_copy" / "run_config.py").read_text())
+        self.assertIn("-200", run_layout.config_file(run_layout.run_root(self.project_dir, "my_copy")).read_text())
 
     def test_nothing_is_created_when_cancelled_at_any_point(self):
         scripts = [

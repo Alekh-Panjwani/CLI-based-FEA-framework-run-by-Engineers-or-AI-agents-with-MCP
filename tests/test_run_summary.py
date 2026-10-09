@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import run as run_module
-from core import resource_policy as policy
+from core import resource_policy as policy, run_layout
 from core.logging_setup import PipelineError
 from tools import mesh_menu
 
@@ -27,7 +27,7 @@ class RunSummaryTests(unittest.TestCase):
         project = beam.make_project(Path(tmp))
         beam.write_run(project, "r1", loads=loads)
         mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
-        return project, project / "runs" / "r1" / "run_summary.txt"
+        return project, run_layout.summary_file(run_layout.run_root(project, "r1"))
 
     def _run(self, project, **kwargs):
         with mock.patch("sys.stdout"):
@@ -71,7 +71,7 @@ class RunSummaryTests(unittest.TestCase):
     def test_summary_after_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             project, path = self._prepared(tmp, GENTLE)
-            (project / "runs" / "r1" / "mesh.msh").unlink()
+            run_layout.mesh_file(run_layout.run_root(project, "r1")).unlink()
             with self.assertRaises(PipelineError):
                 self._run(project)
             text = path.read_text(encoding="utf-8")

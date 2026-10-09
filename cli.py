@@ -42,10 +42,9 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import prompts
+from core import prompts, run_layout
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
-from tagging import paths as tag_paths
 from tagging import run_record
 
 PROJECT_ROOT = Path(__file__).parent.resolve()
@@ -71,30 +70,24 @@ def list_projects() -> list[str]:
 
 def list_runs(project: str) -> list[str]:
     """Every run directory of a project that has a run_config.py."""
-    runs_dir = PROJECTS_DIR / project / "runs"
-    if not runs_dir.is_dir():
-        return []
-    return sorted(
-        r.name for r in runs_dir.iterdir()
-        if r.is_dir() and (r / "run_config.py").is_file()
-    )
+    return run_layout.list_runs(PROJECTS_DIR / project)
 
 
 def has_results(project: str, run: str) -> bool:
-    return run_record.run_has_results(PROJECTS_DIR / project / "runs" / run)
+    return run_record.run_has_results(run_dir_of(project, run))
 
 
 def has_mesh(project: str, run: str) -> bool:
     """Whether the run's mesh file exists (what "View the mesh" needs)."""
     from meshing import mesh_run_state
-    return mesh_run_state.mesh_file_exists(PROJECTS_DIR / project / "runs" / run)
+    return mesh_run_state.mesh_file_exists(run_dir_of(project, run))
 
 
 def mesh_status(project: str, run: str):
     """The run's mesh status - the shared decision of meshing.mesh_run_state;
     no screen in this file decides or words it any other way."""
     from meshing import mesh_run_state
-    return mesh_run_state.mesh_status(PROJECTS_DIR / project / "runs" / run)
+    return mesh_run_state.mesh_status(run_dir_of(project, run))
 
 
 def has_built_mesh(project: str, run: str) -> bool:
@@ -114,7 +107,7 @@ def has_geometry(project: str) -> bool:
 def has_manifest(project: str) -> bool:
     """Whether at least one run of the project has tags (a tag manifest of its own): what
     "fea list" shows as "not tagged" when it is False."""
-    return any(tag_paths.manifest_exists(PROJECTS_DIR / project / "runs" / run)
+    return any(run_layout.manifest_exists(run_dir_of(project, run))
                for run in list_runs(project))
 
 
@@ -199,17 +192,17 @@ def choose_with_default(prompt: str, options: list[tuple[str, str]],
 
 
 def run_dir_of(project: str, run: str) -> Path:
-    return PROJECTS_DIR / project / "runs" / run
+    return run_layout.run_root(PROJECTS_DIR / project, run)
 
 
 def has_summary(project: str, run: str) -> bool:
     """Whether the run has a run_summary.txt (written by run.py at the end of every run)."""
-    return (run_dir_of(project, run) / "run_summary.txt").is_file()
+    return run_layout.summary_file(run_dir_of(project, run)).is_file()
 
 
 def has_report(project: str, run: str) -> bool:
     """Whether the run has a saved HTML report (report_<run>.html)."""
-    return (run_dir_of(project, run) / f"report_{run}.html").is_file()
+    return run_layout.report_file(run_dir_of(project, run), run).is_file()
 
 
 def run_marks(project: str, run: str) -> list[str]:
@@ -229,7 +222,7 @@ def run_marks(project: str, run: str) -> list[str]:
 def show_run_summary(project: str, run: str) -> bool:
     """Print the run's run_summary.txt. False (with a message) when there is none.
     Non-interactive: the menu entry "Run Summary" calls exactly this."""
-    path = run_dir_of(project, run) / "run_summary.txt"
+    path = run_layout.summary_file(run_dir_of(project, run))
     if not path.is_file():
         print(f"\n  {project}/{run} has no run_summary.txt (it is written at the end of "
               f"every run made with this version).\n")
@@ -244,7 +237,7 @@ def open_saved_report(project: str, run: str, opener=None) -> Path | None:
     """Open the run's saved HTML report in the default browser WITHOUT regenerating
     it. Returns the report path, or None (with a message) when there is none.
     `opener` replaces webbrowser.open (used by the tests)."""
-    path = run_dir_of(project, run) / f"report_{run}.html"
+    path = run_layout.report_file(run_dir_of(project, run), run)
     if not path.is_file():
         print(f"\n  {project}/{run} has no saved report. Use 'Generate report' first.\n")
         return None
@@ -363,7 +356,7 @@ def run_menu(project: str, run: str) -> None:
     from meshing import mesh_run_state
 
     while True:
-        if not (run_dir_of(project, run) / "run_config.py").is_file():
+        if not run_layout.config_file(run_dir_of(project, run)).is_file():
             return                                  # the run is gone (deleted elsewhere)
         print(f"\n  {project} / {run}  -  mesh state: "
               f"{mesh_run_state.mesh_label(mesh_status(project, run))}")
@@ -399,9 +392,9 @@ def setup_menu(project: str, run: str) -> None:
     tags, remove a tag, edit the run's values. After an action the screen is shown again (the
     one the action was started from); "/b" returns to the run screen."""
     while True:
-        if not (run_dir_of(project, run) / "run_config.py").is_file():
+        if not run_layout.config_file(run_dir_of(project, run)).is_file():
             return                                  # the run is gone (deleted elsewhere)
-        tagged = tag_paths.manifest_exists(run_dir_of(project, run))
+        tagged = run_layout.manifest_exists(run_dir_of(project, run))
         options = (
             ([("tag", "Tag faces and edges  -  click them in Gmsh"),
               ("taglist", "Tag from a coordinate table instead")] if has_geometry(project) else [])
@@ -531,7 +524,7 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
 
     try:
         run_dir = run_record.target_run_dir(PROJECTS_DIR / project, run, "--run NAME")
-        manifest_path = tag_paths.require_manifest(run_dir)
+        manifest_path = run_layout.require_manifest(run_dir)
         manifest = fingerprint.load_manifest(manifest_path)
         if names:
             run_record.refuse_tag_edit_if_results(run_dir)
@@ -580,7 +573,7 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
 
     # The tagging session file is stale now; it is regenerated on demand.
     # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat): verified headless on Windows Server 2025 and 2022 (T16, run 10): with a file really held open a plain unlink fails, remove_file returns False in best-effort mode and otherwise raises a PipelineError naming the file (PermissionError WinError 32), a convergence study whose manifest is held open stops with a named error, and the file is removed once the handle is closed | RISK: LOW | VERIFY: with Gmsh open on the tagging file run fea untag on a real desktop and read the note
-    stale = tag_paths.tag_dir(run_dir) / "_tagging.geo"
+    stale = run_layout.tagging_geo_file(run_dir)
     if not remove_file(stale, best_effort=True):
         print(f"\n  Note: {stale.name} is open in another program and was left in place;")
         print("  it is rebuilt the next time you tag, so nothing is lost.")
@@ -610,8 +603,8 @@ def untag_menu(project: str, run: str) -> None:
     from tagging import fingerprint
 
     try:
-        run_dir = PROJECTS_DIR / project / "runs" / run
-        manifest = fingerprint.load_manifest(tag_paths.require_manifest(run_dir))
+        run_dir = run_dir_of(project, run)
+        manifest = fingerprint.load_manifest(run_layout.require_manifest(run_dir))
         run_record.refuse_tag_edit_if_results(run_dir)
     except PipelineError as exc:
         print(f"\n{exc}\n")
@@ -645,7 +638,7 @@ def _convergence_manifest(project: str, run: str) -> dict | None:
     """Read a run's convergence_study.json, or None if no study exists."""
     import json
 
-    manifest_path = PROJECTS_DIR / project / "runs" / run / "convergence_study.json"
+    manifest_path = run_layout.study_manifest_file(run_dir_of(project, run))
     if not manifest_path.is_file():
         return None
     return json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -657,7 +650,7 @@ def _current_element_size(project: str, run: str) -> float | None:
     at all (Part 2 of the mesh-menu restructure)."""
     from meshing import mesh_run_state
 
-    run_dir = PROJECTS_DIR / project / "runs" / run
+    run_dir = run_dir_of(project, run)
     state = mesh_run_state.load_state(run_dir)
     return float(state["element_size"]) if state else None
 
@@ -673,18 +666,17 @@ def _ensure_vtu(project: str, run: str) -> Path | None:
     file cannot be made: the last solve failed, there is no .frd, or the
     conversion itself raised.
     """
-    from core.names import solver_jobname
     from viewing import vtu_export
 
-    run_dir = PROJECTS_DIR / project / "runs" / run
-    results_dir = run_dir / "results"
-    jobname = solver_jobname(PROJECTS_DIR / project, run)
+    run_dir = run_dir_of(project, run)
+    results_dir = run_layout.results_dir(run_dir)
+    jobname = run_layout.jobname(PROJECTS_DIR / project, run)
     manual = f"python view.py projects/{project} {run} --export-vtu"
 
     if vtu_export.list_increments(results_dir, jobname):
         return vtu_export.find_vtu(results_dir, jobname=jobname)
 
-    marker = results_dir / "SOLVE_FAILED.txt"
+    marker = run_layout.solve_failed_file(results_dir)
     if marker.is_file():
         print(
             f"\n  The last solve for this run failed. The results folder holds "
@@ -693,7 +685,7 @@ def _ensure_vtu(project: str, run: str) -> Path | None:
         )
         return None
 
-    frd_path = results_dir / f"{jobname}.frd"
+    frd_path = run_layout.frd_file(results_dir, jobname)
     if not frd_path.is_file():
         print(
             f"\n  This run has no result file ({frd_path.name}). Run the "
@@ -732,12 +724,11 @@ def _vtu_field_choices(project: str, run: str) -> list[tuple[str, str]]:
 
 
 def _increment_choices(project: str, run: str) -> list[tuple[str, str]]:
-    from core.names import solver_jobname
     from viewing import increments, vtu_export
 
-    run_dir = PROJECTS_DIR / project / "runs" / run
-    results_dir = run_dir / "results"
-    jobname = solver_jobname(PROJECTS_DIR / project, run)
+    run_dir = run_dir_of(project, run)
+    results_dir = run_layout.results_dir(run_dir)
+    jobname = run_layout.jobname(PROJECTS_DIR / project, run)
     available = vtu_export.list_increments(results_dir, jobname)
     choices = [("last", f"Last (increment {available[-1]})" if available else "Last")]
     for n in available:
@@ -774,10 +765,9 @@ def view_results_menu(project: str, run: str) -> None:
         return
 
     from viewing import view_settings as vs
-    from core.names import solver_jobname
-    run_dir = PROJECTS_DIR / project / "runs" / run
-    jobname = solver_jobname(PROJECTS_DIR / project, run)
-    frd_path = run_dir / "results" / f"{jobname}.frd"
+    run_dir = run_dir_of(project, run)
+    jobname = run_layout.jobname(PROJECTS_DIR / project, run)
+    frd_path = run_layout.frd_file(run_layout.results_dir(run_dir), jobname)
 
     scale_options = [
         ("default", "Default - true scale for a large-deflection run, otherwise auto (never shrinks)"),
@@ -1015,7 +1005,7 @@ def copy_run_menu(project: str) -> None:
     # cancel. Nothing is written until "Create run?" is answered yes. Edits
     # are held in memory (current_text): stepping back out of the edit menu
     # keeps the edits made so far; "/b" inside one edit undoes only that edit.
-    source_config_path = copy_run.source_run_dir(project_dir, source) / "run_config.py"
+    source_config_path = run_layout.config_file(run_layout.run_root(project_dir, source))
     current_text = source_config_path.read_text(encoding="utf-8")
     snapshot = copy_run.read_snapshot_from_text(current_text)
 
@@ -1270,7 +1260,7 @@ def copy_run_menu(project: str) -> None:
         print(f"\n  {result.reason}\n")
         return
 
-    (result.new_run_dir / "run_config.py").write_text(current_text, encoding="utf-8")
+    run_layout.config_file(result.new_run_dir).write_text(current_text, encoding="utf-8")
 
     print(f"\n  Created '{new_name}'.")
     if keep_mesh:
@@ -1441,7 +1431,7 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
     """Build (first time) or edit (regenerate) a single run's mesh. After a successful build at a
     terminal the mesh viewer opens by itself and, when it is closed, this returns to the screen it
     was called from (see _open_built_mesh); without a terminal the status screen comes back."""
-    run_dir = PROJECTS_DIR / project / "runs" / run
+    run_dir = run_dir_of(project, run)
 
     while True:
         status = mesh_status(project, run)
@@ -1513,7 +1503,7 @@ def _open_built_mesh(project: str, run: str, mesh_run_state, settle: bool = Fals
 
     from viewing import gmsh_viewer
     try:
-        gmsh_viewer.view_mesh(PROJECTS_DIR / project / "runs" / run / "mesh.msh")
+        gmsh_viewer.view_mesh(run_layout.mesh_file(run_dir_of(project, run)))
     except Exception as exc:  # noqa: BLE001 - the mesh is built; a viewer that fails costs a line
         reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
         print(f"  The mesh was built, but the viewer could not be opened: {reason}\n")
@@ -1710,8 +1700,8 @@ def _mesh_menu_build_hex(project: str, run: str) -> bool:
         )
 
         try:
-            run_folder = project_dir / "runs" / run
-            tag_paths.require_manifest(run_folder)
+            run_folder = run_layout.run_root(project_dir, run)
+            run_layout.require_manifest(run_folder)
             cross_a_tag, cross_b_tag = hex_edge_tagging.tag_cross_sections(
                 run_folder, step_path, verdict.cap_faces, verdict.axis,
             )
@@ -1799,8 +1789,8 @@ def view_run_mesh(project: str, run: str) -> None:
     from meshing import mesh_run_state
     from viewing import gmsh_viewer
 
-    run_dir = PROJECTS_DIR / project / "runs" / run
-    mesh_path = run_dir / "mesh.msh"
+    run_dir = run_dir_of(project, run)
+    mesh_path = run_layout.mesh_file(run_dir)
     status = mesh_status(project, run)
     label = mesh_run_state.mesh_label(status)
 
@@ -1854,7 +1844,7 @@ def delete_run_menu(project: str) -> None:
     if chosen is None:
         return
 
-    run_dir = PROJECTS_DIR / project / "runs" / chosen
+    run_dir = run_dir_of(project, chosen)
     print("  " + open_files_warning())
     print()
     if not prompts.ask_yes_no(
@@ -1864,7 +1854,7 @@ def delete_run_menu(project: str) -> None:
         return
 
     try:
-        remove_tree(run_dir, allowed_root=PROJECTS_DIR / project / "runs")
+        remove_tree(run_dir, allowed_root=run_layout.runs_dir(PROJECTS_DIR / project))
     except PipelineError as exc:
         print(f"\n{exc}\n")
         return
@@ -2083,7 +2073,7 @@ def new_project(name: str) -> int:
     if problem is not None:
         raise PipelineError(f"Invalid project name {slug!r}: {problem}.")
 
-    for folder in (project_dir / "geometry", project_dir / "runs"):
+    for folder in (project_dir / "geometry", run_layout.runs_dir(project_dir)):
         folder.mkdir(parents=True)
 
     from core import project_files

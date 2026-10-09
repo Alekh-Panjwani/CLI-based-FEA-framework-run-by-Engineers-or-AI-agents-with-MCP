@@ -29,7 +29,7 @@ from typing import Any
 
 import numpy as np
 
-from core import pipeline_config as cfg
+from core import pipeline_config as cfg, run_layout
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 
@@ -1350,7 +1350,8 @@ def _load_control_run_results(
     """
     if project_dir is None or not control_run_name:
         return None
-    npz_path = Path(project_dir) / "runs" / control_run_name / "results" / "parsed_results.npz"
+    npz_path = run_layout.parsed_results_file(
+        run_layout.results_dir(run_layout.run_root(project_dir, control_run_name)))
     if not npz_path.is_file():
         return None
     try:
@@ -1369,7 +1370,7 @@ def _load_control_run_element_size(
         return None
     try:
         from meshing import mesh_run_state
-        control_run_dir = Path(project_dir) / "runs" / control_run_name
+        control_run_dir = run_layout.run_root(project_dir, control_run_name)
         state = mesh_run_state.load_state(control_run_dir)
         if state is None:
             return None
@@ -2400,7 +2401,7 @@ def validate_bar_plastic_finite_strain(
     used_nl_plastic_schedule = None
     if run_dir is not None:
         try:
-            solve_report_path = Path(run_dir) / "results" / "solve_report.json"
+            solve_report_path = run_layout.solve_report_file(run_layout.results_dir(run_dir))
             if solve_report_path.is_file():
                 solve_report = json.loads(solve_report_path.read_text(encoding="utf-8"))
                 increments_used = solve_report.get("increments")
@@ -2416,7 +2417,7 @@ def validate_bar_plastic_finite_strain(
     plastic_state = None
     try:
         plastic_report_path = (
-            Path(run_dir) / "results" / "plasticity_report.json" if run_dir else None
+            run_layout.plasticity_report_file(run_layout.results_dir(run_dir)) if run_dir else None
         )
         if plastic_report_path is not None and plastic_report_path.is_file():
             plastic_state = json.loads(
@@ -2427,7 +2428,10 @@ def validate_bar_plastic_finite_strain(
 
     equilibrium_residual_rel = None
     try:
-        equilibrium_path = Path(run_dir) / "equilibrium.txt" if run_dir else None
+        # KNOWN DEFECT (manual D12, an open item of the layout step): this reads the run folder,
+        # but equilibrium.txt is written to results/. It stays as it is, so that no validator
+        # number changes; tests/test_validation_equilibrium_read.py pins it.
+        equilibrium_path = (run_layout.misplaced_equilibrium_file(run_dir) if run_dir else None)
         if equilibrium_path is not None and equilibrium_path.is_file():
             match = re.search(
                 r"residual is ([0-9.eE+-]+)%",

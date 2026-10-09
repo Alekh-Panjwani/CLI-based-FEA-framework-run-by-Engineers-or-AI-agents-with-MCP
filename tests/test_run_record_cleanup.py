@@ -15,9 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import project_files
+from core import project_files, run_layout
 from core.logging_setup import PipelineError
-from tagging import paths as tag_paths
 from tagging import run_record, setup_config, setup_run
 from tests import _project_builder as builder
 from tests._scripted import typed
@@ -41,7 +40,7 @@ class _Base(unittest.TestCase):
     def project_with_bad_record(self, body, name="p"):
         project = builder.make_project(self.root, name, previous_run="good")
         builder.write_run(project, "bad")
-        (project / "runs" / "bad" / "run_meta.json").write_text(body)
+        run_layout.record_file(run_layout.run_root(project, "bad")).write_text(body)
         return project
 
 
@@ -55,7 +54,7 @@ class WarningTests(_Base):
 
     def test_an_unreadable_file_is_reported(self):
         project = self.project_with_bad_record("{}")
-        record = project / "runs" / "bad" / "run_meta.json"
+        record = run_layout.record_file(run_layout.run_root(project, "bad"))
         os.chmod(record, 0)
         self.addCleanup(os.chmod, record, 0o644)
         lines = []
@@ -65,7 +64,7 @@ class WarningTests(_Base):
     def test_a_run_without_a_record_and_valid_records_print_nothing(self):
         project = builder.make_project(self.root, "q", previous_run="good")
         builder.write_run(project, "norecord", tags="beam")
-        (project / "runs" / "norecord" / "run_meta.json").unlink()
+        run_layout.record_file(run_layout.run_root(project, "norecord")).unlink()
         lines = []
         self.assertEqual(run_record.previous_run(project, warn=lines.append), "good")
         self.assertEqual(lines, [])
@@ -93,8 +92,8 @@ class SequenceRuleTests(_Base):
         self.count = getattr(self, "count", 0) + 1
         project = builder.make_project(self.root, f"s{self.count}")
         builder.write_run(project, "r")
-        (project / "runs" / "r" / "run_meta.json").write_text(json.dumps({"sequence": value, "kind": "normal"}))
-        return run_record.read_record(project / "runs" / "r")
+        run_layout.record_file(run_layout.run_root(project, "r")).write_text(json.dumps({"sequence": value, "kind": "normal"}))
+        return run_record.read_record(run_layout.run_root(project, "r"))
 
     def test_booleans_are_invalid(self):
         self.assertIsNone(self.sequence_of(True))
@@ -110,12 +109,12 @@ class MissingManifestMessageTests(_Base):
         old = builder.make_project(self.root, "old")
         builder.write_run(old, "r1", tags=None)
         new = builder.make_project(self.root, "new", previous_run="r1")
-        tag_paths.manifest_path(new / "runs" / "r1").unlink()
+        run_layout.manifest_file(run_layout.run_root(new, "r1")).unlink()
         texts = []
-        for run_dir in (old / "runs" / "r1", new / "runs" / "r1"):
+        for run_dir in (run_layout.run_root(old, "r1"), run_layout.run_root(new, "r1")):
             with self.assertRaises(PipelineError) as ctx:
-                tag_paths.require_manifest(run_dir)
-            texts.append(str(ctx.exception).replace(str(tag_paths.manifest_path(run_dir)), "PATH"))
+                run_layout.require_manifest(run_dir)
+            texts.append(str(ctx.exception).replace(str(run_layout.manifest_file(run_dir)), "PATH"))
         self.assertEqual(texts[0], texts[1])
         self.assertNotIn("before that change", texts[0])
         self.assertIn("Create a new run", texts[0])
@@ -124,16 +123,16 @@ class MissingManifestMessageTests(_Base):
 class ProjectWithoutRunsFolderTests(_Base):
     def test_ensure_project_files_creates_runs(self):
         project = builder.geometry_only(self.root, "bare")
-        self.assertFalse((project / "runs").exists())
+        self.assertFalse(run_layout.runs_dir(project).exists())
         self.assertEqual(project_files.ensure_project_files(project),
                          ["runs/", "project_config.py"])
-        self.assertTrue((project / "runs").is_dir())
+        self.assertTrue(run_layout.runs_dir(project).is_dir())
 
     def test_a_refused_configuration_creates_no_runs_folder(self):
         project = builder.geometry_only(self.root, "bare2")
         with self.assertRaises(setup_config.ConfigRefused):
             setup_config.write_run_from_config(project, "t1", {})
-        self.assertFalse((project / "runs").exists())
+        self.assertFalse(run_layout.runs_dir(project).exists())
         self.assertFalse((project / "project_config.py").exists())
 
 

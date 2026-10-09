@@ -8,9 +8,9 @@ produces is correct, so it is the last point at which a mistake is cheap.
 
 from pathlib import Path
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 from tagging import fingerprint
-from tagging import paths as tag_paths
 
 log = get_logger(__name__)
 
@@ -38,7 +38,7 @@ def resolve_project_tags(
         PipelineError: If the manifest is missing entries the run needs, or if
             any fingerprint fails to resolve to exactly one face.
     """
-    manifest_path = tag_paths.require_manifest(run_dir)
+    manifest_path = run_layout.require_manifest(run_dir)
     manifest = fingerprint.load_manifest(manifest_path)
 
     manifest_tags = set(manifest["tags"])

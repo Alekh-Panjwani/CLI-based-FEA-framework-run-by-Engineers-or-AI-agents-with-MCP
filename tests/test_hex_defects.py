@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from core import run_layout
 from core.logging_setup import PipelineError
 from meshing import hex_mesher, mesh_sizing
 from tools import mesh_menu
@@ -34,8 +35,8 @@ class BuildRunMeshRefusesHexTests(unittest.TestCase):
             message = str(ctx.exception)
             self.assertIn("build_run_hex_mesh", message)
             self.assertIn("tetrahedra only", message)
-            self.assertFalse((run_dir / "mesh.msh").exists())
-            self.assertFalse((run_dir / "mesh_state.json").exists())
+            self.assertFalse(run_layout.mesh_file(run_dir).exists())
+            self.assertFalse(run_layout.mesh_state_file(run_dir).exists())
 
     def test_tet_request_still_works(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,7 +44,7 @@ class BuildRunMeshRefusesHexTests(unittest.TestCase):
             run_dir = beam.write_run(project, "r1")
             stats = mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
             self.assertEqual(stats["mesher_type"], "tet")
-            self.assertTrue((run_dir / "mesh.msh").is_file())
+            self.assertTrue(run_layout.mesh_file(run_dir).is_file())
 
     def test_an_unknown_type_is_still_refused_with_its_own_message(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,8 +65,8 @@ class HexBuildIsAtomicTests(unittest.TestCase):
             project = beam.make_project(Path(tmp))
             run_dir = beam.write_run(project, "r1")
             mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
-            before = (run_dir / "mesh.msh").read_bytes()
-            state_before = (run_dir / "mesh_state.json").read_bytes()
+            before = run_layout.mesh_file(run_dir).read_bytes()
+            state_before = run_layout.mesh_state_file(run_dir).read_bytes()
             geometry = self._geometry(project)
             # Make the all-HEX20 check fail: pretend HEX20 is a different type.
             with mock.patch.object(hex_mesher, "ELEM_TYPE_HEX20", 99):
@@ -73,8 +74,8 @@ class HexBuildIsAtomicTests(unittest.TestCase):
                     mesh_menu.build_run_hex_mesh(project, "r1", 20, 2, 2,
                                                  geometry["side_a_tag"], geometry["side_b_tag"])
             self.assertIn("clean all-hex20", str(ctx.exception))
-            self.assertEqual((run_dir / "mesh.msh").read_bytes(), before)
-            self.assertEqual((run_dir / "mesh_state.json").read_bytes(), state_before)
+            self.assertEqual(run_layout.mesh_file(run_dir).read_bytes(), before)
+            self.assertEqual(run_layout.mesh_state_file(run_dir).read_bytes(), state_before)
             self.assertEqual(list(run_dir.glob("*.building*")), [])
 
     def test_a_failed_check_with_no_previous_mesh_leaves_no_mesh_at_all(self):
@@ -86,7 +87,7 @@ class HexBuildIsAtomicTests(unittest.TestCase):
                 with self.assertRaises(PipelineError):
                     mesh_menu.build_run_hex_mesh(project, "r1", 20, 2, 2,
                                                  geometry["side_a_tag"], geometry["side_b_tag"])
-            self.assertFalse((run_dir / "mesh.msh").exists())
+            self.assertFalse(run_layout.mesh_file(run_dir).exists())
             self.assertEqual(list(run_dir.glob("*.building*")), [])
 
     def test_a_good_build_replaces_the_mesh_and_leaves_no_temporary_file(self):
@@ -94,15 +95,15 @@ class HexBuildIsAtomicTests(unittest.TestCase):
             project = beam.make_project(Path(tmp))
             run_dir = beam.write_run(project, "r1")
             mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
-            tet_bytes = (run_dir / "mesh.msh").read_bytes()
+            tet_bytes = run_layout.mesh_file(run_dir).read_bytes()
             geometry = self._geometry(project)
             stats = mesh_menu.build_run_hex_mesh(project, "r1", 20, 2, 2,
                                                  geometry["side_a_tag"], geometry["side_b_tag"])
             self.assertEqual(stats["nodes"], 621)
             self.assertEqual(stats["hex20_elements"], 80)
-            self.assertNotEqual((run_dir / "mesh.msh").read_bytes(), tet_bytes)
+            self.assertNotEqual(run_layout.mesh_file(run_dir).read_bytes(), tet_bytes)
             self.assertEqual(list(run_dir.glob("*.building*")), [])
-            self.assertEqual(mesh_sizing.policy.count_mesh_nodes(run_dir / "mesh.msh"), 621)
+            self.assertEqual(mesh_sizing.policy.count_mesh_nodes(run_layout.mesh_file(run_dir)), 621)
 
 
 if __name__ == "__main__":

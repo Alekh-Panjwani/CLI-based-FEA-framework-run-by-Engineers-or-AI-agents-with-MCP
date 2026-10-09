@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import cli
-from core import prompts
+from core import prompts, run_layout
 from tests import _project_builder as builder
 from tests._scripted import typed
 
@@ -31,10 +31,10 @@ class MenuTestCase(unittest.TestCase):
         (self.project_dir / "geometry").mkdir(parents=True)
         (self.project_dir / "project_config.py").write_text("PROJECT_NAME='proj'\n")
         for run in ("r1", "r2"):
-            run_dir = self.project_dir / "runs" / run
-            (run_dir / "results").mkdir(parents=True)
-            (run_dir / "run_config.py").write_text("MATERIAL='x'\n")
-            (run_dir / "results" / f"proj_{run}.frd").write_text("frd")
+            run_dir = run_layout.run_root(self.project_dir, run)
+            run_layout.results_dir(run_dir).mkdir(parents=True)
+            run_layout.config_file(run_dir).write_text("MATERIAL='x'\n")
+            run_layout.frd_file(run_layout.results_dir(run_dir), f"proj_{run}").write_text("frd")
             builder.install_tags(run_dir)
         self.calls = []
 
@@ -60,7 +60,7 @@ class MenuTestCase(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def run_dir(self, run):
-        return self.project_dir / "runs" / run
+        return run_layout.run_root(self.project_dir, run)
 
 
 class DeleteRunMenuTests(MenuTestCase):
@@ -234,7 +234,7 @@ class ConvergenceMenuTests(MenuTestCase):
         self.assertEqual(caught.exception.code, 0)
 
     def test_view_runs_the_report_only_command(self):
-        manifest = {"sizes": [{"run_name": "r1_converge_5mm", "size": 5}]}
+        manifest = {"sizes": [{"run_name": run_layout.child_ref("r1", 5), "size": 5}]}
         with mock.patch.object(cli, "_convergence_manifest", lambda p, r: manifest):
             with typed("3", "b"):
                 cli.convergence_menu("proj", "r1")
@@ -355,7 +355,7 @@ class BuiltMeshRuleTests(MenuTestCase):
     def setUp(self):
         super().setUp()
         (self.project_dir / "geometry" / "p.step").write_text("x")
-        self.state = self.run_dir("r1") / "mesh_state.json"
+        self.state = run_layout.mesh_state_file(self.run_dir("r1"))
         self.state.write_text('{"state_version": 1, "built": true, "mesher_type": "tet", '
                               '"element_size": 5.0, "stats": {}}', encoding="utf-8")
 
@@ -370,11 +370,11 @@ class BuiltMeshRuleTests(MenuTestCase):
         self.assertNotIn("Run an analysis", self.menu_text())
 
     def test_state_with_mesh_file_is_built_and_offered(self):
-        (self.run_dir("r1") / "mesh.msh").write_text("mesh")
+        run_layout.mesh_file(self.run_dir("r1")).write_text("mesh")
         self.assertTrue(cli.has_built_mesh("proj", "r1"))
         self.assertIn("Run an analysis", self.menu_text())
 
     def test_mesh_file_without_state_is_not_built(self):
         self.state.unlink()
-        (self.run_dir("r1") / "mesh.msh").write_text("mesh")
+        run_layout.mesh_file(self.run_dir("r1")).write_text("mesh")
         self.assertFalse(cli.has_built_mesh("proj", "r1"))

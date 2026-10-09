@@ -23,6 +23,7 @@ information a contour plot alone will not give you.
 import re
 from pathlib import Path
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
@@ -173,7 +174,7 @@ def frd_to_vtu(frd_path: Path) -> Path:
     # WINDOWS-UNTESTED [W-023]: ccx2paraview conversion of a .frd file works on Windows: verified headless on Windows Server 2025 and 2022 (T18, run 10): frd_to_vtu converted the real .frd of the 5 mm tet case in 1.8 s into a 2590324 byte .vtu with 13165 points and the fields U, S, S_Mises, S_Principal, RF and ERROR; pyvista read it without a window and the largest displacement in it equals the pipeline's own result (relative 1e-4); ParaView opening the file is unchecked | RISK: LOW | VERIFY: open the .vtu in ParaView on a real Windows desktop (checklist item D7)
     Converter(str(frd_path), ["vtu"]).run()
 
-    vtu_path = frd_path.with_suffix(".vtu")
+    vtu_path = run_layout.vtu_for_frd(frd_path)
     if not vtu_path.is_file():
         # Multi-step results are numbered (job.1.vtu ... job.N.vtu, no zero
         # padding) - sort by the actual parsed increment number, not
@@ -181,9 +182,7 @@ def frd_to_vtu(frd_path: Path) -> Path:
         # WINDOWS-UNTESTED [W-030]: .sta/.cvg column layout and ccx2paraview file naming
         # assumed identical on the Windows CalculiX build | RISK: LOW | VERIFY: run the
         # large-deflection benchmark on Windows and compare .sta rows and vtu names
-        candidates = sorted(
-            frd_path.parent.glob(f"{frd_path.stem}*.vtu"), key=vtu_increment_key
-        )
+        candidates = sorted(run_layout.vtu_siblings(frd_path), key=vtu_increment_key)
         if not candidates:
             raise PipelineError(
                 f"ccx2paraview ran but produced no .vtu file alongside {frd_path}."
@@ -218,10 +217,8 @@ def find_vtu(results_dir: Path, jobname: str | None = None) -> Path:
     results_dir = Path(results_dir)
 
     if jobname is not None:
-        pattern = re.compile(
-            rf"^{re.escape(jobname)}(?:\.(\d+))?\.vtu$"
-        )
-        all_vtu = list(results_dir.glob("*.vtu"))
+        pattern = run_layout.vtu_pattern(jobname)
+        all_vtu = run_layout.vtu_files(results_dir)
         candidates = [p for p in all_vtu if pattern.match(p.name)]
         others = sorted(p.name for p in all_vtu if not pattern.match(p.name))
         if others:
@@ -246,7 +243,7 @@ def find_vtu(results_dir: Path, jobname: str | None = None) -> Path:
 
     # Sort by the actual parsed increment number - see vtu_increment_key()'s
     # own docstring for why a plain lexicographic sort is wrong here.
-    candidates = sorted(results_dir.glob("*.vtu"), key=vtu_increment_key)
+    candidates = sorted(run_layout.vtu_files(results_dir), key=vtu_increment_key)
     if not candidates:
         raise PipelineError(
             f"No .vtu file in {results_dir}. Re-run the analysis, or convert an "
@@ -265,9 +262,9 @@ def find_vtu_for_increment(results_dir: Path, jobname: str,
             requested one does not exist.
     """
     results_dir = Path(results_dir)
-    pattern = re.compile(rf"^{re.escape(jobname)}(?:\.(\d+))?\.vtu$")
+    pattern = run_layout.vtu_pattern(jobname)
     found: dict[int, Path] = {}
-    for p in results_dir.glob("*.vtu"):
+    for p in run_layout.vtu_files(results_dir):
         match = pattern.match(p.name)
         if not match:
             continue
@@ -286,9 +283,9 @@ def find_vtu_for_increment(results_dir: Path, jobname: str,
 def list_increments(results_dir: Path, jobname: str) -> list[int]:
     """Every increment number with a .vtu file for this jobname, ascending."""
     results_dir = Path(results_dir)
-    pattern = re.compile(rf"^{re.escape(jobname)}(?:\.(\d+))?\.vtu$")
+    pattern = run_layout.vtu_pattern(jobname)
     numbers = []
-    for p in results_dir.glob("*.vtu"):
+    for p in run_layout.vtu_files(results_dir):
         match = pattern.match(p.name)
         if match:
             numbers.append(int(match.group(1)) if match.group(1) else 1)

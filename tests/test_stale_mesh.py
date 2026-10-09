@@ -14,8 +14,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from core import run_layout
 from meshing import mesh_state, mesh_run_state
-from tagging import paths as tag_paths
 
 
 def _hash_bytes(data: bytes) -> str:
@@ -31,9 +31,9 @@ class _SyntheticProject:
         self.root = root
         self.run_name = run_name
         self.project_dir = root / "proj"
-        self.run_dir = self.project_dir / "runs" / run_name
+        self.run_dir = run_layout.run_root(self.project_dir, run_name)
         self.geom_dir = self.project_dir / "geometry"
-        self.tag_dir = tag_paths.tag_dir(self.run_dir)
+        self.tag_dir = run_layout.setup_dir(self.run_dir)
 
         self.run_dir.mkdir(parents=True)
         self.geom_dir.mkdir(parents=True)
@@ -42,20 +42,20 @@ class _SyntheticProject:
         self.geometry_path = self.geom_dir / "part.step"
         self.geometry_path.write_bytes(geometry_bytes)
 
-        self.manifest_path = tag_paths.manifest_path(self.run_dir)
+        self.manifest_path = run_layout.manifest_file(self.run_dir)
         self.manifest_tags = manifest_tags or {
             "FIXED_END": {"dim": 2, "members": []},
             "LOAD_FACE": {"dim": 2, "members": []},
         }
         self._write_manifest()
 
-        self.run_config_path = self.run_dir / "run_config.py"
+        self.run_config_path = run_layout.config_file(self.run_dir)
         self._write_run_config()
 
         self.project_config_path = self.project_dir / "project_config.py"
         self.write_project_config(12)
 
-        self.mesh_path = self.run_dir / "mesh.msh"
+        self.mesh_path = run_layout.mesh_file(self.run_dir)
         self.mesh_path.write_bytes(b"FAKE MESH BYTES")
 
     def write_project_config(self, curvature_elements: int | None) -> None:
@@ -108,12 +108,13 @@ class _SyntheticProject:
         """Simulates tagging/copy_run.py: the run's tag manifest and its configuration and
         mesh files copied byte for byte into a differently-named run."""
         import shutil
-        new_run_dir = self.project_dir / "runs" / new_name
+        new_run_dir = run_layout.run_root(self.project_dir, new_name)
         new_run_dir.mkdir(parents=True)
-        tag_paths.tag_dir(new_run_dir).mkdir()
-        shutil.copy2(self.manifest_path, tag_paths.manifest_path(new_run_dir))
-        for name in ("run_config.py", "mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json"):
-            shutil.copy2(self.run_dir / name, new_run_dir / name)
+        run_layout.setup_dir(new_run_dir).mkdir()
+        shutil.copy2(self.manifest_path, run_layout.manifest_file(new_run_dir))
+        for source, target in zip((run_layout.config_file(self.run_dir), *run_layout.mesh_files(self.run_dir)),
+                                  (run_layout.config_file(new_run_dir), *run_layout.mesh_files(new_run_dir))):
+            shutil.copy2(source, target)
         return new_run_dir
 
     def hash_all_files(self) -> dict:
@@ -185,7 +186,7 @@ class RefusalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = _SyntheticProject(Path(tmp))
             proj.build(element_size=5.0)
-            state_path = mesh_run_state.state_path(proj.run_dir)
+            state_path = run_layout.mesh_state_file(proj.run_dir)
             state = json.loads(state_path.read_text())
             state["element_size"] = 999.0
             state_path.write_text(json.dumps(state, indent=2))
@@ -197,7 +198,7 @@ class RefusalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = _SyntheticProject(Path(tmp))
             proj.build()
-            mesh_state.fingerprint_path(proj.mesh_path).unlink()
+            run_layout.mesh_inputs_for_mesh(proj.mesh_path).unlink()
             ok, reason = proj.check()
             self.assertFalse(ok)
             self.assertIn("rebuild once to record the mesh inputs", reason)
@@ -206,7 +207,7 @@ class RefusalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = _SyntheticProject(Path(tmp))
             proj.build()
-            mesh_state.fingerprint_path(proj.mesh_path).write_text("{not valid json")
+            run_layout.mesh_inputs_for_mesh(proj.mesh_path).write_text("{not valid json")
             ok, reason = proj.check()
             self.assertFalse(ok)
             self.assertIn("unreadable", reason)
@@ -216,7 +217,7 @@ class RefusalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = _SyntheticProject(Path(tmp))
             proj.build()
-            fp_path = mesh_state.fingerprint_path(proj.mesh_path)
+            fp_path = run_layout.mesh_inputs_for_mesh(proj.mesh_path)
             fp = json.loads(fp_path.read_text())
             fp["fingerprint_version"] = 0
             fp_path.write_text(json.dumps(fp, indent=2))
@@ -419,7 +420,7 @@ class CurvatureSettingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = _SyntheticProject(Path(tmp))
             proj.build(curvature_elements=12)
-            record_path = mesh_state.fingerprint_path(proj.mesh_path)
+            record_path = run_layout.mesh_inputs_for_mesh(proj.mesh_path)
             record = json.loads(record_path.read_text())
             del record["curvature_elements"]
             record_path.write_text(json.dumps(record))

@@ -19,7 +19,7 @@ from contextlib import ExitStack, redirect_stdout
 from unittest import mock
 
 import cli
-from core import prompts
+from core import prompts, run_layout
 from tests._scripted import typed
 from tests.test_menu_workflow import RUN_ORDER, SETUP_ORDER, _Screens
 
@@ -137,7 +137,7 @@ class SetupScreenTests(_Drive):
         self.assertEqual(stopped.exception.code, 0)
 
     def test_the_screen_closes_when_the_run_is_gone(self):
-        (self.proj.project_dir / "runs" / "run1" / "run_config.py").unlink()
+        run_layout.config_file(run_layout.run_root(self.proj.project_dir, "run1")).unlink()
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(cli, "choose") as chooser:
             cli.setup_menu("proj", "run1")
@@ -149,14 +149,13 @@ class EditBlockTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from tagging import paths as tag_paths
         from tests import _project_builder as builder
         with tempfile.TemporaryDirectory() as tmp:
             project = builder.make_project(Path(tmp), "proj", previous_run="run1")
-            run_dir = project / "runs" / "run1"
-            (run_dir / "results").mkdir()
-            (run_dir / "results" / "proj_run1.frd").write_text("frd")
-            before = tag_paths.manifest_path(run_dir).read_bytes()
+            run_dir = run_layout.run_root(project, "run1")
+            run_layout.results_dir(run_dir).mkdir()
+            run_layout.frd_file(run_layout.results_dir(run_dir), "proj_run1").write_text("frd")
+            before = run_layout.manifest_file(run_dir).read_bytes()
             # Edit setup, "Remove a tag" (refused), then back, back
             with mock.patch.object(cli, "PROJECTS_DIR", Path(tmp)), \
                     typed("1", "4", "/b", "/b") as (_, out):
@@ -167,7 +166,7 @@ class EditBlockTests(unittest.TestCase):
             self.assertEqual(text.count(SETUP_SCREEN_STATUS), 2)     # and the screen is shown again
             for label in SETUP_LABELS.values():
                 self.assertEqual(text.count(label), 2, label)        # every entry visible both times
-            self.assertEqual(tag_paths.manifest_path(run_dir).read_bytes(), before)
+            self.assertEqual(run_layout.manifest_file(run_dir).read_bytes(), before)
 
 
 if __name__ == "__main__":

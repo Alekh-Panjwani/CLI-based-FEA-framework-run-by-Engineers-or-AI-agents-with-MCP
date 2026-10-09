@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from core import run_layout
 from core.logging_setup import PipelineError
 from postprocessing import frd_parser
 from viewing import fields, report_writer
@@ -172,7 +173,7 @@ class PlasticityReportFileTests(unittest.TestCase):
             status = frd_parser.write_plasticity_report(
                 parsed(peeq=[0.0, 0.0149]), plastic_material(), Path(tmp)
             )
-            data = json.loads((Path(tmp) / "plasticity_report.json").read_text(encoding="utf-8"))
+            data = json.loads(run_layout.plasticity_report_file(Path(tmp)).read_text(encoding="utf-8"))
         self.assertEqual(data, status)
         self.assertEqual(data["state"], "yielded")
         self.assertIs(data["passed"], True)

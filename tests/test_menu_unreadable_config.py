@@ -23,6 +23,7 @@ from unittest import mock
 
 import cli
 import run as run_module
+from core import run_layout
 from core.logging_setup import PipelineError
 from meshing import mesh_run_state, mesh_state
 from tests.test_stale_mesh import _SyntheticProject
@@ -82,7 +83,7 @@ class StatusLineTests(_MenuTestBase):
         self.assertNotIn("CANNOT CHECK", text)
 
     def test_corrupt_run_config_is_not_swallowed(self):
-        (self.proj.run_dir / "run_config.py").write_text("MATERIAL = (\n")
+        run_layout.config_file(self.proj.run_dir).write_text("MATERIAL = (\n")
         with redirect_stdout(io.StringIO()), mock.patch.object(cli, "choose", return_value=None):
             with self.assertRaises(SyntaxError):
                 cli.mesh_menu_run("proj", "run1", mesh_run_state)
@@ -147,7 +148,7 @@ class RunPyIsUnchangedTests(_MenuTestBase):
                            export_vtu=False, quiet=True)
         self.assertIn("CURVATURE_ELEMENTS", str(ctx.exception))
         self.assertIn("project_config.py", str(ctx.exception))
-        self.assertFalse((self.proj.run_dir / "results" / "parsed_results.npz").exists())
+        self.assertFalse(run_layout.parsed_results_file(run_layout.results_dir(self.proj.run_dir)).exists())
 
 
 if __name__ == "__main__":

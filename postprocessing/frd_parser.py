@@ -19,6 +19,7 @@ from pygccx import enums
 from pygccx.result_reader import FrdResult
 from pygccx.tools import stress_tools
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 
@@ -131,7 +132,7 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
     # Node coordinates come from the input file, so that a point-located result
     # can be found. Absent only if the .inp is missing, which is not fatal for
     # displacement-only post-processing.
-    inp_path = frd_path.with_suffix(".inp")
+    inp_path = run_layout.inp_for_frd(frd_path)
     if inp_path.is_file():
         lookup = parse_node_coordinates(inp_path)
         missing = [int(n) for n in node_ids if int(n) not in lookup]
@@ -199,11 +200,11 @@ def save_results(parsed: dict[str, Any], results_dir: Path,
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    npz_path = results_dir / "parsed_results.npz"
+    npz_path = run_layout.parsed_results_file(results_dir)
     arrays = {k: v for k, v in parsed.items() if isinstance(v, np.ndarray)}
     np.savez_compressed(npz_path, **arrays)
 
-    summary_path = results_dir / "summary.txt"
+    summary_path = run_layout.results_summary_file(results_dir)
     summary_path.write_text(
         build_summary(parsed, material, clean_stress_text=clean_stress_text,
                       clean_result=clean_result),
@@ -383,7 +384,7 @@ def write_plasticity_report(parsed: dict[str, Any], material: dict[str, Any],
         )
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
-    (results_dir / "plasticity_report.json").write_text(
+    run_layout.plasticity_report_file(results_dir).write_text(
         json.dumps(status, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return status

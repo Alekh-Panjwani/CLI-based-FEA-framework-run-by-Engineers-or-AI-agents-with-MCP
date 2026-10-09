@@ -16,9 +16,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from core import project_files
+from core import project_files, run_layout
 from tagging import fingerprint, pick
-from tagging import paths as tag_paths
 from tagging import run_record
 from tagging.setup_run import render_config
 from tests.fixtures import specs
@@ -73,7 +72,7 @@ def _built_manifest(case_key: str) -> Path:
 
 def install_tags(run_dir: Path, case_key: str = "beam") -> Path:
     """Put the tags of a case into a run folder. Returns the manifest file written."""
-    target = tag_paths.manifest_path(run_dir)
+    target = run_layout.manifest_file(run_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(_built_manifest(case_key), target)
     return target
@@ -109,7 +108,20 @@ def geometry_only(root: Path, name: str = "bare", case_key: str = "beam",
 
 
 def run_dir_of(project: Path, run: str) -> Path:
-    return Path(project) / "runs" / run
+    return run_layout.run_root(Path(project), run)
+
+
+def new_run_entries(run_dir: Path) -> list[str]:
+    """The names directly inside the folder of a run that was just set up (its configuration, its
+    record and its tags): what a complete new run holds and nothing else."""
+    files = [run_layout.config_file(run_dir), run_layout.record_file(run_dir),
+             run_layout.manifest_file(run_dir)]
+    return sorted({p.relative_to(run_dir).parts[0] for p in files})
+
+
+def project_entries() -> list[str]:
+    """The names directly inside a project folder made by "new project" (before any run)."""
+    return sorted(["geometry", "project_config.py", run_layout.RUNS_FOLDER])
 
 
 def write_run(project: Path, run: str, material="ss304", constraints=None, loads=None,
@@ -141,5 +153,5 @@ def write_run_text(project: Path, run: str, text: str, tags: str | None = "beam"
     if tags is not None:
         install_tags(run_dir, tags)
         run_record.write_record(run_dir, kind, tags_source=tags_source, parent=parent)
-    (run_dir / "run_config.py").write_text(text, encoding="utf-8")
+    run_layout.config_file(run_dir).write_text(text, encoding="utf-8")
     return run_dir

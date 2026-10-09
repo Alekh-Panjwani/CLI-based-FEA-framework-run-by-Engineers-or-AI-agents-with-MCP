@@ -17,14 +17,13 @@ run has to stay reproducible from its configuration alone.
 from pathlib import Path
 from typing import Any
 
-from core import pipeline_config as cfg
+from core import pipeline_config as cfg, run_layout
 from core import prompts
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
 from solving import analysis_options
 from tagging import fingerprint
-from tagging import paths as tag_paths
 from tagging import run_record
 
 log = get_logger(__name__)
@@ -223,7 +222,7 @@ def _flush_setup_log(project_dir: Path | None, lines: list[str]) -> None:
     nothing on disk); this runs only once the configuration is confirmed."""
     if project_dir is None or not lines:
         return
-    with open(Path(project_dir) / "setup.log", "a", encoding="utf-8") as f:
+    with open(run_layout.setup_log_file(project_dir), "a", encoding="utf-8") as f:
         for line in lines:
             f.write(f"NOTE: {line}\n")
 
@@ -680,7 +679,7 @@ def _verify_rendered(text: str, expected: dict[str, Any], validation_value: Any)
             f"{sorted(set(expected) | {'VALIDATION'})}. Nothing was written."
         )
     with tempfile.TemporaryDirectory() as tmp:
-        candidate = Path(tmp) / "run_config.py"
+        candidate = run_layout.config_file(Path(tmp))
         candidate.write_text(text, encoding="utf-8")
         module = config_patch._load_config_module(candidate, "_edit_verify")
     if getattr(module, "VALIDATION", None) != validation_value:
@@ -891,7 +890,7 @@ def setup_run(project_dir: Path, run_name: str | None = None,
         # A new run folder made for a Gmsh tag pick is removed again unless the run was
         # written (cancel, "/b" out, an error): no half-made run is left behind.
         for folder in created:
-            if folder.is_dir() and not (folder / "run_config.py").exists():
+            if folder.is_dir() and not run_layout.config_file(folder).exists():
                 remove_tree(folder, allowed_root=folder.parent, best_effort=True)
 
 
@@ -920,7 +919,6 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     """
     project_dir = Path(project_dir)
     project = project_dir.name
-    runs_dir = project_dir / "runs"
     state: dict[str, Any] = {}
 
     existing_config = None
@@ -934,8 +932,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 "Editing requires an existing run name - there is nothing to "
                 "load defaults from otherwise."
             )
-        tags_run_dir = runs_dir / run_name
-        existing_path = project_dir / "runs" / run_name / "run_config.py"
+        tags_run_dir = run_layout.run_root(project_dir, run_name)
+        existing_path = run_layout.config_file(tags_run_dir)
         if not existing_path.is_file():
             raise PipelineError(
                 f"No run_config.py at {existing_path} - nothing to edit. Use "
@@ -963,7 +961,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         def run_name_step(_state: dict):
             if run_name is not None:
                 return prompts.SKIP
-            existing_names = {p.name for p in runs_dir.glob("*")} if runs_dir.is_dir() else set()
+            existing_names = {p.name for p in run_layout.run_folders(project_dir)}
             index = 1
             while f"run_{index:02d}" in existing_names:
                 index += 1
@@ -979,8 +977,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
         def tags_step(_state: dict):
             chosen_name = run_name if run_name is not None else state["run_name"]
-            if (runs_dir / chosen_name).is_dir() and not run_record.is_leftover_run_folder(
-                    runs_dir / chosen_name):
+            chosen_dir = run_layout.run_root(project_dir, chosen_name)
+            if chosen_dir.is_dir() and not run_record.is_leftover_run_folder(chosen_dir):
                 state["tags"] = "own"       # an existing run keeps its own tags
                 return prompts.SKIP
             if previous is None:
@@ -1002,11 +1000,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         if run_name is None:
             run_name = state["run_name"]
         tags_choice = state["tags"]
-        new_run_dir = runs_dir / run_name
+        new_run_dir = run_layout.run_root(project_dir, run_name)
         if tags_choice == "own":
             tags_run_dir = new_run_dir
         elif tags_choice == "replicate":
-            tags_run_dir = runs_dir / previous
+            tags_run_dir = run_layout.run_root(project_dir, previous)
             tags_source = previous
         else:
             problem = check_directory_name(run_name)
@@ -1020,7 +1018,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             tags_run_dir = new_run_dir
             tags_source = run_record.TAGS_NEW
 
-    manifest = fingerprint.load_manifest(tag_paths.require_manifest(tags_run_dir))
+    manifest = fingerprint.load_manifest(run_layout.require_manifest(tags_run_dir))
     entries = manifest["tags"]
     if edit:
         print(f"  {len(entries)} tagged entities. Current values are shown as")
@@ -1210,7 +1208,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         material = state["material"]
         symmetry_plane = current_symmetry_plane()
         analysis = state["analysis"]
-        config_path = runs_dir / current_run_name() / "run_config.py"
+        config_path = run_layout.config_file(run_layout.run_root(project_dir, current_run_name()))
         print()
         print("=" * 66)
         print("  SUMMARY")
@@ -1274,7 +1272,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         return prompts.SKIP
 
     def overwrite_step(_state: dict):
-        config_path = runs_dir / current_run_name() / "run_config.py"
+        config_path = run_layout.config_file(run_layout.run_root(project_dir, current_run_name()))
         if not config_path.is_file():
             return prompts.SKIP
         print()
@@ -1306,8 +1304,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     symmetry_plane = current_symmetry_plane()
     analysis = state["analysis"]
     run_name = current_run_name()
-    run_dir = runs_dir / run_name
-    config_path = run_dir / "run_config.py"
+    run_dir = run_layout.run_root(project_dir, run_name)
+    config_path = run_layout.config_file(run_dir)
 
     if not run_dir.exists() or run_record.is_leftover_run_folder(run_dir):
         problem = check_directory_name(run_name)

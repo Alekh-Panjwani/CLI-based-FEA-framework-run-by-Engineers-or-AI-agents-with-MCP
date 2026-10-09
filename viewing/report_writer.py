@@ -43,6 +43,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -56,7 +57,7 @@ def _load_run_config(run_dir: Path) -> Any:
     """Load run_config.py as a module, the same way run.py itself does."""
     import importlib.util
 
-    config_path = Path(run_dir) / "run_config.py"
+    config_path = run_layout.config_file(run_dir)
     if not config_path.is_file():
         return None
     spec = importlib.util.spec_from_file_location("_report_run_config", config_path)
@@ -355,8 +356,8 @@ def _parse_validation(text: str) -> dict[str, Any]:
 
 
 def _data_checks(results_dir: Path) -> dict[str, Any]:
-    equilibrium_text = _read_text(results_dir / "equilibrium.txt")
-    validation_text = _read_text(results_dir / "validation.txt")
+    equilibrium_text = _read_text(run_layout.equilibrium_file(results_dir))
+    validation_text = _read_text(run_layout.validation_file(results_dir))
 
     sections: dict[str, Any] = {}
     if equilibrium_text:
@@ -485,7 +486,7 @@ def _parse_symmetry(text: str) -> dict[str, Any] | None:
 
 
 def _data_symmetry(results_dir: Path) -> dict[str, Any] | None:
-    text = _read_text(results_dir / "symmetry.txt")
+    text = _read_text(run_layout.symmetry_file(results_dir))
     if not text:
         return None
     return _parse_symmetry(text)
@@ -505,7 +506,7 @@ def _data_key_numbers(results_dir: Path, material: dict[str, Any] | None) -> dic
     from postprocessing import frd_parser
 
     data: dict[str, Any] = {}
-    frd_candidates = sorted(results_dir.glob("*.frd"))
+    frd_candidates = run_layout.frd_files(results_dir)
     parsed = None
     if frd_candidates:
         parsed = frd_parser.parse_frd(frd_candidates[-1])
@@ -513,7 +514,7 @@ def _data_key_numbers(results_dir: Path, material: dict[str, Any] | None) -> dic
         if "mises" in parsed:
             data["max_von_mises_mpa"] = float(parsed["mises"].max())
 
-    summary_text = _read_text(results_dir / "summary.txt")
+    summary_text = _read_text(run_layout.results_summary_file(results_dir))
     if summary_text:
         data["max_von_mises_clean_mpa"] = _find_float(
             r"Peak away from constraints\s*:\s*([\d.eE+-]+)\s*MPa", summary_text
@@ -653,10 +654,10 @@ def _data_render(run_dir: Path, run_name: str,
             },
         }
 
-    png_name = f"render_{run_name}.png"
-    png_path = Path(run_dir) / png_name
+    png_path = run_layout.render_whole_file(run_dir, run_name)
     return {
-        "data": {"render_path": png_name if png_path.is_file() else None},
+        "data": {"render_path": run_layout.link_from_report(run_dir, png_path)
+                 if png_path.is_file() else None},
         "narrative": {
             "headline": "Isometric render",
             "detail": "A static off-screen render using the same camera and colour "
@@ -822,7 +823,7 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     """
     from tools.convergence import DISPLACEMENT_TOLERANCE
 
-    manifest_path = Path(run_dir) / "convergence_study.json"
+    manifest_path = run_layout.study_manifest_file(run_dir)
     if not manifest_path.is_file():
         return None
 
@@ -1225,8 +1226,8 @@ def write_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
         project, run_name, run_dir, results_dir, material, field_renders,
     )
 
-    html_path = run_dir / f"report_{run_name}.html"
-    json_path = run_dir / f"report_data_{run_name}.json"
+    html_path = run_layout.report_file(run_dir, run_name)
+    json_path = run_layout.report_data_file(run_dir, run_name)
 
     html_path.write_text(html_text, encoding="utf-8")
     json_path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")

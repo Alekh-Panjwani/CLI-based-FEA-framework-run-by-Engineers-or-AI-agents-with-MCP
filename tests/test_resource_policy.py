@@ -23,7 +23,7 @@ from unittest import mock
 
 import numpy as np
 
-from core import resource_policy as policy
+from core import resource_policy as policy, run_layout
 from core.logging_setup import PipelineError
 from solving import solve_runner
 from solving.analysis_options import AnalysisOptions
@@ -153,7 +153,7 @@ class MeshNodeCountTests(unittest.TestCase):
             project = beam.make_project(Path(tmp))
             run_dir = beam.write_run(project, "r1")
             stats = mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
-            self.assertEqual(policy.count_mesh_nodes(run_dir / "mesh.msh"), stats["nodes"])
+            self.assertEqual(policy.count_mesh_nodes(run_layout.mesh_file(run_dir)), stats["nodes"])
 
     def test_missing_file_is_refused(self):
         with self.assertRaises(PipelineError):
@@ -203,7 +203,7 @@ class SolverTerminationTests(unittest.TestCase):
                 self.folder = folder
 
             def write_ccx_input_file(self):
-                (self.folder / "job.inp").write_text("*HEADING\n", encoding="utf-8")
+                run_layout.inp_file(self.folder, "job").write_text("*HEADING\n", encoding="utf-8")
 
         stopped = subprocess.CompletedProcess(args=[], returncode=-15, stdout="", stderr="")
         stopped.total_elapsed = 301.0
@@ -218,7 +218,7 @@ class SolverTerminationTests(unittest.TestCase):
             self.assertEqual(ctx.exception.reason, "time_limit")
             self.assertIn("TIME LIMIT EXCEEDED", str(ctx.exception))
             self.assertIn("INCOMPLETE", str(ctx.exception))
-            log = (folder / "job_solver.log").read_text(encoding="utf-8")
+            log = run_layout.solver_log_file(folder, "job").read_text(encoding="utf-8")
             self.assertIn("peak resident MB: 118", log)
 
 
@@ -234,7 +234,7 @@ class RunPreflightTests(unittest.TestCase):
                 with self.assertRaises(policy.ResourceStop) as ctx:
                     run_module.run(project, "r1", export_vtu=False, quiet=True)
             self.assertEqual(ctx.exception.reason, "node_ceiling")
-            self.assertEqual(list((run_dir / "results").glob("*.frd")), [])
+            self.assertEqual(run_layout.frd_files(run_layout.results_dir(run_dir)), [])
 
     def test_run_refuses_on_a_machine_below_the_ram_minimum(self):
         import run as run_module
@@ -272,18 +272,18 @@ class ConvergenceGuardTests(unittest.TestCase):
         built = []
 
         def fake_run(project_dir, run_name, export_vtu=True, verbose=False, quiet=False):
-            size = float(run_name.rsplit("_converge_", 1)[1][:-2])
-            results = Path(project_dir) / "runs" / run_name / "results"
+            size = run_layout.child_size(run_name)
+            results = run_layout.results_dir(run_layout.run_root(Path(project_dir), run_name))
             results.mkdir(parents=True, exist_ok=True)
-            np.savez(results / "parsed_results.npz", node_ids=np.arange(int(1000 / size)),
+            np.savez(run_layout.parsed_results_file(results), node_ids=np.arange(int(1000 / size)),
                      disp_magnitude=np.full(int(1000 / size), 10.0 + 1.0 / size))
             return 0
 
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "proj"
-            (project / "runs" / "base").mkdir(parents=True)
-            (project / "runs" / "base" / "run_config.py").write_text('MATERIAL = "ss304"\n', encoding="utf-8")
-            beam.install_tags(project / "runs" / "base")
+            run_layout.run_root(project, "base").mkdir(parents=True)
+            run_layout.config_file(run_layout.run_root(project, "base")).write_text('MATERIAL = "ss304"\n', encoding="utf-8")
+            beam.install_tags(run_layout.run_root(project, "base"))
             state = {"element_size": 5.0, "stats": {"nodes": 10000}}
             with mock.patch("run.run", side_effect=fake_run), \
                  mock.patch("tools.mesh_menu.build_run_mesh", side_effect=lambda *a, **k: built.append(a[3])), \
@@ -298,34 +298,34 @@ class ConvergenceGuardTests(unittest.TestCase):
             self.assertEqual(refused["element_size"], 2.0)
             self.assertEqual(refused["exit_code"], policy.EXIT_CODE_RESOURCE_STOP)
             self.assertIn("ceiling", refused["reason"])
-            self.assertFalse((project / "runs" / "base_converge_2mm").exists())
+            self.assertFalse(run_layout.run_root(project, run_layout.child_ref("base", 2)).exists())
             self.assertIn("ceiling", convergence.failure_summary(outcome["failed"]))
 
     def test_time_limit_during_a_size_stops_the_study_and_exit_is_three(self):
         from tools import convergence
 
         def fake_run(project_dir, run_name, export_vtu=True, verbose=False, quiet=False):
-            size = float(run_name.rsplit("_converge_", 1)[1][:-2])
+            size = run_layout.child_size(run_name)
             if size == 4.0:
                 raise policy.ResourceStop("TIME LIMIT EXCEEDED: test", reason="time_limit")
-            results = Path(project_dir) / "runs" / run_name / "results"
+            results = run_layout.results_dir(run_layout.run_root(Path(project_dir), run_name))
             results.mkdir(parents=True, exist_ok=True)
-            np.savez(results / "parsed_results.npz", node_ids=np.arange(100),
+            np.savez(run_layout.parsed_results_file(results), node_ids=np.arange(100),
                      disp_magnitude=np.full(100, 10.0 + 1.0 / size))
             return 0
 
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "proj"
-            (project / "runs" / "base").mkdir(parents=True)
-            (project / "runs" / "base" / "run_config.py").write_text('MATERIAL = "ss304"\n', encoding="utf-8")
-            beam.install_tags(project / "runs" / "base")
+            run_layout.run_root(project, "base").mkdir(parents=True)
+            run_layout.config_file(run_layout.run_root(project, "base")).write_text('MATERIAL = "ss304"\n', encoding="utf-8")
+            beam.install_tags(run_layout.run_root(project, "base"))
             with mock.patch("run.run", side_effect=fake_run), \
                  mock.patch("tools.mesh_menu.build_run_mesh"), \
                  mock.patch("meshing.mesh_run_state.load_state", return_value={"element_size": 5.0}):
                 outcome = convergence.run_convergence_study(project, "base", [6.0, 5.0, 4.0, 3.0])
             # the runtime stop at 4 mm ends the study: 3 mm is NOT started
             self.assertEqual([r["element_size"] for r in outcome["records"]], [6.0, 5.0])
-            self.assertFalse((project / "runs" / "base_converge_3mm").exists())
+            self.assertFalse(run_layout.run_root(project, run_layout.child_ref("base", 3)).exists())
             self.assertEqual(outcome["failed"][0]["exit_code"], 3)
             self.assertIn("TIME LIMIT", outcome["failed"][0]["reason"])
 

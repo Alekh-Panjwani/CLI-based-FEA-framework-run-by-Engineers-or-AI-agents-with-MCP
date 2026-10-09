@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core import resource_policy as policy
+from core import resource_policy as policy, run_layout
 from meshing import mesh_sizing as sizing
 
 from tests import _project_builder as beam
@@ -140,7 +140,7 @@ class RealBeamTests(unittest.TestCase):
             self.assertEqual(result.kind, "linear")
             self.assertGreaterEqual(result.elements_across, 2)
             self.assertRegex(result.report_line(), r"^Mesh: element size [\d.]+ mm, [\d,]+ nodes, \d iteration\(s\)\.$")
-            self.assertTrue((project / "runs" / "r1" / "mesh.msh").is_file())
+            self.assertTrue(run_layout.mesh_file(run_layout.run_root(project, "r1")).is_file())
 
     def test_nonlinear_run_gets_the_lower_target(self):
         with tempfile.TemporaryDirectory() as tmp:

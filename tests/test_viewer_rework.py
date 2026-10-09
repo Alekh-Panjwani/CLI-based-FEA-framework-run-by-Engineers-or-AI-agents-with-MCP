@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 import cli
+from core import run_layout
 from core.logging_setup import PipelineError
 from viewing import fields as field_catalogue
 from viewing import view_settings
@@ -259,7 +260,7 @@ class ViewSettingsTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.run_dir = Path(self._tmp.name)
-        self.frd_path = self.run_dir / "job.frd"
+        self.frd_path = run_layout.frd_file(self.run_dir, "job")
         self.frd_path.write_bytes(b"some frd content")
 
     def test_no_file_means_no_settings(self):
@@ -311,11 +312,11 @@ class ViewSettingsTests(unittest.TestCase):
         self.assertTrue(was_stale)
 
     def test_malformed_json_means_no_settings(self):
-        (self.run_dir / view_settings.SETTINGS_FILENAME).write_text("{not json", encoding="utf-8")
+        run_layout.view_settings_file(self.run_dir).write_text("{not json", encoding="utf-8")
         self.assertIsNone(view_settings.load_settings(self.run_dir))
 
     def test_wrong_structure_means_no_settings(self):
-        (self.run_dir / view_settings.SETTINGS_FILENAME).write_text(
+        run_layout.view_settings_file(self.run_dir).write_text(
             json.dumps({"nothing": "relevant"}), encoding="utf-8"
         )
         self.assertIsNone(view_settings.load_settings(self.run_dir))
@@ -326,7 +327,7 @@ class ViewSettingsTests(unittest.TestCase):
             scale="true", increment="last", show_undeformed=True,
         )
         self.frd_path.write_bytes(b"different")
-        path = self.run_dir / view_settings.SETTINGS_FILENAME
+        path = run_layout.view_settings_file(self.run_dir)
         self.assertTrue(path.is_file())
         view_settings.field_settings(self.run_dir, self.frd_path, "S_Mises")
         self.assertTrue(path.is_file(), "a stale file must never be silently deleted")
@@ -359,7 +360,7 @@ class ViewSettingsTests(unittest.TestCase):
         # looked up, saved alongside, or read back - it is just inert data
         # that field_settings()'s plain dict lookup silently returns None
         # for, exactly like any other field key nobody asked about.
-        path = self.run_dir / view_settings.SETTINGS_FILENAME
+        path = run_layout.view_settings_file(self.run_dir)
         frd_hash, frd_size = view_settings.frd_fingerprint(self.frd_path)
         path.write_text(json.dumps({
             "version": 1, "frd_sha256": frd_hash, "frd_size": frd_size,
