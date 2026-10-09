@@ -330,6 +330,10 @@ def _find_step(project_dir: Path) -> Path:
     return files[0]
 
 
+MISSING_RUN_HINT = ("Write the run configuration first (fea setup <project> <run> --config <file>); the mesher "
+                    "never invents physical inputs.")
+
+
 def run_kind(project_dir: Path, run_name: str) -> str:
     """Linear or nonlinear, read from the run's ANALYSIS block WITHOUT executing
     run_config.py (a plain literal parse, so the bytecode-cache hazard cannot
@@ -337,13 +341,7 @@ def run_kind(project_dir: Path, run_name: str) -> str:
     from solving.analysis_options import parse_analysis
     from tagging import copy_run
 
-    config = run_layout.config_file(run_layout.run_root(project_dir, run_name))
-    if not config.is_file():
-        raise PipelineError(
-            f"No run_config.py at {config}. Write the run configuration first "
-            f"(fea setup <project> <run> --config <file>); the mesher never invents "
-            f"physical inputs."
-        )
+    config = run_layout.config_file(run_layout.require_existing_run(project_dir, run_name, MISSING_RUN_HINT))
     snapshot = copy_run.read_snapshot(config)
     analysis = snapshot.analysis
     if analysis is copy_run._UNREADABLE:

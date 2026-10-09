@@ -294,6 +294,8 @@ def _run_line(project: str, run: str) -> str:
     mesh_run_state.mesh_label) and what it holds."""
     from meshing import mesh_run_state
 
+    if run_layout.is_old_layout(run_dir_of(project, run)):
+        return f"{run:<24} {run_layout.OLD_LAYOUT_LABEL}"
     marks = [m for m in run_marks(project, run) if m != "meshed"]
     return (f"{run:<24} {mesh_run_state.mesh_label(mesh_status(project, run))}"
             + (f"   ({', '.join(marks)})" if marks else ""))

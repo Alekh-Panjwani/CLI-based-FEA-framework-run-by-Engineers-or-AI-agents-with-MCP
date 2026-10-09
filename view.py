@@ -229,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run_dir = run_layout.run_root(project_dir, args.run_name) if args.run_name else None
     if run_dir is not None and needs_run:
+        run_layout.require_existing_run(project_dir, args.run_name)
         run_layout.require_current_layout(run_dir)
     results_dir = run_layout.results_dir(run_dir) if run_dir else None
 

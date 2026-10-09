@@ -165,7 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     import logging
     logging.getLogger("postprocessing.frd_parser").setLevel(logging.WARNING)
 
-    results_dir = run_layout.results_dir(run_layout.run_root(args.project_dir.resolve(), args.run_name))
+    results_dir = run_layout.results_dir(
+        run_layout.require_existing_run(args.project_dir.resolve(), args.run_name))
     inp_files = run_layout.inp_files(results_dir)
     if not inp_files:
         raise PipelineError(

@@ -934,14 +934,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 "Editing requires an existing run name - there is nothing to "
                 "load defaults from otherwise."
             )
-        tags_run_dir = run_layout.run_root(project_dir, run_name)
+        tags_run_dir = run_layout.require_existing_run(
+            project_dir, run_name, "Nothing to edit. Use the plain setup flow to create it first.")
         run_layout.require_current_layout(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
-        if not existing_path.is_file():
-            raise PipelineError(
-                f"No run_config.py at {existing_path} - nothing to edit. Use "
-                f"the plain setup flow to create it first."
-            )
         existing_config = load_config_module(existing_path, "existing_run_config")
         # Read BEFORE any question is asked: an unsafe block stops the edit
         # here, with the file untouched, rather than after a full session.

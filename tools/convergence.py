@@ -543,9 +543,7 @@ def run_convergence_study(
     from tools import mesh_menu
 
     project_dir = Path(project_dir).resolve()
-    base_config = run_layout.config_file(run_layout.run_root(project_dir, run_name))
-    if not base_config.is_file():
-        raise PipelineError(f"No run configuration at {base_config}")
+    base_config = run_layout.config_file(run_layout.require_existing_run(project_dir, run_name))
 
     if len(sizes) < 1:
         raise PipelineError("A convergence study needs at least one mesh size.")

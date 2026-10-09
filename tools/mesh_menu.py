@@ -33,13 +33,9 @@ log = get_logger(__name__)
 
 def _resolve_run_dir(project_dir: Path, run_name: str) -> Path:
     project_dir = Path(project_dir).resolve()
-    run_dir = run_layout.run_root(project_dir, run_name)
+    run_dir = run_layout.require_existing_run(
+        project_dir, run_name, "Create the run first via the existing 'Set up a new run' flow.")
     run_layout.require_current_layout(run_dir)
-    if not run_layout.config_file(run_dir).is_file():
-        raise PipelineError(
-            f"No run_config.py at {run_layout.config_file(run_dir)}. Create the run "
-            f"first via the existing 'Set up a new run' flow."
-        )
     return run_dir
 
 
@@ -106,14 +102,10 @@ def build_run_mesh(
     from core.config_loader import load_config_module
 
     project_dir = Path(project_dir).resolve()
-    run_dir = run_layout.run_root(project_dir, run_name)
+    run_dir = run_layout.require_existing_run(
+        project_dir, run_name, "Create the run first via the existing 'Set up a new run' flow.")
     run_layout.require_current_layout(run_dir)
     run_config_path = run_layout.config_file(run_dir)
-    if not run_config_path.is_file():
-        raise PipelineError(
-            f"No run_config.py at {run_config_path}. Create the run first via "
-            f"the existing 'Set up a new run' flow."
-        )
 
     if mesher_type not in mesh_run_state.VALID_MESHER_TYPES:
         raise PipelineError(

@@ -179,18 +179,12 @@ def target_run_dir(project_dir: Path, run_name: str | None, how: str = "--run NA
     must exist as a complete run (it has a run_config.py): a command that edits tags never
     creates a run, so no folder that nothing can finish is left behind. Raises PipelineError."""
     project_dir = Path(project_dir)
-    available = complete_runs(project_dir)
     run_name = require_run_name(project_dir, run_name, how)
-    run_dir = run_layout.run_root(project_dir, run_name)
+    run_dir = run_layout.require_existing_run(
+        project_dir, run_name,
+        f"A tag command never creates a run. Create a run headlessly with {HEADLESS_ROUTE}; in a terminal "
+        f"use the menu (Set up a new run).")
     run_layout.require_current_layout(run_dir)
-    if not run_layout.config_file(run_dir).is_file():
-        raise PipelineError(
-            f"Run {run_name!r} does not exist as a complete run (no run_config.py in {run_dir}), "
-            f"and a tag command never creates one.\n"
-            f"Create a run headlessly with {HEADLESS_ROUTE}; in a terminal use the menu "
-            f"(Set up a new run).\n"
-            + (f"Runs of {project_dir.name}: {', '.join(available)}." if available
-               else f"{project_dir.name} has no runs yet."))
     return run_dir
 
 

@@ -78,7 +78,8 @@ OTHER = {"list_runs", "run_folders", "all_solver_logs", "mesh_files", "solver_lo
          "inp_files", "vtu_files", "vtu_siblings", "vtu_pattern", "ref_of", "child_ref", "child_size",
          "file_stem", "jobname", "stem_of", "link_from_report", "setup_folder_name",
          "manifest_exists", "require_manifest", "is_child_root", "ensure_stage_dirs", "ensure_parent", "is_old_layout",
-         "old_layout_message", "require_current_layout", "converter_outputs", "converted_destination"}
+         "old_layout_message", "require_current_layout", "converter_outputs", "converted_destination",
+         "study_sizes", "require_existing_run"}
 
 
 class PinnedPaths(unittest.TestCase):

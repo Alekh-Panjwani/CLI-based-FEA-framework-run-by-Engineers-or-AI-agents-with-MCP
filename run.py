@@ -155,6 +155,7 @@ def run(
     from postprocessing import run_summary
 
     project_dir = Path(project_dir).resolve()
+    run_layout.require_existing_run(project_dir, run_name)       # before anything is created
     run_dir = run_layout.run_root(project_dir, run_name)
     collector = _WarningCollector()
     rec: dict = {"project": project_dir.name, "run": run_name, "_collector": collector}

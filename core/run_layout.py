@@ -499,6 +499,10 @@ def is_old_layout(run_folder) -> bool:
     return any((Path(run_folder) / name).exists() for name in _OLD_LAYOUT_MARKERS)
 
 
+# What a screen shows beside a run made with the old layout (decided by is_old_layout)
+OLD_LAYOUT_LABEL = "OLD LAYOUT - create a new run"
+
+
 def old_layout_message(run_folder) -> str:
     """The one message every screen and command gives for a run made with the old layout."""
     return (
@@ -515,6 +519,46 @@ def require_current_layout(run_folder) -> None:
         from core.logging_setup import PipelineError
 
         raise PipelineError(old_layout_message(run_folder))
+
+
+# ----------------------------------------------------------------------------- existing runs
+def study_sizes(run_folder) -> list[str]:
+    """The folder names (like "10mm") of the convergence-study children of a run, smallest size first."""
+    folder = study_dir(run_folder)
+    if not folder.is_dir():
+        return []
+    names = [d.name for d in folder.iterdir() if d.is_dir() and d.name.endswith("mm") and config_file(d).is_file()]
+    return sorted(names, key=lambda name: float(name[:-2]) if name[:-2].replace(".", "", 1).isdigit() else 0.0)
+
+
+def require_existing_run(project_dir, ref: str, hint: str = "") -> Path:
+    """The run folder of a run reference, or a PipelineError when no such run exists (a run exists when its
+    folder holds a run_config.py). The ONE refusal every command that reads or acts on an existing run
+    makes BEFORE it creates anything; only the creators (setup, convergence) create run folders.
+    hint: a sentence appended to the message (how to create a run)."""
+    from core.logging_setup import PipelineError
+
+    project_dir = Path(project_dir)
+    base = ref.split("/", 1)[0]
+    base_folder = runs_dir(project_dir) / base
+    if not config_file(base_folder).is_file():
+        available = list_runs(project_dir)
+        raise PipelineError(
+            f"Run {base!r} does not exist as a complete run (no run_config.py in {base_folder}).\n"
+            + (f"Runs of {project_dir.name}: {', '.join(available)}." if available
+               else f"{project_dir.name} has no runs yet.")
+            + (f"\n{hint}" if hint else ""))
+    if "/" in ref:
+        folder = run_root(project_dir, ref)
+        if not config_file(folder).is_file():
+            sizes = study_sizes(base_folder)
+            raise PipelineError(
+                f"The convergence study of run {base!r} has no size {ref.split('/', 1)[1]!r} "
+                f"(no run_config.py in {folder}).\n"
+                + (f"Sizes of {base}: {', '.join(f'{base}/{size}' for size in sizes)}." if sizes
+                   else f"Run {base!r} has no convergence study."))
+        return folder
+    return base_folder
 
 
 # ----------------------------------------------------------------------------- tags

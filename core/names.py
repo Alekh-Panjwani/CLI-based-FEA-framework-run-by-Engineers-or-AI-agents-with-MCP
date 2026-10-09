@@ -79,19 +79,6 @@ def check_directory_name(name: str, existing: Iterable[str] = ()) -> str | None:
     return None
 
 
-def solver_jobname(project_dir: Path, run_name: str) -> str:
-    """
-    The CalculiX jobname for a run - the one shared construction run.py and
-    every viewer/export caller must use, so a result file's own name and a
-    caller's expectation of what it should be called can never drift apart.
-
-    Deliberately just `f"{project_dir.name}_{run_name}"` - the exact
-    expression run.py already used inline before this helper existed; this
-    is a pure refactor, not a behaviour change.
-    """
-    return f"{Path(project_dir).name}_{run_name}"
-
-
 def check_project_name_input(raw: str) -> str | None:
     """Return None if the TYPED text may be tidied into a project name, else why not.
 

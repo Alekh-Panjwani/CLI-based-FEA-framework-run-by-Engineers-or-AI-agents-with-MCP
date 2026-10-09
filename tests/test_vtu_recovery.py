@@ -27,12 +27,9 @@ class VtuRecoveryTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.results = run_layout.results_dir(run_layout.run_root(self.root / "proj", "r1"))
         self.results.mkdir(parents=True)
-        for patcher in (
-            mock.patch.object(cli, "PROJECTS_DIR", self.root),
-            mock.patch("core.names.solver_jobname", return_value=JOB),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(cli, "PROJECTS_DIR", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _call(self, fn=None):
         out = io.StringIO()

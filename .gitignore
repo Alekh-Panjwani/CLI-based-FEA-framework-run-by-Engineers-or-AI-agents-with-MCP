@@ -3,7 +3,10 @@ __pycache__/
 *.pyc
 projects/*/runs/*/results/
 projects/*/runs/*/mesh/mesh.msh
-projects/*/runs/*/studies/
+projects/*/runs/*/studies/**/results/
+projects/*/runs/*/studies/**/mesh/mesh.msh
+projects/*/runs/*/studies/**/report/
+projects/*/runs/*/studies/convergence/*.png
 projects/*/runs/*/run_log.txt
 .DS_Store
 .claude/settings.local.json
