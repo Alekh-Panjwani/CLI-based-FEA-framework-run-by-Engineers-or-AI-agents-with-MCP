@@ -28,11 +28,12 @@ EXPECTED = {
     "studies_dir": (lambda: L.studies_dir(R), "/w/projects/beam/runs/r1/studies"),
     "config_file": (lambda: L.config_file(R), "/w/projects/beam/runs/r1/run_config.py"),
     "summary_file": (lambda: L.summary_file(R), "/w/projects/beam/runs/r1/run_summary.txt"),
-    "report_file": (lambda: L.report_file(R), "/w/projects/beam/runs/r1/report_r1.html"),
-    "report_data_file": (lambda: L.report_data_file(R), "/w/projects/beam/runs/r1/results/report_data_r1.json"),
+    "report_dir": (lambda: L.report_dir(R), "/w/projects/beam/runs/r1/report"),
+    "report_file": (lambda: L.report_file(R), "/w/projects/beam/runs/r1/report/report_r1.html"),
+    "report_data_file": (lambda: L.report_data_file(R), "/w/projects/beam/runs/r1/report/report_data_r1.json"),
     "pipeline_log_file": (lambda: L.pipeline_log_file(R), "/w/projects/beam/runs/r1/results/pipeline_r1.log"),
-    "render_file": (lambda: L.render_file(R, "S_Mises"), "/w/projects/beam/runs/r1/results/render_r1_S_Mises.png"),
-    "render_whole_file": (lambda: L.render_whole_file(R), "/w/projects/beam/runs/r1/results/render_r1.png"),
+    "render_file": (lambda: L.render_file(R, "S_Mises"), "/w/projects/beam/runs/r1/report/render_r1_S_Mises.png"),
+    "render_whole_file": (lambda: L.render_whole_file(R), "/w/projects/beam/runs/r1/report/render_r1.png"),
     "view_settings_file": (lambda: L.view_settings_file(R), "/w/projects/beam/runs/r1/results/view_settings.json"),
     "record_file": (lambda: L.record_file(R), "/w/projects/beam/runs/r1/setup/run_meta.json"),
     "manifest_file": (lambda: L.manifest_file(R), "/w/projects/beam/runs/r1/setup/tag_manifest.json"),
@@ -95,8 +96,9 @@ class PinnedPaths(unittest.TestCase):
         self.assertEqual(L.child_ref("r1", 10), "r1/10mm")
         self.assertEqual(L.child_ref("r1", 2.5), "r1/2.5mm")
         self.assertEqual(L.child_size("r1/2.5mm"), 2.5)
-        self.assertEqual(L.link_from_report(R, RES / "x.png"), "results/x.png")
-        self.assertEqual(L.link_from_report(R, L.study_dir(R) / "p.png"), "studies/convergence/p.png")
+        self.assertEqual(L.link_from_report(R, L.render_file(R, "U")), "render_r1_U.png")
+        self.assertEqual(L.link_from_report(R, RES / "x.png"), "../results/x.png")
+        self.assertEqual(L.link_from_report(R, L.study_dir(R) / "p.png"), "../studies/convergence/p.png")
         self.assertEqual(L.setup_folder_name(), "setup")
         self.assertEqual(L.mesh_files(R), [R / "mesh" / "mesh.msh", R / "mesh" / "mesh.mesh_inputs.json",
                                            R / "mesh" / "mesh_state.json"])
@@ -111,7 +113,7 @@ class PinnedPaths(unittest.TestCase):
         self.assertEqual(L.projects_root_of(child), P.parent)
         self.assertEqual(L.file_stem("r1/10mm"), "r1_converge_10mm")
         self.assertEqual(L.jobname(P, "r1/10mm"), "beam_r1_converge_10mm")
-        self.assertEqual(L.report_file(child, "r1/10mm"), child / "report_r1_converge_10mm.html")
+        self.assertEqual(L.report_file(child, "r1/10mm"), child / "report" / "report_r1_converge_10mm.html")
         self.assertEqual(L.run_of_results(L.results_dir(child)), child)
         self.assertTrue(L.is_child_root(child))
         self.assertFalse(L.is_child_root(R))

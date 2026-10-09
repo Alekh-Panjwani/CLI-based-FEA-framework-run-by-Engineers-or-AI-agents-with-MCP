@@ -92,6 +92,18 @@ class NestedStudyTests(unittest.TestCase):
             log.write_text("elapsed seconds: 1\n")
         self.assertIn(log, run_layout.all_solver_logs(self.project.parent))
 
+    def test_the_report_links_the_study_plots_from_the_report_folder(self):
+        from viewing import report_writer
+        study = run_layout.study_dir(self.base)
+        (study / "convergence_displacement.png").write_bytes(b"x")
+        manifest = run_layout.study_manifest_file(self.base)
+        data = convergence.json.loads(manifest.read_text())
+        data["plots"] = {"displacement": "studies/convergence/convergence_displacement.png"}
+        manifest.write_text(convergence.json.dumps(data))
+        link = report_writer._data_convergence(self.base)["data"]["displacement_plot_path"]
+        self.assertEqual(link, "../studies/convergence/convergence_displacement.png")
+        self.assertTrue((run_layout.report_dir(self.base) / link).resolve().is_file())
+
     def test_the_jobname_of_a_child_is_what_it_always_was(self):
         self.assertEqual(run_layout.jobname(self.project, f"{BASE_RUN}/5mm"), f"proj_{BASE_RUN}_converge_5mm")
 

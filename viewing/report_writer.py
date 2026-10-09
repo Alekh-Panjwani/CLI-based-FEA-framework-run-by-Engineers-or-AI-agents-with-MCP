@@ -853,7 +853,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         raw = plots.get(key)
         if not raw:
             return None
-        return resolve_manifest_plot(raw, run_dir_resolved)
+        relative = resolve_manifest_plot(raw, run_dir_resolved)
+        # the report lives in report/, so the link is made from there (through the layout helper)
+        return None if relative is None else run_layout.link_from_report(run_dir, Path(run_dir) / relative)
 
     max_displacement_values = [record["max_displacement"] for record in records]
     peak_mises_values = [record.get("peak_mises") for record in records]
@@ -1223,8 +1225,8 @@ def write_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
         project, run_name, run_dir, results_dir, material, field_renders,
     )
 
-    html_path = run_layout.report_file(run_dir, run_name)
-    json_path = run_layout.report_data_file(run_dir, run_name)
+    html_path = run_layout.ensure_parent(run_layout.report_file(run_dir, run_name))
+    json_path = run_layout.ensure_parent(run_layout.report_data_file(run_dir, run_name))
 
     html_path.write_text(html_text, encoding="utf-8")
     json_path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")

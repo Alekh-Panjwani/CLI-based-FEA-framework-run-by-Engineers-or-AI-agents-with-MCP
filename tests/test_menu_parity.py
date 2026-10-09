@@ -9,6 +9,7 @@ Run with:
 """
 
 import io
+import re
 import json
 import tempfile
 import unittest
@@ -128,7 +129,7 @@ class MenuFunctionTests(unittest.TestCase):
     def test_saved_report_opens_through_the_menu_function(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = self._solved(tmp)
-            path = run_layout.report_file(run_layout.run_root(project, "t1"), "t1")
+            path = run_layout.ensure_parent(run_layout.report_file(run_layout.run_root(project, "t1"), "t1"))
             path.write_text("<html></html>", encoding="utf-8")
             opened = []
             with mock.patch.object(cli, "PROJECTS_DIR", Path(tmp)), redirect_stdout(io.StringIO()):
@@ -151,6 +152,15 @@ class NoBrowserTests(unittest.TestCase):
             run_dir = run_layout.run_root(project, "t1")
             self.assertTrue(run_layout.report_file(run_dir, "t1").is_file())
             self.assertTrue(run_layout.report_data_file(run_dir, "t1").is_file())
+            report_folder = run_dir / "report"
+            self.assertEqual(run_layout.report_file(run_dir, "t1").parent, report_folder)
+            self.assertEqual(run_layout.report_data_file(run_dir, "t1").parent, report_folder)
+            self.assertEqual(sorted(p.name for p in run_dir.glob("report_*")), [])
+            self.assertEqual(sorted(p.name for p in run_layout.results_dir(run_dir).glob("report_*")), [])
+            html_text = run_layout.report_file(run_dir, "t1").read_text(encoding="utf-8")
+            for source in re.findall(r'src="([^"]+)"', html_text):
+                if "://" not in source and not source.startswith("data:"):
+                    self.assertTrue((report_folder / source).is_file(), source)
             opener.assert_not_called()
             self.assertIn("written without opening a browser",
                           run_layout.summary_file(run_dir).read_text(encoding="utf-8"))

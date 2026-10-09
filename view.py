@@ -325,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
             show_undeformed = (
                 saved["show_undeformed"] if (saved and args.scale is None) else not args.no_undeformed
             )
-            png_path = run_layout.render_file(run_dir, key, run_name)
+            png_path = run_layout.ensure_parent(run_layout.render_file(run_dir, key, run_name))
             info = quick_view.render_isometric_png(
                 vtu_path=vtu_path,
                 png_path=png_path,

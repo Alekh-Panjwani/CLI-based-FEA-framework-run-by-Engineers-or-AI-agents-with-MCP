@@ -14,6 +14,7 @@ The table _LAYOUT maps a file key to (folder parts below the run root, file name
 contain {stem} (the run's file stem), {job} (the jobname) or {field} (a result field).
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -23,11 +24,11 @@ RUNS_FOLDER = "runs"
 _LAYOUT = {
     "config":            ((), "run_config.py"),
     "summary":           ((), "run_summary.txt"),
-    "report":            ((), "report_{stem}.html"),
-    "report_data":       (("results",), "report_data_{stem}.json"),
+    "report":            (("report",), "report_{stem}.html"),
+    "report_data":       (("report",), "report_data_{stem}.json"),
     "pipeline_log":      (("results",), "pipeline_{stem}.log"),
-    "render":            (("results",), "render_{stem}_{field}.png"),
-    "render_whole":      (("results",), "render_{stem}.png"),
+    "render":            (("report",), "render_{stem}_{field}.png"),
+    "render_whole":      (("report",), "render_{stem}.png"),
     "view_settings":     (("results",), "view_settings.json"),
     "record":            (("setup",), "run_meta.json"),
     "manifest":          (("setup",), "tag_manifest.json"),
@@ -63,6 +64,7 @@ _FOLDERS = {
     "setup":   ("setup",),
     "mesh":    ("mesh",),
     "results": ("results",),
+    "report":  ("report",),
     "studies": ("studies",),
     "study":   ("studies", "convergence"),
 }
@@ -210,6 +212,11 @@ def results_dir(run_folder) -> Path:
     return Path(run_folder).joinpath(*_FOLDERS["results"])
 
 
+def report_dir(run_folder) -> Path:
+    """The folder of a run's report: the HTML, its data file and the render images."""
+    return Path(run_folder).joinpath(*_FOLDERS["report"])
+
+
 def studies_dir(run_folder) -> Path:
     return Path(run_folder).joinpath(*_FOLDERS["studies"])
 
@@ -249,9 +256,9 @@ def render_whole_file(run_folder, ref: str | None = None) -> Path:
 
 
 def link_from_report(run_folder, path) -> str:
-    """The text the report (an HTML file at the run root) uses to link to a file inside the run
-    folder: the path relative to the run root, with forward slashes."""
-    return Path(path).relative_to(run_folder).as_posix()
+    """The text the report (an HTML file in the report folder) uses to link to a file inside the
+    run folder: the path relative to the report folder, with forward slashes."""
+    return Path(os.path.relpath(path, report_dir(run_folder))).as_posix()
 
 
 def view_settings_file(run_folder) -> Path:

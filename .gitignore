@@ -12,7 +12,7 @@ _tagging.geo
 *.mesh_inputs.json
 
 # Regenerable per-run outputs (rebuilt by the pipeline, never hand-authored)
-projects/*/runs/*/report_*.html
+projects/*/runs/*/report/
 
 # Scratch and proof output written by tools/ scripts
 tools/_hex_*
