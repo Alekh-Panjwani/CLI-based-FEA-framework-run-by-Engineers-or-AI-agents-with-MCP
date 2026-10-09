@@ -243,6 +243,7 @@ class EditBlockTests(unittest.TestCase):
         self.assertRefused(lambda: pick.main([str(self.project), "--run", "r1",
                                               "--tag", "FIXED_END=1", "--tag", "LOAD_FACE=2"]))
         os.remove(run_layout.frd_file(run_layout.results_dir(self.run_dir), "proj_r1"))
+        run_layout.raw_dir(self.run_dir).rmdir()
         run_layout.results_dir(self.run_dir).rmdir()
         with redirect_stdout(io.StringIO()):
             self.assertEqual(pick.main([str(self.project), "--run", "r1",
@@ -254,6 +255,7 @@ class EditBlockTests(unittest.TestCase):
         self.assertRefused(lambda: resolve.tag_by_criteria(
             self.project, self.run_dir, "TOP", 2, top))
         os.remove(run_layout.frd_file(run_layout.results_dir(self.run_dir), "proj_r1"))
+        run_layout.raw_dir(self.run_dir).rmdir()
         run_layout.results_dir(self.run_dir).rmdir()
         resolve.tag_by_criteria(self.project, self.run_dir, "TOP", 2, top)
         self.assertIn(b'"TOP"', _bytes(self.run_dir))
@@ -268,6 +270,7 @@ class EditBlockTests(unittest.TestCase):
             self.assertIn("This run has results. Create a new run", out.getvalue())
             self.assertEqual(_bytes(self.run_dir), self.before)
             os.remove(run_layout.frd_file(run_layout.results_dir(self.run_dir), "proj_r1"))
+            run_layout.raw_dir(self.run_dir).rmdir()
             run_layout.results_dir(self.run_dir).rmdir()
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.untag("beamcopy", ["LOAD_FACE"], run="r1"), 0)

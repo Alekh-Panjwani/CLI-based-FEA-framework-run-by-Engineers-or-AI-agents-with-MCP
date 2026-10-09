@@ -41,7 +41,8 @@ class VtuRecoveryTests(unittest.TestCase):
         return result, out.getvalue()
 
     def _fake_convert(self, frd_path):
-        vtu = Path(frd_path).with_suffix(".6.vtu")
+        # like the real converter: written next to the .frd (results/raw), then moved to results/
+        vtu = run_layout.converted_destination(frd_path, Path(frd_path).with_suffix(".6.vtu"))
         vtu.write_text("x")
         return vtu
 

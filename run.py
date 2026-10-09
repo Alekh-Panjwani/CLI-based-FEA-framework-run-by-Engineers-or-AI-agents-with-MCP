@@ -244,7 +244,7 @@ def _run_core(
     run_dir = run_layout.run_root(project_dir, run_name)
     run_layout.require_current_layout(run_dir)
     results_dir = run_layout.results_dir(run_dir)
-    results_dir.mkdir(parents=True, exist_ok=True)
+    run_layout.raw_dir(run_dir).mkdir(parents=True, exist_ok=True)
 
     # A failed solve must be unmistakable from outside this process (e.g. to
     # view.py, run later and separately) - not just absent from a clean exit
@@ -420,7 +420,7 @@ def _run_core(
         ccx_path=cfg.CCX_PATH,
         cgx_path=cfg.CGX_PATH,
         jobname=jobname,
-        working_dir=results_dir,
+        working_dir=run_layout.raw_dir(run_dir),
     ) as model:
         pygccx_builder.load_mesh_into_model(model, mesh_path, required_tags, verbose=verbose)
         build_metadata = pygccx_builder.build_model(

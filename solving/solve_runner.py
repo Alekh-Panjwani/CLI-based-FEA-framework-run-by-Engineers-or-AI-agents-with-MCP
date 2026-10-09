@@ -230,7 +230,7 @@ def _estimate_from_other_runs(working_dir: Path, mesh_path: Path) -> tuple[float
     same_project_rates: list[tuple[float, Path]] = []
     any_project_rates: list[tuple[float, Path]] = []
     for log_path in run_layout.all_solver_logs(projects_root):
-        run_dir = run_layout.run_of_results(log_path.parent)
+        run_dir = run_layout.run_of_raw(log_path.parent)
         if run_dir == this_run_dir:
             continue
         elapsed = _read_previous_elapsed(log_path)
@@ -474,7 +474,8 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     Args:
         model: A fully assembled pygccx model.
-        working_dir: Directory the solver runs in; all output lands here.
+        working_dir: The run's results folder. The solver runs in its raw/ subfolder (core.run_layout.raw_dir)
+            and every solver file lands there.
         jobname: Base filename for the job.
         num_threads: Value for OMP_NUM_THREADS.
         verbose: Unused directly here - the raw solver output is always
@@ -500,7 +501,8 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             an error, or produced no result file.
     """
     working_dir = Path(working_dir)
-    working_dir.mkdir(parents=True, exist_ok=True)
+    solver_dir = run_layout.raw_dir(run_layout.run_of_results(working_dir))
+    solver_dir.mkdir(parents=True, exist_ok=True)
 
     ccx = check_solver_available(model.ccx_path)
 
@@ -533,7 +535,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     )
     completed = _run_with_elapsed_indicator(
         [ccx, "-i", jobname],
-        cwd=str(working_dir),
+        cwd=str(solver_dir),
         env=env,
         reference_seconds=reference_seconds,
         working_dir=working_dir,
@@ -545,7 +547,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     solver_log.write_text(
         f"command: {ccx} -i {jobname}\n"
-        f"cwd: {working_dir}\n"
+        f"cwd: {solver_dir}\n"
         f"exit status: {completed.returncode}\n"
         f"elapsed seconds: {completed.total_elapsed:.3f}\n"
         f"peak resident MB: {'unavailable' if completed.peak_rss_bytes is None else format(completed.peak_rss_bytes / 1024 ** 2, '.0f')}\n"

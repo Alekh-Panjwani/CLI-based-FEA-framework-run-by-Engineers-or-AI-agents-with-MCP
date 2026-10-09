@@ -20,6 +20,7 @@ too coarse for the stress result to be believed - which is exactly the
 information a contour plot alone will not give you.
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -173,6 +174,11 @@ def frd_to_vtu(frd_path: Path) -> Path:
     log.info("Converting %s to VTU...", frd_path.name)
     # WINDOWS-UNTESTED [W-023]: ccx2paraview conversion of a .frd file works on Windows: verified headless on Windows Server 2025 and 2022 (T18, run 10): frd_to_vtu converted the real .frd of the 5 mm tet case in 1.8 s into a 2590324 byte .vtu with 13165 points and the fields U, S, S_Mises, S_Principal, RF and ERROR; pyvista read it without a window and the largest displacement in it equals the pipeline's own result (relative 1e-4); ParaView opening the file is unchecked | RISK: LOW | VERIFY: open the .vtu in ParaView on a real Windows desktop (checklist item D7)
     Converter(str(frd_path), ["vtu"]).run()
+    # ccx2paraview writes next to the .frd (it has no output-folder option); the files a person
+    # opens in ParaView belong in the results folder, so they are moved there.
+    for written in run_layout.converter_outputs(frd_path):
+        run_layout.converted_destination(frd_path, written).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(written, run_layout.converted_destination(frd_path, written))
 
     vtu_path = run_layout.vtu_for_frd(frd_path)
     if not vtu_path.is_file():

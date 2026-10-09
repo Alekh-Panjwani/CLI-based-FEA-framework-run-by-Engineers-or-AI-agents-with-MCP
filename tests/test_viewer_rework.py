@@ -260,7 +260,7 @@ class ViewSettingsTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.run_dir = Path(self._tmp.name)
-        self.frd_path = run_layout.frd_file(self.run_dir, "job")
+        self.frd_path = run_layout.ensure_parent(run_layout.frd_file(self.run_dir, "job"))
         self.frd_path.write_bytes(b"some frd content")
 
     def test_no_file_means_no_settings(self):

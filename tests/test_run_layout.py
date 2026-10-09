@@ -16,6 +16,7 @@ from core import run_layout as L
 P = Path("/w/projects/beam")
 R = P / "runs" / "r1"
 RES = R / "results"
+RAW = RES / "raw"
 
 # function name -> (call, expected literal path); the expected side is typed out, never computed
 EXPECTED = {
@@ -28,13 +29,14 @@ EXPECTED = {
     "studies_dir": (lambda: L.studies_dir(R), "/w/projects/beam/runs/r1/studies"),
     "config_file": (lambda: L.config_file(R), "/w/projects/beam/runs/r1/run_config.py"),
     "summary_file": (lambda: L.summary_file(R), "/w/projects/beam/runs/r1/run_summary.txt"),
+    "raw_dir": (lambda: L.raw_dir(R), "/w/projects/beam/runs/r1/results/raw"),
     "report_dir": (lambda: L.report_dir(R), "/w/projects/beam/runs/r1/report"),
     "report_file": (lambda: L.report_file(R), "/w/projects/beam/runs/r1/report/report_r1.html"),
     "report_data_file": (lambda: L.report_data_file(R), "/w/projects/beam/runs/r1/report/report_data_r1.json"),
-    "pipeline_log_file": (lambda: L.pipeline_log_file(R), "/w/projects/beam/runs/r1/results/pipeline_r1.log"),
+    "pipeline_log_file": (lambda: L.pipeline_log_file(R), "/w/projects/beam/runs/r1/results/raw/pipeline_r1.log"),
     "render_file": (lambda: L.render_file(R, "S_Mises"), "/w/projects/beam/runs/r1/report/render_r1_S_Mises.png"),
     "render_whole_file": (lambda: L.render_whole_file(R), "/w/projects/beam/runs/r1/report/render_r1.png"),
-    "view_settings_file": (lambda: L.view_settings_file(R), "/w/projects/beam/runs/r1/results/view_settings.json"),
+    "view_settings_file": (lambda: L.view_settings_file(R), "/w/projects/beam/runs/r1/results/raw/view_settings.json"),
     "record_file": (lambda: L.record_file(R), "/w/projects/beam/runs/r1/setup/run_meta.json"),
     "manifest_file": (lambda: L.manifest_file(R), "/w/projects/beam/runs/r1/setup/tag_manifest.json"),
     "tagging_geo_file": (lambda: L.tagging_geo_file(R), "/w/projects/beam/runs/r1/setup/_tagging.geo"),
@@ -59,15 +61,16 @@ EXPECTED = {
     "validation_file": (lambda: L.validation_file(RES), "/w/projects/beam/runs/r1/results/validation.txt"),
     "validation_report_file": (lambda: L.validation_report_file(RES), "/w/projects/beam/runs/r1/results/validation_report.json"),
     "misplaced_equilibrium_file": (lambda: L.misplaced_equilibrium_file(R), "/w/projects/beam/runs/r1/equilibrium.txt"),
-    "inp_file": (lambda: L.inp_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/beam_r1.inp"),
-    "frd_file": (lambda: L.frd_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/beam_r1.frd"),
-    "sta_file": (lambda: L.sta_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/beam_r1.sta"),
-    "cvg_file": (lambda: L.cvg_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/beam_r1.cvg"),
-    "solver_log_file": (lambda: L.solver_log_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/beam_r1_solver.log"),
-    "vtu_for_frd": (lambda: L.vtu_for_frd(RES / "beam_r1.frd"), "/w/projects/beam/runs/r1/results/beam_r1.vtu"),
-    "inp_for_frd": (lambda: L.inp_for_frd(RES / "beam_r1.frd"), "/w/projects/beam/runs/r1/results/beam_r1.inp"),
+    "inp_file": (lambda: L.inp_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.inp"),
+    "frd_file": (lambda: L.frd_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.frd"),
+    "sta_file": (lambda: L.sta_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.sta"),
+    "cvg_file": (lambda: L.cvg_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.cvg"),
+    "solver_log_file": (lambda: L.solver_log_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1_solver.log"),
+    "vtu_for_frd": (lambda: L.vtu_for_frd(RAW / "beam_r1.frd"), "/w/projects/beam/runs/r1/results/beam_r1.vtu"),
+    "inp_for_frd": (lambda: L.inp_for_frd(RAW / "beam_r1.frd"), "/w/projects/beam/runs/r1/results/raw/beam_r1.inp"),
     "project_dir_of": (lambda: L.project_dir_of(R), "/w/projects/beam"),
     "projects_root_of": (lambda: L.projects_root_of(R), "/w/projects"),
+    "run_of_raw": (lambda: L.run_of_raw(RAW), "/w/projects/beam/runs/r1"),
     "run_of_results": (lambda: L.run_of_results(RES), "/w/projects/beam/runs/r1"),
 }
 # helpers that return something other than one path: pinned below or by their own tests
@@ -75,7 +78,7 @@ OTHER = {"list_runs", "run_folders", "all_solver_logs", "mesh_files", "solver_lo
          "inp_files", "vtu_files", "vtu_siblings", "vtu_pattern", "ref_of", "child_ref", "child_size",
          "file_stem", "jobname", "stem_of", "link_from_report", "setup_folder_name",
          "manifest_exists", "require_manifest", "is_child_root", "ensure_stage_dirs", "ensure_parent", "is_old_layout",
-         "old_layout_message", "require_current_layout"}
+         "old_layout_message", "require_current_layout", "converter_outputs", "converted_destination"}
 
 
 class PinnedPaths(unittest.TestCase):
@@ -115,6 +118,7 @@ class PinnedPaths(unittest.TestCase):
         self.assertEqual(L.jobname(P, "r1/10mm"), "beam_r1_converge_10mm")
         self.assertEqual(L.report_file(child, "r1/10mm"), child / "report" / "report_r1_converge_10mm.html")
         self.assertEqual(L.run_of_results(L.results_dir(child)), child)
+        self.assertEqual(L.run_of_raw(L.raw_dir(child)), child)
         self.assertTrue(L.is_child_root(child))
         self.assertFalse(L.is_child_root(R))
 

@@ -26,10 +26,10 @@ _LAYOUT = {
     "summary":           ((), "run_summary.txt"),
     "report":            (("report",), "report_{stem}.html"),
     "report_data":       (("report",), "report_data_{stem}.json"),
-    "pipeline_log":      (("results",), "pipeline_{stem}.log"),
+    "pipeline_log":      (("results", "raw"), "pipeline_{stem}.log"),
     "render":            (("report",), "render_{stem}_{field}.png"),
     "render_whole":      (("report",), "render_{stem}.png"),
-    "view_settings":     (("results",), "view_settings.json"),
+    "view_settings":     (("results", "raw"), "view_settings.json"),
     "record":            (("setup",), "run_meta.json"),
     "manifest":          (("setup",), "tag_manifest.json"),
     "tagging_geo":       (("setup",), "_tagging.geo"),
@@ -41,8 +41,12 @@ _LAYOUT = {
     "mesh_building":     (("mesh",), "mesh.building.msh"),
     "mesh_view_geo":     (("mesh",), "_view_mesh.geo"),
     "study_manifest":    (("studies", "convergence"), "convergence_study.json"),
+    # RESERVED, not built: a later category "exports" (files made for use outside the pipeline) will get
+    # its own folder under the run root and its own entries here. No folder, function or menu line yet.
 }
-# key -> file name, for the files inside the results folder (their names are the same in every layout)
+# The folder inside results/ for the files nobody reads (solver input and output, logs, machine state)
+RAW_FOLDER = "raw"
+# key -> file name, for the files that a person reads or uses, directly inside the results folder
 _RESULT_FILES = {
     "solve_failed": "SOLVE_FAILED.txt",
     "parsed_results": "parsed_results.npz",
@@ -53,6 +57,9 @@ _RESULT_FILES = {
     "symmetry": "symmetry.txt",
     "validation": "validation.txt",
     "validation_report": "validation_report.json",
+}
+# key -> file name, for the files in results/raw/ (their names are the same in every layout)
+_RAW_FILES = {
     "inp": "{job}.inp",
     "frd": "{job}.frd",
     "sta": "{job}.sta",
@@ -64,6 +71,7 @@ _FOLDERS = {
     "setup":   ("setup",),
     "mesh":    ("mesh",),
     "results": ("results",),
+    "raw":     ("results", RAW_FOLDER),
     "report":  ("report",),
     "studies": ("studies",),
     "study":   ("studies", "convergence"),
@@ -77,6 +85,10 @@ def _file(run_root, key: str, **names) -> Path:
 
 def _result(results_folder, key: str, **names) -> Path:
     return Path(results_folder) / _RESULT_FILES[key].format(**names)
+
+
+def _raw(results_folder, key: str, **names) -> Path:
+    return Path(results_folder) / RAW_FOLDER / _RAW_FILES[key].format(**names)
 
 
 # ----------------------------------------------------------------------------- project level
@@ -147,14 +159,19 @@ def run_of_results(results_folder) -> Path:
     return Path(results_folder).parents[len(_FOLDERS["results"]) - 1]
 
 
+def run_of_raw(raw_folder) -> Path:
+    """The run folder a raw folder (results/raw) belongs to."""
+    return Path(raw_folder).parents[len(_FOLDERS["raw"]) - 1]
+
+
 def all_solver_logs(projects_root) -> list[Path]:
     """The solver log of every solved run of every project under a projects folder (unordered)."""
     results = "/".join(_FOLDERS["results"])
     study = "/".join(_FOLDERS["study"])
-    log = _RESULT_FILES["solver_log"].format(job="*")
+    log = _RAW_FILES["solver_log"].format(job="*")
     root = Path(projects_root)
-    return (list(root.glob(f"*/{RUNS_FOLDER}/*/{results}/{log}"))
-            + list(root.glob(f"*/{RUNS_FOLDER}/*/{study}/*/{results}/{log}")))
+    return (list(root.glob(f"*/{RUNS_FOLDER}/*/{results}/{RAW_FOLDER}/{log}"))
+            + list(root.glob(f"*/{RUNS_FOLDER}/*/{study}/*/{results}/{RAW_FOLDER}/{log}")))
 
 
 def child_ref(base_ref: str, size: float) -> str:
@@ -210,6 +227,12 @@ def mesh_dir(run_folder) -> Path:
 
 def results_dir(run_folder) -> Path:
     return Path(run_folder).joinpath(*_FOLDERS["results"])
+
+
+def raw_dir(run_folder) -> Path:
+    """The folder inside results/ for the files nobody reads: the solver's input and output, the
+    logs and the viewer's saved settings. The solver runs in this folder."""
+    return Path(run_folder).joinpath(*_FOLDERS["raw"])
 
 
 def report_dir(run_folder) -> Path:
@@ -372,49 +395,65 @@ def misplaced_equilibrium_file(run_folder) -> Path:
 
 
 def inp_file(results_folder, job: str) -> Path:
-    return _result(results_folder, "inp", job=job)
+    return _raw(results_folder, "inp", job=job)
 
 
 def frd_file(results_folder, job: str) -> Path:
-    return _result(results_folder, "frd", job=job)
+    return _raw(results_folder, "frd", job=job)
 
 
 def sta_file(results_folder, job: str) -> Path:
-    return _result(results_folder, "sta", job=job)
+    return _raw(results_folder, "sta", job=job)
 
 
 def cvg_file(results_folder, job: str) -> Path:
-    return _result(results_folder, "cvg", job=job)
+    return _raw(results_folder, "cvg", job=job)
 
 
 def solver_log_file(results_folder, job: str) -> Path:
-    return _result(results_folder, "solver_log", job=job)
+    return _raw(results_folder, "solver_log", job=job)
 
 
 def solver_log_files(results_folder) -> list[Path]:
     """Every solver log of a results folder (there is one per solve)."""
-    return sorted(Path(results_folder).glob(_RESULT_FILES["solver_log"].format(job="*")))
+    return sorted((Path(results_folder) / RAW_FOLDER).glob(_RAW_FILES["solver_log"].format(job="*")))
 
 
 def frd_files(results_folder) -> list[Path]:
     """Every .frd result file of a results folder."""
-    return sorted(Path(results_folder).glob(_RESULT_FILES["frd"].format(job="*")))
+    return sorted((Path(results_folder) / RAW_FOLDER).glob(_RAW_FILES["frd"].format(job="*")))
 
 
 def inp_files(results_folder) -> list[Path]:
     """Every solver input deck of a results folder."""
-    return sorted(Path(results_folder).glob(_RESULT_FILES["inp"].format(job="*")))
+    return sorted((Path(results_folder) / RAW_FOLDER).glob(_RAW_FILES["inp"].format(job="*")))
+
+
+def _results_of_frd(frd_path) -> Path:
+    return Path(frd_path).parent.parent
+
+
+def converter_outputs(frd_path) -> list[Path]:
+    """The files ccx2paraview writes next to a .frd (it has no output-folder option): the .vtu
+    file(s) and, for several increments, the .pvd. They are moved into the results folder."""
+    frd_path = Path(frd_path)
+    return sorted(frd_path.parent.glob(f"{frd_path.stem}*.vtu")) + sorted(frd_path.parent.glob(f"{frd_path.stem}.pvd"))
+
+
+def converted_destination(frd_path, written) -> Path:
+    """Where a file ccx2paraview wrote next to a .frd belongs: the same name in the results folder."""
+    return _results_of_frd(frd_path) / Path(written).name
 
 
 def vtu_for_frd(frd_path) -> Path:
-    """The .vtu a .frd converts to when ccx2paraview writes one file."""
-    return Path(frd_path).with_suffix(".vtu")
+    """The .vtu a .frd converts to when ccx2paraview writes one file (in the results folder)."""
+    return _results_of_frd(frd_path) / Path(frd_path).with_suffix(".vtu").name
 
 
 def vtu_siblings(frd_path) -> list[Path]:
-    """The numbered .vtu files (job.1.vtu ...) ccx2paraview writes next to a multi-increment .frd."""
+    """The numbered .vtu files (job.1.vtu ...) of a multi-increment .frd, in the results folder."""
     frd_path = Path(frd_path)
-    return list(frd_path.parent.glob(f"{frd_path.stem}*.vtu"))
+    return list(_results_of_frd(frd_path).glob(f"{frd_path.stem}*.vtu"))
 
 
 def inp_for_frd(frd_path) -> Path:
