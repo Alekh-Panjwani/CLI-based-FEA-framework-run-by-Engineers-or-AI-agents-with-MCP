@@ -59,6 +59,43 @@ FIELD_UNITS = {
 DEFAULT_TARGET_FRACTION = 0.05
 """Largest displacement is scaled to this fraction of the model diagonal."""
 
+# MESH EDGES - drawn over the field colouring in the interactive window AND in the report renders,
+# because both are built by _build_scene() below (one setup path, never two).
+EDGE_COLOUR = (25, 25, 25)
+EDGE_LINE_WIDTH = 1.0
+"""Thin: one pixel, so a fine mesh does not turn solid black."""
+EDGE_OPACITY_MAX = 0.6
+EDGE_OPACITY_MIN = 0.12
+EDGE_FULL_OPACITY_FACES = 4000
+"""Up to this many surface faces the edges are drawn at EDGE_OPACITY_MAX; beyond it the opacity
+falls as the square root of the face count (4x the faces, half the opacity) down to
+EDGE_OPACITY_MIN, so a very dense mesh shows as a faint texture and not a black block."""
+EDGE_TOGGLE_KEY = "k"
+"""Key that toggles the edges in the interactive window. Not bound by PyVista (its own events
+are b, v, C, q, Up, Down, plus, minus - read from the installed plotter.py and checked against a
+live plotter) and not bound by VTK's default interactor style (which uses m, q, e, f, u, r, w, s,
+p and 3); checked by sending the key to a plotter in tests/test_mesh_edges.py."""
+
+
+def edge_opacity(n_faces: int) -> float:
+    """Opacity of the mesh edges for a surface of `n_faces` faces (see EDGE_FULL_OPACITY_FACES)."""
+    if n_faces <= EDGE_FULL_OPACITY_FACES:
+        return EDGE_OPACITY_MAX
+    return max(EDGE_OPACITY_MIN, EDGE_OPACITY_MAX * (EDGE_FULL_OPACITY_FACES / n_faces) ** 0.5)
+
+
+def build_edge_mesh(warped):
+    """
+    The element edges of the deformed surface, as line cells, using the CORNER nodes only
+    (nonlinear_subdivision=0): a quadratic element's edge is one line, not the several
+    sub-segments that colouring uses, so the lines show the real element size.
+    Returns (edges polydata, number of surface faces).
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        surface = warped.extract_surface(nonlinear_subdivision=0)
+    return surface.extract_all_edges(), int(surface.n_cells)
+
 
 def run_is_nlgeom(run_dir: Path) -> bool:
     """
@@ -129,7 +166,7 @@ def _build_scene(pv, mesh, warped, scalar_name: str, field_label: str, unit: str
                  title: str, max_displacement: float, peak_value: float,
                  scale: float, scale_mode: str, shrinks: bool | None,
                  increment_caption: str | None, show_undeformed: bool,
-                 off_screen: bool):
+                 off_screen: bool, show_edges: bool = True):
     """
     Build the plotter scene (mesh, undeformed silhouette, colour map, text,
     camera) - factored out so the interactive window and the off-screen
@@ -187,12 +224,30 @@ def _build_scene(pv, mesh, warped, scalar_name: str, field_label: str, unit: str
     ]
     if increment_caption:
         lines.append(increment_caption)
+    if not off_screen:
+        lines.append(f"press {EDGE_TOGGLE_KEY.upper()}: mesh edges on / off")
     plotter.add_text(
         "\n".join(lines),
         position="upper_left",
         font_size=10,
         color="black",
     )
+    # Mesh edges over the field colouring: thin, dark, translucent on a dense mesh.
+    edges, n_faces = build_edge_mesh(warped)
+    edge_actor = plotter.add_mesh(
+        edges, color=EDGE_COLOUR, line_width=EDGE_LINE_WIDTH,
+        opacity=edge_opacity(n_faces), lighting=False, name="mesh_edges",
+    )
+    # Pull the lines slightly toward the camera so they are not broken up by the faces they lie on.
+    edge_actor.GetMapper().SetResolveCoincidentTopologyToPolygonOffset()
+    edge_actor.GetMapper().SetRelativeCoincidentTopologyLineOffsetParameters(-2.0, -2.0)
+    edge_actor.SetVisibility(bool(show_edges))
+    if not off_screen:
+        def toggle_edges() -> None:
+            edge_actor.SetVisibility(not edge_actor.GetVisibility())
+            plotter.render()
+
+        plotter.add_key_event(EDGE_TOGGLE_KEY, toggle_edges)
     plotter.add_axes(color="black")
     plotter.view_isometric()
     return plotter
