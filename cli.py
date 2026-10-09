@@ -1438,7 +1438,9 @@ def convergence_menu(project: str, run: str) -> None:
 # --------------------------------------------------------------------------- #
 
 def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
-    """Build (first time) or edit (regenerate) a single run's mesh."""
+    """Build (first time) or edit (regenerate) a single run's mesh. After a successful build at a
+    terminal the mesh viewer opens by itself and, when it is closed, this returns to the screen it
+    was called from (see _open_built_mesh); without a terminal the status screen comes back."""
     run_dir = PROJECTS_DIR / project / "runs" / run
 
     while True:
@@ -1468,6 +1470,7 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
             (mesh_run_state.MESHER_HEX, "Hex (guided, rectangular sweeps only)"),
         ]
         mesher_type = default_type
+        built = False
         # "/b" at the mesher-type question returns to this run's mesh menu;
         # "/b" at a later question (element size, the hex questions) returns
         # to the mesher-type question with the earlier answer as the default.
@@ -1483,19 +1486,46 @@ def mesh_menu_run(project: str, run: str, mesh_run_state) -> None:
                 )
                 try:
                     if mesher_type == mesh_run_state.MESHER_TET:
-                        _mesh_menu_build_tet(project, run, state)
+                        built = _mesh_menu_build_tet(project, run, state)
                     else:
-                        _mesh_menu_build_hex(project, run)
+                        built = _mesh_menu_build_hex(project, run)
                 except prompts.GoBack:
                     continue
                 break
         except prompts.GoBack:
             continue
+        if built and prompts.stdin_is_terminal():
+            _open_built_mesh(project, run, mesh_run_state,
+                             settle=mesher_type == mesh_run_state.MESHER_HEX)
+            return
 
 
-def _mesh_menu_build_tet(project: str, run: str, state) -> None:
+def _open_built_mesh(project: str, run: str, mesh_run_state, settle: bool = False) -> None:
+    """After a successful interactive build: print the mesh status line, then open the mesh
+    viewer - the same function the "View the mesh" entry uses - once. It returns when the window
+    is closed; a viewer that cannot be opened costs one line. The caller then returns to the
+    screen the mesh entry was chosen from. settle: a short pause first, because a Gmsh window (the
+    hex cross-section tagging) was only just closed and a new native window opened at once may
+    not be raised (see native_gmsh.launch)."""
+    print(f"\n  {project} / {run}  -  mesh state: "
+          f"{mesh_run_state.mesh_label(mesh_status(project, run))}")
+    print()
+    if settle:
+        import time
+        time.sleep(0.5)
+
+    from viewing import gmsh_viewer
+    try:
+        gmsh_viewer.view_mesh(PROJECTS_DIR / project / "runs" / run / "mesh.msh")
+    except Exception as exc:  # noqa: BLE001 - the mesh is built; a viewer that fails costs a line
+        reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+        print(f"  The mesh was built, but the viewer could not be opened: {reason}\n")
+
+
+def _mesh_menu_build_tet(project: str, run: str, state) -> bool:
     """The existing tet build/edit flow, unchanged in behaviour - split out
-    of mesh_menu_run only to make room for the new tet/hex choice above it."""
+    of mesh_menu_run only to make room for the new tet/hex choice above it.
+    True when the mesh was built."""
     from meshing import mesh_run_state
 
     default_size = (
@@ -1514,13 +1544,14 @@ def _mesh_menu_build_tet(project: str, run: str, state) -> None:
         )
     except PipelineError as exc:
         print(f"\n{exc}\n")
-        return
+        return False
 
     print(
         f"\n  Mesh built: {stats.get('nodes')} nodes, "
         f"{stats.get('tet10_elements')} C3D10 elements "
         f"({stats['mesher_type']}, {stats['element_size']:g} mm)\n"
     )
+    return True
 
 
 def _ask_positive_float(question: str) -> float:
@@ -1617,13 +1648,13 @@ def _ask_hex_divisions(input_mode: str, axial_length: float,
     return {name: int(state[f"div:{name}"]) for name, _ in directions}
 
 
-def _mesh_menu_build_hex(project: str, run: str) -> None:
+def _mesh_menu_build_hex(project: str, run: str) -> bool:
     """
     Guided hex mesh build flow (Part 3a): checks the cross-section is a
     clean rectangle, asks Element Size or Divisions, click-tags cross-A/
-    cross-B in the Gmsh viewer, resolves final division counts, generates
-    the mesh, then closes the pre-mesh viewer and reopens showing the
-    actual generated mesh.
+    cross-B in the Gmsh viewer, resolves final division counts and generates
+    the mesh. True when the mesh was built; the viewer on the generated mesh
+    is opened by mesh_menu_run (_open_built_mesh), as for a tet build.
     """
     from meshing import hex_edge_tagging, mesh_run_state, rectangular_cross_section
     from meshing.hex_mesher import resolve_size_candidates
@@ -1637,20 +1668,20 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
     )
     if not step_files:
         print(f"\n  No STEP file in {project_dir / 'geometry'}.\n")
-        return
+        return False
     step_path = step_files[0]
 
     try:
         verdict = classify_sweepability(str(step_path))
     except PipelineError as exc:
         print(f"\n{exc}\n")
-        return
+        return False
     if verdict.status != "SWEEPABLE":
         print(
             f"\n  Hex meshing needs a simple prismatic sweep; "
             f"the classifier reported {verdict.status}: {verdict.reason}\n"
         )
-        return
+        return False
 
     from meshing import gmsh_import
     gmsh = gmsh_import.import_step(step_path)
@@ -1662,7 +1693,7 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
                 f"\n  Only rectangular cross-sections are currently supported "
                 f"for guided hex setup: {exc}\n"
             )
-            return
+            return False
     finally:
         gmsh_import.finalize_gmsh()
 
@@ -1689,7 +1720,7 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
             )
         except PipelineError as exc:
             print(f"\n{exc}\n")
-            return
+            return False
 
         if cross_a_tag in rect.side_a_tags:
             cross_a_length, cross_b_length = rect.side_a_length, rect.side_b_length
@@ -1702,7 +1733,7 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
                 axial_length = rectangular_cross_section.axial_length_of(verdict.cap_faces)
             except PipelineError as exc:
                 print(f"\n  Could not determine the axial edge length: {exc}\n")
-                return
+                return False
         finally:
             gmsh_import.finalize_gmsh()
 
@@ -1731,7 +1762,7 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
         )
     except PipelineError as exc:
         print(f"\n{exc}\n")
-        return
+        return False
 
     print(
         f"\n  Hex mesh built: {stats.get('nodes')} nodes, "
@@ -1739,30 +1770,7 @@ def _mesh_menu_build_hex(project: str, run: str) -> None:
         f"(axial={stats.get('divisions_axial')}, cross_a={stats.get('divisions_cross_a')}, "
         f"cross_b={stats.get('divisions_cross_b')})\n"
     )
-
-    # Open a fresh viewer on the generated mesh, per Part 3a's own VIEWER
-    # BEHAVIOR spec: close the pre-mesh edge-tagging viewer (already closed
-    # by this point - tag_cross_sections above blocks until its own native
-    # Gmsh window is closed) and show the actual result, no manual step
-    # required. A short settle delay before launching mirrors
-    # native_gmsh.py's own existing pattern (its launch()/launch_background()
-    # both sleep 0.5s before asking macOS to raise a just-started process) -
-    # launching a second native Gmsh window immediately after the first one's
-    # process has only just exited risks the front-raise step targeting an
-    # application still mid-teardown and doing nothing visible, which is
-    # indistinguishable from the viewer not opening at all. Any failure here
-    # is reported rather than silently swallowed - this call was previously
-    # unguarded, so an exception would propagate silently past the point
-    # where the user could tell whether it fired.
-    import time
-    time.sleep(0.5)
-
-    from viewing import gmsh_viewer
-    mesh_path = project_dir / "runs" / run / "mesh.msh"
-    try:
-        gmsh_viewer.view_mesh(mesh_path)
-    except PipelineError as exc:
-        print(f"\n  Mesh was built, but the viewer could not be opened: {exc}\n")
+    return True
 
 
 def view_run_mesh(project: str, run: str) -> None:

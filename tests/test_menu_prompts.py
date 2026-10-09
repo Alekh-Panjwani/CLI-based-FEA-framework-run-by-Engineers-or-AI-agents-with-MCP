@@ -44,6 +44,9 @@ class MenuTestCase(unittest.TestCase):
 
         patches = [
             mock.patch.object(cli, "PROJECTS_DIR", self.projects),
+            # these tests are about the menus' own flow: the mesh viewer that opens by itself
+            # after a build (a terminal only) is tested in tests/test_mesh_auto_view.py
+            mock.patch.object(prompts, "stdin_is_terminal", lambda: False),
             mock.patch.object(cli, "execute", record),
             mock.patch.object(cli, "execute_module", record),
             mock.patch.object(cli, "_vtu_field_choices", lambda p, r: [
