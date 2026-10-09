@@ -203,7 +203,7 @@ class SolverTerminationTests(unittest.TestCase):
                 self.folder = folder
 
             def write_ccx_input_file(self):
-                run_layout.inp_file(self.folder, "job").write_text("*HEADING\n", encoding="utf-8")
+                run_layout.ensure_parent(run_layout.inp_file(self.folder, "job")).write_text("*HEADING\n", encoding="utf-8")
 
         stopped = subprocess.CompletedProcess(args=[], returncode=-15, stdout="", stderr="")
         stopped.total_elapsed = 301.0

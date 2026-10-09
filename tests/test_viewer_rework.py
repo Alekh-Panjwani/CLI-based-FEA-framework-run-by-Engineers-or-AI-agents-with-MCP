@@ -312,11 +312,11 @@ class ViewSettingsTests(unittest.TestCase):
         self.assertTrue(was_stale)
 
     def test_malformed_json_means_no_settings(self):
-        run_layout.view_settings_file(self.run_dir).write_text("{not json", encoding="utf-8")
+        run_layout.ensure_parent(run_layout.view_settings_file(self.run_dir)).write_text("{not json", encoding="utf-8")
         self.assertIsNone(view_settings.load_settings(self.run_dir))
 
     def test_wrong_structure_means_no_settings(self):
-        run_layout.view_settings_file(self.run_dir).write_text(
+        run_layout.ensure_parent(run_layout.view_settings_file(self.run_dir)).write_text(
             json.dumps({"nothing": "relevant"}), encoding="utf-8"
         )
         self.assertIsNone(view_settings.load_settings(self.run_dir))
@@ -360,7 +360,7 @@ class ViewSettingsTests(unittest.TestCase):
         # looked up, saved alongside, or read back - it is just inert data
         # that field_settings()'s plain dict lookup silently returns None
         # for, exactly like any other field key nobody asked about.
-        path = run_layout.view_settings_file(self.run_dir)
+        path = run_layout.ensure_parent(run_layout.view_settings_file(self.run_dir))
         frd_hash, frd_size = view_settings.frd_fingerprint(self.frd_path)
         path.write_text(json.dumps({
             "version": 1, "frd_sha256": frd_hash, "frd_size": frd_size,

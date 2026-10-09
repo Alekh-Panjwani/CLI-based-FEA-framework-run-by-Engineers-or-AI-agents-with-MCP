@@ -46,7 +46,7 @@ class VtuRecoveryTests(unittest.TestCase):
         return vtu
 
     def test_missing_vtu_is_created_and_field_choices_returned(self):
-        run_layout.frd_file(self.results, JOB).write_text("frd")
+        run_layout.ensure_parent(run_layout.frd_file(self.results, JOB)).write_text("frd")
         spec = mock.Mock(key="PEEQ", label="Plastic strain")
         mesh = mock.Mock()
         mesh.point_data.keys.return_value = ["PEEQ"]
@@ -78,8 +78,8 @@ class VtuRecoveryTests(unittest.TestCase):
         self.assertNotIn("Traceback", text)
 
     def test_solve_failed_marker_blocks_conversion(self):
-        run_layout.frd_file(self.results, JOB).write_text("frd")
-        run_layout.solve_failed_file(self.results).write_text("boom")
+        run_layout.ensure_parent(run_layout.frd_file(self.results, JOB)).write_text("frd")
+        run_layout.ensure_parent(run_layout.solve_failed_file(self.results)).write_text("boom")
         with mock.patch("viewing.vtu_export.frd_to_vtu") as conv:
             path, text = self._call()
         conv.assert_not_called()
@@ -88,7 +88,7 @@ class VtuRecoveryTests(unittest.TestCase):
         self.assertEqual(list(self.results.glob("*.vtu")), [])
 
     def test_conversion_error_is_plain_message(self):
-        run_layout.frd_file(self.results, JOB).write_text("frd")
+        run_layout.ensure_parent(run_layout.frd_file(self.results, JOB)).write_text("frd")
         with mock.patch("viewing.vtu_export.frd_to_vtu", side_effect=PipelineError("no converter")):
             path, text = self._call(cli._vtu_field_choices)
         self.assertEqual(path, [])

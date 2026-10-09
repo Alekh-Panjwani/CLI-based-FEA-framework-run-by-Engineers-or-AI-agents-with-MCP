@@ -37,7 +37,7 @@ class _SyntheticProject:
 
         self.run_dir.mkdir(parents=True)
         self.geom_dir.mkdir(parents=True)
-        self.tag_dir.mkdir(parents=True)
+        run_layout.ensure_stage_dirs(self.run_dir)
 
         self.geometry_path = self.geom_dir / "part.step"
         self.geometry_path.write_bytes(geometry_bytes)
@@ -110,7 +110,7 @@ class _SyntheticProject:
         import shutil
         new_run_dir = run_layout.run_root(self.project_dir, new_name)
         new_run_dir.mkdir(parents=True)
-        run_layout.setup_dir(new_run_dir).mkdir()
+        run_layout.ensure_stage_dirs(new_run_dir)
         shutil.copy2(self.manifest_path, run_layout.manifest_file(new_run_dir))
         for source, target in zip((run_layout.config_file(self.run_dir), *run_layout.mesh_files(self.run_dir)),
                                   (run_layout.config_file(new_run_dir), *run_layout.mesh_files(new_run_dir))):

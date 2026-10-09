@@ -146,7 +146,7 @@ class NewRunFlowTests(unittest.TestCase):
                     required_tags={"FIXED_END", "LOAD_FACE"})
         first = mesh_state.compute_fingerprint(
             manifest_path=run_layout.manifest_file(run_layout.run_root(self.project, "prev")), **args)
-        run_layout.record_file(path.parent).write_text(json.dumps({"sequence": 99}))
+        run_layout.ensure_parent(run_layout.record_file(path.parent)).write_text(json.dumps({"sequence": 99}))
         second = mesh_state.compute_fingerprint(manifest_path=run_layout.manifest_file(path.parent),
                                                 **args)
         self.assertEqual(first, second)
@@ -216,8 +216,8 @@ class EditBlockTests(unittest.TestCase):
 
     def give_results(self):
         results = run_layout.results_dir(self.run_dir)
-        results.mkdir()
-        run_layout.frd_file(results, "proj_r1").write_text("frd")
+        results.mkdir(exist_ok=True)
+        run_layout.ensure_parent(run_layout.frd_file(results, "proj_r1")).write_text("frd")
 
     def assertRefused(self, call):
         with self.assertRaises(PipelineError) as ctx:
@@ -413,7 +413,7 @@ class MissingManifestTests(unittest.TestCase):
     def test_the_mesh_status_says_why(self):
         from meshing import mesh_run_state
         mesh_run_state.save_state(self.run_dir, "tet", 5.0, {"nodes": 1})
-        run_layout.mesh_file(self.run_dir).write_bytes(b"x")
+        run_layout.ensure_parent(run_layout.mesh_file(self.run_dir)).write_bytes(b"x")
         mesh_state.save_fingerprint(run_layout.mesh_file(self.run_dir), {"fingerprint_version": 1})
         ok, reason = mesh_state.check_mesh_current(self.project, "old")
         self.assertFalse(ok)

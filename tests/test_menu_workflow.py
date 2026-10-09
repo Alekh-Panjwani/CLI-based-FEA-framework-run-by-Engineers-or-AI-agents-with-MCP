@@ -63,10 +63,10 @@ def full_project(root: Path):
     meshed. The project has a STEP file."""
     proj = _two_run_project(root)
     run1 = run_layout.run_root(proj.project_dir, "run1")
-    run_layout.results_dir(run1).mkdir()
-    run_layout.frd_file(run_layout.results_dir(run1), "proj_run1").write_text("frd")
-    run_layout.summary_file(run1).write_text("summary\n")
-    run_layout.report_file(run1, "run1").write_text("<html></html>")
+    run_layout.results_dir(run1).mkdir(exist_ok=True)
+    run_layout.ensure_parent(run_layout.frd_file(run_layout.results_dir(run1), "proj_run1")).write_text("frd")
+    run_layout.ensure_parent(run_layout.summary_file(run1)).write_text("summary\n")
+    run_layout.ensure_parent(run_layout.report_file(run1, "run1")).write_text("<html></html>")
     return proj
 
 
@@ -325,8 +325,8 @@ class EditBlockOnTheSetupScreenTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = builder.make_project(Path(tmp), "beamcopy", previous_run="r1")
             run_dir = run_layout.run_root(project, "r1")
-            run_layout.results_dir(run_dir).mkdir()
-            run_layout.frd_file(run_layout.results_dir(run_dir), "beamcopy_r1").write_text("frd")
+            run_layout.results_dir(run_dir).mkdir(exist_ok=True)
+            run_layout.ensure_parent(run_layout.frd_file(run_layout.results_dir(run_dir), "beamcopy_r1")).write_text("frd")
             with mock.patch.object(cli, "PROJECTS_DIR", Path(tmp)):
                 seen = []
                 with redirect_stdout(io.StringIO()), mock.patch.object(

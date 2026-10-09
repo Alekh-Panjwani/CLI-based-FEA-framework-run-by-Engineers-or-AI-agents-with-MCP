@@ -109,13 +109,10 @@ def load_run_material(run_dir: Path) -> dict | None:
     if not config_path.is_file():
         return None
     try:
-        import importlib.util
-
+        from core.config_loader import load_config_module
         from core.materials import material_loader
 
-        spec = importlib.util.spec_from_file_location("_run_config", config_path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = load_config_module(config_path, "_run_config")
         return material_loader.load_material(str(module.MATERIAL))
     except Exception:  # noqa: BLE001 - never block a view over this
         return None
@@ -231,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     run_dir = run_layout.run_root(project_dir, args.run_name) if args.run_name else None
+    if run_dir is not None and needs_run:
+        run_layout.require_current_layout(run_dir)
     results_dir = run_layout.results_dir(run_dir) if run_dir else None
 
     # ------------------------------------------------------------ geometry

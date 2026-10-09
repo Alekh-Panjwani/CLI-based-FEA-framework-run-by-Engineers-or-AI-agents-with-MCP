@@ -27,9 +27,9 @@ def _residual(put_in_run_folder: bool, put_in_results: bool):
         results = run_layout.results_dir(run_dir)
         results.mkdir(parents=True)
         if put_in_run_folder:
-            run_layout.misplaced_equilibrium_file(run_dir).write_text(TEXT, encoding="utf-8")
+            run_layout.ensure_parent(run_layout.misplaced_equilibrium_file(run_dir)).write_text(TEXT, encoding="utf-8")
         if put_in_results:
-            run_layout.equilibrium_file(results).write_text(TEXT, encoding="utf-8")
+            run_layout.ensure_parent(run_layout.equilibrium_file(results)).write_text(TEXT, encoding="utf-8")
         parsed, node_sets, force = _synthetic_parsed(153770.266, 0.10)
         result = validation.validate_bar_plastic_finite_strain(
             parsed, node_sets, _spec(force), material(), run_dir=run_dir)

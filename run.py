@@ -29,20 +29,19 @@ Usage
 """
 
 import argparse
-import importlib.util
 import json
 import logging
 import subprocess
 import sys
 import traceback
 from pathlib import Path
-from types import ModuleType
 
 PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core import pipeline_config as cfg, run_layout  # noqa: E402
+from core.config_loader import load_config_module  # noqa: E402,F401  (the one loader)
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop  # noqa: E402
 from core.materials import material_loader  # noqa: E402
@@ -58,19 +57,6 @@ log = get_logger("run")
 # --------------------------------------------------------------------------- #
 # Configuration loading
 # --------------------------------------------------------------------------- #
-
-def load_config_module(path: Path, name: str) -> ModuleType:
-    """Import a standalone .py configuration file by path."""
-    path = Path(path)
-    if not path.is_file():
-        raise PipelineError(f"Configuration file not found: {path}")
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise PipelineError(f"Could not load configuration file: {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
 
 def find_step_file(project_dir: Path) -> Path:
     geometry_dir = project_dir / "geometry"
@@ -256,6 +242,7 @@ def _run_core(
     rec: dict,
 ) -> int:
     run_dir = run_layout.run_root(project_dir, run_name)
+    run_layout.require_current_layout(run_dir)
     results_dir = run_layout.results_dir(run_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 

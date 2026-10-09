@@ -45,7 +45,6 @@ the user which value to edit by hand.
 from __future__ import annotations
 
 import ast
-import importlib.util
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,10 +90,9 @@ def _load_config_module(path: Path, module_name: str = "_patch_check") -> Module
     """Same importlib.util mechanism run.py/view.py/report_writer.py all
     use to load a run_config.py - used here only to VERIFY a patch, never
     to decide what to write."""
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    from core.config_loader import load_config_module
+
+    return load_config_module(path, module_name)
 
 
 def _splice(source: str, start_line: int, end_line: int, new_lines: list[str]) -> str:

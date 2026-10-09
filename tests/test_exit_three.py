@@ -71,7 +71,7 @@ class MessageFormatTests(unittest.TestCase):
                 self.folder = folder
 
             def write_ccx_input_file(self):
-                run_layout.inp_file(self.folder, "job").write_text("*HEADING\n", encoding="utf-8")
+                run_layout.ensure_parent(run_layout.inp_file(self.folder, "job")).write_text("*HEADING\n", encoding="utf-8")
 
         for reason, code in (("time_limit", "time_limit"), ("memory", "memory_exceeded")):
             stopped = subprocess.CompletedProcess(args=[], returncode=-15, stdout="", stderr="")

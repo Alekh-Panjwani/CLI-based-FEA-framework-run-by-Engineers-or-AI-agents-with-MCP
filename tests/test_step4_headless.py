@@ -447,22 +447,22 @@ class LeftoverRuleTests(_Tmp):
         "an empty tagging folder": lambda d: run_layout.setup_dir(d).mkdir(parents=True),
         "a tagging folder with a manifest": lambda d: (
             run_layout.setup_dir(d).mkdir(parents=True),
-            run_layout.manifest_file(d).write_text("{}"),
-            run_layout.tagging_geo_file(d).write_text("x")),
+            run_layout.ensure_parent(run_layout.manifest_file(d)).write_text("{}"),
+            run_layout.ensure_parent(run_layout.tagging_geo_file(d)).write_text("x")),
     }
     KEPT = {
         "a run_config.py": lambda d: (d.mkdir(), run_layout.config_file(d).write_text("x")),
         "a run_meta.json": lambda d: (run_layout.setup_dir(d).mkdir(parents=True),
-                                      run_layout.record_file(d).write_text("{}")),
+                                      run_layout.ensure_parent(run_layout.record_file(d)).write_text("{}")),
         "an empty results folder": lambda d: (run_layout.setup_dir(d).mkdir(parents=True),
-                                              run_layout.results_dir(d).mkdir()),
+                                              run_layout.results_dir(d).mkdir(exist_ok=True)),
         "a result file": lambda d: (run_layout.results_dir(d).mkdir(parents=True),
-                                    run_layout.frd_file(run_layout.results_dir(d), "x").write_text("x")),
+                                    run_layout.ensure_parent(run_layout.frd_file(run_layout.results_dir(d), "x")).write_text("x")),
         "an extra file next to tagging": lambda d: (run_layout.setup_dir(d).mkdir(parents=True),
                                                     (d / "notes.txt").write_text("x")),
         "a file named tagging": lambda d: (d.mkdir(), run_layout.setup_dir(d).write_text("x")),
         "a mesh file": lambda d: (run_layout.setup_dir(d).mkdir(parents=True),
-                                  run_layout.mesh_file(d).write_text("x")),
+                                  run_layout.ensure_parent(run_layout.mesh_file(d)).write_text("x")),
     }
 
     def project(self):
@@ -619,7 +619,7 @@ class KindRuleTests(_Tmp):
         self.count = getattr(self, "count", 0) + 1
         project = builder.make_project(self.root, f"p{self.count}", previous_run="good")
         builder.write_run(project, "bad")
-        run_layout.record_file(run_layout.run_root(project, "bad")).write_text(body)
+        run_layout.ensure_parent(run_layout.record_file(run_layout.run_root(project, "bad"))).write_text(body)
         return project
 
     def test_a_kind_that_is_not_a_string_is_invalid_and_warned_about_once(self):

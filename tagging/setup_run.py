@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from core import pipeline_config as cfg, run_layout
+from core.config_loader import load_config_module
 from core import prompts
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
@@ -216,13 +217,14 @@ def _offset_sanity_warning(offset: list[float], face_area: float) -> str | None:
 # Per-entity questions
 # --------------------------------------------------------------------------- #
 
-def _flush_setup_log(project_dir: Path | None, lines: list[str]) -> None:
-    """Append the buffered offset notes to the project's setup.log. Nothing is
+def _flush_setup_log(run_dir: Path | None, lines: list[str]) -> None:
+    """Append the buffered offset notes to the run's setup.log. Nothing is
     written while questions are still being asked (a cancelled setup leaves
-    nothing on disk); this runs only once the configuration is confirmed."""
-    if project_dir is None or not lines:
+    nothing on disk); this runs only once the configuration is confirmed and
+    the run folder exists."""
+    if run_dir is None or not lines:
         return
-    with open(run_layout.setup_log_file(project_dir), "a", encoding="utf-8") as f:
+    with open(run_layout.ensure_parent(run_layout.setup_log_file(run_dir)), "a", encoding="utf-8") as f:
         for line in lines:
             f.write(f"NOTE: {line}\n")
 
@@ -414,15 +416,15 @@ def _entity_role_from_state(state: dict, name: str) -> dict[str, Any] | None:
 
 def ask_entity_role(name: str, entry: dict[str, Any],
                     existing: dict[str, Any] | None = None,
-                    project_dir: Path | None = None,
+                    run_dir: Path | None = None,
                     verbose: bool = False) -> dict[str, Any] | None:
     """
     Ask what one tagged entity is for (its own small chain: /b steps back
     through its questions, and out of the first one cancels).
 
     Args:
-        project_dir: Where the offset sanity-check warning's full text is
-            appended to setup.log (once the questions are answered).
+        run_dir: The run folder whose setup.log the offset sanity-check
+            warning's full text is appended to (once the questions are answered).
         verbose: When True, that warning prints in full on the console.
 
     Returns:
@@ -432,7 +434,7 @@ def ask_entity_role(name: str, entry: dict[str, Any],
     state = prompts.run_chain(
         _entity_steps(name, entry, existing, verbose, log_lines)
     )
-    _flush_setup_log(project_dir, log_lines)
+    _flush_setup_log(run_dir, log_lines)
     return _entity_role_from_state(state, name)
 
 
@@ -933,16 +935,14 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 "load defaults from otherwise."
             )
         tags_run_dir = run_layout.run_root(project_dir, run_name)
+        run_layout.require_current_layout(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         if not existing_path.is_file():
             raise PipelineError(
                 f"No run_config.py at {existing_path} - nothing to edit. Use "
                 f"the plain setup flow to create it first."
             )
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("existing_run_config", existing_path)
-        existing_config = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(existing_config)
+        existing_config = load_config_module(existing_path, "existing_run_config")
         # Read BEFORE any question is asked: an unsafe block stops the edit
         # here, with the file untouched, rather than after a full session.
         carried = _extract_validation(existing_path)
@@ -1325,7 +1325,6 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             expected["ANALYSIS"] = analysis
         _verify_rendered(rendered, expected, carried[1])
 
-    _flush_setup_log(project_dir, log_lines)
     if tags_choice == "replicate":
         # Immediately before the folder is made: a cancel before this point deleted nothing.
         run_record.remove_leftover_run_folder(project_dir, run_name)
@@ -1336,6 +1335,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         # Manifest and record first, run_config.py last: a listed run always has its tags.
         run_record.write_record(run_dir, run_record.KIND_NORMAL, tags_source=tags_source)
     config_path.write_text(rendered, encoding="utf-8")
+    _flush_setup_log(run_dir, log_lines)
 
     print()
     print(f"  Written: {config_path}")

@@ -76,6 +76,8 @@ def copy_run_files(project_dir: Path, source_run: str, new_run: str,
     dst_dir = run_layout.run_root(project_dir, new_run)
     runs_dir = run_layout.runs_dir(project_dir)
 
+    if run_layout.is_old_layout(src_dir):
+        return CopyResult(False, reason=run_layout.old_layout_message(src_dir))
     if not run_layout.config_file(src_dir).is_file():
         return CopyResult(False, reason=f"Source run '{source_run}' has no run_config.py.")
     if dst_dir.exists():

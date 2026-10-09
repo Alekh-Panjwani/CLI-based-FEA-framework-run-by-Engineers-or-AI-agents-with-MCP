@@ -57,8 +57,8 @@ class _Menu(unittest.TestCase):
         self.built = []
 
     def leave_mesh_files(self, mesher="tet"):
-        run_layout.mesh_file(self.run_dir).write_text("mesh")
-        run_layout.mesh_state_file(self.run_dir).write_text(STATE % mesher, encoding="utf-8")
+        run_layout.ensure_parent(run_layout.mesh_file(self.run_dir)).write_text("mesh")
+        run_layout.ensure_parent(run_layout.mesh_state_file(self.run_dir)).write_text(STATE % mesher, encoding="utf-8")
 
     def build_stub(self, fail=None):
         def build(project_dir, run, mesher, size):

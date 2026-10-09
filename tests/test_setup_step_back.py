@@ -75,7 +75,7 @@ class SetupFixture(unittest.TestCase):
 
     def assert_nothing_written(self, project):
         self.assertEqual(self.tree(project), self._before, "something was written or left behind")
-        self.assertFalse(run_layout.setup_log_file(project).exists())
+        self.assertEqual(list(project.rglob("setup.log")), [])
 
 
 class NewSetupStepBackTests(SetupFixture):
@@ -137,7 +137,7 @@ class NewSetupStepBackTests(SetupFixture):
         answers = ["big", ""] + ["1", "3", "2", "-300", "2", "1", "5000", "6", "1", "1", "1"]
         with typed(*answers):
             setup_run.setup_run(project)
-        self.assertIn("NOTE:", run_layout.setup_log_file(project).read_text())
+        self.assertIn("NOTE:", run_layout.setup_log_file(run_layout.run_root(project, "big")).read_text())
 
     def test_hard_abort_by_end_of_input_still_writes_nothing(self):
         project = self.make_project()
@@ -219,7 +219,7 @@ class EditStepBackTests(SetupFixture):
             with typed(*self.PLAIN[:depth], "/q"), self.assertRaises(prompts.ChainCancelled):
                 setup_run.setup_run(project, "r1", edit=True)
             self.assertEqual(config.read_bytes(), before)
-            self.assertFalse(run_layout.setup_log_file(project).exists())
+            self.assertEqual(list(project.rglob("setup.log")), [])
 
     def test_slash_b_at_the_first_edit_question_cancels(self):
         project, config = self.make_edit_project()

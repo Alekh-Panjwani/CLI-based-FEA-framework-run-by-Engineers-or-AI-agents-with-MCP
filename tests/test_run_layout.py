@@ -21,32 +21,33 @@ RES = R / "results"
 EXPECTED = {
     "runs_dir": (lambda: L.runs_dir(P), "/w/projects/beam/runs"),
     "run_root": (lambda: L.run_root(P, "r1"), "/w/projects/beam/runs/r1"),
-    "setup_log_file": (lambda: L.setup_log_file(P, R), "/w/projects/beam/setup.log"),
-    "setup_dir": (lambda: L.setup_dir(R), "/w/projects/beam/runs/r1/tagging"),
-    "mesh_dir": (lambda: L.mesh_dir(R), "/w/projects/beam/runs/r1"),
+    "setup_log_file": (lambda: L.setup_log_file(R), "/w/projects/beam/runs/r1/setup/setup.log"),
+    "setup_dir": (lambda: L.setup_dir(R), "/w/projects/beam/runs/r1/setup"),
+    "mesh_dir": (lambda: L.mesh_dir(R), "/w/projects/beam/runs/r1/mesh"),
     "results_dir": (lambda: L.results_dir(R), "/w/projects/beam/runs/r1/results"),
-    "studies_dir": (lambda: L.studies_dir(R), "/w/projects/beam/runs/r1"),
+    "studies_dir": (lambda: L.studies_dir(R), "/w/projects/beam/runs/r1/studies"),
     "config_file": (lambda: L.config_file(R), "/w/projects/beam/runs/r1/run_config.py"),
     "summary_file": (lambda: L.summary_file(R), "/w/projects/beam/runs/r1/run_summary.txt"),
     "report_file": (lambda: L.report_file(R), "/w/projects/beam/runs/r1/report_r1.html"),
-    "report_data_file": (lambda: L.report_data_file(R), "/w/projects/beam/runs/r1/report_data_r1.json"),
-    "pipeline_log_file": (lambda: L.pipeline_log_file(R), "/w/projects/beam/runs/r1/pipeline_r1.log"),
-    "render_file": (lambda: L.render_file(R, "S_Mises"), "/w/projects/beam/runs/r1/render_r1_S_Mises.png"),
-    "render_whole_file": (lambda: L.render_whole_file(R), "/w/projects/beam/runs/r1/render_r1.png"),
-    "view_settings_file": (lambda: L.view_settings_file(R), "/w/projects/beam/runs/r1/view_settings.json"),
-    "record_file": (lambda: L.record_file(R), "/w/projects/beam/runs/r1/run_meta.json"),
-    "manifest_file": (lambda: L.manifest_file(R), "/w/projects/beam/runs/r1/tagging/tag_manifest.json"),
-    "tagging_geo_file": (lambda: L.tagging_geo_file(R), "/w/projects/beam/runs/r1/tagging/_tagging.geo"),
-    "hex_geo_file": (lambda: L.hex_geo_file(R), "/w/projects/beam/runs/r1/tagging/_hex_cross_section.geo"),
-    "mesh_file": (lambda: L.mesh_file(R), "/w/projects/beam/runs/r1/mesh.msh"),
-    "mesh_inputs_file": (lambda: L.mesh_inputs_file(R), "/w/projects/beam/runs/r1/mesh.mesh_inputs.json"),
-    "mesh_state_file": (lambda: L.mesh_state_file(R), "/w/projects/beam/runs/r1/mesh_state.json"),
-    "mesh_building_file": (lambda: L.mesh_building_file(R), "/w/projects/beam/runs/r1/mesh.building.msh"),
-    "mesh_view_geo_file": (lambda: L.mesh_view_geo_file(R), "/w/projects/beam/runs/r1/_view_mesh.geo"),
-    "mesh_inputs_for_mesh": (lambda: L.mesh_inputs_for_mesh(R / "mesh.msh"), "/w/projects/beam/runs/r1/mesh.mesh_inputs.json"),
-    "mesh_building_for_mesh": (lambda: L.mesh_building_for_mesh(R / "mesh.msh"), "/w/projects/beam/runs/r1/mesh.building.msh"),
-    "mesh_view_geo_for_mesh": (lambda: L.mesh_view_geo_for_mesh(R / "mesh.msh"), "/w/projects/beam/runs/r1/_view_mesh.geo"),
-    "study_manifest_file": (lambda: L.study_manifest_file(R), "/w/projects/beam/runs/r1/convergence_study.json"),
+    "report_data_file": (lambda: L.report_data_file(R), "/w/projects/beam/runs/r1/results/report_data_r1.json"),
+    "pipeline_log_file": (lambda: L.pipeline_log_file(R), "/w/projects/beam/runs/r1/results/pipeline_r1.log"),
+    "render_file": (lambda: L.render_file(R, "S_Mises"), "/w/projects/beam/runs/r1/results/render_r1_S_Mises.png"),
+    "render_whole_file": (lambda: L.render_whole_file(R), "/w/projects/beam/runs/r1/results/render_r1.png"),
+    "view_settings_file": (lambda: L.view_settings_file(R), "/w/projects/beam/runs/r1/results/view_settings.json"),
+    "record_file": (lambda: L.record_file(R), "/w/projects/beam/runs/r1/setup/run_meta.json"),
+    "manifest_file": (lambda: L.manifest_file(R), "/w/projects/beam/runs/r1/setup/tag_manifest.json"),
+    "tagging_geo_file": (lambda: L.tagging_geo_file(R), "/w/projects/beam/runs/r1/setup/_tagging.geo"),
+    "hex_geo_file": (lambda: L.hex_geo_file(R), "/w/projects/beam/runs/r1/mesh/_hex_cross_section.geo"),
+    "mesh_file": (lambda: L.mesh_file(R), "/w/projects/beam/runs/r1/mesh/mesh.msh"),
+    "mesh_inputs_file": (lambda: L.mesh_inputs_file(R), "/w/projects/beam/runs/r1/mesh/mesh.mesh_inputs.json"),
+    "mesh_state_file": (lambda: L.mesh_state_file(R), "/w/projects/beam/runs/r1/mesh/mesh_state.json"),
+    "mesh_building_file": (lambda: L.mesh_building_file(R), "/w/projects/beam/runs/r1/mesh/mesh.building.msh"),
+    "mesh_view_geo_file": (lambda: L.mesh_view_geo_file(R), "/w/projects/beam/runs/r1/mesh/_view_mesh.geo"),
+    "mesh_inputs_for_mesh": (lambda: L.mesh_inputs_for_mesh(R / "mesh" / "mesh.msh"), "/w/projects/beam/runs/r1/mesh/mesh.mesh_inputs.json"),
+    "mesh_building_for_mesh": (lambda: L.mesh_building_for_mesh(R / "mesh" / "mesh.msh"), "/w/projects/beam/runs/r1/mesh/mesh.building.msh"),
+    "mesh_view_geo_for_mesh": (lambda: L.mesh_view_geo_for_mesh(R / "mesh" / "mesh.msh"), "/w/projects/beam/runs/r1/mesh/_view_mesh.geo"),
+    "study_dir": (lambda: L.study_dir(R), "/w/projects/beam/runs/r1/studies/convergence"),
+    "study_manifest_file": (lambda: L.study_manifest_file(R), "/w/projects/beam/runs/r1/studies/convergence/convergence_study.json"),
     "solve_failed_file": (lambda: L.solve_failed_file(RES), "/w/projects/beam/runs/r1/results/SOLVE_FAILED.txt"),
     "parsed_results_file": (lambda: L.parsed_results_file(RES), "/w/projects/beam/runs/r1/results/parsed_results.npz"),
     "solve_report_file": (lambda: L.solve_report_file(RES), "/w/projects/beam/runs/r1/results/solve_report.json"),
@@ -72,7 +73,8 @@ EXPECTED = {
 OTHER = {"list_runs", "run_folders", "all_solver_logs", "mesh_files", "solver_log_files", "frd_files",
          "inp_files", "vtu_files", "vtu_siblings", "vtu_pattern", "ref_of", "child_ref", "child_size",
          "file_stem", "jobname", "stem_of", "link_from_report", "setup_folder_name",
-         "manifest_exists", "require_manifest"}
+         "manifest_exists", "require_manifest", "ensure_stage_dirs", "ensure_parent", "is_old_layout",
+         "old_layout_message", "require_current_layout"}
 
 
 class PinnedPaths(unittest.TestCase):
@@ -94,7 +96,10 @@ class PinnedPaths(unittest.TestCase):
         self.assertEqual(L.child_ref("r1", 2.5), "r1_converge_2.5mm")
         self.assertEqual(L.child_size("r1_converge_2.5mm"), 2.5)
         self.assertEqual(L.link_from_report(R, RES / "x.png"), "results/x.png")
-        self.assertEqual(L.setup_folder_name(), "tagging")
+        self.assertEqual(L.link_from_report(R, L.study_dir(R) / "p.png"), "studies/convergence/p.png")
+        self.assertEqual(L.setup_folder_name(), "setup")
+        self.assertEqual(L.mesh_files(R), [R / "mesh" / "mesh.msh", R / "mesh" / "mesh.mesh_inputs.json",
+                                           R / "mesh" / "mesh_state.json"])
         self.assertEqual([p.name for p in L.mesh_files(R)],
                          ["mesh.msh", "mesh.mesh_inputs.json", "mesh_state.json"])
 

@@ -111,7 +111,7 @@ class MenuFunctionTests(unittest.TestCase):
     def test_menu_offers_summary_and_saved_report_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = self._solved(tmp)
-            run_layout.report_file(run_layout.run_root(project, "t1"), "t1").write_text("<html></html>", encoding="utf-8")
+            run_layout.ensure_parent(run_layout.report_file(run_layout.run_root(project, "t1"), "t1")).write_text("<html></html>", encoding="utf-8")
             seen = {}
 
             def fake_choose(prompt, options, **kwargs):

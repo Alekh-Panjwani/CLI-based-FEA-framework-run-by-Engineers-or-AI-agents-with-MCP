@@ -153,8 +153,8 @@ class EditBlockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = builder.make_project(Path(tmp), "proj", previous_run="run1")
             run_dir = run_layout.run_root(project, "run1")
-            run_layout.results_dir(run_dir).mkdir()
-            run_layout.frd_file(run_layout.results_dir(run_dir), "proj_run1").write_text("frd")
+            run_layout.results_dir(run_dir).mkdir(exist_ok=True)
+            run_layout.ensure_parent(run_layout.frd_file(run_layout.results_dir(run_dir), "proj_run1")).write_text("frd")
             before = run_layout.manifest_file(run_dir).read_bytes()
             # Edit setup, "Remove a tag" (refused), then back, back
             with mock.patch.object(cli, "PROJECTS_DIR", Path(tmp)), \

@@ -358,6 +358,9 @@ def run_menu(project: str, run: str) -> None:
     while True:
         if not run_layout.config_file(run_dir_of(project, run)).is_file():
             return                                  # the run is gone (deleted elsewhere)
+        if run_layout.is_old_layout(run_dir_of(project, run)):
+            print(f"\n{run_layout.old_layout_message(run_dir_of(project, run))}\n")
+            return
         print(f"\n  {project} / {run}  -  mesh state: "
               f"{mesh_run_state.mesh_label(mesh_status(project, run))}")
         options, headings = _flatten_groups([

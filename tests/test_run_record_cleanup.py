@@ -40,7 +40,7 @@ class _Base(unittest.TestCase):
     def project_with_bad_record(self, body, name="p"):
         project = builder.make_project(self.root, name, previous_run="good")
         builder.write_run(project, "bad")
-        run_layout.record_file(run_layout.run_root(project, "bad")).write_text(body)
+        run_layout.ensure_parent(run_layout.record_file(run_layout.run_root(project, "bad"))).write_text(body)
         return project
 
 
@@ -92,7 +92,7 @@ class SequenceRuleTests(_Base):
         self.count = getattr(self, "count", 0) + 1
         project = builder.make_project(self.root, f"s{self.count}")
         builder.write_run(project, "r")
-        run_layout.record_file(run_layout.run_root(project, "r")).write_text(json.dumps({"sequence": value, "kind": "normal"}))
+        run_layout.ensure_parent(run_layout.record_file(run_layout.run_root(project, "r"))).write_text(json.dumps({"sequence": value, "kind": "normal"}))
         return run_record.read_record(run_layout.run_root(project, "r"))
 
     def test_booleans_are_invalid(self):

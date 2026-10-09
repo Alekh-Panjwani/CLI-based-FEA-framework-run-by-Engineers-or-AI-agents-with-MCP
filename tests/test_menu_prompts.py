@@ -34,7 +34,7 @@ class MenuTestCase(unittest.TestCase):
             run_dir = run_layout.run_root(self.project_dir, run)
             run_layout.results_dir(run_dir).mkdir(parents=True)
             run_layout.config_file(run_dir).write_text("MATERIAL='x'\n")
-            run_layout.frd_file(run_layout.results_dir(run_dir), f"proj_{run}").write_text("frd")
+            run_layout.ensure_parent(run_layout.frd_file(run_layout.results_dir(run_dir), f"proj_{run}")).write_text("frd")
             builder.install_tags(run_dir)
         self.calls = []
 
@@ -355,7 +355,7 @@ class BuiltMeshRuleTests(MenuTestCase):
     def setUp(self):
         super().setUp()
         (self.project_dir / "geometry" / "p.step").write_text("x")
-        self.state = run_layout.mesh_state_file(self.run_dir("r1"))
+        self.state = run_layout.ensure_parent(run_layout.mesh_state_file(self.run_dir("r1")))
         self.state.write_text('{"state_version": 1, "built": true, "mesher_type": "tet", '
                               '"element_size": 5.0, "stats": {}}', encoding="utf-8")
 
@@ -370,11 +370,11 @@ class BuiltMeshRuleTests(MenuTestCase):
         self.assertNotIn("Run an analysis", self.menu_text())
 
     def test_state_with_mesh_file_is_built_and_offered(self):
-        run_layout.mesh_file(self.run_dir("r1")).write_text("mesh")
+        run_layout.ensure_parent(run_layout.mesh_file(self.run_dir("r1"))).write_text("mesh")
         self.assertTrue(cli.has_built_mesh("proj", "r1"))
         self.assertIn("Run an analysis", self.menu_text())
 
     def test_mesh_file_without_state_is_not_built(self):
         self.state.unlink()
-        run_layout.mesh_file(self.run_dir("r1")).write_text("mesh")
+        run_layout.ensure_parent(run_layout.mesh_file(self.run_dir("r1"))).write_text("mesh")
         self.assertFalse(cli.has_built_mesh("proj", "r1"))

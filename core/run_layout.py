@@ -24,21 +24,22 @@ _LAYOUT = {
     "config":            ((), "run_config.py"),
     "summary":           ((), "run_summary.txt"),
     "report":            ((), "report_{stem}.html"),
-    "report_data":       ((), "report_data_{stem}.json"),
-    "pipeline_log":      ((), "pipeline_{stem}.log"),
-    "render":            ((), "render_{stem}_{field}.png"),
-    "render_whole":      ((), "render_{stem}.png"),
-    "view_settings":     ((), "view_settings.json"),
-    "record":            ((), "run_meta.json"),
-    "manifest":          (("tagging",), "tag_manifest.json"),
-    "tagging_geo":       (("tagging",), "_tagging.geo"),
-    "hex_geo":           (("tagging",), "_hex_cross_section.geo"),
-    "mesh":              ((), "mesh.msh"),
-    "mesh_inputs":       ((), "mesh.mesh_inputs.json"),
-    "mesh_state":        ((), "mesh_state.json"),
-    "mesh_building":     ((), "mesh.building.msh"),
-    "mesh_view_geo":     ((), "_view_mesh.geo"),
-    "study_manifest":    ((), "convergence_study.json"),
+    "report_data":       (("results",), "report_data_{stem}.json"),
+    "pipeline_log":      (("results",), "pipeline_{stem}.log"),
+    "render":            (("results",), "render_{stem}_{field}.png"),
+    "render_whole":      (("results",), "render_{stem}.png"),
+    "view_settings":     (("results",), "view_settings.json"),
+    "record":            (("setup",), "run_meta.json"),
+    "manifest":          (("setup",), "tag_manifest.json"),
+    "tagging_geo":       (("setup",), "_tagging.geo"),
+    "setup_log":         (("setup",), "setup.log"),
+    "hex_geo":           (("mesh",), "_hex_cross_section.geo"),
+    "mesh":              (("mesh",), "mesh.msh"),
+    "mesh_inputs":       (("mesh",), "mesh.mesh_inputs.json"),
+    "mesh_state":        (("mesh",), "mesh_state.json"),
+    "mesh_building":     (("mesh",), "mesh.building.msh"),
+    "mesh_view_geo":     (("mesh",), "_view_mesh.geo"),
+    "study_manifest":    (("studies", "convergence"), "convergence_study.json"),
 }
 # key -> file name, for the files inside the results folder (their names are the same in every layout)
 _RESULT_FILES = {
@@ -59,10 +60,11 @@ _RESULT_FILES = {
 }
 # key -> folder parts below the run root, for the folders themselves
 _FOLDERS = {
-    "setup":   ("tagging",),
-    "mesh":    (),
+    "setup":   ("setup",),
+    "mesh":    ("mesh",),
     "results": ("results",),
-    "studies": (),
+    "studies": ("studies",),
+    "study":   ("studies", "convergence"),
 }
 
 
@@ -154,9 +156,9 @@ def stem_of(run_folder, ref: str | None = None) -> str:
     return file_stem(ref if ref is not None else ref_of(run_folder))
 
 
-def setup_log_file(project_dir, run_folder=None) -> Path:
-    """The log the setup chain appends its notes to."""
-    return Path(project_dir) / "setup.log"
+def setup_log_file(run_folder) -> Path:
+    """The log the setup chain appends its notes to (one per run)."""
+    return _file(run_folder, "setup_log")
 
 
 # ----------------------------------------------------------------------------- folders
@@ -179,6 +181,11 @@ def results_dir(run_folder) -> Path:
 
 def studies_dir(run_folder) -> Path:
     return Path(run_folder).joinpath(*_FOLDERS["studies"])
+
+
+def study_dir(run_folder) -> Path:
+    """The folder of a run's convergence study: its manifest and its plots."""
+    return Path(run_folder).joinpath(*_FOLDERS["study"])
 
 
 # ----------------------------------------------------------------------------- run root
@@ -390,6 +397,47 @@ def vtu_files(results_folder) -> list[Path]:
 # ----------------------------------------------------------------------------- studies
 def study_manifest_file(run_folder) -> Path:
     return _file(run_folder, "study_manifest")
+
+
+# ----------------------------------------------------------------------------- guards
+def ensure_stage_dirs(run_folder) -> None:
+    """Create the setup, mesh and results folders of a run (any that exist are left alone)."""
+    for folder in (setup_dir(run_folder), mesh_dir(run_folder), results_dir(run_folder)):
+        folder.mkdir(parents=True, exist_ok=True)
+
+
+def ensure_parent(path) -> Path:
+    """Create the folder a file is about to be written into; returns the path."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    return Path(path)
+
+
+# Names that mark a run folder made with the OLD layout (everything at the run root, tags in a
+# folder called "tagging"). They never appear at the root of a run with the current layout.
+_OLD_LAYOUT_MARKERS = ("tagging", "mesh.msh", "mesh_state.json", "mesh.mesh_inputs.json", "run_meta.json",
+                       "tag_manifest.json", "convergence_study.json")
+
+
+def is_old_layout(run_folder) -> bool:
+    return any((Path(run_folder) / name).exists() for name in _OLD_LAYOUT_MARKERS)
+
+
+def old_layout_message(run_folder) -> str:
+    """The one message every screen and command gives for a run made with the old layout."""
+    return (
+        f"The run {Path(run_folder).name!r} was made with the old folder layout (tags, mesh and results "
+        f"together in the run folder, {Path(run_folder)}).\n"
+        f"This version cannot use it, and it is not converted. Create a new run: its tags are "
+        f"replicated from an earlier run (or picked in Gmsh) and its mesh is built again."
+    )
+
+
+def require_current_layout(run_folder) -> None:
+    """Raise PipelineError (the one old-layout message) for a run made with the old layout."""
+    if is_old_layout(run_folder):
+        from core.logging_setup import PipelineError
+
+        raise PipelineError(old_layout_message(run_folder))
 
 
 # ----------------------------------------------------------------------------- tags

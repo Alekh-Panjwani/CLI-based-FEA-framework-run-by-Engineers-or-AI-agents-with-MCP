@@ -15,6 +15,7 @@ that C3D10 costs are not a trade-off worth having a conversation about.
 `Mesh.ElementOrder = 2` is asserted after generation, not merely requested.
 """
 
+from core import run_layout
 from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
@@ -126,7 +127,7 @@ def write_mesh(gmsh, mesh_path) -> None:
     reuse the identical mesh with different loads. Re-meshing between runs
     changes node numbering, which makes two results not directly comparable.
     """
-    mesh_path = str(mesh_path)
+    mesh_path = str(run_layout.ensure_parent(mesh_path))
     gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
     gmsh.option.setNumber("Mesh.SaveAll", 0)  # physical groups only
     # WINDOWS-UNTESTED [W-028]: Gmsh API calls that take a Windows path as a string (gmsh.model.occ.importShapes for the STEP file, gmsh.write for the mesh file) accept backslashes, folders with spaces and short 8.3 names exactly as on macOS, and the millimetre setting applied before the import holds: verified headless on Windows Server 2025 and 2022 (T08, T10 and T12, runs 5 to 7): the pipeline's own import_step gave the 20 x 20 x 400 mm bounding box, its own tet mesh writing (meshing/mesh_config.py) and its own hex mesh writing (meshing/hex_mesher.py) wrote meshes into a folder with a space, and the hex mesh equals the Mac's after CRLF is converted to LF (Gmsh writes CRLF on Windows); a project folder whose name contains accented letters and two Japanese characters also worked (T13, run 8: STEP import, tet mesh writing, the run and the results), and very long paths are untested | RISK: HIGH | VERIFY: try a path longer than 200 characters

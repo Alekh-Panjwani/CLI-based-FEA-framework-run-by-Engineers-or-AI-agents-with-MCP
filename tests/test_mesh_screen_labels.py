@@ -26,9 +26,9 @@ class MeshScreenTests(MenuTestCase):
 
     def make(self, state=True, mesh=True):
         if state:
-            run_layout.mesh_state_file(self.dir).write_text(STATE, encoding="utf-8")
+            run_layout.ensure_parent(run_layout.mesh_state_file(self.dir)).write_text(STATE, encoding="utf-8")
         if mesh:
-            run_layout.mesh_file(self.dir).write_text("mesh")
+            run_layout.ensure_parent(run_layout.mesh_file(self.dir)).write_text("mesh")
 
     def picker(self):
         # the project screen: its run lines carry the mesh status

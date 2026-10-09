@@ -125,7 +125,7 @@ def save_state(
         "element_size": float(element_size),
         "stats": stats,
     }
-    path = run_layout.mesh_state_file(run_dir)
+    path = run_layout.ensure_parent(run_layout.mesh_state_file(run_dir))
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     log.info("Wrote mesh state to %s", path)
 

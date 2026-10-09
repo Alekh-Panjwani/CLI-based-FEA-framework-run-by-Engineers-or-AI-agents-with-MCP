@@ -150,6 +150,7 @@ def write_run_text(project: Path, run: str, text: str, tags: str | None = "beam"
     """Write a run folder holding exactly this run_config.py text, its tags and its record."""
     run_dir = run_dir_of(project, run)
     run_dir.mkdir(parents=True)
+    run_layout.ensure_stage_dirs(run_dir)
     if tags is not None:
         install_tags(run_dir, tags)
         run_record.write_record(run_dir, kind, tags_source=tags_source, parent=parent)

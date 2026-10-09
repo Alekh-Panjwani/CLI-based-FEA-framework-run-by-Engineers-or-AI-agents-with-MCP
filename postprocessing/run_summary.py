@@ -132,8 +132,8 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
             out.append("")
     out += _lines_for("WARNINGS", warnings or ["none recorded"])
 
-    files = [path.name for path in (run_layout.results_dir(run_dir),
-                                    run_layout.pipeline_log_file(run_dir),
+    files = [path.name for path in (run_layout.setup_dir(run_dir), run_layout.mesh_dir(run_dir),
+                                    run_layout.results_dir(run_dir),
                                     run_layout.report_file(run_dir)) if path.exists()]
     out += _lines_for("FILES IN THE RUN FOLDER", [", ".join(files) or "none"])
     if rec.get("report_note"):

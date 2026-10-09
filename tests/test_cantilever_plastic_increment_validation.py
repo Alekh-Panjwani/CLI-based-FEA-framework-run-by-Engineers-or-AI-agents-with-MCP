@@ -380,7 +380,7 @@ class ValidatorPlasticGateTests(unittest.TestCase):
             run_layout.parsed_results_file(run_layout.results_dir(run_layout.run_root(project_dir, "control_40N"))),
             **{k: v for k, v in parsed_control.items() if isinstance(v, np.ndarray)}
         )
-        run_layout.mesh_state_file(run_dir).write_text(
+        run_layout.ensure_parent(run_layout.mesh_state_file(run_dir)).write_text(
             json.dumps({"state_version": 1, "element_size": 3.5}), encoding="utf-8"
         )
         parsed_plastic, plastic_face_ids = _dense_slab_parsed(20.0, -104.0)
@@ -408,10 +408,10 @@ class ValidatorPlasticGateTests(unittest.TestCase):
             run_layout.parsed_results_file(run_layout.results_dir(control_run_dir)),
             **{k: v for k, v in parsed_control.items() if isinstance(v, np.ndarray)}
         )
-        run_layout.mesh_state_file(control_run_dir).write_text(
+        run_layout.ensure_parent(run_layout.mesh_state_file(control_run_dir)).write_text(
             json.dumps({"state_version": 1, "element_size": 3.5}), encoding="utf-8"
         )
-        run_layout.mesh_state_file(plastic_run_dir).write_text(
+        run_layout.ensure_parent(run_layout.mesh_state_file(plastic_run_dir)).write_text(
             json.dumps({"state_version": 1, "element_size": 4.0}), encoding="utf-8"
         )
         parsed_plastic, plastic_face_ids = _dense_slab_parsed(20.0, -104.0)

@@ -34,6 +34,7 @@ log = get_logger(__name__)
 def _resolve_run_dir(project_dir: Path, run_name: str) -> Path:
     project_dir = Path(project_dir).resolve()
     run_dir = run_layout.run_root(project_dir, run_name)
+    run_layout.require_current_layout(run_dir)
     if not run_layout.config_file(run_dir).is_file():
         raise PipelineError(
             f"No run_config.py at {run_layout.config_file(run_dir)}. Create the run "
@@ -102,11 +103,11 @@ def build_run_mesh(
         The stats dict from meshing.mesher.build_mesh(), plus the
         mesher_type/element_size actually used.
     """
-    import importlib.util
-    from types import ModuleType
+    from core.config_loader import load_config_module
 
     project_dir = Path(project_dir).resolve()
     run_dir = run_layout.run_root(project_dir, run_name)
+    run_layout.require_current_layout(run_dir)
     run_config_path = run_layout.config_file(run_dir)
     if not run_config_path.is_file():
         raise PipelineError(
@@ -119,12 +120,6 @@ def build_run_mesh(
             f"'{mesher_type}' is not a valid mesher type. Valid: "
             f"{mesh_run_state.VALID_MESHER_TYPES}"
         )
-
-    def load_config_module(path: Path, name: str) -> ModuleType:
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
 
     if mesher_type == mesh_run_state.MESHER_HEX:
         # Before this guard a "hex" request silently built a TET mesh and recorded

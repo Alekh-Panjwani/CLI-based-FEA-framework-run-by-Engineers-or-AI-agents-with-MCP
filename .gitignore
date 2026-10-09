@@ -2,7 +2,8 @@
 __pycache__/
 *.pyc
 projects/*/runs/*/results/
-projects/*/runs/*/mesh.msh
+projects/*/runs/*/mesh/mesh.msh
+projects/*/runs/*/studies/
 projects/*/runs/*/run_log.txt
 .DS_Store
 .claude/settings.local.json
@@ -11,11 +12,7 @@ _tagging.geo
 *.mesh_inputs.json
 
 # Regenerable per-run outputs (rebuilt by the pipeline, never hand-authored)
-projects/*/runs/*/pipeline_*.log
-projects/*/runs/*/render_*.png
-projects/*/runs/*/report_data_*.json
 projects/*/runs/*/report_*.html
-projects/*/runs/*/view_settings.json
 
 # Scratch and proof output written by tools/ scripts
 tools/_hex_*

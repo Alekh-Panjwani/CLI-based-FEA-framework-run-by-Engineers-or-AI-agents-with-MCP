@@ -224,18 +224,18 @@ class CopyRunFilesTests(unittest.TestCase):
         builder.install_tags(self.src_dir)
 
     def _add_mesh_files(self):
-        run_layout.mesh_file(self.src_dir).write_text("mesh data", encoding="utf-8")
-        run_layout.mesh_inputs_file(self.src_dir).write_text("{}", encoding="utf-8")
-        run_layout.mesh_state_file(self.src_dir).write_text('{"built": true}', encoding="utf-8")
+        run_layout.ensure_parent(run_layout.mesh_file(self.src_dir)).write_text("mesh data", encoding="utf-8")
+        run_layout.ensure_parent(run_layout.mesh_inputs_file(self.src_dir)).write_text("{}", encoding="utf-8")
+        run_layout.ensure_parent(run_layout.mesh_state_file(self.src_dir)).write_text('{"built": true}', encoding="utf-8")
 
     def _add_unwanted_files(self):
-        run_layout.results_dir(self.src_dir).mkdir()
-        run_layout.frd_file(run_layout.results_dir(self.src_dir), "job").write_text("frd", encoding="utf-8")
-        run_layout.render_whole_file(self.src_dir, "source_run").write_bytes(b"\x89PNG")
-        run_layout.report_file(self.src_dir, "source_run").write_text("<html></html>", encoding="utf-8")
-        run_layout.report_data_file(self.src_dir, "source_run").write_text("{}", encoding="utf-8")
-        run_layout.pipeline_log_file(self.src_dir, "source_run").write_text("log", encoding="utf-8")
-        run_layout.view_settings_file(self.src_dir).write_text("{}", encoding="utf-8")
+        run_layout.results_dir(self.src_dir).mkdir(exist_ok=True)
+        run_layout.ensure_parent(run_layout.frd_file(run_layout.results_dir(self.src_dir), "job")).write_text("frd", encoding="utf-8")
+        run_layout.ensure_parent(run_layout.render_whole_file(self.src_dir, "source_run")).write_bytes(b"\x89PNG")
+        run_layout.ensure_parent(run_layout.report_file(self.src_dir, "source_run")).write_text("<html></html>", encoding="utf-8")
+        run_layout.ensure_parent(run_layout.report_data_file(self.src_dir, "source_run")).write_text("{}", encoding="utf-8")
+        run_layout.ensure_parent(run_layout.pipeline_log_file(self.src_dir, "source_run")).write_text("log", encoding="utf-8")
+        run_layout.ensure_parent(run_layout.view_settings_file(self.src_dir)).write_text("{}", encoding="utf-8")
         (self.src_dir / "run_log.txt").write_text("log", encoding="utf-8")
         (self.src_dir / "__pycache__").mkdir()
         (self.src_dir / "__pycache__" / "run_config.cpython-312.pyc").write_bytes(b"\x00")

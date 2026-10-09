@@ -55,15 +55,12 @@ log = get_logger(__name__)
 
 def _load_run_config(run_dir: Path) -> Any:
     """Load run_config.py as a module, the same way run.py itself does."""
-    import importlib.util
+    from core.config_loader import load_config_module
 
     config_path = run_layout.config_file(run_dir)
     if not config_path.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("_report_run_config", config_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_config_module(config_path, "_report_run_config")
 
 
 def _current_mesh_element_size(run_dir: Path) -> float | None:

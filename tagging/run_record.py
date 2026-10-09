@@ -98,7 +98,7 @@ def write_record(run_dir: Path, kind: str, tags_source: str, parent: str | None 
         "parent": parent,
         "tags_source": tags_source,
     }
-    run_layout.record_file(run_dir).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    run_layout.ensure_parent(run_layout.record_file(run_dir)).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return record
 
 
@@ -182,6 +182,7 @@ def target_run_dir(project_dir: Path, run_name: str | None, how: str = "--run NA
     available = complete_runs(project_dir)
     run_name = require_run_name(project_dir, run_name, how)
     run_dir = run_layout.run_root(project_dir, run_name)
+    run_layout.require_current_layout(run_dir)
     if not run_layout.config_file(run_dir).is_file():
         raise PipelineError(
             f"Run {run_name!r} does not exist as a complete run (no run_config.py in {run_dir}), "
@@ -202,6 +203,8 @@ def is_leftover_run_folder(run_dir: Path) -> bool:
     try:
         if run_dir.is_symlink() or not run_dir.is_dir():
             return False
+        if run_layout.record_file(run_dir).exists():
+            return False                      # a run record means a real run
         return all(entry.name == run_layout.setup_folder_name() and entry.is_dir()
                    and not entry.is_symlink() for entry in run_dir.iterdir())
     except OSError:

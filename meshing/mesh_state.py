@@ -154,18 +154,11 @@ def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, A
             on), via _find_step_file.
     """
     from core.logging_setup import PipelineError
-    import importlib.util
-    from types import ModuleType
+    from core.config_loader import load_config_module
 
     project_dir = Path(project_dir).resolve()
     run_dir = run_layout.run_root(project_dir, run_name)
     run_config_path = run_layout.config_file(run_dir)
-
-    def load_config_module(path: Path, name: str) -> ModuleType:
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
 
     run_config = load_config_module(run_config_path, f"run_config_{project_dir.name}_{run_name}")
 
@@ -194,7 +187,7 @@ def current_fingerprint_for_run(project_dir: Path, run_name: str) -> dict[str, A
 
 
 def save_fingerprint(mesh_path: Path, fingerprint: dict[str, Any]) -> None:
-    path = run_layout.mesh_inputs_for_mesh(mesh_path)
+    path = run_layout.ensure_parent(run_layout.mesh_inputs_for_mesh(mesh_path))
     path.write_text(json.dumps(fingerprint, indent=2) + "\n", encoding="utf-8")
 
 

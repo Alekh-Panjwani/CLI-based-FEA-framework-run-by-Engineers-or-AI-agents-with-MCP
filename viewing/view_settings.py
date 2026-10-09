@@ -155,7 +155,7 @@ def save_field_settings(run_dir: Path, frd_path: Path, field_key: str,
         "fields": fields,
     }
 
-    path = run_layout.view_settings_file(run_dir)
+    path = run_layout.ensure_parent(run_layout.view_settings_file(run_dir))
     # WINDOWS-UNTESTED [W-031]: atomic replace via a temporary file in the
     # same folder then os.replace() is assumed to behave the same as on
     # macOS (os.replace wraps MoveFileExW with MOVEFILE_REPLACE_EXISTING on

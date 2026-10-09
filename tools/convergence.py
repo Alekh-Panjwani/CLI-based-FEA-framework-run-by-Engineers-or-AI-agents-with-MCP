@@ -78,6 +78,7 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
     implicit "mesh if not already meshed" behaviour, which no longer exists.
     """
     parent_dir = run_layout.run_root(project_dir, run_name)
+    run_layout.require_current_layout(parent_dir)
     source = run_layout.config_file(parent_dir)
     if not source.is_file():
         raise PipelineError(f"No run configuration at {source}")
@@ -131,6 +132,13 @@ def delete_convergence_study(project_dir: Path, run_name: str) -> None:
 
     # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat): verified headless on Windows Server 2025 and 2022 (T16, run 10): with a file really held open a plain unlink fails, remove_file returns False in best-effort mode and otherwise raises a PipelineError naming the file (PermissionError WinError 32), a convergence study whose manifest is held open stops with a named error, and the file is removed once the handle is closed | RISK: LOW | VERIFY: with Gmsh open on the tagging file run fea untag on a real desktop and read the note
     remove_file(manifest_path)
+    # The plots and everything else the study created in its own folder go with it.
+    study_folder = run_layout.study_dir(run_layout.run_root(project_dir, run_name))
+    if study_folder.exists():
+        remove_tree(study_folder, best_effort=True)
+    studies_folder = run_layout.studies_dir(run_layout.run_root(project_dir, run_name))
+    if studies_folder.is_dir() and not any(studies_folder.iterdir()):
+        studies_folder.rmdir()
 
 
 def existing_study_sizes(project_dir: Path, run_name: str) -> set[float]:
@@ -331,10 +339,9 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
     Args:
         records: The study's records, sorted coarsest-first (as
             run_convergence_study() builds them).
-        output_dir: Where to save the PNGs - the base run's own results
-            folder, matching how every other per-run output file
-            (parsed_results.npz, the solver log, the HTML report) already
-            lives alongside the run it belongs to.
+        output_dir: Where to save the PNGs - the study's own folder inside
+            the base run (run_layout.study_dir), next to the study manifest,
+            so deleting the study removes its plots with it.
 
     Returns:
         {"displacement": Path, "stress": Path} - only the "stress" key is
@@ -797,9 +804,7 @@ def run_convergence_study(
         # was.
         return {"records": [], "report": "", "plots": {}, "failed": failed}
 
-    plot_paths = generate_convergence_plots(
-        records, run_layout.results_dir(base_run_dir)
-    )
+    plot_paths = generate_convergence_plots(records, run_layout.study_dir(base_run_dir))
 
     # Extrapolation is computed here, once, using the exact same guarded
     # logic build_report() itself uses (never for stress unless
@@ -841,7 +846,7 @@ def run_convergence_study(
         "displacement_extrapolation": displacement_extrapolation,
         "stress_extrapolation": stress_extrapolation,
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    run_layout.ensure_parent(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     report = (build_report(records) if len(records) >= 2 else
               "  Fewer than two sizes were recorded, so there is no convergence verdict.")

@@ -69,17 +69,15 @@ def run_is_nlgeom(run_dir: Path) -> bool:
     looking at a result must not be blockable by a configuration problem,
     matching view.py's own load_run_material() posture.
     """
-    import importlib.util
-
     config_path = run_layout.config_file(run_dir)
     if not config_path.is_file():
         return False
     try:
         from solving.analysis_options import parse_analysis
 
-        spec = importlib.util.spec_from_file_location("_view_run_config", config_path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        from core.config_loader import load_config_module
+
+        module = load_config_module(config_path, "_view_run_config")
         return parse_analysis(getattr(module, "ANALYSIS", None)).nlgeom
     except Exception:  # noqa: BLE001 - never block a view over this
         return False
