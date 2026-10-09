@@ -326,11 +326,17 @@ def project_menu(project: str) -> None:
             run_menu(project, action[len("run:"):])
             continue
 
+        runs_before = set(list_runs(project))
         deleted = prompts.cancelled_guard(
             lambda: _project_action(project, action), "Cancelled - nothing was changed."
         )
         if deleted:
             return
+        if action in ("setup", "copy_run"):
+            # A run was just created: its screen is the next thing waiting (Mesh is the next step).
+            created = [r for r in list_runs(project) if r not in runs_before]
+            if len(created) == 1:
+                run_menu(project, created[0])
 
 
 def _project_action(project: str, action: str) -> bool:
