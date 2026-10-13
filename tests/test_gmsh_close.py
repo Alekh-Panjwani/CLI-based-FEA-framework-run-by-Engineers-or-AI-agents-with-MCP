@@ -91,6 +91,10 @@ class SetupClosesGmshTests(unittest.TestCase):
         builder.write_run(self.project, "prev")     # the earlier run a new run replicates
         self.processes = []
         self.addCleanup(self.kill_leftovers)
+        # The reference window opens only at a terminal (setup_run), so these tests run as one.
+        patcher = mock.patch.object(prompts, "stdin_is_terminal", lambda: True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def kill_leftovers(self):
         for process in self.processes:

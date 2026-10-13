@@ -1045,8 +1045,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         p for p in (project_dir / "geometry").glob("*")
         if p.suffix.lower() in (".step", ".stp")
     )
-    if step_files and tags_choice != "new":
-        # (Not after a fresh Gmsh pick: those tags were just on screen.)
+    if step_files and tags_choice != "new" and prompts.stdin_is_terminal():
+        # (Not after a fresh Gmsh pick: those tags were just on screen. Not without a terminal:
+        # no one is there to look at a window; nothing is printed about it.)
         try:
             from viewing import gmsh_viewer
             process = gmsh_viewer.view_geometry(
