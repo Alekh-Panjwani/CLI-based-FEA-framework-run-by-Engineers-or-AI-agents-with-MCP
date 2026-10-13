@@ -893,7 +893,9 @@ def setup_run(project_dir: Path, run_name: str | None = None,
     created: list = []
     _chain_geometry = _geometry_opener(project_dir)
     try:
-        return _setup_run(project_dir, run_name, edit, verbose, launched, created)
+        # Every prompt of the chain offers /g, the review prompt of a Gmsh tag pick included.
+        with prompts.geometry_offered(_chain_geometry):
+            return _setup_run(project_dir, run_name, edit, verbose, launched, created)
     finally:
         _chain_geometry = None
         for process in launched:

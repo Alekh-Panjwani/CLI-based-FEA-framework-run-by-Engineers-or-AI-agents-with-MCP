@@ -45,6 +45,7 @@ reader (setup_run does, to keep its PipelineError("Cancelled...") behaviour).
 
 from __future__ import annotations
 
+import contextlib
 from typing import Callable, TypeVar
 
 T = TypeVar("T")
@@ -151,6 +152,25 @@ def _apply_command(command: str, *, chain: bool):
     raise ChainCancelled()
 
 
+_active_geometry: Callable[[], None] | None = None
+"""The /g opener of the setup chain that is running, or None. While it is set every prompt of this
+module offers /g (hint line and command) unless the caller passes its own `geometry`."""
+
+
+@contextlib.contextmanager
+def geometry_offered(opener: Callable[[], None]):
+    """Offer /g at every prompt asked inside the with block (the setup chains: the guided setup,
+    Copy a run, the mesh questions). `opener` opens the geometry viewer and returns when its window
+    is closed; the same prompt is then shown again."""
+    global _active_geometry
+    previous = _active_geometry
+    _active_geometry = opener
+    try:
+        yield
+    finally:
+        _active_geometry = previous
+
+
 def read_answer(prompt: str, *, reader: Reader | None = None,
                 show_back: bool = True,
                 geometry: Callable[[], None] | None = None,
@@ -162,6 +182,8 @@ def read_answer(prompt: str, *, reader: Reader | None = None,
     line lists "/g geometry" and typing /g calls it (open_geometry), then asks again. redraw:
     prints the question and options that stand above this prompt, so the same prompt is shown
     again after the viewer is closed."""
+    if geometry is None:
+        geometry = _active_geometry
     while True:
         print_hint(show_back=show_back, show_geometry=geometry is not None)
         answer = _reader(reader)(prompt).strip()
@@ -183,7 +205,8 @@ def read_answer(prompt: str, *, reader: Reader | None = None,
 def choose(prompt: str, options: list[tuple[str, str]], *,
            show_back: bool = True, chain: bool = False,
            reader: Reader | None = None,
-           headings: dict[str, str] | None = None) -> str | None:
+           headings: dict[str, str] | None = None,
+           geometry: Callable[[], None] | None = None) -> str | None:
     """
     Present a numbered menu and return the chosen key.
 
@@ -202,23 +225,32 @@ def choose(prompt: str, options: list[tuple[str, str]], *,
     option and the hint line (here and in choose_with_default). Typed-value prompts
     (read_answer) are not menus and keep their hint directly above the prompt line.
     """
-    print()
-    print(prompt)
-    print("-" * max(len(prompt), 40))
-    first_heading = True
-    for index, (key, label) in enumerate(options, start=1):
-        if headings and key in headings:
-            if not first_heading:
-                print()
-            first_heading = False
-            print(f"  {headings[key]}")
-        print(f"  {index:>2}. {label}")
-    print()
-    print_hint(show_back=show_back)
-    print()
+    if geometry is None:
+        geometry = _active_geometry
 
+    def show() -> None:
+        print()
+        print(prompt)
+        print("-" * max(len(prompt), 40))
+        first_heading = True
+        for index, (key, label) in enumerate(options, start=1):
+            if headings and key in headings:
+                if not first_heading:
+                    print()
+                first_heading = False
+                print(f"  {headings[key]}")
+            print(f"  {index:>2}. {label}")
+        print()
+        print_hint(show_back=show_back, show_geometry=geometry is not None)
+        print()
+
+    show()
     while True:
         answer = _reader(reader)("  > ").strip().lower()
+        if geometry is not None and is_geometry_command(answer):
+            open_geometry(geometry)
+            show()
+            continue
         command = command_of(answer)
         if command == "quit" or answer in MENU_QUIT_WORDS:
             if chain:
@@ -236,25 +268,35 @@ def choose(prompt: str, options: list[tuple[str, str]], *,
 def choose_with_default(prompt: str, options: list[tuple[str, str]],
                         default_index: int = 1, *, chain: bool = True,
                         show_back: bool = True,
-                        reader: Reader | None = None) -> str:
+                        reader: Reader | None = None,
+                        geometry: Callable[[], None] | None = None) -> str:
     """
     Numbered menu where bare Enter accepts the shown default. Never returns
     None. "b", "back", "/b" raise GoBack and "q", "quit", "exit", "/q" raise
     ChainCancelled (chain=True, the normal use: a linear wizard). With
     chain=False, quit leaves the program and back raises GoBack.
     """
-    print()
-    print(prompt)
-    print("-" * max(len(prompt), 40))
-    for index, (_, label) in enumerate(options, start=1):
-        marker = " (default)" if index == default_index else ""
-        print(f"  {index:>2}. {label}{marker}")
-    print()
-    print_hint(show_back=show_back)
-    print()
+    if geometry is None:
+        geometry = _active_geometry
 
+    def show() -> None:
+        print()
+        print(prompt)
+        print("-" * max(len(prompt), 40))
+        for index, (_, label) in enumerate(options, start=1):
+            marker = " (default)" if index == default_index else ""
+            print(f"  {index:>2}. {label}{marker}")
+        print()
+        print_hint(show_back=show_back, show_geometry=geometry is not None)
+        print()
+
+    show()
     while True:
         answer = _reader(reader)(f"  > [{default_index}] ").strip().lower()
+        if geometry is not None and is_geometry_command(answer):
+            open_geometry(geometry)
+            show()
+            continue
         command = command_of(answer)
         if command == "quit" or answer in MENU_QUIT_WORDS:
             if chain:

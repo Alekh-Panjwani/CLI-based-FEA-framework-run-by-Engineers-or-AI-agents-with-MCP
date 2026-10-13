@@ -986,7 +986,20 @@ def _maybe_sync_validation(current_text: str, target: str, new_axis: int,
     return current_text, True
 
 
+def _geometry_for(project: str):
+    """The /g opener for a setup chain of this project (the one the guided setup uses)."""
+    from tagging import setup_run
+    return setup_run._geometry_opener(PROJECTS_DIR / project)
+
+
 def copy_run_menu(project: str) -> None:
+    """"Copy a run" (see _copy_run_menu). Every prompt of it offers /g: the geometry opens, then the
+    same prompt is shown again."""
+    with prompts.geometry_offered(_geometry_for(project)):
+        _copy_run_menu(project)
+
+
+def _copy_run_menu(project: str) -> None:
     """
     "Copy a run": reuse an existing run's settings under a new name, with
     an on-the-spot edit loop, instead of copying a run folder by hand
@@ -1482,20 +1495,23 @@ def mesh_menu_run(project: str, run: str, mesh_run_state, show_status: bool = Tr
         # before the last question, except hex's Gmsh tagging step, which
         # "/b" cannot undo (see _mesh_menu_build_hex).
         try:
-            while True:
-                mesher_type = choose_with_default(
-                    f"Mesher type{' (current: ' + default_type + ')' if state else ''}?",
-                    type_options,
-                    default_index=_default_index(type_options, mesher_type),
-                )
-                try:
-                    if mesher_type == mesh_run_state.MESHER_TET:
-                        built = _mesh_menu_build_tet(project, run, state)
-                    else:
-                        built = _mesh_menu_build_hex(project, run)
-                except prompts.GoBack:
-                    continue
-                break
+            # Every question from the mesher type on offers /g (the geometry opens, then the same
+            # question is shown again).
+            with prompts.geometry_offered(_geometry_for(project)):
+                while True:
+                    mesher_type = choose_with_default(
+                        f"Mesher type{' (current: ' + default_type + ')' if state else ''}?",
+                        type_options,
+                        default_index=_default_index(type_options, mesher_type),
+                    )
+                    try:
+                        if mesher_type == mesh_run_state.MESHER_TET:
+                            built = _mesh_menu_build_tet(project, run, state)
+                        else:
+                            built = _mesh_menu_build_hex(project, run)
+                    except prompts.GoBack:
+                        continue
+                    break
         except prompts.GoBack:
             continue
         if built and prompts.stdin_is_terminal():
