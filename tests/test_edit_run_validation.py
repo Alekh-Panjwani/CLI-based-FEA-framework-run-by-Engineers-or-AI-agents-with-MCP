@@ -111,17 +111,12 @@ class EditRunValidationTests(unittest.TestCase):
         self.assertIn('VALIDATION = {"case": "x", "target": "LOAD_FACE"}',
                       self.config.read_text(encoding="utf-8"))
 
-    def test_c_no_validation_is_byte_identical_to_old_render(self):
-        self._write(validation=None)
+    def test_c_defaults_leave_a_file_without_validation_byte_identical(self):
+        # Changed with 08 item 24: the edit patches in place instead of re-rendering, so the
+        # hand-written docstring survives and nothing is rewritten when nothing changed.
+        original = self._write(validation=None)
         self._edit()
-        expected = setup_run.render_config(
-            "benchmark_perfect_plastic",
-            [{"target": "FIXED_END", "dof": [1, 2, 3]}],
-            [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -112.0, 0.0]}],
-            "proj", "r1", analysis={"plasticity": True, "max_increments": 100},
-        )
-        self.assertEqual(self.config.read_text(encoding="utf-8"), expected)
-        self.assertIn("so it is absent here", expected)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), original)
 
     def test_d_non_literal_validation_aborts_untouched(self):
         original = self._write('VALIDATION = dict(case="x")')
@@ -140,8 +135,9 @@ class EditRunValidationTests(unittest.TestCase):
 
     def test_e_verification_failure_aborts_write(self):
         original = self._write()
-        with mock.patch.object(setup_run, "_verify_rendered",
-                               side_effect=PipelineError("verification failed")):
+        from tagging import config_patch
+        failed = config_patch.PatchResult(False, reason="verification failed")
+        with mock.patch.object(config_patch, "patch_setup_values", return_value=failed):
             with self.assertRaises(PipelineError):
                 self._edit()
         self.assertEqual(self.config.read_text(encoding="utf-8"), original)

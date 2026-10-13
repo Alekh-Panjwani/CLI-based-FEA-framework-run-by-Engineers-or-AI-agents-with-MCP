@@ -51,6 +51,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from core import run_layout
 from core.logging_setup import PipelineError
 
 AXES = {0: "x", 1: "y", 2: "z"}
@@ -402,7 +403,10 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     # no double-blank gap and insertion matches render_config()'s own
     # spacing exactly.
     start = block_start - 1 if lines[block_start - 2].strip() == "" else block_start
-    end = block_end + 1 if (block_end < len(lines) and lines[block_end].strip() == "") else block_end
+    # The blank line AFTER the block belongs to what follows it and stays, so removing a block that
+    # was inserted (or written) between two blank lines restores the layout exactly.
+    end = block_end if not wants_block else (
+        block_end + 1 if (block_end < len(lines) and lines[block_end].strip() == "") else block_end)
 
     if not wants_block:
         new_source = _splice(source, start, end, [])
@@ -479,6 +483,8 @@ def _remove_analysis_trailer_comment(source: str) -> str:
             if (i < len(lines) and i > 0
                     and lines[i - 1].strip() == "" and lines[i].strip() == ""):
                 del lines[i]
+            elif i == len(lines) and i > 0 and lines[i - 1].strip() == "":
+                del lines[i - 1]            # the trailer was the end of the file
             break
     return "".join(lines)
 
@@ -516,7 +522,7 @@ def _ensure_analysis_trailer_comment(source: str) -> str:
             to_insert = list(trailer)
             if not leading_blank_exists:
                 to_insert = ["\n"] + to_insert
-            if not trailing_blank_exists:
+            if not trailing_blank_exists and after_trailer_index < len(lines):
                 to_insert = to_insert + ["\n"]
             lines[insert_at:insert_at] = to_insert
             break
@@ -613,6 +619,144 @@ def _verify_and_wrap(original_source: str, new_source: str,
 
 
 _MISSING = object()
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """Exact equality, nested lists and dicts included; bool stays distinct from the numbers
+    it compares equal to (True == 1)."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_value(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_same_value(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _same_entries(old: Any, new: Any) -> bool:
+    """CONSTRAINTS / LOADS: the same entries in the same order, or the same entries in another
+    order (the guided questions walk the tags alphabetically; a hand-written file need not)."""
+    if _same_value(old, new):
+        return True
+    if not isinstance(old, (list, tuple)) or len(old) != len(new):
+        return False
+    remaining = list(new)
+    for entry in old:
+        for i, candidate in enumerate(remaining):
+            if _same_value(entry, candidate):
+                del remaining[i]
+                break
+        else:
+            return False
+    return True
+
+
+def patch_setup_values(source: str, material: str, constraints: list[dict], loads: list[dict],
+                       symmetry_plane: str | None, analysis: dict | None) -> PatchResult:
+    """
+    The guided "Edit this run's values" writes through this: only the top-level assignments
+    whose VALUE changed are replaced, each by the exact text render_config() would write for it;
+    every other byte of the file (the docstring, hand-written comments, ELEMENT_SIZE, the
+    VALIDATION block, spacing) is left as it is. Answering every question with its default
+    changes nothing, so the file comes back byte-identical.
+
+    A changed value whose assignment is not in the shape the patcher knows is refused, with the
+    reason, and nothing is written. The result is verified by re-importing it: every intended
+    value equal exactly, every other top-level name unchanged.
+    """
+    import tempfile
+    from tagging import setup_run
+
+    def load(text: str, name: str) -> ModuleType:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = run_layout.config_file(Path(tmp))
+            path.write_text(text, encoding="utf-8")
+            return _load_config_module(path, name)
+
+    try:
+        old = load(source, "_setup_patch_old")
+    except Exception as exc:  # noqa: BLE001 - an unreadable file is a refusal, not a crash
+        return PatchResult(False, reason=f"The existing run_config.py cannot be read ({exc}).")
+
+    new_analysis = analysis if analysis and (analysis.get("nlgeom") or analysis.get("plasticity")) else None
+    old_analysis = getattr(old, "ANALYSIS", None)
+    old_plane = getattr(old, "SYMMETRY_PLANE", None) or None
+    text = source
+
+    def entry_patch(name: str, lines_for: Any, entries: list[dict]) -> PatchResult | None:
+        node = _find_assignment(ast.parse(text), name)
+        if (node is None or not isinstance(node.value, ast.List)
+                or _literal_eval_dict_entries(node.value) is None):
+            return PatchResult(False, reason=f"{name} is not a plain list of literal entries - "
+                                             f"edit it by hand.")
+        return PatchResult(True, new_text=_splice(
+            text, node.lineno, node.end_lineno, [f"{name} = [", *lines_for(entries), "]"]))
+
+    if getattr(old, "MATERIAL", None) != material:
+        result = patch_material(text, material)
+        if not result.ok:
+            return result
+        text = result.new_text
+
+    for name, lines_for, entries in (("CONSTRAINTS", setup_run._constraint_lines, constraints),
+                                     ("LOADS", setup_run._load_lines, loads)):
+        if not _same_entries(getattr(old, name, None), entries):
+            result = entry_patch(name, lines_for, entries)
+            if not result.ok:
+                return result
+            text = result.new_text
+
+    if old_plane != (symmetry_plane or None):
+        tree = ast.parse(text)
+        node = _find_assignment(tree, "SYMMETRY_PLANE")
+        lines = text.splitlines(keepends=True)
+        if node is None:                                   # absent -> declared
+            loads_node = _find_assignment(tree, "LOADS")
+            if loads_node is None:
+                return PatchResult(False, reason="LOADS is not defined in this file.")
+            text = _splice(text, loads_node.end_lineno + 1, loads_node.end_lineno,
+                           ["", *setup_run._symmetry_lines(symmetry_plane)])
+        else:
+            doc_start, doc_end = _find_following_docstring(tree, node)
+            if doc_start is None:
+                return PatchResult(False, reason="SYMMETRY_PLANE is not followed by its own usual "
+                                                 "docstring comment - edit it by hand.")
+            if symmetry_plane:                             # declared -> another plane
+                text = _splice(text, node.lineno, doc_end, setup_run._symmetry_lines(symmetry_plane))
+            else:                                          # declared -> none
+                start = node.lineno - 1 if lines[node.lineno - 2].strip() == "" else node.lineno
+                text = _splice(text, start, doc_end, [])
+
+    if not _same_value(old_analysis, new_analysis):
+        result = patch_analysis(text, analysis)
+        if not result.ok:
+            return result
+        text = result.new_text
+
+    try:
+        patched = load(text, "_setup_patch_new")
+    except Exception as exc:  # noqa: BLE001
+        return PatchResult(False, reason=f"Internal error: patched file failed to load ({exc}).")
+    intended = {"MATERIAL": material, "CONSTRAINTS": constraints, "LOADS": loads,
+                "SYMMETRY_PLANE": symmetry_plane or None, "ANALYSIS": new_analysis}
+    for name, value in intended.items():
+        got = getattr(patched, name, None)
+        if name in ("CONSTRAINTS", "LOADS"):
+            same = _same_entries(got, value)
+        elif name == "ANALYSIS":
+            same = _same_value(got, value)
+        else:
+            same = got == value
+        if not same:
+            return PatchResult(False, reason=f"Internal error: patched {name} does not equal "
+                                             f"the intended value. Nothing was written.")
+    old_names = {n for n in dir(old) if not n.startswith("_")}
+    new_names = {n for n in dir(patched) if not n.startswith("_")}
+    for name in (old_names | new_names) - set(intended):
+        if repr(getattr(old, name, _MISSING)) != repr(getattr(patched, name, _MISSING)):
+            return PatchResult(False, reason=f"Internal error: patch unexpectedly changed '{name}'. "
+                                             f"Nothing was written.")
+    return PatchResult(True, new_text=text)
 
 
 def check_validation_consistency(loads: list[dict], validation: dict | None) -> str | None:

@@ -680,6 +680,72 @@ def _verify_rendered(text: str, expected: dict[str, Any], validation_value: Any)
             )
 
 
+def _carried_max_increments(existing_analysis: Any,
+                            default: int = analysis_options.DEFAULT_MAX_INCREMENTS) -> Any:
+    """An edit keeps the run's own max_increments; a new run uses the default."""
+    if isinstance(existing_analysis, dict) and "max_increments" in existing_analysis:
+        return existing_analysis["max_increments"]
+    return default
+
+
+def _constraint_lines(constraints: list[dict]) -> list[str]:
+    """The per-entry lines of the CONSTRAINTS list, as render_config() writes them."""
+    lines: list[str] = []
+    for entry in constraints:
+        dof = entry["dof"]
+        labels = "".join(AXES[d][0] for d in dof)
+        comment = "fully fixed" if len(dof) == 3 else f"held in {labels} only"
+        lines.append(
+            f'    {{"target": "{entry["target"]}", "dof": {dof}}},'
+            f"  # {comment}"
+        )
+    return lines
+
+
+def _load_lines(loads: list[dict]) -> list[str]:
+    """The per-entry lines of the LOADS list, as render_config() writes them."""
+    lines: list[str] = []
+    for entry in loads:
+        if entry["type"] == "force":
+            vector = entry["vector"]
+            axis = next((AXES[i + 1][0] for i, v in enumerate(vector) if v), "?")
+            magnitude = next((v for v in vector if v), 0.0)
+            offset = entry.get("offset")
+            if offset and any(float(v) != 0.0 for v in offset):
+                lines.append(
+                    f'    {{"target": "{entry["target"]}", "type": "force", '
+                    f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}], '
+                    f'"offset": [{_num(offset[0])}, {_num(offset[1])}, {_num(offset[2])}]}},'
+                    f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}, "
+                    f"offset {[round(v, 4) for v in offset]} mm from centroid"
+                )
+            else:
+                lines.append(
+                    f'    {{"target": "{entry["target"]}", "type": "force", '
+                    f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}]}},'
+                    f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
+                )
+        else:
+            lines.append(
+                f'    {{"target": "{entry["target"]}", "type": "pressure", '
+                f'"magnitude": {_num(entry["magnitude"])}}},'
+                f"  # MPa, positive into the face"
+            )
+    return lines
+
+
+def _symmetry_lines(symmetry_plane: str) -> list[str]:
+    """The SYMMETRY_PLANE assignment and its docstring, as render_config() writes them."""
+    return [
+        f'SYMMETRY_PLANE = "{symmetry_plane}"',
+        '"""Declares the geometry, constraints and load are all symmetric about',
+        f"this plane (the {symmetry_plane[0]}-{symmetry_plane[1]} plane, i.e. "
+        f"{AXES_NOT_IN[symmetry_plane]} = 0). Checked, warning-only, after solving -",
+        'see postprocessing/symmetry.py. A symmetric geometry with a deliberately',
+        'asymmetric load must NOT declare this."""',
+    ]
+
+
 def render_config(material: str,
                   constraints: list[dict], loads: list[dict],
                   project: str, run_name: str,
@@ -721,14 +787,7 @@ def render_config(material: str,
         "CONSTRAINTS = [",
     ]
 
-    for entry in constraints:
-        dof = entry["dof"]
-        labels = "".join(AXES[d][0] for d in dof)
-        comment = "fully fixed" if len(dof) == 3 else f"held in {labels} only"
-        lines.append(
-            f'    {{"target": "{entry["target"]}", "dof": {dof}}},'
-            f"  # {comment}"
-        )
+    lines += _constraint_lines(constraints)
 
     lines += [
         "]",
@@ -738,45 +797,12 @@ def render_config(material: str,
         "LOADS = [",
     ]
 
-    for entry in loads:
-        if entry["type"] == "force":
-            vector = entry["vector"]
-            axis = next((AXES[i + 1][0] for i, v in enumerate(vector) if v), "?")
-            magnitude = next((v for v in vector if v), 0.0)
-            offset = entry.get("offset")
-            if offset and any(float(v) != 0.0 for v in offset):
-                lines.append(
-                    f'    {{"target": "{entry["target"]}", "type": "force", '
-                    f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}], '
-                    f'"offset": [{_num(offset[0])}, {_num(offset[1])}, {_num(offset[2])}]}},'
-                    f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}, "
-                    f"offset {[round(v, 4) for v in offset]} mm from centroid"
-                )
-            else:
-                lines.append(
-                    f'    {{"target": "{entry["target"]}", "type": "force", '
-                    f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}]}},'
-                    f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
-                )
-        else:
-            lines.append(
-                f'    {{"target": "{entry["target"]}", "type": "pressure", '
-                f'"magnitude": {_num(entry["magnitude"])}}},'
-                f"  # MPa, positive into the face"
-            )
+    lines += _load_lines(loads)
 
     lines += ["]"]
 
     if symmetry_plane:
-        lines += [
-            "",
-            f'SYMMETRY_PLANE = "{symmetry_plane}"',
-            '"""Declares the geometry, constraints and load are all symmetric about',
-            f"this plane (the {symmetry_plane[0]}-{symmetry_plane[1]} plane, i.e. "
-            f"{AXES_NOT_IN[symmetry_plane]} = 0). Checked, warning-only, after solving -",
-            'see postprocessing/symmetry.py. A symmetric geometry with a deliberately',
-            'asymmetric load must NOT declare this."""',
-        ]
+        lines += [""] + _symmetry_lines(symmetry_plane)
 
     if analysis and analysis.get("plasticity") and analysis.get("nlgeom"):
         # D12 (2026-10-05): lifted. Both flags together use the dedicated
@@ -1144,7 +1170,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 default=nlgeom_default,
             )
             candidate = {"plasticity": True,
-                         "max_increments": analysis_options.DEFAULT_MAX_INCREMENTS}
+                         "max_increments": _carried_max_increments(existing_analysis)}
             if nlgeom_choice == "yes":
                 candidate["nlgeom"] = True
             try:
@@ -1168,7 +1194,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             if nlgeom_choice == "no":
                 state["nlgeom"], state["analysis"] = "no", None
                 return
-            candidate = {"nlgeom": True, "max_increments": 100}
+            candidate = {"nlgeom": True, "max_increments": _carried_max_increments(existing_analysis, 100)}
             try:
                 analysis_options.refuse_unsupported(
                     analysis_options.parse_analysis(candidate), loads, symmetry_plane
@@ -1291,18 +1317,24 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         if problem is not None:
             raise PipelineError(f"Invalid run name {run_name!r}: {problem}.")
 
-    rendered = render_config(
-        material, constraints, loads, project, run_name,
-        symmetry_plane=symmetry_plane, analysis=analysis,
-        validation_source=carried[0] if carried else None,
-    )
-    if carried is not None:
-        expected = {"MATERIAL": material, "CONSTRAINTS": constraints, "LOADS": loads}
-        if symmetry_plane:
-            expected["SYMMETRY_PLANE"] = symmetry_plane
-        if analysis and (analysis.get("nlgeom") or analysis.get("plasticity")):
-            expected["ANALYSIS"] = analysis
-        _verify_rendered(rendered, expected, carried[1])
+    existing_text = None
+    if existing_config is not None:
+        # An edit patches the existing file in place: only the assignments whose value changed
+        # are replaced; the docstring, hand-written comments, ELEMENT_SIZE and VALIDATION stay
+        # byte for byte, and answering every question with its default changes nothing.
+        from tagging import config_patch
+        existing_text = config_path.read_bytes().decode("utf-8")
+        patched = config_patch.patch_setup_values(
+            existing_text, material, constraints, loads, symmetry_plane, analysis)
+        if not patched.ok:
+            raise PipelineError(f"{patched.reason} Nothing was written.")
+        rendered = patched.new_text
+    else:
+        rendered = render_config(
+            material, constraints, loads, project, run_name,
+            symmetry_plane=symmetry_plane, analysis=analysis,
+            validation_source=carried[0] if carried else None,
+        )
 
     if tags_choice == "replicate":
         # Immediately before the folder is made: a cancel before this point deleted nothing.
@@ -1313,7 +1345,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     if tags_choice in ("replicate", "new"):
         # Manifest and record first, run_config.py last: a listed run always has its tags.
         run_record.write_record(run_dir, run_record.KIND_NORMAL, tags_source=tags_source)
-    config_path.write_text(rendered, encoding="utf-8")
+    if rendered != existing_text:
+        config_path.write_bytes(rendered.encode("utf-8"))
     _flush_setup_log(run_dir, log_lines)
 
     print()
