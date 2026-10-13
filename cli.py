@@ -1818,7 +1818,7 @@ def view_run_mesh(project: str, run: str) -> None:
             f"Opening it anyway.\n"
         )
     else:
-        print(f"\n  {project}/{run}: {label}\n")
+        print()   # the run screen that comes back prints the mesh state once; not repeated here
 
     try:
         gmsh_viewer.view_mesh(mesh_path)
