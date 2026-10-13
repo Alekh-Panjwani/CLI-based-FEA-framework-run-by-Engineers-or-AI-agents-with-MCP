@@ -51,6 +51,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from core.logging_setup import PipelineError
+
 AXES = {0: "x", 1: "y", 2: "z"}
 """Vector-component index to axis letter - 0-based, matching a LOADS
 vector's own [vx, vy, vz] indexing (distinct from tagging/setup_run.py's
@@ -110,25 +112,53 @@ def _splice(source: str, start_line: int, end_line: int, new_lines: list[str]) -
     return "".join(before) + "".join(replacement) + "".join(after)
 
 
+def exact_number_text(value: float) -> str:
+    """
+    Text for a number written into run_config.py, exact (06 D16).
+
+    Keeps the ":g" text whenever that is lossless (so every value that
+    formatted exactly before is byte-identical) and otherwise uses repr(),
+    the shortest string that round-trips. ":g" alone keeps six significant
+    digits and silently rounds a typed 153770.266 to 153770.
+
+    Raises:
+        PipelineError: For NaN or infinity, which cannot be written as a
+            valid, exact literal.
+    """
+    import math
+
+    if not math.isfinite(value):
+        raise PipelineError(
+            f"Cannot write {value!r} into the run configuration: it is not a "
+            f"finite number. Nothing was written."
+        )
+    text = format(value, "g")
+    return text if float(text) == value else repr(value)
+
+
 def _format_load_entry(entry: dict[str, Any]) -> str:
     """Exactly tagging/setup_run.py's render_config() own per-LOADS-entry
     formatting for a force entry (the only type this module ever patches -
-    a pressure entry is refused upstream, before this function is called)."""
+    a pressure entry is refused upstream, before this function is called).
+    Numbers inside the entry are written exactly; the trailing comment keeps
+    its ":g" display text."""
     vector = entry["vector"]
     axis = next((AXES[i] for i, v in enumerate(vector) if v), "?")
     magnitude = next((v for v in vector if v), 0.0)
     offset = entry.get("offset")
+    vector_text = ", ".join(exact_number_text(v) for v in vector)
     if offset and any(float(v) != 0.0 for v in offset):
+        offset_text = ", ".join(exact_number_text(v) for v in offset)
         return (
             f'    {{"target": "{entry["target"]}", "type": "force", '
-            f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}], '
-            f'"offset": [{offset[0]:g}, {offset[1]:g}, {offset[2]:g}]}},'
+            f'"vector": [{vector_text}], '
+            f'"offset": [{offset_text}]}},'
             f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}, "
             f"offset {[round(v, 4) for v in offset]} mm from centroid"
         )
     return (
         f'    {{"target": "{entry["target"]}", "type": "force", '
-        f'"vector": [{vector[0]:g}, {vector[1]:g}, {vector[2]:g}]}},'
+        f'"vector": [{vector_text}]}},'
         f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
     )
 
@@ -203,7 +233,8 @@ def patch_load_force(source: str, target: str, new_vector_component: float,
     new_lines_for_list.append("]")
 
     new_source = _splice(source, node.lineno, node.end_lineno, new_lines_for_list)
-    return _verify_and_wrap(source, new_source, {}, allow_changed={"LOADS"})
+    intended = [new_entry if i == index else e for i, e in enumerate(entries)]
+    return _verify_and_wrap(source, new_source, {"LOADS": intended})
 
 
 def patch_validation_literal(source: str, key: str, new_value: Any) -> PatchResult:
@@ -264,18 +295,21 @@ def patch_validation_literal(source: str, key: str, new_value: Any) -> PatchResu
     )
     lines[patch_node.lineno - 1] = new_line
     new_source = "".join(lines)
-    return _verify_and_wrap(source, new_source, {}, allow_changed={"VALIDATION"})
+    intended = ast.literal_eval(node.value)
+    intended[key] = new_value
+    return _verify_and_wrap(source, new_source, {"VALIDATION": intended})
 
 
 def _number_repr(value: Any) -> str:
-    """Matches render_config()'s own :g formatting for a plain number, so a
-    patched numeric literal reads the same way a freshly generated one
-    would (e.g. -100 not -100.0, -8.33333 not -8.333330000000001)."""
+    """Matches render_config()'s own number formatting for a plain number, so
+    a patched numeric literal reads the same way a freshly generated one
+    would (e.g. -100 not -100.0), and is exact: a value :g would round is
+    written with repr() (06 D16)."""
     if isinstance(value, bool):
         return repr(value)
     if isinstance(value, int):
         return str(value)
-    return f"{value:g}"
+    return exact_number_text(value)
 
 
 def patch_material(source: str, new_material: str) -> PatchResult:

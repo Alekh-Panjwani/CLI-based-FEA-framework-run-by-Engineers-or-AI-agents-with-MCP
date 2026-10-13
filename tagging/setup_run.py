@@ -573,27 +573,10 @@ def suggest_element_size(step_path: Path) -> float | None:
 # --------------------------------------------------------------------------- #
 
 def _num(value: Any) -> str:
-    """
-    Text for a number written into run_config.py.
-
-    Keeps the previous ":g" text whenever that is lossless (so every value
-    that formatted exactly before is byte-identical), and otherwise uses
-    repr(), the shortest string that round-trips. ":g" alone keeps six
-    significant digits and silently rewrote 153770.266 as 153770.
-
-    Raises:
-        PipelineError: For NaN or infinity, which cannot be written as a
-            valid, exact literal.
-    """
-    import math
-
-    if not math.isfinite(value):
-        raise PipelineError(
-            f"Cannot write {value!r} into the run configuration: it is not a "
-            f"finite number. Nothing was written."
-        )
-    text = format(value, "g")
-    return text if float(text) == value else repr(value)
+    """Text for a number written into run_config.py: exact (06 D16). One implementation, shared
+    with Copy a run: tagging.config_patch.exact_number_text."""
+    from tagging.config_patch import exact_number_text
+    return exact_number_text(value)
 
 
 def _extract_validation(config_path: Path) -> tuple[str, Any] | None:
