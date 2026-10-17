@@ -942,7 +942,8 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     # from the manifest as it is. An elastic study's data and HTML gain nothing.
     peeq_sentence = None
     if any("max_peeq" in record for record in records):
-        from tools.convergence import PEEQ_PROVISIONAL_NOTE, PEEQ_TOLERANCE
+        from tools.convergence import (
+            PEEQ_PROVISIONAL_NOTE, PEEQ_TOLERANCE, peeq_clean_assessment)
 
         peeq_estimate = manifest.get("peeq_extrapolation")
         data.update({
@@ -961,15 +962,48 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             "peeq_provisional_note": PEEQ_PROVISIONAL_NOTE,
         })
         clean_values = [v for v in data["peeq_away_from_constraints"] if v is not None]
+        # The all-node maximum: say what was measured, never assert that it fails to
+        # converge (it may not, at a clamp; the data of this study decide the wording).
+        all_pairs = [(r["element_size"], r["max_peeq"]) for r in records
+                     if r.get("max_peeq") is not None]
+        if len(all_pairs) >= 2 and all_pairs[-2][1] and all_pairs[0][1]:
+            last_all = (all_pairs[-1][1] - all_pairs[-2][1]) / abs(all_pairs[-2][1])
+            total_all = (all_pairs[-1][1] - all_pairs[0][1]) / abs(all_pairs[0][1])
+            all_text = (
+                f"the all-node maximum changed {last_all:+.2%} between "
+                f"{all_pairs[-2][0]:g} and {all_pairs[-1][0]:g} mm and {total_all:+.2%} from "
+                f"{all_pairs[0][0]:g} to {all_pairs[-1][0]:g} mm; at a clamp it may not "
+                f"converge, so it is not quoted as converged unless the series shows it. ")
+        else:
+            all_text = ("the all-node maximum may not converge at a clamp and is not quoted "
+                        "as converged. ")
+        verdict = peeq_clean_assessment(records)
+        if verdict is None or verdict["state"] == "not_assessed":
+            clean_text = ("The maximum away from constraints was not established for the last "
+                          "two sizes, so no convergence can be stated. ")
+        else:
+            spread = (f"varied by {_percent_spread(clean_values):.2%} in total across the sizes "
+                      f"where it was established; " if len(clean_values) >= 2 else "")
+            span = f"between {verdict['size_from']:g} and {verdict['size_to']:g} mm"
+            if verdict["state"] == "converged":
+                clean_text = (f"The maximum away from constraints {spread}it HAS CONVERGED by "
+                              f"the provisional test: it moved {verdict['last_change']:.2%} "
+                              f"{span} (threshold {PEEQ_TOLERANCE:.0%}) and the series is monotone "
+                              f"with shrinking changes. ")
+            elif verdict["state"] == "provisional":
+                clean_text = (f"The maximum away from constraints {spread}it moved "
+                              f"{verdict['last_change']:.2%} {span}, within the threshold of "
+                              f"{PEEQ_TOLERANCE:.0%}, but convergence is NOT established "
+                              f"(PROVISIONAL): {' and '.join(verdict['why'])} "
+                              f"(successive changes: "
+                              f"{', '.join(f'{c:+.3%}' for c in verdict['changes'])}). ")
+            else:
+                clean_text = (f"The maximum away from constraints {spread}it HAS NOT SETTLED: it "
+                              f"moved {verdict['last_change']:.2%} {span} "
+                              f"(threshold {PEEQ_TOLERANCE:.0%}). ")
         peeq_sentence = (
-            f"Plastic strain: the all-node maximum is not expected to converge at a clamp "
-            f"and must not be quoted as converged; it is the value the plastic state and "
-            f"the exit code use. The maximum away from constraints "
-            + (f"varied by {_percent_spread(clean_values):.2%} in total across the sizes "
-               f"where it was established (threshold {PEEQ_TOLERANCE:.0%} between the last "
-               f"two sizes). " if len(clean_values) >= 2 else "was not established for "
-               "enough sizes to judge. ")
-            + PEEQ_PROVISIONAL_NOTE
+            "Plastic strain: " + all_text + "The all-node maximum is still the value the "
+            "plastic state and the exit code use. " + clean_text + PEEQ_PROVISIONAL_NOTE
         )
 
     final_disp_change = None

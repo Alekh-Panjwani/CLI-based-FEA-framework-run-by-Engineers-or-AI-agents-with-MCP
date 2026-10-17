@@ -146,7 +146,9 @@ class PlasticRecordsAndGuard(unittest.TestCase):
             outcome = _study(project, [5.0, 4.0, 3.0], boundary_status={3.0: "all_excluded"})
             self.assertIn("WAS NOT ASSESSED at the finest size (all_excluded: because)",
                           outcome["report"])
-            self.assertNotIn("HAS CONVERGED", outcome["report"].split("PLASTIC STRAIN")[1])
+            block = outcome["report"]
+            self.assertNotIn("HAS CONVERGED",
+                             block[block.index("PLASTIC STRAIN (maximum"):])
 
     def test_missing_boundary_file_is_not_recorded_never_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -187,7 +189,7 @@ class PlasticRecordsAndGuard(unittest.TestCase):
         self.assertIn("PEAK PLASTIC STRAIN (away from constraints) HAS CONVERGED, moving 0.96%",
                       report)
         # A moved 25 percent: the all-node maximum is flagged as not to be quoted.
-        self.assertIn("all-node maximum moved 25.00%", report)
+        self.assertIn("all-node maximum rose 25.00%", report)
         self.assertIn("must not be quoted", report)
         self.assertIn("PROVISIONAL", report)
         self.assertIn("one cantilever geometry only", report)
@@ -312,3 +314,145 @@ class FailedEntryReason(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The real six-size series of the BUILD_2 study (120 mm tet cantilever): size -> (A, B).
+REAL_SIX = {4.0: (0.0156946, 0.0144427), 3.2: (0.0169772, 0.0144580),
+            3.0: (0.0165985, 0.0144351), 2.7: (0.0172266, 0.0144764),
+            2.5: (0.0177329, 0.0144747), 2.2: (0.0196471, 0.0144901)}
+
+
+def _real(sizes):
+    return {s: REAL_SIX[s] for s in sizes}
+
+
+class ConvergedWordingNeedsMonotoneShrinkingSeries(unittest.TestCase):
+    """CRITIC_2 F1: "HAS CONVERGED" only for a monotone series with non-growing changes."""
+
+    def _texts(self, sizes, values):
+        from viewing import report_writer
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            report = _study(project, sizes, values=values)["report"]
+            section = report_writer._data_convergence(run_layout.run_root(project, BASE_RUN))
+            return (report[report.index("PLASTIC STRAIN (maximum"):],
+                    section["narrative"]["detail"])
+
+    def test_real_six_sizes_do_not_print_converged(self):
+        sizes = [4.0, 3.2, 3.0, 2.7, 2.5, 2.2]
+        report, detail = self._texts(sizes, _real(sizes))
+        for text in (report, detail):
+            self.assertNotIn("HAS CONVERGED", text)
+            self.assertIn("convergence is NOT established", text)
+            self.assertIn("not monotone", text)
+            self.assertIn("successive changes do not shrink", text)
+        self.assertIn("+0.106%", report)             # successive changes are listed
+        self.assertIn("-0.158%", report)
+        self.assertIn("between 2.5 and 2.2 mm", report)
+        self.assertIn("between 2.5 and 2.2 mm", detail)
+
+    def test_pre_stated_subset_does_not_print_converged(self):
+        sizes = [4.0, 3.2, 2.7, 2.2]
+        report, detail = self._texts(sizes, _real(sizes))
+        for text in (report, detail):
+            self.assertNotIn("HAS CONVERGED", text)
+            self.assertIn("convergence is NOT established", text)
+        # Monotone rising, but the changes 0.106, 0.127 percent grow: stated as such.
+        self.assertIn("successive changes do not shrink", report)
+        self.assertNotIn("not monotone", report)
+
+    def test_monotone_shrinking_series_still_prints_converged(self):
+        report, detail = self._texts([5.0, 4.0, 3.0, 2.5], CONVERGING_B)
+        self.assertIn("HAS CONVERGED, moving 0.96% on the last refinement (between 3 and 2.5 mm",
+                      report)
+        self.assertIn("HAS CONVERGED", detail)
+        self.assertNotIn("NOT established", report)
+
+    def test_last_change_beyond_threshold_is_not_settled_not_converged(self):
+        values = {5.0: (0.01, 0.0100), 4.0: (0.02, 0.0110), 3.0: (0.03, 0.0120)}
+        report, detail = self._texts([5.0, 4.0, 3.0], values)
+        self.assertIn("HAS NOT SETTLED", report)
+        self.assertNotIn("HAS CONVERGED", detail)
+
+
+class AllNodeWording(unittest.TestCase):
+    """CRITIC_2 F2 and F3."""
+
+    def _report(self, a_values):
+        values = {s: (a, 0.0100) for s, a in zip((5.0, 4.0, 3.0), a_values)}
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            outcome = _study(project, [5.0, 4.0, 3.0], values=values)
+            from viewing import report_writer
+            detail = report_writer._data_convergence(
+                run_layout.run_root(project, BASE_RUN))["narrative"]["detail"]
+            return outcome["report"], detail
+
+    def test_rise_prints_the_keep_rising_caution(self):
+        report, _ = self._report([0.010, 0.012, 0.016])
+        self.assertIn("rose 33.33% on the last refinement (between 4 and 3 mm)", report)
+        self.assertIn("expected to keep rising", report)
+
+    def test_fall_prints_a_different_sentence(self):
+        report, _ = self._report([0.020, 0.016, 0.012])
+        self.assertNotIn("expected to keep rising", report)
+        self.assertIn("fell 25.00% on the last refinement (between 4 and 3 mm)", report)
+        self.assertNotIn("rose", report.split("all-node")[-1])
+
+    def test_small_last_step_after_a_rise_gets_a_note_not_a_verdict(self):
+        report, _ = self._report([0.010, 0.016, 0.0161])
+        self.assertNotIn("expected to keep rising", report)
+        self.assertIn("Note (not a verdict): over the whole series the all-node maximum rose "
+                      "61.00% from 5 to 3 mm", report)
+
+    def test_report_sentence_is_conditional_on_measured_movement(self):
+        _, detail = self._report([0.0100, 0.0100, 0.0100])
+        self.assertIn("changed +0.00% between 4 and 3 mm", detail)
+        self.assertIn("may not converge", detail)
+        self.assertNotIn("is not expected to converge", detail)
+        _, detail = self._report([0.010, 0.012, 0.016])
+        self.assertIn("changed +33.33% between 4 and 3 mm and +60.00% from 5 to 3 mm", detail)
+
+
+class LastRefinementNamesItsSizes(unittest.TestCase):
+    """CRITIC_2 F4: a size with no usable value is not silently spanned."""
+
+    def test_unavailable_middle_size_is_not_spanned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            report = _study(project, [5.0, 4.0, 3.0, 2.5],
+                            boundary_status={3.0: "unavailable"})["report"]
+        block = report[report.index("PLASTIC STRAIN (maximum"):]
+        self.assertNotIn("HAS CONVERGED", block)
+        self.assertNotIn("moving", block)
+        self.assertIn("NOT ASSESSED between 3 and 2.5 mm: the 3 mm size has no usable value",
+                      report)
+
+    def test_finest_size_unavailable_is_not_assessed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            report = _study(project, [5.0, 4.0, 3.0],
+                            boundary_status={3.0: "all_excluded"})["report"]
+        self.assertIn("NOT ASSESSED at the finest size (all_excluded", report)
+
+
+class MixedPlasticAndNonPlasticRecords(unittest.TestCase):
+    """CRITIC_2 F5."""
+
+    def _plastic(self, size):
+        return {"element_size": size, "run_name": f"r/{size}", "nodes": 100,
+                "max_displacement": 10.0, "peak_mises": None, "peak_node": None,
+                "peak_on_boundaries": None, "max_peeq": 0.01, "peeq_clean": 0.009 + size / 1e4,
+                "peeq_clean_status": "ok", "plastic_state": "yielded"}
+
+    def test_extrapolation_is_blocked_with_a_named_reason(self):
+        old = {"element_size": 5.0, "run_name": "r/5", "nodes": 100, "max_displacement": 10.0,
+               "peak_mises": None, "peak_node": None, "peak_on_boundaries": None}
+        records = [old, self._plastic(4.0), self._plastic(3.0), self._plastic(2.5)]
+        estimate, reason = convergence.peeq_extrapolation(records)
+        self.assertIsNone(estimate)
+        self.assertEqual(reason, "mixed_plastic_and_non_plastic_records")
+        # The same three plastic records alone are accepted by the guard's other clauses.
+        self.assertNotEqual(convergence.peeq_extrapolation(records[1:])[1],
+                            "mixed_plastic_and_non_plastic_records")
+        self.assertIn("mixed_plastic_and_non_plastic_records", convergence.build_report(records))

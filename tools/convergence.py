@@ -431,6 +431,10 @@ def peeq_extrapolation(records: list[dict[str, Any]]) -> tuple[dict | None, str 
     plastic = [r for r in records if "max_peeq" in r]
     if not plastic:
         return None, None
+    if len(plastic) != len(records):
+        # A plastic study that also holds records made without plastic output (older
+        # code or a non-plastic child): the series is not one quantity, so no estimate.
+        return None, "mixed_plastic_and_non_plastic_records"
     if any(r.get("peeq_clean_status") != "ok" or r.get("peeq_clean") is None for r in plastic):
         return None, "not_ok_status"
     if len(plastic) < 3:
@@ -1052,6 +1056,81 @@ def _change_text(previous: float | None, current: float | None) -> str:
     return f"{(current - previous) / previous:+8.2%}"
 
 
+def _signed_changes(values: list[float]) -> list[float]:
+    """Successive relative changes (later - earlier) / |earlier| of a series."""
+    return [(b - a) / (abs(a) or 1.0) for a, b in zip(values, values[1:])]
+
+
+def _fmt_changes(changes: list[float]) -> str:
+    return ", ".join(f"{c:+.3%}" for c in changes)
+
+
+def peeq_clean_assessment(records: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """
+    The verdict on the boundary-excluded max PEEQ ("B") of a plastic study, shared by
+    the console report and viewing/report_writer so both say the same thing. None for a
+    study with no plastic record. Records are in study order (coarsest first, finest
+    last). PROVISIONAL: thresholds are placeholders and the quantity is validated on
+    one geometry only.
+
+    "state" is one of:
+      "not_assessed"  the finest record, or the one before it, has no usable B (the
+                      last refinement cannot be judged; "reason" says which size);
+      "converged"     the last-step change is within PEEQ_TOLERANCE AND the series is
+                      monotone AND its successive changes never grow (the pre-fixed
+                      gate's clause iii, applied to the printed claim);
+      "provisional"   the last-step change is within PEEQ_TOLERANCE but the series is
+                      not monotone or its successive changes grow: convergence is NOT
+                      established ("why" lists the reasons);
+      "not_settled"   the last-step change exceeds PEEQ_TOLERANCE.
+    The last refinement is always the last TWO plastic records, named by size; a size
+    in between with no usable B is never silently spanned (state "not_assessed").
+    """
+    plastic = [r for r in records if "max_peeq" in r]
+    if not plastic:
+        return None
+
+    def usable(r: dict[str, Any]) -> bool:
+        return r.get("peeq_clean_status") == "ok" and r.get("peeq_clean") is not None
+
+    last = records[-1]
+    if not usable(last):
+        return {"state": "not_assessed", "size_last": last.get("element_size"),
+                "reason": (f"at the finest size ({last.get('peeq_clean_status', 'not recorded')}: "
+                           f"{last.get('peeq_clean_reason') or 'no reason recorded'})")}
+    if len(plastic) < 2:
+        return None
+    previous = plastic[-2]
+    if not usable(previous):
+        return {"state": "not_assessed", "size_last": last.get("element_size"),
+                "reason": (f"between {previous['element_size']:g} and "
+                           f"{last['element_size']:g} mm: the {previous['element_size']:g} mm size "
+                           f"has no usable value ({previous.get('peeq_clean_status', 'not recorded')})")}
+    sizes = [r["element_size"] for r in plastic if usable(r)]
+    values = [r["peeq_clean"] for r in plastic if usable(r)]
+    changes = _signed_changes(values)
+    last_change = abs(changes[-1])
+    monotone = all(c >= 0 for c in changes) or all(c <= 0 for c in changes)
+    magnitudes = [abs(c) for c in changes]
+    # Strictly: a later change larger than an earlier one counts as growth.
+    grows = any(b > a for a, b in zip(magnitudes, magnitudes[1:]))
+    why: list[str] = []
+    if not monotone:
+        why.append("the series is not monotone")
+    if grows:
+        why.append("successive changes do not shrink")
+    if last_change > PEEQ_TOLERANCE:
+        state = "not_settled"
+    elif why:
+        state = "provisional"
+    else:
+        state = "converged"
+    return {"state": state, "size_from": previous["element_size"],
+            "size_to": last["element_size"], "last_change": last_change,
+            "changes": changes, "sizes": sizes, "monotone": monotone, "grows": grows,
+            "why": why}
+
+
 def _peeq_report_lines(records: list[dict[str, Any]]) -> list[str]:
     """
     The plastic-strain block of build_report, or [] for a study with no plastic
@@ -1087,33 +1166,53 @@ def _peeq_report_lines(records: list[dict[str, Any]]) -> list[str]:
         previous_all, previous_clean = a, b
     lines.append("")
 
-    last = records[-1]
     plastic = [r for r in records if "max_peeq" in r]
-    ok_records = [r for r in plastic
-                  if r.get("peeq_clean_status") == "ok" and r.get("peeq_clean") is not None]
-    if last.get("peeq_clean_status") != "ok":
-        reason = last.get("peeq_clean_reason") or "no reason recorded"
-        lines.append(
-            f"  PLASTIC STRAIN AWAY FROM CONSTRAINTS WAS NOT ASSESSED at the finest size "
-            f"({last.get('peeq_clean_status', 'not recorded')}: {reason})."
-        )
-    elif len(ok_records) >= 2:
-        change = abs(ok_records[-1]["peeq_clean"] - ok_records[-2]["peeq_clean"]) / (
-            abs(ok_records[-2]["peeq_clean"]) or 1.0)
-        verdict = "HAS CONVERGED" if change <= PEEQ_TOLERANCE else "HAS NOT SETTLED"
-        lines.append(
-            f"  PEAK PLASTIC STRAIN (away from constraints) {verdict}, moving {change:.2%} on "
-            f"the last refinement (threshold {PEEQ_TOLERANCE:.0%})."
-        )
-    all_values = [r["max_peeq"] for r in plastic if r.get("max_peeq") is not None]
-    if len(all_values) >= 2 and all_values[-2]:
-        all_change = abs(all_values[-1] - all_values[-2]) / abs(all_values[-2])
+    verdict = peeq_clean_assessment(records)
+    if verdict is not None and verdict["state"] == "not_assessed":
+        lines.append(f"  PLASTIC STRAIN AWAY FROM CONSTRAINTS WAS NOT ASSESSED {verdict['reason']}.")
+    elif verdict is not None:
+        span = f"between {verdict['size_from']:g} and {verdict['size_to']:g} mm"
+        if verdict["state"] == "provisional":
+            lines += [
+                f"  PEAK PLASTIC STRAIN (away from constraints) moved {verdict['last_change']:.2%} "
+                f"on the last refinement ({span}), within the threshold of {PEEQ_TOLERANCE:.0%},",
+                f"  but convergence is NOT established (PROVISIONAL): "
+                f"{' and '.join(verdict['why'])}.",
+                f"  Successive changes over sizes {', '.join(f'{x:g}' for x in verdict['sizes'])} mm: "
+                f"{_fmt_changes(verdict['changes'])}.",
+            ]
+        else:
+            word = "HAS CONVERGED" if verdict["state"] == "converged" else "HAS NOT SETTLED"
+            lines.append(
+                f"  PEAK PLASTIC STRAIN (away from constraints) {word}, moving "
+                f"{verdict['last_change']:.2%} on the last refinement ({span}; threshold "
+                f"{PEEQ_TOLERANCE:.0%})."
+            )
+    all_pairs = [(r["element_size"], r["max_peeq"]) for r in plastic
+                 if r.get("max_peeq") is not None]
+    if len(all_pairs) >= 2 and all_pairs[-2][1]:
+        (size_prev, a_prev), (size_last, a_last) = all_pairs[-2], all_pairs[-1]
+        all_change = (a_last - a_prev) / abs(a_prev)
+        total_change = (a_last - all_pairs[0][1]) / abs(all_pairs[0][1]) if all_pairs[0][1] else None
+        span = f"between {size_prev:g} and {size_last:g} mm"
         if all_change > PEEQ_TOLERANCE:
             lines += [
-                f"  The all-node maximum moved {all_change:.2%} on the last refinement. At a",
+                f"  The all-node maximum rose {all_change:.2%} on the last refinement ({span}). At a",
                 "  clamp it is expected to keep rising with refinement (the idealised",
                 "  constraint is singular), so it must not be quoted as a converged value.",
                 "  It is still the value the plastic state and the exit code use.",
+            ]
+        elif all_change < -PEEQ_TOLERANCE:
+            lines += [
+                f"  The all-node maximum fell {abs(all_change):.2%} on the last refinement ({span}).",
+                "  A single fall does not show that it has converged; at a clamp it may still",
+                "  rise on further refinement. It is still the value the plastic state and the",
+                "  exit code use.",
+            ]
+        if total_change is not None and total_change > PEEQ_TOLERANCE and all_change <= PEEQ_TOLERANCE:
+            lines += [
+                f"  Note (not a verdict): over the whole series the all-node maximum rose "
+                f"{total_change:.2%} from {all_pairs[0][0]:g} to {size_last:g} mm.",
             ]
     estimate, null_reason = peeq_extrapolation(records)
     if estimate is not None:
