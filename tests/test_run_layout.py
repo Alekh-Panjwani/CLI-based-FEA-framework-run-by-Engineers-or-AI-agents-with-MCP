@@ -55,6 +55,7 @@ EXPECTED = {
     "parsed_results_file": (lambda: L.parsed_results_file(RES), "/w/projects/beam/runs/r1/results/raw/parsed_results.npz"),
     "solve_report_file": (lambda: L.solve_report_file(RES), "/w/projects/beam/runs/r1/results/solve_report.json"),
     "plasticity_report_file": (lambda: L.plasticity_report_file(RES), "/w/projects/beam/runs/r1/results/plasticity_report.json"),
+    "plasticity_boundary_report_file": (lambda: L.plasticity_boundary_report_file(RES), "/w/projects/beam/runs/r1/results/plasticity_boundary_report.json"),
     "results_summary_file": (lambda: L.results_summary_file(RES), "/w/projects/beam/runs/r1/results/summary.txt"),
     "equilibrium_file": (lambda: L.equilibrium_file(RES), "/w/projects/beam/runs/r1/results/equilibrium.txt"),
     "symmetry_file": (lambda: L.symmetry_file(RES), "/w/projects/beam/runs/r1/results/symmetry.txt"),

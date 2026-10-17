@@ -25,7 +25,7 @@ from tests import _project_builder as beam
 
 # what a person reads or uses stays directly in results/
 READABLE = {"summary.txt", "equilibrium.txt", "solve_report.json", "validation.txt",
-            "validation_report.json", "plasticity_report.json", "symmetry.txt", "SOLVE_FAILED.txt"}
+            "validation_report.json", "plasticity_report.json", "plasticity_boundary_report.json", "symmetry.txt", "SOLVE_FAILED.txt"}
 
 
 def _results_with(tmp: str, *names: str, in_raw: bool = True) -> Path:

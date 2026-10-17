@@ -51,6 +51,7 @@ _RESULT_FILES = {
     "solve_failed": "SOLVE_FAILED.txt",
     "solve_report": "solve_report.json",
     "plasticity_report": "plasticity_report.json",
+    "plasticity_boundary_report": "plasticity_boundary_report.json",
     "results_summary": "summary.txt",
     "equilibrium": "equilibrium.txt",
     "symmetry": "symmetry.txt",
@@ -363,6 +364,10 @@ def solve_report_file(results_folder) -> Path:
 
 def plasticity_report_file(results_folder) -> Path:
     return _result(results_folder, "plasticity_report")
+
+
+def plasticity_boundary_report_file(results_folder) -> Path:
+    return _result(results_folder, "plasticity_boundary_report")
 
 
 def results_summary_file(results_folder) -> Path:
