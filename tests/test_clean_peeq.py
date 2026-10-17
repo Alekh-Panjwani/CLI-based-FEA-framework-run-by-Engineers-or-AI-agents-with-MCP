@@ -208,5 +208,50 @@ class ReportFile(unittest.TestCase):
             self.assertNotEqual(path.name, run_layout.plasticity_report_file(Path(tmp)).name)
 
 
+class GuardedWrite(unittest.TestCase):
+    """CRITIC_2 F7: what run.py calls must never raise for this report-only figure."""
+
+    def test_malformed_constraint_is_recorded_as_unavailable_not_raised(self):
+        # No "target" key: compute_boundary_peeq itself raises KeyError on this.
+        with self.assertRaises(KeyError):
+            clean_peeq.compute_boundary_peeq(line_model(), {"A": [1]}, [{"dof": [1]}], 1.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            results = Path(tmp) / "results"
+            record = clean_peeq.compute_and_write_boundary_peeq(
+                line_model(), {"A": [1]}, [{"dof": [1]}], 1.0, results)
+            self.assertEqual(record["boundary_excluded_status"], "unavailable")
+            self.assertIn("KeyError", record["boundary_excluded_reason"])
+            self.assertIsNone(record["boundary_excluded_max_peeq"])
+            saved = json.loads(run_layout.plasticity_boundary_report_file(results)
+                               .read_text(encoding="utf-8"))
+            self.assertEqual(saved, record)
+
+    def test_stand_in_that_raises_does_not_end_the_run(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(clean_peeq, "compute_boundary_peeq",
+                                  side_effect=RuntimeError("boom")):
+            record = clean_peeq.compute_and_write_boundary_peeq(
+                line_model(), {"A": [1]}, [{"target": "A"}], 1.0, Path(tmp))
+        self.assertEqual(record["boundary_excluded_status"], "unavailable")
+        self.assertIn("RuntimeError: boom", record["boundary_excluded_reason"])
+
+    def test_unwritable_target_is_recorded_and_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "results"
+            blocker.write_text("a file where the folder should be", encoding="utf-8")
+            record = clean_peeq.compute_and_write_boundary_peeq(
+                line_model(), {"A": [1]}, [{"target": "A"}], 1.0, blocker)
+        self.assertEqual(record["boundary_excluded_status"], "unavailable")
+        self.assertIn("could not be written", record["boundary_excluded_reason"])
+
+    def test_normal_case_equals_compute_then_write(self):
+        direct = clean_peeq.compute_boundary_peeq(line_model(), {"A": [1]}, [{"target": "A"}], 1.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            record = clean_peeq.compute_and_write_boundary_peeq(
+                line_model(), {"A": [1]}, [{"target": "A"}], 1.0, Path(tmp))
+        self.assertEqual(record, direct)
+
+
 if __name__ == "__main__":
     unittest.main()

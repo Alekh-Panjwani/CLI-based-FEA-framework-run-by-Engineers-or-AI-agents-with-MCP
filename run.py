@@ -502,10 +502,11 @@ def _run_core(
         # like the state, the beyond_curve flag and the exit code, stays all-node and
         # unchanged). Used by the convergence study. Its rule is PROVISIONAL and
         # validated on one cantilever geometry only (postprocessing/clean_peeq.py).
-        boundary_peeq = clean_peeq.compute_boundary_peeq(
-            parsed, node_sets, constraints, element_size
+        # Guarded: an unexpected error here is recorded as status "unavailable" and
+        # never ends the run.
+        boundary_peeq = clean_peeq.compute_and_write_boundary_peeq(
+            parsed, node_sets, constraints, element_size, results_dir
         )
-        clean_peeq.write_boundary_report(boundary_peeq, results_dir)
         if boundary_peeq["boundary_excluded_status"] == clean_peeq.STATUS_OK:
             log.info(
                 "Max PEEQ away from constraints (PROVISIONAL rule): %.6g at node %s; "

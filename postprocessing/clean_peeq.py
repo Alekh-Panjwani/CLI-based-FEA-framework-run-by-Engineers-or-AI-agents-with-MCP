@@ -209,3 +209,43 @@ def write_boundary_report(record: dict[str, Any], results_dir: Path) -> Path:
     path = run_layout.plasticity_boundary_report_file(results_dir)
     path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
+
+
+def compute_and_write_boundary_peeq(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    constraints: list[dict[str, Any]],
+    element_size: float,
+    results_dir: Path,
+) -> dict[str, Any]:
+    """
+    What run.py calls for a plastic run: compute_boundary_peeq plus write_boundary_report,
+    guarded. This second figure is REPORT-ONLY, so an unexpected exception (a malformed
+    constraint entry, an unwritable file) must never end a plastic run that has
+    otherwise succeeded: the exception text is recorded as status "unavailable" and the
+    run goes on. The plastic state, the flag and the exit code do not depend on it.
+    """
+    try:
+        record = compute_boundary_peeq(parsed, node_sets, constraints, element_size)
+    except Exception as exc:  # noqa: BLE001 - deliberate: report-only quantity
+        record = _unavailable(
+            f"unexpected error while computing the boundary-excluded max PEEQ: "
+            f"{type(exc).__name__}: {exc}",
+            element_size,
+            {"boundary_excluded_status": None, "boundary_excluded_reason": None,
+             "boundary_excluded_rule": RULE_TEXT,
+             "boundary_excluded_rule_status": RULE_STATUS_TEXT,
+             "all_node_max_peeq": None, "all_node_max_peeq_node": None,
+             "boundary_excluded_nodes_total": None,
+             "boundary_excluded_element_size_mm": None,
+             "boundary_excluded_constraints_used": []})
+    try:
+        write_boundary_report(record, results_dir)
+    except Exception as exc:  # noqa: BLE001
+        record = dict(record)
+        record["boundary_excluded_status"] = STATUS_UNAVAILABLE
+        record["boundary_excluded_reason"] = (
+            f"the boundary-excluded report could not be written: {type(exc).__name__}: {exc}")
+        record["boundary_excluded_max_peeq"] = None
+        record["boundary_excluded_max_peeq_node"] = None
+    return record
