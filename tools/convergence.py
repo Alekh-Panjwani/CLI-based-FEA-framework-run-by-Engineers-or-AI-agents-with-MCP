@@ -423,7 +423,10 @@ def peeq_extrapolation(records: list[dict[str, Any]]) -> tuple[dict | None, str 
 
     Guard, same discipline as the stress guard: the estimate is made ONLY if every
     plastic record has peeq_clean_status "ok", there are at least three sizes, and
-    richardson_extrapolate accepts the series (monotone, order in (0, 20]). The
+    richardson_extrapolate accepts the series (monotone, order in (0, 20]), AND
+    peeq_clean_assessment(records)["state"] is "converged" (reason
+    "convergence_not_established" otherwise; one rule for console, manifest, report
+    data and HTML, so no estimate is printed next to "NOT established"). The
     ALL-NODE series is never extrapolated: it is known not to converge at a clamp,
     and a Richardson fit of a weak divergence can look plausible (see
     richardson_extrapolate's own note). PROVISIONAL (rule validated on one geometry).
@@ -443,6 +446,12 @@ def peeq_extrapolation(records: list[dict[str, Any]]) -> tuple[dict | None, str 
                                       [r["peeq_clean"] for r in plastic])
     if estimate is None:
         return None, "not_monotone"
+    # G1 (CRITIC_3): the estimate is a convergence claim, so it is gated on the SAME
+    # verdict as the printed convergence statement. Richardson sees only the three
+    # finest sizes; the verdict sees the whole series (clause iii of the pre-fixed gate).
+    verdict = peeq_clean_assessment(records)
+    if verdict is None or verdict["state"] != "converged":
+        return None, "convergence_not_established"
     return estimate, None
 
 
@@ -1131,6 +1140,18 @@ def peeq_clean_assessment(records: list[dict[str, Any]]) -> dict[str, Any] | Non
             "why": why}
 
 
+def _not_established_why(verdict: dict[str, Any] | None) -> str:
+    """Plain-words reason a verdict is not "converged" (for the no-extrapolation line)."""
+    if verdict is None:
+        return "no verdict"
+    if verdict["state"] == "not_settled":
+        return (f"the last change of {verdict['last_change']:.2%} exceeds the threshold of "
+                f"{PEEQ_TOLERANCE:.0%}")
+    if verdict.get("why"):
+        return " and ".join(verdict["why"])
+    return str(verdict.get("reason") or verdict["state"])
+
+
 def _peeq_report_lines(records: list[dict[str, Any]]) -> list[str]:
     """
     The plastic-strain block of build_report, or [] for a study with no plastic
@@ -1223,6 +1244,8 @@ def _peeq_report_lines(records: list[dict[str, Any]]) -> list[str]:
             f"{estimate['percent_from_estimate']:.2%} from this estimate).",
         ]
     elif null_reason is not None:
+        if null_reason == "convergence_not_established":
+            null_reason = f"convergence not established: {_not_established_why(verdict)}"
         lines += ["", f"  No extrapolation of plastic strain was made ({null_reason}); the "
                       f"all-node maximum is never extrapolated."]
     lines += ["", f"  {PEEQ_PROVISIONAL_NOTE}"]

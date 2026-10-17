@@ -361,6 +361,73 @@ class ConvergedWordingNeedsMonotoneShrinkingSeries(unittest.TestCase):
         self.assertIn("successive changes do not shrink", report)
         self.assertNotIn("not monotone", report)
 
+    def _everything(self, sizes, values):
+        """Console report, manifest and report_writer data/narrative of one study."""
+        from viewing import report_writer
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            report = _study(project, sizes, values=values)["report"]
+            manifest = _manifest(project)
+            section = report_writer._data_convergence(run_layout.run_root(project, BASE_RUN))
+            page = report_writer._html_convergence(section)
+        return report, manifest, section, page
+
+    def test_pre_stated_subset_prints_no_estimate_G1(self):
+        # CRITIC_3 G1: Richardson accepts the subset (its three finest sizes shrink) but the
+        # whole-series verdict is "NOT established", so no estimate may appear anywhere.
+        sizes = [4.0, 3.2, 2.7, 2.2]
+        report, manifest, section, page = self._everything(sizes, _real(sizes))
+        richardson = convergence.richardson_extrapolate(
+            sizes, [_real(sizes)[s][1] for s in sizes])
+        self.assertIsNotNone(richardson)            # the old code would have printed it
+        value_text = f"{richardson['extrapolated_value']:.5g}"
+        self.assertNotIn("Estimated converged", report)
+        self.assertNotIn(value_text, report)
+        self.assertIn("No extrapolation of plastic strain was made (convergence not "
+                      "established: successive changes do not shrink)", report)
+        self.assertIsNone(manifest["peeq_extrapolation"])
+        self.assertEqual(manifest["peeq_extrapolation_null_reason"], "convergence_not_established")
+        data = section["data"]
+        self.assertIsNone(data["peeq_extrapolated"])
+        self.assertIsNone(data["peeq_percent_from_estimate"])
+        self.assertEqual(data["peeq_extrapolation_null_reason"], "convergence_not_established")
+        for text in (section["narrative"]["detail"], page):
+            self.assertNotIn("Estimated converged", text)
+            self.assertNotIn(value_text, text)
+
+    def test_real_six_sizes_print_no_estimate_G1(self):
+        sizes = [4.0, 3.2, 3.0, 2.7, 2.5, 2.2]
+        report, manifest, section, page = self._everything(sizes, _real(sizes))
+        self.assertNotIn("Estimated converged", report)
+        self.assertIn("No extrapolation of plastic strain was made", report)
+        self.assertIsNone(manifest["peeq_extrapolation"])
+        self.assertIsNotNone(manifest["peeq_extrapolation_null_reason"])
+        self.assertIsNone(section["data"]["peeq_extrapolated"])
+        self.assertIsNone(section["data"]["peeq_percent_from_estimate"])
+        for text in (section["narrative"]["detail"], page):
+            self.assertNotIn("Estimated converged", text)
+
+    def test_not_settled_series_prints_no_estimate_G1(self):
+        values = {5.0: (0.01, 0.0100), 4.0: (0.02, 0.0130), 3.0: (0.03, 0.0150),
+                  2.5: (0.04, 0.0160)}
+        records = [{"element_size": s, "run_name": f"r/{s}", "nodes": 1, "max_displacement": 1.0,
+                    "peak_mises": None, "peak_node": None, "peak_on_boundaries": None,
+                    "max_peeq": a, "peeq_clean": b, "peeq_clean_status": "ok",
+                    "plastic_state": "yielded"} for s, (a, b) in values.items()]
+        self.assertEqual(convergence.peeq_extrapolation(records),
+                         (None, "convergence_not_established"))
+        self.assertIn("convergence not established: the last change of 6.67% exceeds the "
+                      "threshold of 5%", convergence.build_report(records))
+
+    def test_monotone_shrinking_series_keeps_its_estimate_G1(self):
+        report, manifest, section, page = self._everything([5.0, 4.0, 3.0, 2.5], CONVERGING_B)
+        self.assertIn("Estimated converged peak plastic strain away from constraints", report)
+        self.assertIsNotNone(manifest["peeq_extrapolation"])
+        self.assertIsNone(manifest["peeq_extrapolation_null_reason"])
+        self.assertEqual(section["data"]["peeq_extrapolated"],
+                         manifest["peeq_extrapolation"]["extrapolated_value"])
+        self.assertIsNotNone(section["data"]["peeq_percent_from_estimate"])
+
     def test_monotone_shrinking_series_still_prints_converged(self):
         report, detail = self._texts([5.0, 4.0, 3.0, 2.5], CONVERGING_B)
         self.assertIn("HAS CONVERGED, moving 0.96% on the last refinement (between 3 and 2.5 mm",
