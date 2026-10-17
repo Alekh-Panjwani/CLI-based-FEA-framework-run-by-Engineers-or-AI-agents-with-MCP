@@ -502,6 +502,16 @@ class LastRefinementNamesItsSizes(unittest.TestCase):
         self.assertIn("NOT ASSESSED between 3 and 2.5 mm: the 3 mm size has no usable value",
                       report)
 
+    def test_report_writer_not_assessed_sentence_names_the_reason_C4(self):
+        from viewing import report_writer
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            _study(project, [5.0, 4.0, 3.0, 2.5], boundary_status={3.0: "unavailable"})
+            detail = report_writer._data_convergence(
+                run_layout.run_root(project, BASE_RUN))["narrative"]["detail"]
+        self.assertIn("NOT ASSESSED for the last two sizes (between 3 and 2.5 mm: the 3 mm size "
+                      "has no usable value (unavailable))", detail)
+
     def test_finest_size_unavailable_is_not_assessed(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = _make_project(Path(tmp))

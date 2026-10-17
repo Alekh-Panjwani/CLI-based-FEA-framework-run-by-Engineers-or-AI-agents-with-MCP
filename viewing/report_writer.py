@@ -979,8 +979,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
                         "as converged. ")
         verdict = peeq_clean_assessment(records)
         if verdict is None or verdict["state"] == "not_assessed":
-            clean_text = ("The maximum away from constraints was not established for the last "
-                          "two sizes, so no convergence can be stated. ")
+            why = (f" ({verdict['reason']})" if verdict is not None else "")
+            clean_text = ("The maximum away from constraints was NOT ASSESSED for the last "
+                          f"two sizes{why}, so no convergence can be stated. ")
         else:
             spread = (f"varied by {_percent_spread(clean_values):.2%} in total across the sizes "
                       f"where it was established; " if len(clean_values) >= 2 else "")
