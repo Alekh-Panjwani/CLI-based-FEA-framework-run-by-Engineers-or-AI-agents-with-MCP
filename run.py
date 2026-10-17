@@ -411,7 +411,7 @@ def _run_core(
     rec.update(resource_check=preflight.summary(), nodes=f"{preflight.nodes:,}")
 
     # ---------------------------------------------------------------- solving
-    from postprocessing import clean_stress, equilibrium, frd_parser, symmetry, validation
+    from postprocessing import clean_peeq, clean_stress, equilibrium, frd_parser, symmetry, validation
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage ---")
@@ -497,6 +497,30 @@ def _run_core(
     plastic_result = None
     if material_loader.has_plasticity(material):
         plastic_result = frd_parser.write_plasticity_report(parsed, material, results_dir)
+        # REPORT-ONLY second figure (owner decision 2026-10-17): the maximum PEEQ away
+        # from the constraints, in its OWN file next to plasticity_report.json (which,
+        # like the state, the beyond_curve flag and the exit code, stays all-node and
+        # unchanged). Used by the convergence study. Its rule is PROVISIONAL and
+        # validated on one cantilever geometry only (postprocessing/clean_peeq.py).
+        boundary_peeq = clean_peeq.compute_boundary_peeq(
+            parsed, node_sets, constraints, element_size
+        )
+        clean_peeq.write_boundary_report(boundary_peeq, results_dir)
+        if boundary_peeq["boundary_excluded_status"] == clean_peeq.STATUS_OK:
+            log.info(
+                "Max PEEQ away from constraints (PROVISIONAL rule): %.6g at node %s; "
+                "all-node maximum %.6g at node %s (reported only; the plastic state "
+                "above still uses the all-node value).",
+                boundary_peeq["boundary_excluded_max_peeq"],
+                boundary_peeq["boundary_excluded_max_peeq_node"],
+                boundary_peeq["all_node_max_peeq"], boundary_peeq["all_node_max_peeq_node"],
+            )
+        else:
+            log.warning(
+                "Max PEEQ away from constraints NOT established (%s): %s",
+                boundary_peeq["boundary_excluded_status"],
+                boundary_peeq["boundary_excluded_reason"],
+            )
 
     if export_vtu:
         from viewing import vtu_export
