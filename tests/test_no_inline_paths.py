@@ -55,6 +55,8 @@ ALLOWED = {
         "study plot name; the folder it is written to comes from run_layout.study_dir (open item: a helper for plot names)",
     ("tools/convergence.py", "convergence_stress.png"):
         "study plot name; the folder it is written to comes from run_layout.study_dir (open item: a helper for plot names)",
+    ("tools/convergence.py", "convergence_peeq.png"):
+        "study plot name; the folder it is written to comes from run_layout.study_dir (open item: a helper for plot names)",
 }
 
 

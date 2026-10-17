@@ -52,6 +52,18 @@ DISPLACEMENT_TOLERANCE = 0.02
 STRESS_TOLERANCE = 0.05
 """Stress converges more slowly than displacement, so it gets more room."""
 
+PEEQ_TOLERANCE = 0.05
+"""PROVISIONAL. Change below 5% between the last two refinements counts as settled
+for the boundary-excluded maximum equivalent plastic strain (plastic studies only).
+A placeholder equal to STRESS_TOLERANCE, NOT derived from data. The rule that
+defines the quantity (postprocessing/clean_peeq.py) is itself PROVISIONAL and was
+validated on one cantilever geometry only."""
+
+PEEQ_PROVISIONAL_NOTE = (
+    "PROVISIONAL: the 5% threshold is a placeholder, and the boundary-excluded rule is "
+    "validated on one cantilever geometry only."
+)
+
 NODE_CEILING = 250_000
 """Refuse to attempt a mesh larger than this without being asked explicitly.
 
@@ -332,6 +344,104 @@ def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | No
     }
 
 
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _plastic_fields(results_dir: Path) -> dict[str, Any]:
+    """
+    The plastic keys of a convergence record, read from the child run's OWN
+    plasticity_report.json (the all-node maximum and the state the run decided)
+    and plasticity_boundary_report.json (the boundary-excluded maximum, written by
+    run.py with the run's live node sets). One computation per run: nothing is
+    recomputed here.
+
+    Returns {} for a child with no plasticity_report.json (every elastic run), so
+    an elastic study's records and manifest are exactly what they were.
+    Otherwise: max_peeq (all nodes), peeq_clean (None unless status "ok"),
+    peeq_clean_node, peeq_clean_status ("ok" | "all_excluded" | "unavailable" |
+    "not_recorded" when the child has no readable boundary report, for example a
+    run made by older code), peeq_clean_reason, plastic_state.
+    """
+    status = _read_json(run_layout.plasticity_report_file(results_dir))
+    if status is None:
+        return {}
+    fields: dict[str, Any] = {
+        "max_peeq": status.get("max_peeq"),
+        "plastic_state": status.get("state"),
+        "peeq_clean": None,
+        "peeq_clean_node": None,
+        "peeq_clean_status": "not_recorded",
+        "peeq_clean_reason": "the run has no readable plasticity_boundary_report.json",
+    }
+    boundary = _read_json(run_layout.plasticity_boundary_report_file(results_dir))
+    if boundary is not None and boundary.get("boundary_excluded_status") in (
+            "ok", "all_excluded", "unavailable"):
+        fields["peeq_clean_status"] = boundary["boundary_excluded_status"]
+        fields["peeq_clean_reason"] = boundary.get("boundary_excluded_reason")
+        if boundary["boundary_excluded_status"] == "ok":
+            fields["peeq_clean"] = boundary.get("boundary_excluded_max_peeq")
+            fields["peeq_clean_node"] = boundary.get("boundary_excluded_max_peeq_node")
+    return fields
+
+
+def _plastic_failure_reason(results_dir: Path) -> str | None:
+    """
+    A reason for the failed entry of a size that exited non-zero, ONLY when the
+    child's own plasticity_report.json says its plastic result is not valid (state
+    not passed). Exit code 2 can also come from the equilibrium, symmetry or
+    validation checks, so for a child whose plastic state is passed (or that has no
+    plastic record) nothing is said: a plastic explanation of a failure that was
+    caused by something else would be a wrong explanation that looks fine. The text
+    does not claim to be the only cause. The refusal itself (not recording the size)
+    is roadmap item 29 and is not repeated here.
+    """
+    status = _read_json(run_layout.plasticity_report_file(results_dir))
+    if status is None or status.get("passed") is not False:
+        return None
+    fields = _plastic_fields(results_dir)
+    clean = fields["peeq_clean"]
+    clean_text = (f"{clean:.4g}" if isinstance(clean, (int, float))
+                  else f"n/a ({fields['peeq_clean_status']})")
+    limit = status.get("curve_limit_peeq")
+    limit_text = f"{limit:g}" if isinstance(limit, (int, float)) else "none (perfectly plastic)"
+    peak = status.get("max_peeq")
+    peak_text = f"{peak:.4g}" if isinstance(peak, (int, float)) else "n/a"
+    return (f"the plastic result of this size is not valid (plastic state "
+            f"{status.get('state')}): all-node max PEEQ {peak_text}, boundary-excluded max "
+            f"PEEQ {clean_text}, curve limit {limit_text}. (Other checks may also have failed.)")
+
+
+def peeq_extrapolation(records: list[dict[str, Any]]) -> tuple[dict | None, str | None]:
+    """
+    Richardson estimate of the boundary-excluded max PEEQ, with the reason when there
+    is none. (None, None) for a study with no plastic record (elastic: nothing to say).
+
+    Guard, same discipline as the stress guard: the estimate is made ONLY if every
+    plastic record has peeq_clean_status "ok", there are at least three sizes, and
+    richardson_extrapolate accepts the series (monotone, order in (0, 20]). The
+    ALL-NODE series is never extrapolated: it is known not to converge at a clamp,
+    and a Richardson fit of a weak divergence can look plausible (see
+    richardson_extrapolate's own note). PROVISIONAL (rule validated on one geometry).
+    """
+    plastic = [r for r in records if "max_peeq" in r]
+    if not plastic:
+        return None, None
+    if any(r.get("peeq_clean_status") != "ok" or r.get("peeq_clean") is None for r in plastic):
+        return None, "not_ok_status"
+    if len(plastic) < 3:
+        return None, "fewer_than_three"
+    estimate = richardson_extrapolate([r["element_size"] for r in plastic],
+                                      [r["peeq_clean"] for r in plastic])
+    if estimate is None:
+        return None, "not_monotone"
+    return estimate, None
+
+
 def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) -> dict[str, Path]:
     """
     Render displacement-vs-size and stress-vs-size PNG charts for a
@@ -346,7 +456,8 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
 
     Returns:
         {"displacement": Path, "stress": Path} - only the "stress" key is
-        present if any record actually has a peak_mises value.
+        present if any record actually has a peak_mises value. A plastic study
+        (records with "max_peeq") also gets "peeq".
     """
     import matplotlib
     matplotlib.use("Agg")  # Headless: this runs from a CLI/solver context
@@ -424,6 +535,38 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
         fig.savefig(stress_path, dpi=150)
         plt.close(fig)
         paths["stress"] = stress_path
+
+    # Plastic studies only: PEEQ vs size. An elastic study gets no third image.
+    plastic = [r for r in records if "max_peeq" in r]
+    if plastic:
+        peeq_extrap, _ = peeq_extrapolation(records)
+        fig, ax = plt.subplots(figsize=(7, 5))
+        all_pairs = [(r["element_size"], r["max_peeq"]) for r in plastic
+                     if r.get("max_peeq") is not None]
+        if all_pairs:
+            ax.plot([p[0] for p in all_pairs], [p[1] for p in all_pairs], "s--",
+                    color="#8b949e",
+                    label="all nodes (not expected to converge at a clamp)")
+        ok_pairs = [(r["element_size"], r["peeq_clean"]) for r in plastic
+                    if r.get("peeq_clean_status") == "ok" and r.get("peeq_clean") is not None]
+        if ok_pairs:
+            ax.plot([p[0] for p in ok_pairs], [p[1] for p in ok_pairs], "o-",
+                    color="#1f6feb", label="away from constraints (PROVISIONAL rule)")
+        if peeq_extrap is not None:
+            ax.axhline(peeq_extrap["extrapolated_value"], color="#d1242f", linestyle="--",
+                       label="estimated converged value (away from constraints)")
+        ax.set_xlabel("Element size (mm)")
+        ax.set_ylabel("Max equivalent plastic strain")
+        ax.set_title("Mesh convergence - plastic strain\n"
+                     "(the boundary-excluded rule is PROVISIONAL, one geometry only)")
+        ax.invert_xaxis()
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+        peeq_path = output_dir / "convergence_peeq.png"
+        fig.savefig(peeq_path, dpi=150)
+        plt.close(fig)
+        paths["peeq"] = peeq_path
 
     return paths
 
@@ -709,8 +852,14 @@ def run_convergence_study(
         # were valid (roadmap item 29). Its run folder is kept so the failure
         # can be inspected.
         if exit_code != 0:
-            failed.append({"element_size": size, "run_name": persisted_name,
-                           "exit_code": exit_code})
+            failed_entry = {"element_size": size, "run_name": persisted_name,
+                            "exit_code": exit_code}
+            # Only when the child's own plastic state is not valid; see
+            # _plastic_failure_reason (nothing is added for any other cause).
+            plastic_reason = _plastic_failure_reason(run_layout.results_dir(target_dir))
+            if plastic_reason:
+                failed_entry["reason"] = plastic_reason
+            failed.append(failed_entry)
             print(f"  FAILED (exit code {exit_code})")
             print(f"  The {size:g} mm solve ended with exit code {exit_code}: its result "
                   f"is not trusted, so it is NOT recorded in the study. See the run "
@@ -726,6 +875,10 @@ def run_convergence_study(
             "nodes": int(len(data["node_ids"])),
             "max_displacement": float(np.max(data["disp_magnitude"])),
         }
+
+        # Plastic children only: the all-node and boundary-excluded max PEEQ, read
+        # from the child's own report files. An elastic child adds nothing.
+        record.update(_plastic_fields(run_layout.results_dir(target_dir)))
 
         # Stress metric: the SAME boundary-excluded "peak away from
         # constraints" value the run's own regular report already computes
@@ -765,6 +918,10 @@ def run_convergence_study(
               f"{record['max_displacement']:.6g} mm", end="")
         if record["peak_mises"] is not None:
             print(f"   {record['peak_mises']:.6g} MPa", end="")
+        if "max_peeq" in record:
+            clean = record["peeq_clean"]
+            print(f"   PEEQ all-node {record['max_peeq']:.5g}, away from constraints "
+                  f"{f'{clean:.5g}' if clean is not None else 'n/a'}", end="")
         print()
 
     # MERGE: combine this call's newly-solved records with whatever the
@@ -827,6 +984,8 @@ def run_convergence_study(
         else None
     )
 
+    peeq_estimate, peeq_null_reason = peeq_extrapolation(records)
+
     manifest = {
         "run_name": run_name,
         "base_element_size": base_size,
@@ -845,6 +1004,10 @@ def run_convergence_study(
         "displacement_extrapolation": displacement_extrapolation,
         "stress_extrapolation": stress_extrapolation,
     }
+    if any("max_peeq" in record for record in records):
+        # Plastic studies only; an elastic manifest keeps exactly its old key set.
+        manifest["peeq_extrapolation"] = peeq_estimate
+        manifest["peeq_extrapolation_null_reason"] = peeq_null_reason
     run_layout.ensure_parent(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     report = (build_report(records) if len(records) >= 2 else
@@ -881,6 +1044,90 @@ def failure_summary(failed: list[dict[str, Any]]) -> str:
             lines.append(f"      {entry['reason']}")
     lines.append("  Their results are not trusted and are not part of the study.")
     return "\n".join(lines) + "\n"
+
+
+def _change_text(previous: float | None, current: float | None) -> str:
+    if previous is None or current is None or not previous:
+        return "     -"
+    return f"{(current - previous) / previous:+8.2%}"
+
+
+def _peeq_report_lines(records: list[dict[str, Any]]) -> list[str]:
+    """
+    The plastic-strain block of build_report, or [] for a study with no plastic
+    record (elastic studies print exactly what they printed before). Two series:
+    the all-node maximum (not expected to converge at a clamp, never extrapolated)
+    and the maximum away from constraints. Thresholds and the rule are PROVISIONAL.
+    """
+    if not any("max_peeq" in record for record in records):
+        return []
+    lines = [
+        "",
+        "  PLASTIC STRAIN (maximum equivalent plastic strain, PEEQ)",
+        f"  {'element size':>14}  {'all nodes':>11}  {'change':>9}  "
+        f"{'away from constraints':>21}  {'change':>9}  state",
+        "  " + "-" * 82,
+    ]
+    previous_all: float | None = None
+    previous_clean: float | None = None
+    for record in records:
+        a = record.get("max_peeq")
+        b = record.get("peeq_clean") if record.get("peeq_clean_status") == "ok" else None
+        a_text = f"{a:>11.5g}" if a is not None else f"{'n/a':>11}"
+        if "max_peeq" not in record:
+            b_text = f"{'not recorded':>21}"
+        elif b is not None:
+            b_text = f"{b:>21.5g}"
+        else:
+            b_text = f"{'n/a (' + str(record.get('peeq_clean_status')) + ')':>21}"
+        lines.append(
+            f"  {record['element_size']:>11g} mm  {a_text}  {_change_text(previous_all, a):>9}  "
+            f"{b_text}  {_change_text(previous_clean, b):>9}  {record.get('plastic_state', '-')}"
+        )
+        previous_all, previous_clean = a, b
+    lines.append("")
+
+    last = records[-1]
+    plastic = [r for r in records if "max_peeq" in r]
+    ok_records = [r for r in plastic
+                  if r.get("peeq_clean_status") == "ok" and r.get("peeq_clean") is not None]
+    if last.get("peeq_clean_status") != "ok":
+        reason = last.get("peeq_clean_reason") or "no reason recorded"
+        lines.append(
+            f"  PLASTIC STRAIN AWAY FROM CONSTRAINTS WAS NOT ASSESSED at the finest size "
+            f"({last.get('peeq_clean_status', 'not recorded')}: {reason})."
+        )
+    elif len(ok_records) >= 2:
+        change = abs(ok_records[-1]["peeq_clean"] - ok_records[-2]["peeq_clean"]) / (
+            abs(ok_records[-2]["peeq_clean"]) or 1.0)
+        verdict = "HAS CONVERGED" if change <= PEEQ_TOLERANCE else "HAS NOT SETTLED"
+        lines.append(
+            f"  PEAK PLASTIC STRAIN (away from constraints) {verdict}, moving {change:.2%} on "
+            f"the last refinement (threshold {PEEQ_TOLERANCE:.0%})."
+        )
+    all_values = [r["max_peeq"] for r in plastic if r.get("max_peeq") is not None]
+    if len(all_values) >= 2 and all_values[-2]:
+        all_change = abs(all_values[-1] - all_values[-2]) / abs(all_values[-2])
+        if all_change > PEEQ_TOLERANCE:
+            lines += [
+                f"  The all-node maximum moved {all_change:.2%} on the last refinement. At a",
+                "  clamp it is expected to keep rising with refinement (the idealised",
+                "  constraint is singular), so it must not be quoted as a converged value.",
+                "  It is still the value the plastic state and the exit code use.",
+            ]
+    estimate, null_reason = peeq_extrapolation(records)
+    if estimate is not None:
+        lines += [
+            "",
+            f"  Estimated converged peak plastic strain away from constraints: "
+            f"{estimate['extrapolated_value']:.5g} (finest mesh is "
+            f"{estimate['percent_from_estimate']:.2%} from this estimate).",
+        ]
+    elif null_reason is not None:
+        lines += ["", f"  No extrapolation of plastic strain was made ({null_reason}); the "
+                      f"all-node maximum is never extrapolated."]
+    lines += ["", f"  {PEEQ_PROVISIONAL_NOTE}"]
+    return lines
 
 
 def build_report(records: list[dict[str, Any]]) -> str:
@@ -1043,6 +1290,8 @@ def build_report(records: list[dict[str, Any]]) -> str:
                     f"(finest mesh is {stress_extrap['percent_from_estimate']:.2%} "
                     f"from this estimate).",
                 ]
+
+    lines += _peeq_report_lines(records)
 
     lines += [
         "",
