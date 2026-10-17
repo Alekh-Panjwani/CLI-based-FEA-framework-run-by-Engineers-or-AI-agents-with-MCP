@@ -938,6 +938,40 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         "created_at": manifest.get("created_at"),
     }
 
+    # Plastic studies only (records carry "max_peeq"): the plastic-strain series, copied
+    # from the manifest as it is. An elastic study's data and HTML gain nothing.
+    peeq_sentence = None
+    if any("max_peeq" in record for record in records):
+        from tools.convergence import PEEQ_PROVISIONAL_NOTE, PEEQ_TOLERANCE
+
+        peeq_estimate = manifest.get("peeq_extrapolation")
+        data.update({
+            "peeq_all_node": [record.get("max_peeq") for record in records],
+            "peeq_away_from_constraints": [
+                record.get("peeq_clean") if record.get("peeq_clean_status") == "ok" else None
+                for record in records],
+            "peeq_away_status": [record.get("peeq_clean_status", "not_recorded")
+                                 for record in records],
+            "plastic_state": [record.get("plastic_state") for record in records],
+            "peeq_extrapolated": peeq_estimate["extrapolated_value"] if peeq_estimate else None,
+            "peeq_percent_from_estimate": (
+                peeq_estimate["percent_from_estimate"] if peeq_estimate else None),
+            "peeq_extrapolation_null_reason": manifest.get("peeq_extrapolation_null_reason"),
+            "peeq_plot_path": _relative_plot_path("peeq"),
+            "peeq_provisional_note": PEEQ_PROVISIONAL_NOTE,
+        })
+        clean_values = [v for v in data["peeq_away_from_constraints"] if v is not None]
+        peeq_sentence = (
+            f"Plastic strain: the all-node maximum is not expected to converge at a clamp "
+            f"and must not be quoted as converged; it is the value the plastic state and "
+            f"the exit code use. The maximum away from constraints "
+            + (f"varied by {_percent_spread(clean_values):.2%} in total across the sizes "
+               f"where it was established (threshold {PEEQ_TOLERANCE:.0%} between the last "
+               f"two sizes). " if len(clean_values) >= 2 else "was not established for "
+               "enough sizes to judge. ")
+            + PEEQ_PROVISIONAL_NOTE
+        )
+
     final_disp_change = None
     if len(records) >= 2:
         previous = records[-2]["max_displacement"]
@@ -1025,6 +1059,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             "before a trend is clear."
         )
 
+    if peeq_sentence is not None:
+        detail_parts.append(peeq_sentence)
+
     return {
         "data": data,
         "narrative": {
@@ -1055,6 +1092,25 @@ def _html_convergence(section: dict[str, Any] | None) -> str:
         )
     parts.append("</tbody></table>")
 
+    if "peeq_all_node" in data:
+        parts.append(
+            '<table class="data"><thead><tr><th>Element size (mm)</th>'
+            "<th>Max PEEQ, all nodes</th><th>Max PEEQ, away from constraints</th>"
+            "<th>Plastic state</th></tr></thead><tbody>"
+        )
+        for size, a, b, status, state in zip(
+            data["sizes_mm"], data["peeq_all_node"], data["peeq_away_from_constraints"],
+            data["peeq_away_status"], data["plastic_state"],
+        ):
+            a_cell = f"{a:.5g}" if a is not None else "-"
+            b_cell = f"{b:.5g}" if b is not None else f"n/a ({html.escape(str(status))})"
+            parts.append(
+                f"<tr><td>{size:g}</td><td>{a_cell}</td><td>{b_cell}</td>"
+                f"<td>{html.escape(str(state))}</td></tr>"
+            )
+        parts.append("</tbody></table>")
+        parts.append(f"<p><em>{html.escape(data['peeq_provisional_note'])}</em></p>")
+
     if data.get("displacement_plot_path"):
         parts.append(
             f'<img src="{html.escape(data["displacement_plot_path"])}" '
@@ -1064,6 +1120,11 @@ def _html_convergence(section: dict[str, Any] | None) -> str:
         parts.append(
             f'<img src="{html.escape(data["stress_plot_path"])}" '
             f'alt="Peak stress vs mesh size" class="render">'
+        )
+    if data.get("peeq_plot_path"):
+        parts.append(
+            f'<img src="{html.escape(data["peeq_plot_path"])}" '
+            f'alt="Plastic strain vs mesh size" class="render">'
         )
 
     return "\n".join(parts)

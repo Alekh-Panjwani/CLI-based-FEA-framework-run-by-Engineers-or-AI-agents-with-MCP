@@ -233,6 +233,39 @@ class ElasticStudyIsUnchanged(unittest.TestCase):
         self.assertIn("not recorded", text)
 
 
+class ReportSection(unittest.TestCase):
+    """viewing/report_writer's convergence section reads the manifest back."""
+
+    def test_plastic_study_adds_peeq_data_and_html(self):
+        from viewing import report_writer
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            _study(project, [5.0, 4.0, 3.0, 2.5], boundary_status={4.0: "unavailable"})
+            run_dir = run_layout.run_root(project, BASE_RUN)
+            section = report_writer._data_convergence(run_dir)
+            data = section["data"]
+            self.assertEqual(data["peeq_all_node"], [0.0100, 0.0125, 0.0160, 0.0200])
+            self.assertEqual(data["peeq_away_from_constraints"], [0.0090, None, 0.0104, 0.0105])
+            self.assertEqual(data["peeq_away_status"], ["ok", "unavailable", "ok", "ok"])
+            self.assertEqual(data["peeq_extrapolation_null_reason"], "not_ok_status")
+            self.assertTrue(data["peeq_plot_path"].endswith("convergence_peeq.png"))
+            self.assertIn("PROVISIONAL", section["narrative"]["detail"])
+            page = report_writer._html_convergence(section)
+            self.assertIn("Max PEEQ, away from constraints", page)
+            self.assertIn("n/a (unavailable)", page)
+            self.assertIn("convergence_peeq.png", page)
+
+    def test_elastic_study_report_data_has_no_peeq_keys(self):
+        from viewing import report_writer
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            _study(project, [5.0, 4.0, 3.0], plastic=False)
+            section = report_writer._data_convergence(run_layout.run_root(project, BASE_RUN))
+            self.assertFalse([k for k in section["data"] if "peeq" in k or "plastic" in k])
+            self.assertNotIn("Plastic", section["narrative"]["detail"])
+            self.assertNotIn("PEEQ", report_writer._html_convergence(section))
+
+
 class FailedEntryReason(unittest.TestCase):
 
     def test_invalid_plastic_result_gets_a_reason(self):
