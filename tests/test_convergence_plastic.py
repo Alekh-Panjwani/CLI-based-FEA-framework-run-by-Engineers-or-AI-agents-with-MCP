@@ -435,6 +435,13 @@ class ConvergedWordingNeedsMonotoneShrinkingSeries(unittest.TestCase):
         self.assertIn("HAS CONVERGED", detail)
         self.assertNotIn("NOT established", report)
 
+    def test_two_sizes_cannot_be_called_converged_C1(self):
+        values = {5.0: (0.0100, 0.0100), 4.0: (0.0125, 0.0101)}      # one change, 1 percent
+        report, detail = self._texts([5.0, 4.0], values)
+        for text in (report, detail):
+            self.assertNotIn("HAS CONVERGED", text)
+            self.assertIn("only two sizes: no trend can be judged", text)
+
     def test_last_change_beyond_threshold_is_not_settled_not_converged(self):
         values = {5.0: (0.01, 0.0100), 4.0: (0.02, 0.0110), 3.0: (0.03, 0.0120)}
         report, detail = self._texts([5.0, 4.0, 3.0], values)

@@ -1089,8 +1089,9 @@ def peeq_clean_assessment(records: list[dict[str, Any]]) -> dict[str, Any] | Non
                       monotone AND its successive changes never grow (the pre-fixed
                       gate's clause iii, applied to the printed claim);
       "provisional"   the last-step change is within PEEQ_TOLERANCE but the series is
-                      not monotone or its successive changes grow: convergence is NOT
-                      established ("why" lists the reasons);
+                      not monotone, its successive changes grow, or only two sizes are
+                      usable (no trend can be judged): convergence is NOT established
+                      ("why" lists the reasons);
       "not_settled"   the last-step change exceeds PEEQ_TOLERANCE.
     The last refinement is always the last TWO plastic records, named by size; a size
     in between with no usable B is never silently spanned (state "not_assessed").
@@ -1124,6 +1125,9 @@ def peeq_clean_assessment(records: list[dict[str, Any]]) -> dict[str, Any] | Non
     # Strictly: a later change larger than an earlier one counts as growth.
     grows = any(b > a for a, b in zip(magnitudes, magnitudes[1:]))
     why: list[str] = []
+    if len(values) < 3:
+        # One change only: monotone and non-growing hold by emptiness (CRITIC_3 C1).
+        why.append("only two sizes: no trend can be judged")
     if not monotone:
         why.append("the series is not monotone")
     if grows:
