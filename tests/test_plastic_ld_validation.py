@@ -268,6 +268,15 @@ class VerdictOrderTests(unittest.TestCase):
         with self.assertRaises(PipelineError):
             pv._resolve_tolerances({"nonsense": 1.0})
 
+    def test_the_f1_status_note_is_at_the_case_constants_verbatim(self):
+        """Amendment A10.1, checked by grep: the exact line, and the old 'filled in only from ... CALIBRATION_RESULT'."""
+        note = ("STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was "
+                "wrong (sin versus theta); fixed in round 2 (observable theta); tolerances stay UNSET until the "
+                "round-2 verification passes")
+        source = (REPO / "core/pipeline_config.py").read_text(encoding="utf-8")
+        self.assertIn("# " + note + "\n", source)
+        self.assertNotIn("filled in only from the Tester's CALIBRATION_RESULT", source)
+
     def test_the_shipped_tolerances_are_unset(self):
         for name in ("VALIDATION_PLASTIC_LD_DY_REL_TOL", "VALIDATION_PLASTIC_LD_DSIN_REL_TOL",
                      "VALIDATION_PLASTIC_LD_R_PP_TOL", "VALIDATION_PLASTIC_LD_C4_REL_TOL"):

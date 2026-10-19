@@ -53,7 +53,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from core import names, run_layout
+from core import names, pipeline_config, run_layout
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from tagging import run_record
@@ -75,6 +75,21 @@ VALIDATION_CASES = (
 )
 """The cases run.py can validate (kept in step with run.py's validators table;
 a test asserts it)."""
+
+PLASTIC_LD_TOLERANCE_CONSTANTS = (
+    "VALIDATION_PLASTIC_LD_DY_REL_TOL", "VALIDATION_PLASTIC_LD_DSIN_REL_TOL",
+    "VALIDATION_PLASTIC_LD_R_PP_TOL", "VALIDATION_PLASTIC_LD_C4_REL_TOL",
+)
+
+
+def available_cases_text() -> str:
+    """The 'available' list of the refusal message. cantilever_plastic_large_deflection is marked
+    PENDING while any of its four tolerance constants is None (UNSET: the case can give no verdict;
+    PREREG_2 amendment A10.2)."""
+    pending = any(getattr(pipeline_config, name) is None for name in PLASTIC_LD_TOLERANCE_CONSTANTS)
+    return ", ".join(
+        case + (" (PENDING, tolerances unset)" if pending and case == "cantilever_plastic_large_deflection" else "")
+        for case in VALIDATION_CASES)
 
 CONSTRAINT_KEYS = {"target", "dof"}
 FORCE_KEYS = {"target", "type", "vector", "offset"}
@@ -394,7 +409,7 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
             case = str(validation.get("case", "")).lower()
             if case not in VALIDATION_CASES:
                 problems.append(f"validation case {validation.get('case')!r} is not implemented; "
-                                f"available: {', '.join(VALIDATION_CASES)}.")
+                                f"available: {available_cases_text()}.")
             elif loads_ok:
                 mismatch = config_patch.check_validation_matches_loads(config["loads"], validation)
                 if mismatch:

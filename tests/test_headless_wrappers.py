@@ -183,6 +183,20 @@ class SetupConfigRefusesTests(unittest.TestCase):
         self.assertIn("disagrees with the load actually applied", str(self._refused(config)))
         self.assertIn("not implemented", str(self._refused(dict(GOOD, validation={"case": "magic"}))))
 
+    def test_the_available_cases_message_says_pending_while_the_plastic_ld_tolerances_are_unset(self):
+        """PREREG_2 amendment A10.2: message only. While any of the four constants is None the plastic
+        large-deflection case is listed as PENDING; once all are set the mark goes away."""
+        from core import pipeline_config as cfg
+        names_ = setup_config.PLASTIC_LD_TOLERANCE_CONSTANTS
+        self.assertTrue(all(getattr(cfg, n) is None for n in names_))      # as shipped
+        text = str(self._refused(dict(GOOD, validation={"case": "magic"})))
+        self.assertIn("cantilever_plastic_large_deflection (PENDING, tolerances unset)", text)
+        self.assertEqual(text.count("PENDING"), 1)                          # no other case is marked
+        with mock.patch.multiple(cfg, **{n: 0.01 for n in names_}):
+            self.assertNotIn("PENDING", setup_config.available_cases_text())
+        with mock.patch.multiple(cfg, **{n: 0.01 for n in names_[:3]}):     # one still unset
+            self.assertIn("PENDING", setup_config.available_cases_text())
+
     def test_an_existing_run_is_never_overwritten(self):
         setup_config.write_run_from_config(self.project, "r1", GOOD)
         before = run_layout.config_file(run_layout.run_root(self.project, "r1")).read_text(encoding="utf-8")
