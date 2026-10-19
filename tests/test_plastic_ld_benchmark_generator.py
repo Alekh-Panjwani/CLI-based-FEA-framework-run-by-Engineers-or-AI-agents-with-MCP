@@ -92,10 +92,10 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(spec["control_config"]["material"], gen.MATERIAL)
 
     def test_a_second_build_writes_nothing_and_deletes_nothing(self):
-        before = sorted(p.name for p in (self.project / "runs").iterdir())
+        before = sorted(p.name for p in run_layout.runs_dir(self.project).iterdir())
         again = gen.build_project(self.project, echo=lambda *_: None)
         self.assertEqual(again, [])
-        self.assertEqual(sorted(p.name for p in (self.project / "runs").iterdir()), before)
+        self.assertEqual(sorted(p.name for p in run_layout.runs_dir(self.project).iterdir()), before)
 
     def test_the_new_case_is_accepted_by_the_setup_registry(self):
         self.assertIn(gen.CASE, setup_config.VALIDATION_CASES)

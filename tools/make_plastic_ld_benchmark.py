@@ -21,7 +21,7 @@ DOCUMENTED DEVIATION from "agent runs go through the menu code paths": the menu'
 skeleton and the STEP copy are done here with core.project_files and a plain copy. Everything after
 that is the pipeline's own function. projects/ is not tracked (it is in .git/info/exclude): the project
 this script writes is untracked, the SCRIPT and the tag-manifest fixture
-(fixtures/plastic_ld_benchmark/tag_manifest.json, the manifest of the deleted benchmark, kept to prove
+(fixtures/plastic_ld_benchmark/deleted_benchmark_tags.manifest, the tag manifest of the deleted benchmark, kept to prove
 the regenerated tags are the same) are what is committed. The script never overwrites a run that
 exists and deletes nothing.
 
@@ -61,7 +61,7 @@ MATERIAL = "benchmark_plastic_finite_strain"
 STEP_NAME = "beam_400x20x20.step"
 STEP_SOURCE = PROJECT_ROOT / "tests" / "fixtures" / "step" / STEP_NAME
 STEP_SHA256 = "da3b16569f57315150f97b953cb20dc7a93b2afbc50e14c89e1e72908afbbbe8"   # git 84c925a^
-TAG_FIXTURE = PROJECT_ROOT / "fixtures" / "plastic_ld_benchmark" / "tag_manifest.json"
+TAG_FIXTURE = PROJECT_ROOT / "fixtures" / "plastic_ld_benchmark" / "deleted_benchmark_tags.manifest"
 TAG_FIXTURE_SHA256 = "3fd8fcd467bc58783e5bcab235a6f78bf45adf0060752cf7f348f28e087590e2"   # git 84c925a^
 
 LENGTH, WIDTH, HEIGHT, STATION = 400.0, 20.0, 20.0, 20.0
@@ -141,12 +141,14 @@ def build_project(project_dir: Path, only: list[str] | None = None, echo=print) 
     elif _sha256(target) != STEP_SHA256:
         raise PipelineError(f"{target} exists and is not the benchmark STEP; refusing to continue.")
     written: list[str] = []
-    runs_dir = project_dir / "runs"
+    from core import run_layout
+
+    runs_dir = run_layout.runs_dir(project_dir)
     for cell in cells():
         run = cell["run"]
         if only and run not in only:
             continue
-        if (runs_dir / run).exists():
+        if run_layout.run_root(project_dir, run).exists():
             echo(f"  Run {run} exists; left alone.")
             continue
         config = dict(cell["config"])
@@ -161,11 +163,13 @@ def build_project(project_dir: Path, only: list[str] | None = None, echo=print) 
 
 def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print) -> None:
     """Build the mesh of every run at its own element size with the headless mesh command."""
+    from core import run_layout
+
     for cell in cells():
         run = cell["run"]
         if only and run not in only:
             continue
-        state_file = Path(project_dir) / "runs" / run / "mesh" / "mesh_state.json"
+        state_file = run_layout.mesh_state_file(run_layout.run_root(project_dir, run))
         if state_file.is_file():
             echo(f"  Mesh of {run} exists; left alone.")
             continue
