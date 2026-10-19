@@ -208,6 +208,16 @@ class SetupConfigRefusesTests(unittest.TestCase):
         for case in setup_config.VALIDATION_CASES:
             self.assertIn(f'"{case}"', source)
 
+    def test_every_validator_in_run_py_is_in_the_validation_cases(self):
+        """The other direction: a case run.py can validate that setup_config would REFUSE is a case
+        nobody can configure (found while adding cantilever_plastic_large_deflection)."""
+        import re
+        source = (REPO / "run.py").read_text(encoding="utf-8")
+        block = source.split("validators = {", 1)[1].split("\n        }", 1)[0]
+        in_run_py = set(re.findall(r'"([a-z0-9_]+)":', block))
+        self.assertTrue(in_run_py)
+        self.assertEqual(in_run_py, set(setup_config.VALIDATION_CASES))
+
 
 class SetupCommandLineTests(unittest.TestCase):
     """The real command: no prompt, a non-zero exit and ONE message listing everything."""

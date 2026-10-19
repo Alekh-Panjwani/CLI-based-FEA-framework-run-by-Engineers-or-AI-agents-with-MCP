@@ -71,6 +71,7 @@ SYMMETRY_PLANES = ("XY", "YZ", "XZ")
 VALIDATION_CASES = (
     "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
     "bar_bilinear_plastic", "cantilever_plastic_increment", "bar_plastic_finite_strain",
+    "cantilever_plastic_large_deflection",
 )
 """The cases run.py can validate (kept in step with run.py's validators table;
 a test asserts it)."""

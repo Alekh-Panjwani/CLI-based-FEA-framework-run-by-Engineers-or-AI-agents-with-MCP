@@ -978,3 +978,91 @@ def _reported(numbers, parsed, ref_nl, p_cfg, length, x1, half_width, yc, zc, lo
         except PipelineError:
             continue
     numbers["stations"] = stations
+
+
+# --------------------------------------------------------------------------- #
+# What run.py injects and refuses (the wiring of the case)
+# --------------------------------------------------------------------------- #
+
+def _force_y(loads: list[dict[str, Any]], target: str) -> float:
+    """The y component summed over every force-type LOADS entry aimed at `target` (as run.py does
+    for the D11 case)."""
+    return sum(float(e["vector"][1]) for e in loads
+               if str(e.get("target", "")).upper() == target.upper()
+               and str(e.get("type", "")).lower() == "force")
+
+
+def refuse_bad_configuration(spec: dict[str, Any], constraints: list[dict[str, Any]],
+                             loads: list[dict[str, Any]], nlgeom: bool, plasticity: bool) -> None:
+    """Pre-solve refusals for the new case (PipelineError, nothing is solved): the role, the ANALYSIS
+    each role needs, a clamp target that is a real constraint, a non-zero force on the target. Called
+    by run.py before meshing or solving, so a mistake costs no solver time."""
+    role = str(spec.get("role", "")).lower()
+    if role not in ROLES:
+        raise PipelineError(
+            f"Validation case '{CASE}' needs VALIDATION['role'] to be one of {', '.join(ROLES)}; got "
+            f"{spec.get('role')!r}. The geometrically linear twin carries no VALIDATION block of this case.")
+    if not plasticity:
+        raise PipelineError(
+            f"Validation case '{CASE}' is only meaningful with plasticity switched on. Add ANALYSIS = "
+            f'{{"plasticity": True}} (and "nlgeom": True for the role plastic_nlgeom) to this run\'s '
+            f"configuration, with a material that has a plasticity curve.")
+    if role == "plastic_nlgeom" and not nlgeom:
+        raise PipelineError(
+            f"Validation case '{CASE}' with role 'plastic_nlgeom' needs BOTH plasticity and large "
+            f'deflection: ANALYSIS = {{"plasticity": True, "nlgeom": True}}.')
+    if role == "control" and nlgeom:
+        raise PipelineError(
+            f"Validation case '{CASE}' with role 'control' is the ELASTIC, geometrically linear control: "
+            f"ANALYSIS must have nlgeom False.")
+    clamp = str(spec.get("clamp_target", "")).upper()
+    if not clamp or clamp not in {str(c.get("target", "")).upper() for c in constraints}:
+        raise PipelineError(
+            f"Validation case '{CASE}': VALIDATION['clamp_target'] ({spec.get('clamp_target')!r}) is not the "
+            f"target of any CONSTRAINTS entry of this run.")
+    target = str(spec.get("target", "")).upper()
+    if not target or _force_y(loads, target) == 0.0:
+        raise PipelineError(
+            f"Validation case '{CASE}': this run has no non-zero force along y on VALIDATION['target'] "
+            f"({spec.get('target')!r}).")
+
+
+def _sibling_config(project_dir: Path, run_name: Any, target: str) -> dict[str, Any] | None:
+    """The twin's or the control's own configuration facts, read from THAT run's run_config.py;
+    None when the file is missing or unreadable (the validator then answers INCONCLUSIVE)."""
+    from core.config_loader import load_config_module
+    from solving.analysis_options import parse_analysis
+
+    if not run_name:
+        return None
+    path = run_layout.config_file(run_layout.run_root(project_dir, str(run_name)))
+    if not path.is_file():
+        return None
+    try:
+        module = load_config_module(path, "ld_sibling_run_config")
+        options = parse_analysis(getattr(module, "ANALYSIS", None))
+        return {"force_n": _force_y(list(getattr(module, "LOADS", [])), target),
+                "material": str(getattr(module, "MATERIAL", "")),
+                "plasticity": bool(options.plasticity), "nlgeom": bool(options.nlgeom)}
+    except Exception:  # noqa: BLE001 - an unreadable sibling is INCONCLUSIVE, never a crash
+        return None
+
+
+def complete_spec(spec: dict[str, Any], constraints: list[dict[str, Any]], loads: list[dict[str, Any]],
+                  nlgeom: bool, plasticity: bool, project_dir: Path) -> dict[str, Any]:
+    """The VALIDATION spec plus what the validator must take from the run's own files, never from the
+    VALIDATION block: nlgeom, plasticity, this run's force along y, the clamp's constrained DOFs, and
+    (role plastic_nlgeom) the twin's and the control's own configuration facts."""
+    out = dict(spec)
+    target = str(spec["target"]).upper()
+    clamp = str(spec["clamp_target"]).upper()
+    dofs: set[int] = set()
+    for entry in constraints:
+        if str(entry.get("target", "")).upper() == clamp:
+            dofs.update(int(d) for d in entry["dof"])
+    out.update(nlgeom=bool(nlgeom), plasticity=bool(plasticity), force_n=_force_y(loads, target),
+               clamp_dofs=sorted(dofs))
+    if str(spec.get("role", "")).lower() == "plastic_nlgeom":
+        out["twin_config"] = _sibling_config(project_dir, spec.get("twin_run"), target)
+        out["control_config"] = _sibling_config(project_dir, spec.get("control_run"), target)
+    return out

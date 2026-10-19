@@ -341,6 +341,13 @@ def _run_core(
         analysis_options, material_name, material_loader.has_plasticity(material)
     )
     refuse_unsupported(analysis_options, loads, symmetry_plane)
+    # The plasticity + large-deflection cantilever case is refused HERE, before meshing and solving,
+    # when its role, ANALYSIS, clamp target or load do not fit (no solver time is spent on a run
+    # whose validation could not be read). Only the new case name reaches this branch.
+    if validation_spec and str(validation_spec.get("case", "")).lower() == "cantilever_plastic_large_deflection":
+        from postprocessing import plastic_ld_validation as _ld_validation
+        _ld_validation.refuse_bad_configuration(
+            validation_spec, constraints, loads, analysis_options.nlgeom, analysis_options.plasticity)
     _kinds = [name for name, on in (("large deflection (nlgeom)", analysis_options.nlgeom),
                                     ("plasticity", analysis_options.plasticity)) if on]
     rec["analysis"] = ((" + ".join(_kinds) + f", max_increments {analysis_options.max_increments}")
@@ -411,7 +418,7 @@ def _run_core(
     rec.update(resource_check=preflight.summary(), nodes=f"{preflight.nodes:,}")
 
     # ---------------------------------------------------------------- solving
-    from postprocessing import clean_peeq, clean_stress, equilibrium, frd_parser, symmetry, validation
+    from postprocessing import clean_peeq, clean_stress, equilibrium, frd_parser, plastic_ld_validation, symmetry, validation
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage ---")
@@ -608,6 +615,8 @@ def _run_core(
             "bar_bilinear_plastic": validation.validate_bar_bilinear_plastic,
             "cantilever_plastic_increment": validation.validate_cantilever_plastic_increment,
             "bar_plastic_finite_strain": validation.validate_bar_plastic_finite_strain,
+            "cantilever_plastic_large_deflection":
+                plastic_ld_validation.validate_cantilever_plastic_large_deflection,
         }
         if case not in validators:
             raise PipelineError(
@@ -696,6 +705,13 @@ def _run_core(
                             if str(entry.get("target", "")).upper() == target_tag
                             and str(entry.get("type", "")).lower() == "force"
                         )
+        if case == "cantilever_plastic_large_deflection":
+            # nlgeom, plasticity, this run's force, the clamp DOFs and the twin's and control's own
+            # configuration facts come from the run's own files (the twin and control run_config.py,
+            # read here), never from the VALIDATION block. A missing sibling file leaves its key None,
+            # which the validator answers with INCONCLUSIVE.
+            spec = plastic_ld_validation.complete_spec(
+                spec, constraints, loads, analysis_options.nlgeom, analysis_options.plasticity, project_dir)
         result = validators[case](
             parsed=parsed,
             node_sets=node_sets,

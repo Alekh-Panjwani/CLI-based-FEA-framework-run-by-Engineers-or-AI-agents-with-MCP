@@ -703,5 +703,93 @@ class InpReader(unittest.TestCase):
             self.assertFalse(pv.read_inp_facts(path)["nlgeom"])
 
 
+# --------------------------------------------------------------------------- #
+# The wiring helpers run.py calls
+# --------------------------------------------------------------------------- #
+
+CONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3]}]
+
+
+def loads_for(force):
+    return [{"target": "LOAD_FACE", "type": "force", "vector": [0, force, 0]}]
+
+
+def write_config(project, name, force, nlgeom, material="benchmark_plastic_finite_strain", plasticity=True):
+    root = run_layout.run_root(project, name)
+    root.mkdir(parents=True, exist_ok=True)
+    analysis = {"plasticity": plasticity, "nlgeom": nlgeom}
+    run_layout.config_file(root).write_text(
+        f"MATERIAL = {material!r}\nCONSTRAINTS = {CONSTRAINTS!r}\nLOADS = {loads_for(force)!r}\n"
+        f"ANALYSIS = {analysis!r}\n", encoding="utf-8")
+
+
+class WiringHelpers(unittest.TestCase):
+    def spec(self, **over):
+        s = {"case": pv.CASE, "role": "plastic_nlgeom", "target": "LOAD_FACE", "clamp_target": "FIXED_END",
+             "direction": 1, "force": -350.0, "length": L, "width": B, "height": H, "station": 20.0,
+             "slab_half_width": 4.0, "control_run": "ctl", "twin_run": "lin"}
+        s.update(over)
+        return s
+
+    def test_refusals_before_any_solve(self):
+        ok = (self.spec(), CONSTRAINTS, loads_for(-350.0), True, True)
+        pv.refuse_bad_configuration(*ok)                                         # fine
+        for kwargs, word in (
+                ({"spec": self.spec(role="plastic_lin")}, "role"),
+                ({"nlgeom": False}, "BOTH plasticity and large deflection"),
+                ({"plasticity": False}, "plasticity switched on"),
+                ({"spec": self.spec(clamp_target="ELSEWHERE")}, "clamp_target"),
+                ({"loads": loads_for(0.0)}, "non-zero force"),
+                ({"spec": self.spec(role="control"), "nlgeom": True}, "ELASTIC")):
+            args = {"spec": ok[0], "constraints": ok[1], "loads": ok[2], "nlgeom": ok[3], "plasticity": ok[4]}
+            args.update(kwargs)
+            with self.assertRaises(PipelineError, msg=word) as ctx:
+                pv.refuse_bad_configuration(**args)
+            self.assertIn(word, str(ctx.exception))
+
+    def test_complete_spec_reads_twin_and_control_from_their_own_run_configs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "p"
+            write_config(project, "nl", -350.0, True)
+            write_config(project, "lin", -350.0, False)
+            write_config(project, "ctl", -40.0, False)
+            spec = pv.complete_spec(self.spec(), CONSTRAINTS, loads_for(-350.0), True, True, project)
+            self.assertEqual(spec["force_n"], -350.0)
+            self.assertEqual(spec["clamp_dofs"], [1, 2, 3])
+            self.assertEqual(spec["twin_config"], {"force_n": -350.0, "material": "benchmark_plastic_finite_strain",
+                                                   "plasticity": True, "nlgeom": False})
+            self.assertEqual(spec["control_config"]["force_n"], -40.0)
+            # a missing or unreadable sibling leaves None, never a made-up value
+            (run_layout.config_file(run_layout.run_root(project, "lin"))).write_text("this is not python (", encoding="utf-8")
+            spec = pv.complete_spec(self.spec(), CONSTRAINTS, loads_for(-350.0), True, True, project)
+            self.assertIsNone(spec["twin_config"])
+            spec = pv.complete_spec(self.spec(twin_run="gone"), CONSTRAINTS, loads_for(-350.0), True, True, project)
+            self.assertIsNone(spec["twin_config"])
+
+    def test_the_whole_chain_from_config_files_to_the_report_files_content(self):
+        """run_config files -> complete_spec -> validator -> report text and strict JSON (the same
+        calls run.py makes), on synthetic fields. The solved files and the exit code are not reached."""
+        project = Project(350.0)
+        try:
+            write_config(project.dir, "nl", -350.0, True)
+            write_config(project.dir, "lin", -350.0, False)
+            write_config(project.dir, "ctl", -40.0, False)
+            spec = pv.complete_spec(self.spec(slab_half_width=ELEMENT_SIZE), CONSTRAINTS, loads_for(-350.0), True,
+                                    True, project.dir)
+            result = pv.validate_cantilever_plastic_large_deflection(
+                project.nl, NODE_SETS, spec, MATERIAL, project_dir=project.dir, run_dir=project.run_dir,
+                tolerances=TOL_OK)
+            self.assertEqual(result.state, "pass", msg=result.reason)
+            json.dumps(result.as_data(), allow_nan=False)
+            self.assertTrue(result.report().strip())
+            # as shipped (tolerances unset) the same run gives no verdict and a non-passing result
+            shipped = pv.validate_cantilever_plastic_large_deflection(
+                project.nl, NODE_SETS, spec, MATERIAL, project_dir=project.dir, run_dir=project.run_dir)
+            self.assertEqual(shipped.state, "inconclusive")
+            self.assertFalse(shipped.passed)
+        finally:
+            project.close()
+
+
 if __name__ == "__main__":
     unittest.main()
