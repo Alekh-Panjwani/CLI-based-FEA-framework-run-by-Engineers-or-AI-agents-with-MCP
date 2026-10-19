@@ -279,6 +279,18 @@ class FiniteStrainLaw:
         return float(np.interp(m, self._ms, self._ks))
 
 
+_FS_CACHE: dict[tuple, "FiniteStrainLaw"] = {}
+
+
+def finite_strain_variant(base: SectionLaw) -> FiniteStrainLaw:
+    """The finite-strain sensitivity law of `base`, built once per section law (the table build
+    costs about a second)."""
+    key = (base.E, base.sy, base.H, base.b, base.h)
+    if key not in _FS_CACHE:
+        _FS_CACHE[key] = FiniteStrainLaw(base)
+    return _FS_CACHE[key]
+
+
 # --------------------------------------------------------------------------- #
 # Root finding (monotone increasing function, refusal means "too large")
 # --------------------------------------------------------------------------- #
