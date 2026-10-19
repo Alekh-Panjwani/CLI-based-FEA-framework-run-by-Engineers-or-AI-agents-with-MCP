@@ -163,6 +163,56 @@ class ReferenceLimitsTests(unittest.TestCase):
             ref.large_deflection_from_station(350.0, L, 0.0, short_table, KGA)
 
 
+class Prereg2OracleTests(unittest.TestCase):
+    """PREREG_2 section 8.1: the Tester's independent numpy reference (tref.py, oracle2_output.txt)
+    for the twin rotation observable d_theta. Hard-coded digits; no FE number. PROVISIONAL."""
+
+    # (function, force, start angle, d_theta, phi_tip, dy, d_sin)
+    ORACLE = (
+        ("lin", 350.0, 0.035, 0.240550998, 0.275550998, 80.79075422, 0.237084335),
+        ("lin", 400.0, 0.04, 0.298822572, 0.338822572, 98.42626193, 0.292387501),
+        ("lin", 250.0, 0.02, 0.131306448, 0.151306448, 44.82525043, 0.130731116),
+        ("nl", 350.0, 0.03, 0.229505969, 0.259505969, 75.32543820, 0.226607594),
+        ("nl", 400.0, 0.04, 0.279185617, 0.319185617, 92.11588250, 0.273804081),
+    )
+
+    def test_the_oracle_numbers(self):
+        for kind, p, start, d_theta, phi_tip, dy, d_sin in self.ORACLE:
+            fn = ref.linear_twin_from_station if kind == "lin" else ref.large_deflection_from_station
+            r = fn(p, 380.0, start, law(), KGA)
+            msg = f"{kind} {p} N"
+            self.assertAlmostEqual(r["d_theta"] / d_theta, 1.0, delta=1e-6, msg=msg)
+            self.assertAlmostEqual(r["phi_tip"] / phi_tip, 1.0, delta=1e-6, msg=msg)
+            self.assertAlmostEqual(r["d_sin"] / d_sin, 1.0, delta=1e-6, msg=msg)
+            self.assertAlmostEqual(r["dy"] / dy, 1.0, delta=5e-6, msg=msg)
+
+    def test_d_theta_is_phi_tip_minus_the_start_angle(self):
+        for fn in (ref.linear_twin_from_station, ref.large_deflection_from_station):
+            r = fn(350.0, 380.0, 0.03, law(), KGA)
+            self.assertAlmostEqual(r["d_theta"], r["phi_tip"] - 0.03, places=12)
+
+    def test_the_twin_d_theta_does_not_depend_on_the_start_angle_but_its_dy_does(self):
+        a = ref.linear_twin_from_station(350.0, 380.0, 0.0, law(), KGA)
+        b = ref.linear_twin_from_station(350.0, 380.0, 0.05, law(), KGA)
+        self.assertAlmostEqual(a["d_theta"], b["d_theta"], places=14)
+        self.assertAlmostEqual(b["dy"] - a["dy"], 0.05 * 380.0, places=9)        # theta1 x Lrem, no asin
+
+    def test_the_twin_start_angle_is_theta_not_a_sine(self):
+        """Mutation guard: asin of the start angle would move dy by (asin(t) - t) x Lrem."""
+        t = 0.035
+        r = ref.linear_twin_from_station(350.0, 380.0, t, law(), KGA)
+        wrong = ref.linear_twin_from_station(350.0, 380.0, math.asin(t), law(), KGA)
+        self.assertGreater(abs(wrong["dy"] / r["dy"] - 1.0), 3e-5)
+        self.assertAlmostEqual(r["dy"] / 80.79075422, 1.0, delta=5e-6)
+
+    def test_the_status_note_is_in_the_twin_docstring_verbatim(self):
+        note = ("STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable "
+                "was wrong (sin versus theta); fixed in round 2 (observable theta); tolerances stay UNSET until "
+                "the round-2 verification passes")
+        self.assertIn(note, ref.linear_twin_from_station.__doc__)
+        self.assertIn("REFERENCE-ONLY", ref.linear_twin_from_station.__doc__)
+
+
 class PreregCrossCheckTests(unittest.TestCase):
     """Numbers the Tester computed with an independent numpy reference BEFORE any FE result
     (PREREG_1 1.7 and 1.6, with PREREG_1_AMENDMENT_1)."""

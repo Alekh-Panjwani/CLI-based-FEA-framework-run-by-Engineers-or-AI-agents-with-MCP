@@ -393,6 +393,7 @@ def large_deflection_from_station(force: float, remaining_length: float, start_a
         dy_bending, dy_shear
         phi_tip     tip tangent angle (rad); sin_tip = sin(phi_tip)
         d_sin       sin(phi_tip) - sin(start_angle)
+        d_theta     phi_tip - start_angle (PREREG_2: the rotation observable of C3.e_Rs)
         moment_start  moment at the station (N mm); x_advance = moment_start/force (mm)
     """
     p = float(force)
@@ -416,6 +417,7 @@ def large_deflection_from_station(force: float, remaining_length: float, start_a
             f"{abs(s - lrem):.3g} mm).")
     return {"dy": y + ysh, "dy_bending": y, "dy_shear": ysh, "phi_tip": phi_t,
             "sin_tip": math.sin(phi_t), "d_sin": math.sin(phi_t) - math.sin(phi1),
+            "d_theta": phi_t - phi1,
             "moment_start": m1, "x_advance": m1 / p}
 
 
@@ -481,8 +483,21 @@ def _kappa_integral(law, m_hi: float, weight: Callable[[float], float], m_lo: fl
 def linear_twin_from_station(force: float, remaining_length: float, start_angle: float,
                              law, shear_kga: float) -> dict[str, float]:
     """The geometrically linear (small-angle, undeformed lever arm) beam beyond a station: the
-    same section law, M = P (L - X). Returns dy (bending + shear), phi_tip = start_angle +
-    integral kappa dX, sin_tip, d_sin = sin(phi_tip) - sin(start_angle), moment_start."""
+    same section law, M = P (L - X). `start_angle` is THETA1 of the twin (rad): the eta
+    coefficient of u_x of the twin's station fit, taken as it is. It is NOT asin of that
+    coefficient (a geometrically linear field carries theta, not sin theta in that
+    coefficient; PREREG_2 section 2).
+
+    Returns dy (bending + shear), phi_tip = start_angle + d_theta, sin_tip, moment_start and
+
+        d_theta   d_phi = (1/P) integral kappa dM = phi_tip - start_angle (the section
+                  rotation increment; independent of the start angle). THE rotation
+                  observable of the twin that the validator compares with an FE twin.
+        d_sin     sin(phi_tip) - sin(start_angle): REFERENCE-ONLY (effect sizes of the
+                  ceilings); NOT comparable with an FE twin, whose rotation is theta.
+
+    STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was wrong (sin versus theta); fixed in round 2 (observable theta); tolerances stay UNSET until the round-2 verification passes
+    PROVISIONAL. Do not set tolerances by hand."""
     p, lrem, phi1 = float(force), float(remaining_length), float(start_angle)
     m1 = p * lrem
     d_phi = _kappa_integral(law, m1, lambda m: 1.0) / p
@@ -490,7 +505,8 @@ def linear_twin_from_station(force: float, remaining_length: float, start_angle:
     shear = p * lrem / shear_kga
     phi_tip = phi1 + d_phi
     return {"dy": bend + shear, "dy_bending": bend, "dy_shear": shear, "phi_tip": phi_tip,
-            "sin_tip": math.sin(phi_tip), "d_sin": math.sin(phi_tip) - math.sin(phi1),
+            "sin_tip": math.sin(phi_tip), "d_theta": d_phi,
+            "d_sin": math.sin(phi_tip) - math.sin(phi1),      # reference-only, see the docstring
             "moment_start": m1}
 
 
