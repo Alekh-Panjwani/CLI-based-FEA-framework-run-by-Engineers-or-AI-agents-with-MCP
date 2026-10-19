@@ -399,3 +399,74 @@ applied to an UNYIELDED (elastic) control run's strain deviation against H1
 reduced to its own elastic form (lambda = exp(sigma/E), no plastic term) -
 see validate_bar_plastic_finite_strain's docstring for why the elastic
 control skips identity (ii) (no table value exists below yield)."""
+
+
+# --------------------------------------------------------------------------- #
+# Plasticity + large deflection on a cantilever: validation case
+# "cantilever_plastic_large_deflection" (plastic-cantilever-gate-and-tolerances loop)
+# --------------------------------------------------------------------------- #
+#
+# The clauses, the tolerance rule and the verdict order are fixed by the Tester's PREREG_1
+# (Testing Reports/agent_loops/2026-10-17_plastic-cantilever-gate-and-tolerances/). THE FOUR
+# CALIBRATED TOLERANCES BELOW SHIP AS None (UNSET): the validator then prints every error, gives
+# no verdict (INCONCLUSIVE, "tolerance ... UNSET - NO VERDICT") and can never pass. They are
+# filled in only from the Tester's CALIBRATION_RESULT, by the rule tol = ceil_to_0.05_percent(
+# max(3 W, floor)) over the calibration cells (k = 3 is a convention, not a statistical bound),
+# and only if they do not exceed the discrimination ceiling the validator computes at run time.
+# PROVISIONAL: one platform (macOS arm64, CalculiX 2.23), one geometry.
+
+VALIDATION_PLASTIC_LD_DY_REL_TOL = None
+"""UNSET (PROVISIONAL). Relative tolerance of the beyond-station tip displacement dy against the
+reference, clause C2. A fraction (0.01 = 1 percent)."""
+
+VALIDATION_PLASTIC_LD_DSIN_REL_TOL = None
+"""UNSET (PROVISIONAL). Relative tolerance of d(sin theta) between station and tip, clause C2."""
+
+VALIDATION_PLASTIC_LD_R_PP_TOL = None
+"""UNSET (PROVISIONAL). Tolerance of the within-pair nlgeom effect, clause C3, in absolute
+FRACTION points (0.006 = 0.6 percentage points); shared by dy and d(sin)."""
+
+VALIDATION_PLASTIC_LD_C4_REL_TOL = None
+"""UNSET (PROVISIONAL). Relative tolerance of the elastic control against beam theory with
+shear, clause C4. Must not exceed VALIDATION_PLASTIC_LD_C4_CAP."""
+
+VALIDATION_PLASTIC_LD_C4_CAP = 0.01
+"""PREREG 4.1: the control tolerance is never looser than the existing D11 control constant
+(VALIDATION_PLASTIC_CANTILEVER_CONTROL_REL_TOL, 1 percent). A larger C4 tolerance is refused."""
+
+VALIDATION_PLASTIC_LD_FORCE_REL_TOL = 1e-4
+"""Clause C1F, | |sum RF_y| - F_cfg | / F_cfg. An ASSUMED floor, not measured for this case: the
+D12 force constant (VALIDATION_FINITE_STRAIN_FORCE_REL_TOL, worst bar value 1.388e-5), and the
+existing equilibrium residuals of solved runs (<= 2.3e-6). PROVISIONAL."""
+
+VALIDATION_PLASTIC_LD_C1_FRACTION = 1.0 / 3.0
+"""Clause C1 tolerance = this fraction of the lever-arm effect (L - x_tip_ref)/x_tip_ref, with the
+reference x_tip at the run's load (PREREG 2.5; 0.24 to 1.09 percent at 250 to 400 N)."""
+
+VALIDATION_PLASTIC_LD_C1_MIN_TOL = 1e-4
+"""A C1 tolerance below this cannot be resolved (the .frd quantisation and the face-mean scatter):
+the clause is not gateable and the verdict is INCONCLUSIVE."""
+
+VALIDATION_PLASTIC_LD_MIN_REACTION_FRACTION = 0.5
+"""|sum RF_y| below this fraction of the configured force: the reaction data cannot support C1."""
+
+VALIDATION_PLASTIC_LD_STATION_MM = 20.0
+"""The gating station x1 (PREREG 2.2). Stations 30, 40 and 60 mm are reported only."""
+
+VALIDATION_PLASTIC_LD_MIN_NODES = 30
+"""Minimum node count of the slab and of the end face for the estimator (PREREG C0)."""
+
+VALIDATION_PLASTIC_LD_CONTROL_MAX_MOMENT_FRACTION = 0.8
+"""The elastic control's reference moment at the station, F Lrem, must not exceed this fraction of
+the yield moment My (C0)."""
+
+VALIDATION_PLASTIC_LD_CONTROL_MAX_PEEQ = 1e-6
+"""The elastic control's FE maximum PEEQ must stay below this (C0)."""
+
+VALIDATION_PLASTIC_LD_YIELD_MOMENT_FACTOR = 1.2
+"""The nlgeom run counts as yielded when the reference moment at x1 is at least this multiple
+of My (C0)."""
+
+VALIDATION_PLASTIC_LD_DISCRIMINATION_K = 3.0
+"""A gated tolerance must not exceed min(nlgeom effect, smallest break) / K at the run's load
+(PREREG 4.3), computed at run time by the validator."""
