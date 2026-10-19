@@ -855,6 +855,78 @@ class LinearTwinFieldChecks(unittest.TestCase):
         self.check_load(400.0, 1.5)
 
 
+class RsToleranceSharingPins(unittest.TestCase):
+    """PREREG_2 section 4.1: e_R and e_Rs SHARE ONE tolerance (tol R, 0.6 pp) and ONE ceiling (the R
+    ceiling); e_dsin has its own tolerance and its own d(sin) ceiling. Kills the mutant 'tolerance
+    sharing split' (C3.e_Rs gated with tol['ds'] and the d(sin) ceiling). The tolerance constants are
+    patched INSIDE each test (the shipped values are not what is pinned here)."""
+
+    PATCH = {"VALIDATION_PLASTIC_LD_DY_REL_TOL": 0.006, "VALIDATION_PLASTIC_LD_DSIN_REL_TOL": 0.004,
+             "VALIDATION_PLASTIC_LD_R_PP_TOL": 0.006, "VALIDATION_PLASTIC_LD_C4_REL_TOL": 0.003}
+
+    @staticmethod
+    def project_with_twin_tip_scaled(p, factor):
+        """A project whose linear twin's tip rotation is scaled by `factor`: only the twin's d(theta)
+        changes, so only e_Rs moves (e_R reads dy, e_dsin reads the nl run)."""
+        project = Project(p)
+        _, lin = fields(p)
+        lin2 = {k: v.copy() for k, v in lin.items()}
+        tip = lin2["coordinates"][:, 0] == L
+        lin2["displacement"][tip, 0] *= factor
+        write_run(project.dir, "lin", lin2, inp=inp_text())
+        return project
+
+    def run_patched(self, project, **patch):
+        values = dict(self.PATCH)
+        values.update({f"VALIDATION_PLASTIC_LD_{k}": v for k, v in patch.items()})
+        with mock.patch.multiple(cfg, **values):
+            return project.validate(tolerances=None)               # None: the validator reads cfg
+
+    def test_e_rs_between_04_and_06_pp_is_judged_against_tol_r_not_the_dsin_tolerance(self):
+        project = self.project_with_twin_tip_scaled(350.0, 0.995)
+        self.addCleanup(project.close)
+        r = self.run_patched(project)
+        c = checks_by_name(r)
+        self.assertTrue(0.004 < abs(c["C3.e_Rs"].error) < 0.006, msg=c["C3.e_Rs"].error)   # 0.4 to 0.6 pp
+        self.assertAlmostEqual(c["C3.e_Rs"].tolerance, 0.006)          # tol R, not tol dsin (0.004)
+        self.assertEqual(c["C3.e_Rs"].status, "met")
+        self.assertEqual(c["C3.e_R"].status, "met")                    # e_R is not moved by the twin tip
+        self.assertEqual(c["C2.e_dsin"].status, "met")
+        self.assertAlmostEqual(c["C2.e_dsin"].tolerance, 0.004)
+        self.assertEqual(r.state, "pass", msg=r.reason)
+        # moving the d(sin) tolerance alone leaves e_Rs untouched; moving tol R to the dsin value changes it
+        other = checks_by_name(self.run_patched(project, DSIN_REL_TOL=0.0035))["C3.e_Rs"]
+        self.assertEqual((other.status, other.tolerance), ("met", 0.006))
+        moved = checks_by_name(self.run_patched(project, R_PP_TOL=0.004))
+        self.assertEqual(moved["C3.e_Rs"].status, "missed")
+        self.assertAlmostEqual(moved["C3.e_Rs"].tolerance, 0.004)
+        self.assertEqual(moved["C3.e_R"].tolerance, 0.004)             # e_R and e_Rs share the one tolerance
+
+    def test_e_rs_above_tol_r_is_a_miss_whatever_the_dsin_tolerance_is(self):
+        project = self.project_with_twin_tip_scaled(350.0, 0.995)
+        self.addCleanup(project.close)
+        c = checks_by_name(self.run_patched(project, R_PP_TOL=0.0045, DSIN_REL_TOL=0.0065))
+        self.assertEqual(c["C3.e_Rs"].status, "missed")                # 0.55 pp > 0.45 pp, a loose dsin tolerance does not help
+        self.assertAlmostEqual(c["C3.e_Rs"].tolerance, 0.0045)
+
+    def test_e_rs_uses_the_r_ceiling_not_the_dsin_ceiling(self):
+        """At 250 N the ceilings are R 0.4750 percent and d(sin) 0.5814 percent: a tolerance between them is
+        above the R ceiling (not gateable, with the R value in the text) and must not be accepted for e_Rs."""
+        project = Project(250.0)
+        self.addCleanup(project.close)
+        r = self.run_patched(project, R_PP_TOL=0.0050, DSIN_REL_TOL=0.0040)
+        self.assertAlmostEqual(r.ceilings["R"], 0.00474993, places=7)
+        self.assertAlmostEqual(r.ceilings["d_sin"], 0.00581402, places=7)
+        c = checks_by_name(r)
+        self.assertEqual(c["C3.e_Rs"].status, "not_gateable")
+        self.assertIn("0.4750", c["C3.e_Rs"].detail)
+        self.assertNotIn("0.5814", c["C3.e_Rs"].detail)
+        self.assertEqual(c["C3.e_R"].status, "not_gateable")
+        self.assertEqual(c["C2.e_dsin"].status, "met")                 # its own ceiling is open
+        inside = checks_by_name(self.run_patched(project, R_PP_TOL=0.0045, DSIN_REL_TOL=0.0040))
+        self.assertEqual(inside["C3.e_Rs"].status, "met")              # below the R ceiling: gateable
+
+
 class TwinAndControlFiles(unittest.TestCase):
     """Real-file C0 checks on the twin and control (their saved results and solved .inp)."""
 
