@@ -410,9 +410,10 @@ control skips identity (ii) (no table value exists below yield)."""
 # (Testing Reports/agent_loops/2026-10-17_plastic-cantilever-gate-and-tolerances/). THE FOUR
 # CALIBRATED TOLERANCES BELOW SHIP AS None (UNSET): the validator then prints every error, gives
 # no verdict (INCONCLUSIVE, "tolerance ... UNSET - NO VERDICT") and can never pass. They are
-# filled in only from the Tester's CALIBRATION_RESULT, by the rule tol = ceil_to_0.05_percent(
-# max(3 W, floor)) over the calibration cells (k = 3 is a convention, not a statistical bound),
-# and only if they do not exceed the discrimination ceiling the validator computes at run time.
+# STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was wrong (sin versus theta); fixed in round 2 (observable theta); tolerances stay UNSET until the round-2 verification passes
+# PROVISIONAL. Do not set tolerances by hand. (When set, the values come only from PREREG_2 section 4:
+# tol = ceil_to_0.05_percent(max(3 W, floor)), k = 3 a convention, not a statistical bound, and only if
+# they do not exceed the discrimination ceiling the validator computes at run time.)
 # PROVISIONAL: one platform (macOS arm64, CalculiX 2.23), one geometry.
 
 VALIDATION_PLASTIC_LD_DY_REL_TOL = None
@@ -424,7 +425,7 @@ VALIDATION_PLASTIC_LD_DSIN_REL_TOL = None
 
 VALIDATION_PLASTIC_LD_R_PP_TOL = None
 """UNSET (PROVISIONAL). Tolerance of the within-pair nlgeom effect, clause C3, in absolute
-FRACTION points (0.006 = 0.6 percentage points); shared by dy and d(sin)."""
+FRACTION points (0.006 = 0.6 percentage points); shared by e_R (dy) and e_Rs (d(theta), PREREG_2)."""
 
 VALIDATION_PLASTIC_LD_C4_REL_TOL = None
 """UNSET (PROVISIONAL). Relative tolerance of the elastic control against beam theory with
