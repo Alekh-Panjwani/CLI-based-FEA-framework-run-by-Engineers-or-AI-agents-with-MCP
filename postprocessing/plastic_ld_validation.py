@@ -55,6 +55,10 @@ from postprocessing import plastic_ld_reference as ref
 log = get_logger(__name__)
 
 CASE = "cantilever_plastic_large_deflection"
+# validation_report.json field (PREREG_2 amendment A1.2): the rotation observable of clause C3.e_Rs
+C3_ROTATION_OBSERVABLE = "theta"
+# label of the one number that still uses the PREREG_1 twin d(sin) (reported, never an error line)
+DEFECTIVE_LABEL = "defective for a linear twin, reported only"
 ROLES = ("plastic_nlgeom", "control")
 TET_TYPES = ("C3D4", "C3D10")
 
@@ -217,12 +221,16 @@ class PlasticLargeDeflectionResult:
         for key, label in (("dy_fe_nl_mm", "dy FE (nl) beyond x1, mm"), ("dy_ref_nl_mm", "dy reference (nl), mm"),
                            ("dsin_fe_nl", "d(sin) FE (nl)"), ("dsin_ref_nl", "d(sin) reference (nl)"),
                            ("dy_fe_lin_mm", "dy FE (lin twin), mm"), ("dy_ref_lin_mm", "dy reference (lin), mm"),
-                           ("dsin_fe_lin", "d(sin) FE (lin twin)"), ("dsin_ref_lin", "d(sin) reference (lin)"),
                            ("twin_e_dy", "twin's own e_dy vs the linear reference"),
-                           ("twin_e_dsin", "twin's own e_dsin vs the linear reference"),
+                           ("theta1_fe_lin", "theta1 FE (lin twin; the eta coefficient IS theta), rad"),
+                           ("dtheta_fe_lin", "d(theta) FE (lin twin), rad"), ("dtheta_ref_lin", "d(theta) reference (lin), rad"),
+                           ("twin_e_dtheta", "twin's own e_dtheta"),
+                           ("dtheta_fe_nl", "d(theta) FE (nl), rad"), ("dtheta_ref_nl", "d(theta) reference (nl), rad"),
+                           ("nl_e_dtheta", "nl run's own e_dtheta"),
                            ("plastic_zone_length_ref_mm", "plastic zone length (reference), mm"),
                            ("R_fe", "R FE (nl/lin - 1)"), ("R_ref", "R reference"),
-                           ("Rs_fe", "R(sin) FE"), ("Rs_ref", "R(sin) reference"),
+                           ("Rs_fe", "R(theta) FE"), ("Rs_ref", "R(theta) reference"),
+                           ("e_Rs_sin_defective", f"PREREG_1 d(sin) R-difference: {DEFECTIVE_LABEL}"),
                            ("D_fe_control_mm", "control D_FE, mm"), ("D_ref_control_mm", "control D beam+shear, mm"),
                            ("M0_nmm", "clamp moment M0, N mm"), ("sum_rf_y_n", "sum RF_y, N"),
                            ("x_tip_fit_mm", "x_tip from the tip fit, mm"), ("x_tip_ref_mm", "x_tip reference, mm"),
@@ -238,7 +246,7 @@ class PlasticLargeDeflectionResult:
             if key in n and n[key] is not None:
                 v = n[key]
                 if key in ("whole_tip_y_error", "whole_tip_sin_error", "R_fe", "R_ref", "Rs_fe", "Rs_ref",
-                           "twin_e_dy", "twin_e_dsin"):
+                           "twin_e_dy", "twin_e_dtheta", "nl_e_dtheta", "e_Rs_sin_defective"):
                     out.append((label, _pct(v)))
                 else:
                     out.append((label, _fmt(v)))
@@ -263,6 +271,9 @@ class PlasticLargeDeflectionResult:
             "reason": self.reason,
             "scope": SCOPE_SENTENCE,
             "provisional": True,
+            # PREREG_2 amendment A1.2: Rs_fe / Rs_ref / e_Rs of this report are d(theta) ratios. A report without
+            # this field (round 1) holds d(sin) ratios under the same key names and is superseded.
+            **({"c3_rotation_observable": C3_ROTATION_OBSERVABLE} if self.role == "plastic_nlgeom" else {}),
             "checks": [{"name": c.name, "kind": c.kind, "status": c.status, "detail": c.detail,
                         "error": c.error, "tolerance": c.tolerance, "ceiling": c.ceiling}
                        for c in self.checks],
@@ -771,17 +782,30 @@ def validate_cantilever_plastic_large_deflection(
     # twin pose and the pair
     twin_parsed = twin.get("parsed")
     ref_lin = None
+    old_twin_ds_fe = old_twin_ds_ref = None      # reported-only PREREG_1 formula, see below
     if twin_parsed is not None and twin.get("config_force") is not None:
         try:
             t_sign = 1.0 if float(twin["config_force"]) > 0 else -1.0
             t_st, t_tip, dy_lin_fe, ds_lin_fe = _station_pose_numbers(twin_parsed, x1, half_width, yc, zc,
                                                                       t_sign, face_ids)
-            phi1_lin = math.asin(max(-1.0, min(1.0, t_st["sin_theta"])))
-            ref_lin = ref.linear_twin_from_station(abs(float(twin["config_force"])), lrem, phi1_lin, law, kga)
-            numbers.update(dy_fe_lin_mm=dy_lin_fe, dsin_fe_lin=ds_lin_fe, dy_ref_lin_mm=ref_lin["dy"],
-                           dsin_ref_lin=ref_lin["d_sin"], sin_theta1_fe_lin=t_st["sin_theta"],
+            # TWIN: geometrically linear field; this eta coefficient of u_x IS theta (not a sine); the dict key
+            # keeps its name 'sin_theta' because it is shared with the nl role; no asin, no clip
+            coef_st_lin = t_st["sin_theta"]
+            coef_tip_lin = t_tip["sin_theta"]
+            theta1_lin = coef_st_lin
+            dth_fe_lin = coef_tip_lin - coef_st_lin
+            ref_lin = ref.linear_twin_from_station(abs(float(twin["config_force"])), lrem, theta1_lin, law, kga)
+            numbers.update(dy_fe_lin_mm=dy_lin_fe, dy_ref_lin_mm=ref_lin["dy"],
+                           theta1_fe_lin=theta1_lin, dtheta_fe_lin=dth_fe_lin, dtheta_ref_lin=ref_lin["d_theta"],
                            twin_e_dy=_safe_ratio_error(dy_lin_fe, ref_lin["dy"]),
-                           twin_e_dsin=_safe_ratio_error(ds_lin_fe, ref_lin["d_sin"]))
+                           twin_e_dtheta=_safe_ratio_error(dth_fe_lin, ref_lin["d_theta"]))
+            # reported only: the PREREG_1 formula (twin coefficient read as a sine, asin start); DEFECTIVE
+            # for a linear twin, never gated and never an error line (amendment A1.4)
+            # (the PREREG_1 twin reference d(sin) = sin(asin(c1) + d_theta) - c1; d_theta does not depend on the
+            # start angle, so no second call of the reference function is made and the spy of the tests sees one)
+            phi1_old = math.asin(max(-1.0, min(1.0, theta1_lin)))
+            old_twin_ds_fe = ds_lin_fe
+            old_twin_ds_ref = math.sin(phi1_old + ref_lin["d_theta"]) - theta1_lin
         except PipelineError as exc:
             precondition("C0.twin_fit", False, str(exc))
             ref_lin = None
@@ -791,16 +815,28 @@ def validate_cantilever_plastic_large_deflection(
     if ref_nl is not None:
         e_dy = _safe_ratio_error(dy_fe, ref_nl["dy"])
         e_ds = _safe_ratio_error(ds_fe, ref_nl["d_sin"])
+        # nl run: the rotation increment in theta, by the exact map asin of the sine coefficient
+        dth_fe_nl = (math.asin(max(-1.0, min(1.0, tip["sin_theta"])))
+                     - math.asin(max(-1.0, min(1.0, st["sin_theta"]))))
+        numbers.update(dtheta_fe_nl=dth_fe_nl, dtheta_ref_nl=ref_nl["d_theta"],
+                       nl_e_dtheta=_safe_ratio_error(dth_fe_nl, ref_nl["d_theta"]))
         if ref_lin is not None:
             r_fe = _safe_ratio_error(dy_fe, numbers["dy_fe_lin_mm"])
             r_ref = _safe_ratio_error(ref_nl["dy"], ref_lin["dy"])
-            rs_fe = _safe_ratio_error(ds_fe, numbers["dsin_fe_lin"])
-            rs_ref = _safe_ratio_error(ref_nl["d_sin"], ref_lin["d_sin"])
+            # PREREG_2 2.2: BOTH runs in theta, each reference by its own d_theta
+            rs_fe = _safe_ratio_error(dth_fe_nl, numbers["dtheta_fe_lin"])
+            rs_ref = _safe_ratio_error(ref_nl["d_theta"], ref_lin["d_theta"])
             numbers.update(R_fe=r_fe, R_ref=r_ref, Rs_fe=rs_fe, Rs_ref=rs_ref)
             if None not in (r_fe, r_ref):
                 e_R = r_fe - r_ref
             if None not in (rs_fe, rs_ref):
                 e_Rs = rs_fe - rs_ref
+            if old_twin_ds_fe is not None:
+                old_fe = _safe_ratio_error(ds_fe, old_twin_ds_fe)
+                old_ref = _safe_ratio_error(ref_nl["d_sin"], old_twin_ds_ref)
+                if None not in (old_fe, old_ref):
+                    numbers["e_Rs_sin_defective"] = old_fe - old_ref
+                    numbers["e_Rs_sin_defective_label"] = DEFECTIVE_LABEL
     numbers.update(e_dy=e_dy, e_dsin=e_ds, e_R=e_R, e_Rs=e_Rs)
 
     # discrimination ceilings from the reference, at run time

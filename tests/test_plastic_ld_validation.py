@@ -90,17 +90,24 @@ def _pose_control(p, x):
     return x, y, phi
 
 
-def parsed_from_poses(pose, p, sign=-1.0, with_reactions=True, tip_moment_x=None):
+def parsed_from_poses(pose, p, sign=-1.0, with_reactions=True, tip_moment_x=None, linear=False):
     """A parsed-results dict whose displacement field is plane sections placed by `pose(x)`. `sign`
     is the load direction along y (-1 = down). The reaction field of the clamp (if asked) carries
-    sum RF_y = +P (opposite to the load) and a moment about the origin of P times `tip_moment_x`."""
+    sum RF_y = +P (opposite to the load) and a moment about the origin of P times `tip_moment_x`.
+    linear=True builds a GEOMETRICALLY LINEAR field (PREREG_2): u_x = -sign eta theta and u_y has no
+    cos term, i.e. the eta coefficient of u_x is theta itself, not sin(theta); this is what a
+    linear-twin solve carries. (Round 1's fixture put sin(phi) into the twin, the defect PREREG_2 fixes.)"""
     disp = np.zeros((N_NODES, 3))
     cache = {x: pose(p, x) for x in sorted(set(LAYERS))}
     for k, (x, y, z) in enumerate(XYZ):
         adv, yax, phi = cache[x]
         eta = y - YC
-        disp[k, 0] = adv - x + (-sign) * eta * math.sin(phi)
-        disp[k, 1] = sign * yax + eta * (math.cos(phi) - 1.0)
+        if linear:
+            disp[k, 0] = adv - x + (-sign) * eta * phi
+            disp[k, 1] = sign * yax
+        else:
+            disp[k, 0] = adv - x + (-sign) * eta * math.sin(phi)
+            disp[k, 1] = sign * yax + eta * (math.cos(phi) - 1.0)
     nodal_force = np.zeros((N_NODES, 3))
     if with_reactions:
         m_arm = cache[L][0] if tip_moment_x is None else tip_moment_x
@@ -122,7 +129,7 @@ def fields(p):
     if p not in _FIELD_CACHE:
         nl = parsed_from_poses(_pose_nl, p)
         nl["peeq"][0] = 0.012
-        _FIELD_CACHE[p] = (nl, parsed_from_poses(_pose_lin, p))
+        _FIELD_CACHE[p] = (nl, parsed_from_poses(_pose_lin, p, linear=True))
     return _FIELD_CACHE[p]
 
 
@@ -559,6 +566,284 @@ class NlgeomRoleAt350(ProjectCase):
                 tolerances=TOL_OK)
         self.assertEqual(checks_by_name(r)["C0.plastic_table"].status, "inconclusive")
         self.assertEqual(r.state, "inconclusive")
+
+
+# --------------------------------------------------------------------------- #
+# PREREG_2: the twin rotation observable is theta. Validator-level numeric oracle
+# (amendment A8.4; the expected digits are HARD-CODED, computed by scalar arithmetic
+# from the PREREG_2 8.1 oracle d_theta values, never by this code), the spy that pins
+# the twin start angle (A8.1), the mutation checks and the labelling of the defective
+# d(sin) quantities (A1.4).
+# --------------------------------------------------------------------------- #
+
+def parsed_from_coefficients(c_station, c_tip, tip_dy, sign=-1.0):
+    """A parsed dict whose eta coefficient of u_x is `c_station` on every layer except the tip layer
+    (`c_tip`): the validator reads these numbers directly. u_y is 0 except on the tip layer (`tip_dy`
+    down-positive), so no ratio has a zero denominator. The clamp reactions are the usual ones."""
+    disp = np.zeros((N_NODES, 3))
+    for k, (x, y, z) in enumerate(XYZ):
+        c = c_tip if x == L else c_station
+        disp[k, 0] = (-sign) * (y - YC) * c
+        if x == L:
+            disp[k, 1] = sign * tip_dy
+    nodal_force = np.zeros((N_NODES, 3))
+    clamp = [i for i, pt in enumerate(XYZ) if pt[0] == 0.0]
+    eta_c = XYZ[clamp, 1] - YC
+    nodal_force[clamp, 1] = -sign * 350.0 / len(clamp)
+    nodal_force[clamp, 0] = (350.0 * L / np.sum(eta_c ** 2)) * eta_c
+    peeq = np.zeros(N_NODES)
+    peeq[0] = 0.012
+    return {"node_ids": IDS.copy(), "coordinates": XYZ.copy(), "displacement": disp,
+            "nodal_force": nodal_force, "peeq": peeq, "mises": np.zeros(N_NODES)}
+
+
+# (nl station coefficient, nl tip coefficient, twin station coefficient = theta1, twin tip coefficient)
+FIXTURE_A = (0.02999550020249566, 0.2568249085618003, 0.035, 0.275671273499)
+FIXTURE_B = (0.02999550020249566, 0.25615942413561776, 0.035, 0.276032099996)
+# hard-coded expected values (amendment A8.4): dtheta_fe_nl, dtheta_fe_lin, Rs_fe, Rs_ref, e_Rs
+EXPECTED_A = (0.229735474969, 0.240671273499, -0.04543873629374, -0.04591554012177, +0.00047680382802)
+EXPECTED_B = (0.229046957062, 0.241032099996, -0.04972426052048, -0.04591554012177, -0.00380872039872)
+DTHETA_REF_NL, DTHETA_REF_LIN = 0.229505969, 0.240550998
+
+
+class CoefficientProject(Project):
+    """Project whose nl and twin runs hold coefficient fixtures (the control is the usual exact one)."""
+
+    def __init__(self, fixture, module=None):
+        super().__init__(350.0)
+        c1_nl, ct_nl, c1_lin, ct_lin = fixture
+        self.nl = parsed_from_coefficients(c1_nl, ct_nl, 75.3254382)
+        write_run(self.dir, "nl", self.nl, inp=inp_text(nlgeom=True))
+        write_run(self.dir, "lin", parsed_from_coefficients(c1_lin, ct_lin, 80.79075422), inp=inp_text())
+        self.module = module or pv
+
+    def validate(self, parsed=None, spec=None, tolerances=TOL_OK, material=MATERIAL):
+        return self.module.validate_cantilever_plastic_large_deflection(
+            parsed if parsed is not None else self.nl, NODE_SETS, spec if spec is not None else spec_for(self.p),
+            material, project_dir=self.dir, run_dir=self.run_dir, tolerances=tolerances)
+
+
+def oracle_failures(result, expected):
+    """The oracle comparisons as a list of the names that DISAGREE (empty = the oracle is satisfied)."""
+    fe_nl, fe_lin, rs_fe, rs_ref, e_rs = expected
+    n = result.numbers
+    bad = []
+    for name, want, tol in (("dtheta_fe_nl", fe_nl, 1e-9), ("dtheta_fe_lin", fe_lin, 1e-9),
+                            ("Rs_fe", rs_fe, 1e-9), ("Rs_ref", rs_ref, 5e-6), ("e_Rs", e_rs, 5e-6),
+                            ("dtheta_ref_nl", DTHETA_REF_NL, 1e-6), ("dtheta_ref_lin", DTHETA_REF_LIN, 1e-6),
+                            ("theta1_fe_lin", 0.035, 1e-12)):
+        got = n.get(name)
+        if got is None or not abs(got - want) <= tol:
+            bad.append(name)
+    return bad
+
+
+def mutant_module(*replacements):
+    """A copy of plastic_ld_validation compiled from its source with exact text replacements (each must
+    occur exactly once): a scratch mutant, the repository is never edited."""
+    import types
+    source = Path(pv.__file__).read_text(encoding="utf-8")
+    for old, new in replacements:
+        assert source.count(old) == 1, f"mutation anchor not found exactly once: {old!r}"
+        source = source.replace(old, new)
+    module = types.ModuleType("plastic_ld_validation_mutant")
+    module.__file__ = pv.__file__
+    import sys
+    sys.modules[module.__name__] = module          # dataclasses look the defining module up by name
+    try:
+        exec(compile(source, "plastic_ld_validation_mutant", "exec"), module.__dict__)
+    finally:
+        pass
+    return module
+
+
+class RefProxy:
+    """Stands in for the `ref` name INSIDE a validator module only: calls of linear_twin_from_station made by the
+    validator pass through `hook(real_result, args)`; the reference module's own internal calls (the ceilings)
+    are untouched."""
+
+    def __init__(self, hook):
+        self._hook = hook
+
+    def __getattr__(self, name):
+        real = getattr(ref, name)
+        if name != "linear_twin_from_station":
+            return real
+
+        def wrapped(*args, **kw):
+            return self._hook(real(*args, **kw), args)
+        return wrapped
+
+
+class ValidatorNumericOracle(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.a = CoefficientProject(FIXTURE_A)
+        cls.b = CoefficientProject(FIXTURE_B)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.a.close()
+        cls.b.close()
+
+    def test_fixture_a_and_b_reproduce_the_hard_coded_numbers(self):
+        for project, expected in ((self.a, EXPECTED_A), (self.b, EXPECTED_B)):
+            r = project.validate()
+            self.assertEqual(oracle_failures(r, expected), [], msg=json.dumps(r.numbers, default=str))
+        self.assertAlmostEqual(self.a.validate().numbers["e_Rs"], 0.00047680382802, delta=5e-6)
+        self.assertAlmostEqual(self.b.validate().numbers["e_Rs"], -0.00380872039872, delta=5e-6)
+
+    def test_the_twin_station_coefficient_is_theta_one_with_no_asin_and_the_report_says_theta(self):
+        for tolerances in (TOL_OK, None):          # also an INCONCLUSIVE report carries the field
+            r = self.a.validate(tolerances=tolerances)
+            self.assertAlmostEqual(r.numbers["theta1_fe_lin"], 0.035, delta=1e-12)
+            data = r.as_data()
+            self.assertEqual(data["c3_rotation_observable"], "theta")
+            self.assertIn("R(theta) FE", r.report())
+            self.assertNotIn("R(sin)", r.report())
+
+    def test_the_control_role_report_has_no_c3_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "p"
+            run_dir = write_run(project, "ctl", control_fields(40.0), inp=inp_text())
+            spec = spec_for(40.0, role="control", force_n=-40.0, force=-40.0)
+            r = pv.validate_cantilever_plastic_large_deflection(
+                control_fields(40.0), NODE_SETS, spec, MATERIAL, project_dir=project, run_dir=run_dir,
+                tolerances=TOL_OK)
+        self.assertNotIn("c3_rotation_observable", r.as_data())
+
+    def test_twin_reference_start_is_theta(self):
+        """Spy on linear_twin_from_station (kills the mutant 'twin started at asin(c1)'): the recorded
+        start angle is the twin's station coefficient c1_lin itself (asin(0.035) - 0.035 = 7.2e-6 is
+        far above the 1e-12 limit); and the report's dy_ref_lin is the PREREG_2 8.1 oracle."""
+        calls = []
+
+        def hook(result, args):
+            calls.append((args[0], args[1], args[2]))
+            return result
+
+        with mock.patch.object(pv, "ref", RefProxy(hook)):
+            r = self.a.validate()
+        self.assertEqual(len(calls), 1)             # the validator calls it once, for the twin
+        for force, lrem, start in calls:
+            self.assertAlmostEqual(force, 350.0, places=9)
+            self.assertAlmostEqual(lrem, 380.0, places=9)
+            self.assertLess(abs(start - FIXTURE_A[2]), 1e-12, msg="the twin start angle is not theta1 = c1_lin")
+        self.assertAlmostEqual(r.numbers["dy_ref_lin_mm"] / 80.79075422, 1.0, delta=5e-6)
+
+    def test_e_rs_does_not_read_the_twin_d_sin(self):
+        """PREREG_2 8.3 (v): poison the reference-only d_sin of the twin; every gated number is unchanged."""
+        def poisoned(result, args):
+            out = dict(result)
+            out["d_sin"] = 9.99
+            return out
+
+        base = self.a.validate()
+        with mock.patch.object(pv, "ref", RefProxy(poisoned)):
+            r = self.a.validate()
+        for key in ("e_dy", "e_dsin", "e_R", "e_Rs", "Rs_fe", "Rs_ref", "R_fe", "R_ref"):
+            self.assertEqual(r.numbers[key], base.numbers[key], msg=key)
+        self.assertEqual({c.name: (c.status, c.error) for c in r.checks},
+                         {c.name: (c.status, c.error) for c in base.checks})
+
+    # ---- mutations: each must break the oracle (a scratch copy of the module, never the repository) --------
+    def run_mutant(self, *replacements):
+        module = mutant_module(*replacements)
+        mutant = CoefficientProject(FIXTURE_A, module=module)
+        try:
+            return mutant.validate()
+        finally:
+            mutant.close()
+
+    def test_mutation_asin_applied_to_the_twin_is_killed(self):
+        r = self.run_mutant(("dth_fe_lin = coef_tip_lin - coef_st_lin",
+                             "dth_fe_lin = math.asin(coef_tip_lin) - math.asin(coef_st_lin)"))
+        self.assertNotEqual(oracle_failures(r, EXPECTED_A), [])
+        self.assertAlmostEqual(r.numbers["e_Rs"], -0.01362798269955, delta=1e-6)     # as computed in A8.4
+
+    def test_mutation_nl_theta_without_asin_is_killed(self):
+        r = self.run_mutant(("dth_fe_nl = (math.asin(max(-1.0, min(1.0, tip[\"sin_theta\"])))\n"
+                             "                     - math.asin(max(-1.0, min(1.0, st[\"sin_theta\"]))))",
+                             "dth_fe_nl = tip[\"sin_theta\"] - st[\"sin_theta\"]"))
+        self.assertNotEqual(oracle_failures(r, EXPECTED_A), [])
+        self.assertAlmostEqual(r.numbers["e_Rs"], -0.01159803405123, delta=1e-6)
+
+    def test_mutation_e_rs_reads_the_d_sin_is_killed(self):
+        r = self.run_mutant(("rs_ref = _safe_ratio_error(ref_nl[\"d_theta\"], ref_lin[\"d_theta\"])",
+                             "rs_ref = _safe_ratio_error(ref_nl[\"d_sin\"], ref_lin[\"d_sin\"])"))
+        self.assertNotEqual(oracle_failures(r, EXPECTED_A), [])
+
+    def test_mutation_twin_started_at_asin_is_killed_by_the_spy_condition(self):
+        calls = []
+
+        def hook(result, args):
+            calls.append(args[2])
+            return result
+
+        module = mutant_module(("ref_lin = ref.linear_twin_from_station(abs(float(twin[\"config_force\"])), lrem, theta1_lin, law, kga)",
+                             "ref_lin = ref.linear_twin_from_station(abs(float(twin[\"config_force\"])), lrem, math.asin(theta1_lin), law, kga)"))
+        mutant = CoefficientProject(FIXTURE_A, module=module)
+        try:
+            with mock.patch.object(module, "ref", RefProxy(hook)):
+                mutant.validate()
+        finally:
+            mutant.close()
+        self.assertEqual(len(calls), 1)
+        self.assertGreaterEqual(abs(calls[0] - FIXTURE_A[2]), 1e-12)            # the spy test would fail
+
+    def test_the_unmutated_module_satisfies_the_oracle(self):
+        r = self.run_mutant()                       # no replacement: the copy equals the repository module
+        self.assertEqual(oracle_failures(r, EXPECTED_A), [])
+
+    # ---- the defective d(sin) of the twin (amendment A1.4, choice (a) + one labelled number) --------------
+    def test_no_twin_d_sin_key_is_printed_as_an_error_or_consumed_by_a_check(self):
+        r = self.a.validate()
+        text, data = r.report(), r.as_data()
+        for gone in ("twin_e_dsin", "dsin_ref_lin", "dsin_fe_lin", "sin_theta1_fe_lin"):
+            self.assertNotIn(gone, text)
+            self.assertNotIn(gone, json.dumps(data), msg=gone)
+            self.assertNotIn(gone, r.numbers)
+        # the one remaining use of the PREREG_1 formula is labelled and is not a check
+        self.assertIn("e_Rs_sin_defective", r.numbers)
+        self.assertEqual(r.numbers["e_Rs_sin_defective_label"], "defective for a linear twin, reported only")
+        lines = [ln for ln in text.splitlines() if "d(sin) R-difference" in ln]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("defective for a linear twin, reported only", lines[0])
+        for word in ("error", "miss"):
+            self.assertNotIn(word, lines[0].lower())
+        self.assertFalse(any("defective" in c.name for c in r.checks))
+        # no check named *dsin* depends on a twin quantity: change only the twin, C2.e_dsin does not move
+        other = CoefficientProject((FIXTURE_A[0], FIXTURE_A[1], 0.034, 0.2791))
+        try:
+            r2 = other.validate()
+        finally:
+            other.close()
+        self.assertEqual(checks_by_name(r)["C2.e_dsin"].error, checks_by_name(r2)["C2.e_dsin"].error)
+        self.assertNotEqual(checks_by_name(r)["C3.e_Rs"].error, checks_by_name(r2)["C3.e_Rs"].error)
+
+
+class LinearTwinFieldChecks(unittest.TestCase):
+    """PREREG_2 8.3 (ii), (iii): a geometrically linear plane-section twin field (theta in the eta coefficient
+    of u_x, built from linear_twin_station_angle): the twin's own d(theta) error and e_Rs are below 0.05 pp, and
+    the PREREG_1 formula (reported-only e_Rs_sin_defective) shows the defect: >= 1.0 pp at 350 N, >= 1.5 pp at
+    400 N. No FE number."""
+
+    def check_load(self, p, defect_pp):
+        project = Project(p)
+        try:
+            r = project.validate()
+            n = r.numbers
+            self.assertLess(abs(n["twin_e_dtheta"]), 5e-4, msg=f"{p} N twin_e_dtheta")
+            self.assertLess(abs(n["e_Rs"]), 5e-4, msg=f"{p} N e_Rs")
+            self.assertGreaterEqual(abs(n["e_Rs_sin_defective"]), defect_pp / 100.0, msg=f"{p} N old formula")
+        finally:
+            project.close()
+
+    def test_350_n(self):
+        self.check_load(350.0, 1.0)
+
+    def test_400_n(self):
+        self.check_load(400.0, 1.5)
 
 
 class TwinAndControlFiles(unittest.TestCase):
