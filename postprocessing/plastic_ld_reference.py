@@ -496,8 +496,8 @@ def linear_twin_from_station(force: float, remaining_length: float, start_angle:
         d_sin     sin(phi_tip) - sin(start_angle): REFERENCE-ONLY (effect sizes of the
                   ceilings); NOT comparable with an FE twin, whose rotation is theta.
 
-    STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was wrong (sin versus theta); fixed in round 2 (observable theta); tolerances stay UNSET until the round-2 verification passes
-    PROVISIONAL. Do not set tolerances by hand."""
+    STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was wrong (sin versus theta); round 2 fixed the observable (theta); verification passed V1, V2, V3 on out-of-sample cells; tolerances are PROVISIONAL; the case is still without a menu path (INCOMPLETE, PENDING: menu path)
+    PROVISIONAL. Do not change tolerances by hand."""
     p, lrem, phi1 = float(force), float(remaining_length), float(start_angle)
     m1 = p * lrem
     d_phi = _kappa_integral(law, m1, lambda m: 1.0) / p

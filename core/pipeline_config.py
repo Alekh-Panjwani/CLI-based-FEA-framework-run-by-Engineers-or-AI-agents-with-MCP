@@ -417,7 +417,7 @@ control skips identity (ii) (no table value exists below yield)."""
 # 400 N (mesh and load): PASS, PASS, PASS with errors 5 to 20 times inside the tolerances. That is
 # consistency with the reference, not accuracy. Each value must still not exceed the discrimination
 # ceiling the validator computes at run time (at 250 N it does, so the validator is INCONCLUSIVE there).
-# STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was wrong (sin versus theta); fixed in round 2 (observable theta); tolerances stay UNSET until the round-2 verification passes
+# STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was wrong (sin versus theta); round 2 fixed the observable (theta); verification passed V1, V2, V3 on out-of-sample cells; tolerances are PROVISIONAL; the case is still without a menu path (INCOMPLETE, PENDING: menu path)
 # PROVISIONAL. Do not change these values by hand; a change needs a new pre-registered calibration.
 # PROVISIONAL: one platform (macOS arm64, CalculiX 2.23), one geometry.
 

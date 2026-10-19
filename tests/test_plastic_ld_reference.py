@@ -207,8 +207,9 @@ class Prereg2OracleTests(unittest.TestCase):
 
     def test_the_status_note_is_in_the_twin_docstring_verbatim(self):
         note = ("STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable "
-                "was wrong (sin versus theta); fixed in round 2 (observable theta); tolerances stay UNSET until "
-                "the round-2 verification passes")
+                "was wrong (sin versus theta); round 2 fixed the observable (theta); verification passed V1, V2, V3 "
+                "on out-of-sample cells; tolerances are PROVISIONAL; the case is still without a menu path "
+                "(INCOMPLETE, PENDING: menu path)")
         self.assertIn(note, ref.linear_twin_from_station.__doc__)
         self.assertIn("REFERENCE-ONLY", ref.linear_twin_from_station.__doc__)
 
