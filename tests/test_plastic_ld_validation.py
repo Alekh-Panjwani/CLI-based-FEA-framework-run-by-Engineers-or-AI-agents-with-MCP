@@ -348,7 +348,8 @@ class NlgeomRoleAt350(ProjectCase):
     def test_reported_items_are_present(self):
         r = self.project.validate()
         text = r.report()
-        for word in ("atan2", "whole-tip y vs from-clamp", "station 30 mm", "finite-strain", "Et = H", "max PEEQ"):
+        for word in ("atan2", "whole-tip y vs from-clamp", "station 30 mm", "finite-strain", "Et = H", "max PEEQ",
+                     "twin's own e_dy", "plastic zone length"):
             self.assertIn(word, text)
         self.assertEqual(r.numbers["stations"][0]["station_mm"], 30.0)
 

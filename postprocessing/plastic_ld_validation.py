@@ -218,6 +218,9 @@ class PlasticLargeDeflectionResult:
                            ("dsin_fe_nl", "d(sin) FE (nl)"), ("dsin_ref_nl", "d(sin) reference (nl)"),
                            ("dy_fe_lin_mm", "dy FE (lin twin), mm"), ("dy_ref_lin_mm", "dy reference (lin), mm"),
                            ("dsin_fe_lin", "d(sin) FE (lin twin)"), ("dsin_ref_lin", "d(sin) reference (lin)"),
+                           ("twin_e_dy", "twin's own e_dy vs the linear reference"),
+                           ("twin_e_dsin", "twin's own e_dsin vs the linear reference"),
+                           ("plastic_zone_length_ref_mm", "plastic zone length (reference), mm"),
                            ("R_fe", "R FE (nl/lin - 1)"), ("R_ref", "R reference"),
                            ("Rs_fe", "R(sin) FE"), ("Rs_ref", "R(sin) reference"),
                            ("D_fe_control_mm", "control D_FE, mm"), ("D_ref_control_mm", "control D beam+shear, mm"),
@@ -234,7 +237,8 @@ class PlasticLargeDeflectionResult:
                            ("max_peeq", "max PEEQ"), ("max_mises_mpa", "max von Mises, MPa")):
             if key in n and n[key] is not None:
                 v = n[key]
-                if key in ("whole_tip_y_error", "whole_tip_sin_error", "R_fe", "R_ref", "Rs_fe", "Rs_ref"):
+                if key in ("whole_tip_y_error", "whole_tip_sin_error", "R_fe", "R_ref", "Rs_fe", "Rs_ref",
+                           "twin_e_dy", "twin_e_dsin"):
                     out.append((label, _pct(v)))
                 else:
                     out.append((label, _fmt(v)))
@@ -405,10 +409,10 @@ def _inp_facts_of_run(run_dir: Path | None) -> tuple[dict[str, Any] | None, str]
     """Facts of the single solved .inp of a run, or (None, why not)."""
     if run_dir is None:
         return None, "no run folder given"
-    raw = run_layout.raw_dir(Path(run_dir))
-    files = sorted(raw.glob("*.inp")) if raw.is_dir() else []
+    results = run_layout.results_dir(Path(run_dir))
+    files = run_layout.inp_files(results)
     if len(files) != 1:
-        return None, f"expected exactly one solved .inp in {raw}, found {len(files)}"
+        return None, f"expected exactly one solved .inp in {run_layout.raw_dir(Path(run_dir))}, found {len(files)}"
     try:
         return read_inp_facts(files[0]), ""
     except OSError as exc:
@@ -775,7 +779,9 @@ def validate_cantilever_plastic_large_deflection(
             phi1_lin = math.asin(max(-1.0, min(1.0, t_st["sin_theta"])))
             ref_lin = ref.linear_twin_from_station(abs(float(twin["config_force"])), lrem, phi1_lin, law, kga)
             numbers.update(dy_fe_lin_mm=dy_lin_fe, dsin_fe_lin=ds_lin_fe, dy_ref_lin_mm=ref_lin["dy"],
-                           dsin_ref_lin=ref_lin["d_sin"], sin_theta1_fe_lin=t_st["sin_theta"])
+                           dsin_ref_lin=ref_lin["d_sin"], sin_theta1_fe_lin=t_st["sin_theta"],
+                           twin_e_dy=_safe_ratio_error(dy_lin_fe, ref_lin["dy"]),
+                           twin_e_dsin=_safe_ratio_error(ds_lin_fe, ref_lin["d_sin"]))
         except PipelineError as exc:
             precondition("C0.twin_fit", False, str(exc))
             ref_lin = None
@@ -940,6 +946,8 @@ def _reported(numbers, parsed, ref_nl, p_cfg, length, x1, half_width, yc, zc, lo
         y_tip_fe = load_sign * tip["uy0"]
         numbers["whole_tip_y_error"] = _safe_ratio_error(y_tip_fe, clamp["y_tip"])
         numbers["whole_tip_sin_error"] = _safe_ratio_error(tip["sin_theta"], clamp["sin_tip"])
+        # length (along X from the clamp) over which the reference moment exceeds the yield moment
+        numbers["plastic_zone_length_ref_mm"] = max(0.0, (clamp["M0"] - law.My) / p_cfg)
     except PipelineError:
         pass
     # reference variants (sensitivity of the reference model, not of the FE)
