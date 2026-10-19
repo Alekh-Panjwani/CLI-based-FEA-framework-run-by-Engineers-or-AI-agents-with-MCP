@@ -407,29 +407,37 @@ control skips identity (ii) (no table value exists below yield)."""
 # --------------------------------------------------------------------------- #
 #
 # The clauses, the tolerance rule and the verdict order are fixed by the Tester's PREREG_1
-# (Testing Reports/agent_loops/2026-10-17_plastic-cantilever-gate-and-tolerances/). THE FOUR
-# CALIBRATED TOLERANCES BELOW SHIP AS None (UNSET): the validator then prints every error, gives
-# no verdict (INCONCLUSIVE, "tolerance ... UNSET - NO VERDICT") and can never pass. They are
+# (Testing Reports/agent_loops/2026-10-17_plastic-cantilever-gate-and-tolerances/) and PREREG_2.
+# THE FOUR CALIBRATED TOLERANCES BELOW ARE SET, PROVISIONAL, exactly as PREREG_2 section 4 states
+# them (tol = ceil_to_0.05_percent(max(3 W, floor)); k = 3 is a convention, not a statistical bound).
+# W is the largest error over the two round-1 cells (4.0 and 3.5 mm at 350 N), which were SPENT as
+# the development set for the twin observable; three of the four values are the ASSUMED FLOOR (3 W is
+# smaller), only d(sin) is 3 W (measured). They were then VERIFIED OUT OF SAMPLE (TEST_2, round 2) on
+# V1 3.0 mm / 350 N (mesh only), V2 3.5 mm / 400 N (load only, 400 N is a seen load), V3 3.0 mm /
+# 400 N (mesh and load): PASS, PASS, PASS with errors 5 to 20 times inside the tolerances. That is
+# consistency with the reference, not accuracy. Each value must still not exceed the discrimination
+# ceiling the validator computes at run time (at 250 N it does, so the validator is INCONCLUSIVE there).
 # STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was wrong (sin versus theta); fixed in round 2 (observable theta); tolerances stay UNSET until the round-2 verification passes
-# PROVISIONAL. Do not set tolerances by hand. (When set, the values come only from PREREG_2 section 4:
-# tol = ceil_to_0.05_percent(max(3 W, floor)), k = 3 a convention, not a statistical bound, and only if
-# they do not exceed the discrimination ceiling the validator computes at run time.)
+# PROVISIONAL. Do not change these values by hand; a change needs a new pre-registered calibration.
 # PROVISIONAL: one platform (macOS arm64, CalculiX 2.23), one geometry.
 
-VALIDATION_PLASTIC_LD_DY_REL_TOL = None
-"""UNSET (PROVISIONAL). Relative tolerance of the beyond-station tip displacement dy against the
-reference, clause C2. A fraction (0.01 = 1 percent)."""
+VALIDATION_PLASTIC_LD_DY_REL_TOL = 0.006
+"""PROVISIONAL. 0.006 = 0.60 percent: the ASSUMED FLOOR (not measured; 3 W = 0.37 percent from
+W 0.12354 percent is below it). Relative tolerance of the beyond-station tip displacement dy against
+the reference, clause C2. A fraction (0.01 = 1 percent)."""
 
-VALIDATION_PLASTIC_LD_DSIN_REL_TOL = None
-"""UNSET (PROVISIONAL). Relative tolerance of d(sin theta) between station and tip, clause C2."""
+VALIDATION_PLASTIC_LD_DSIN_REL_TOL = 0.004
+"""PROVISIONAL. 0.004 = 0.40 percent: 3 W, measured (W 0.12094 percent, 3 W 0.363 rounded up to 0.05).
+Relative tolerance of d(sin theta) between station and tip, clause C2."""
 
-VALIDATION_PLASTIC_LD_R_PP_TOL = None
-"""UNSET (PROVISIONAL). Tolerance of the within-pair nlgeom effect, clause C3, in absolute
+VALIDATION_PLASTIC_LD_R_PP_TOL = 0.006
+"""PROVISIONAL. 0.006 = 0.60 percentage points: the ASSUMED FLOOR (not measured; W 0.02068 pp).
+Tolerance of the within-pair nlgeom effect, clause C3, in absolute
 FRACTION points (0.006 = 0.6 percentage points); shared by e_R (dy) and e_Rs (d(theta), PREREG_2)."""
 
-VALIDATION_PLASTIC_LD_C4_REL_TOL = None
-"""UNSET (PROVISIONAL). Relative tolerance of the elastic control against beam theory with
-shear, clause C4. Must not exceed VALIDATION_PLASTIC_LD_C4_CAP."""
+VALIDATION_PLASTIC_LD_C4_REL_TOL = 0.003
+"""PROVISIONAL. 0.003 = 0.30 percent: the ASSUMED FLOOR (not measured; W 0.01668 percent).
+Relative tolerance of the elastic control against beam theory with shear, clause C4. Must not exceed VALIDATION_PLASTIC_LD_C4_CAP."""
 
 VALIDATION_PLASTIC_LD_C4_CAP = 0.01
 """PREREG 4.1: the control tolerance is never looser than the existing D11 control constant

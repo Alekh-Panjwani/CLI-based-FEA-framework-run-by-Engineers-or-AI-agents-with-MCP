@@ -29,8 +29,8 @@ clause not gateable (tolerance UNSET, tolerance above its discrimination ceiling
 too small to resolve) -> INCONCLUSIVE, NEVER PASS; (d) else PASS. A PASS therefore needs C0, C1, C1F,
 C2, C3 and C4 all gated and met.
 
-TOLERANCES. Every calibrated tolerance ships as None (UNSET) until the Tester's calibration exists
-(core/pipeline_config.py, VALIDATION_PLASTIC_LD_*). An unset tolerance is an explicit not-gateable
+TOLERANCES. The four calibrated tolerances are set PROVISIONAL in core/pipeline_config.py
+(VALIDATION_PLASTIC_LD_*, PREREG_2 section 4). An unset tolerance (None) is an explicit not-gateable
 check, never a comparison with NaN: no code path here has the form not (err > tol). Every error value is
 printed whether or not its tolerance is set. PROVISIONAL.
 

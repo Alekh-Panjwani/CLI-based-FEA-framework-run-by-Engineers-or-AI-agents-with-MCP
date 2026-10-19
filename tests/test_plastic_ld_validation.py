@@ -40,6 +40,7 @@ KGA = ref.shear_stiffness(E_MOD, NU, B, H)
 LAW = ref.SectionLaw.from_material(MATERIAL, B, H)
 ELEMENT_SIZE = 4.0
 YC = ZC = 10.0
+TOL_UNSET = {"dy": None, "ds": None, "R": None, "C4": None}     # what the constants were before they were set
 TOL_OK = {"dy": 0.006, "ds": 0.003, "R": 0.006, "C4": 0.003}   # the PREREG floors: inside the 350 N window
 
 # the layers of the synthetic node cloud: the clamp, the slabs at 20 and 30 mm, the tip
@@ -256,7 +257,7 @@ class VerdictOrderTests(unittest.TestCase):
         self.assertEqual(pv._classify("C2", -0.02, 0.01, None, None).status, "missed")
 
     def test_the_tolerance_resolver_names_every_unusable_value(self):
-        usable, problems = pv._resolve_tolerances(None)
+        usable, problems = pv._resolve_tolerances(TOL_UNSET)
         self.assertEqual(set(problems), {"dy", "ds", "R", "C4"})          # all ship unset
         self.assertTrue(all("UNSET - NO VERDICT" in p for p in problems.values()))
         for bad, word in ((float("nan"), "not finite"), (float("inf"), "not finite"), (0.0, "not positive"),
@@ -277,10 +278,25 @@ class VerdictOrderTests(unittest.TestCase):
         self.assertIn("# " + note + "\n", source)
         self.assertNotIn("filled in only from the Tester's CALIBRATION_RESULT", source)
 
-    def test_the_shipped_tolerances_are_unset(self):
-        for name in ("VALIDATION_PLASTIC_LD_DY_REL_TOL", "VALIDATION_PLASTIC_LD_DSIN_REL_TOL",
-                     "VALIDATION_PLASTIC_LD_R_PP_TOL", "VALIDATION_PLASTIC_LD_C4_REL_TOL"):
-            self.assertIsNone(getattr(cfg, name), name)
+    def test_the_shipped_tolerances_are_the_prereg_2_section_4_values(self):
+        """PROVISIONAL constants, exactly as PREREG_2 section 4.2 states them (fractions)."""
+        want = {"VALIDATION_PLASTIC_LD_DY_REL_TOL": 0.006, "VALIDATION_PLASTIC_LD_DSIN_REL_TOL": 0.004,
+                "VALIDATION_PLASTIC_LD_R_PP_TOL": 0.006, "VALIDATION_PLASTIC_LD_C4_REL_TOL": 0.003}
+        for name, value in want.items():
+            self.assertEqual(getattr(cfg, name), value, name)
+        self.assertLessEqual(cfg.VALIDATION_PLASTIC_LD_C4_REL_TOL, cfg.VALIDATION_PLASTIC_LD_C4_CAP)
+        source = (REPO / "core/pipeline_config.py").read_text(encoding="utf-8")
+        for name in want:                                            # each carries a PROVISIONAL, source-naming docstring
+            self.assertRegex(source, name + r" = [0-9.]+\n\"\"\"PROVISIONAL\.", msg=name)
+        self.assertIn("ASSUMED FLOOR", source)
+
+    def test_the_shipped_pass_sentence_quotes_the_shipped_tolerances(self):
+        """PASS_SENTENCE says 0.6 / 0.4 / 0.6 / 0.3: it must follow the constants."""
+        quoted = " / ".join(f"{100.0 * v:g}" for v in (
+            cfg.VALIDATION_PLASTIC_LD_DY_REL_TOL, cfg.VALIDATION_PLASTIC_LD_DSIN_REL_TOL,
+            cfg.VALIDATION_PLASTIC_LD_R_PP_TOL, cfg.VALIDATION_PLASTIC_LD_C4_REL_TOL))
+        self.assertEqual(quoted, "0.6 / 0.4 / 0.6 / 0.3")
+        self.assertIn("consistency within " + quoted, pv.PASS_SENTENCE)
 
 
 # --------------------------------------------------------------------------- #
@@ -305,7 +321,7 @@ class NlgeomRoleAt350(ProjectCase):
             self.assertLess(abs(r.numbers[key]), 6e-4, msg=key)
 
     def test_the_report_json_is_strict_json(self):
-        for tolerances in (TOL_OK, None):
+        for tolerances in (TOL_OK, TOL_UNSET):
             data = self.project.validate(tolerances=tolerances).as_data()
             text = json.dumps(data, allow_nan=False)           # raises on NaN or infinity
             self.assertEqual(json.loads(text)["case"], pv.CASE)
@@ -317,13 +333,13 @@ class NlgeomRoleAt350(ProjectCase):
         wrong = parsed_from_poses(_pose_nl, self.P, tip_moment_x=L)
         wrong["peeq"][0] = 0.012
         for result, expected in ((self.project.validate(), True), (self.project.validate(parsed=wrong), False),
-                                 (self.project.validate(tolerances=None), None)):
+                                 (self.project.validate(tolerances=TOL_UNSET), None)):
             parsed = report_writer._parse_validation(result.report())
             self.assertIs(parsed["data"]["passed"], expected, msg=result.state)
             self.assertEqual(parsed["data"]["case"], pv.CASE)
 
     def test_all_tolerances_unset_is_inconclusive_with_every_error_still_printed(self):
-        r = self.project.validate(tolerances=None)
+        r = self.project.validate(tolerances=TOL_UNSET)
         self.assertEqual(r.state, "inconclusive")
         self.assertFalse(r.passed)
         text = r.report()
@@ -394,7 +410,7 @@ class NlgeomRoleAt350(ProjectCase):
     def test_c1_miss_is_a_fail_even_when_another_clause_is_not_gateable(self):
         wrong = parsed_from_poses(_pose_nl, self.P, tip_moment_x=L)
         wrong["peeq"][0] = 0.012
-        r = self.project.validate(parsed=wrong, tolerances=None)
+        r = self.project.validate(parsed=wrong, tolerances=TOL_UNSET)
         self.assertEqual(r.state, "fail")
 
     def test_c1f_force_sum_break_fails(self):                    # B10: reactions x 1.001
@@ -704,7 +720,7 @@ class ValidatorNumericOracle(unittest.TestCase):
         self.assertAlmostEqual(self.b.validate().numbers["e_Rs"], -0.00380872039872, delta=5e-6)
 
     def test_the_twin_station_coefficient_is_theta_one_with_no_asin_and_the_report_says_theta(self):
-        for tolerances in (TOL_OK, None):          # also an INCONCLUSIVE report carries the field
+        for tolerances in (TOL_OK, TOL_UNSET):          # also an INCONCLUSIVE report carries the field
             r = self.a.validate(tolerances=tolerances)
             self.assertAlmostEqual(r.numbers["theta1_fe_lin"], 0.035, delta=1e-12)
             data = r.as_data()
@@ -871,7 +887,7 @@ class PassSentenceWording(unittest.TestCase):
         project = Project(350.0)
         self.addCleanup(project.close)
         self.assertIn(pv.PASS_SENTENCE, project.validate().report())
-        self.assertNotIn(pv.PASS_SENTENCE, project.validate(tolerances=None).report())      # INCONCLUSIVE: no PASS sentence
+        self.assertNotIn(pv.PASS_SENTENCE, project.validate(tolerances=TOL_UNSET).report())      # INCONCLUSIVE: no PASS sentence
 
 
 class RsToleranceSharingPins(unittest.TestCase):
@@ -1043,7 +1059,7 @@ class ControlRole(unittest.TestCase):
         self.assertEqual(r.state, "pass", msg=r.reason)
         self.assertIn("measurement chain", r.report())
         self.assertLess(abs(r.numbers["e_C4"]), 6e-4)
-        r = self.run_control(tolerances=None)
+        r = self.run_control(tolerances=TOL_UNSET)
         self.assertEqual(r.state, "inconclusive")
         self.assertIn("UNSET - NO VERDICT", r.report())
         self.assertIsNotNone(r.numbers["e_C4"])
@@ -1180,11 +1196,16 @@ class WiringHelpers(unittest.TestCase):
             self.assertEqual(result.state, "pass", msg=result.reason)
             json.dumps(result.as_data(), allow_nan=False)
             self.assertTrue(result.report().strip())
-            # as shipped (tolerances unset) the same run gives no verdict and a non-passing result
+            # with the tolerances UNSET the same run gives no verdict and a non-passing result
+            unset = pv.validate_cantilever_plastic_large_deflection(
+                project.nl, NODE_SETS, spec, MATERIAL, project_dir=project.dir, run_dir=project.run_dir,
+                tolerances=TOL_UNSET)
+            self.assertEqual(unset.state, "inconclusive")
+            self.assertFalse(unset.passed)
+            # as shipped (the four PROVISIONAL constants of PREREG_2 section 4) the synthetic exact field passes
             shipped = pv.validate_cantilever_plastic_large_deflection(
                 project.nl, NODE_SETS, spec, MATERIAL, project_dir=project.dir, run_dir=project.run_dir)
-            self.assertEqual(shipped.state, "inconclusive")
-            self.assertFalse(shipped.passed)
+            self.assertEqual(shipped.state, "pass", msg=shipped.reason)
         finally:
             project.close()
 

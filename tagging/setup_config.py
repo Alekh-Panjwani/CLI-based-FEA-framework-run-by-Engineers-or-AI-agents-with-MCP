@@ -83,13 +83,14 @@ PLASTIC_LD_TOLERANCE_CONSTANTS = (
 
 
 def available_cases_text() -> str:
-    """The 'available' list of the refusal message. cantilever_plastic_large_deflection is marked
-    PENDING while any of its four tolerance constants is None (UNSET: the case can give no verdict;
-    PREREG_2 amendment A10.2)."""
-    pending = any(getattr(pipeline_config, name) is None for name in PLASTIC_LD_TOLERANCE_CONSTANTS)
-    return ", ".join(
-        case + (" (PENDING, tolerances unset)" if pending and case == "cantilever_plastic_large_deflection" else "")
-        for case in VALIDATION_CASES)
+    """The 'available' list of the refusal message. cantilever_plastic_large_deflection is always
+    marked PENDING: it has no menu path yet (INCOMPLETE, rulebook 4.2). The mark also says where the
+    tolerances stand: PROVISIONAL once all four constants are set, 'unset' while any is None (then the
+    case can give no verdict; PREREG_2 amendment A10.2)."""
+    unset = any(getattr(pipeline_config, name) is None for name in PLASTIC_LD_TOLERANCE_CONSTANTS)
+    mark = " (PENDING: menu path; tolerances " + ("unset" if unset else "PROVISIONAL") + ")"
+    return ", ".join(case + (mark if case == "cantilever_plastic_large_deflection" else "")
+                     for case in VALIDATION_CASES)
 
 CONSTRAINT_KEYS = {"target", "dof"}
 FORCE_KEYS = {"target", "type", "vector", "offset"}
