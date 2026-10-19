@@ -64,10 +64,16 @@ TET_TYPES = ("C3D4", "C3D10")
 
 SCOPE_SENTENCE = ("beyond x1 = 20 mm only; tet meshes only; whole-tip and clamp-layer behaviour "
                   "not checked; PROVISIONAL (one platform, one geometry)")
-PASS_SENTENCE = ("PASS shows consistency of this run with the reference within the stated "
-                 "tolerances at this load, beyond x1 = 20 mm, tet meshes, PROVISIONAL; "
-                 "discrimination rests on the pre-registered break tests; on the calibration "
-                 "cells this is consistency only")
+# PREREG_2 amendment A3.2 wording. The tolerance values are those of PREREG_2 section 4 (a test keeps
+# this text and the constants in step).
+PASS_SENTENCE = ("PASS = consistency within 0.6 / 0.4 / 0.6 / 0.3 (dy percent / d(sin) percent / R and "
+                 "Rs percentage points / C4 percent; assumed floors for three of four), not accuracy. "
+                 "Verified out of sample on one held-out mesh at the development load (V1, mesh only), "
+                 "one partly seen load at a development mesh (V2, load only) and both together (V3, mesh "
+                 "and load); 400 N is a seen load; on the calibration cells this is consistency only. "
+                 "Scope: beyond-station quantities (x1 = 20 mm) only, not the clamp layer or the "
+                 "whole-tip deflection. PROVISIONAL: macOS arm64, one platform, one geometry, tet "
+                 "meshes; discrimination rests on the pre-registered break tests")
 CONTROL_PASS_SENTENCE = ("PASS of the elastic control shows the measurement chain (estimator, clamp, "
                          "coupling) against beam theory with shear; it says nothing about plasticity "
                          "or large deflection. PROVISIONAL")

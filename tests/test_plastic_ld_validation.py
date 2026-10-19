@@ -295,6 +295,7 @@ class NlgeomRoleAt350(ProjectCase):
         text = r.report()
         self.assertIn(pv.SCOPE_SENTENCE, text)
         self.assertIn("on the calibration cells this is consistency only", text)
+        self.assertIn(pv.PASS_SENTENCE, text)
         self.assertIn("PROVISIONAL", text)
         by = checks_by_name(r)
         for name in ("C1.lever_arm", "C1F.force_sum", "C2.e_dy", "C2.e_dsin", "C3.e_R", "C3.e_Rs", "C4.e_control"):
@@ -853,6 +854,24 @@ class LinearTwinFieldChecks(unittest.TestCase):
 
     def test_400_n(self):
         self.check_load(400.0, 1.5)
+
+
+class PassSentenceWording(unittest.TestCase):
+    """PREREG_2 amendment A3.2: the PASS text of the plastic nlgeom role says what a PASS is not."""
+
+    def test_the_pass_sentence_carries_the_a3_2_statements(self):
+        s = pv.PASS_SENTENCE
+        for needle in ("consistency within 0.6 / 0.4 / 0.6 / 0.3", "assumed floors for three of four", "not accuracy",
+                       "400 N is a seen load", "V1, mesh only", "V2, load only", "V3, mesh and load",
+                       "partly seen", "PROVISIONAL", "macOS arm64", "one platform", "one geometry",
+                       "beyond-station quantities", "not the clamp layer or the whole-tip deflection"):
+            self.assertIn(needle, s, msg=needle)
+
+    def test_the_sentence_is_printed_for_a_pass_and_only_for_a_pass(self):
+        project = Project(350.0)
+        self.addCleanup(project.close)
+        self.assertIn(pv.PASS_SENTENCE, project.validate().report())
+        self.assertNotIn(pv.PASS_SENTENCE, project.validate(tolerances=None).report())      # INCONCLUSIVE: no PASS sentence
 
 
 class RsToleranceSharingPins(unittest.TestCase):
