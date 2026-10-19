@@ -161,10 +161,14 @@ def build_project(project_dir: Path, only: list[str] | None = None, echo=print) 
     return written
 
 
-def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print) -> None:
-    """Build the mesh of every run at its own element size with the headless mesh command."""
+def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print) -> dict[str, int]:
+    """Build the mesh of every run at its own element size with the headless mesh command. A mesh the
+    resource policy refuses (exit 3, a question for the user, for example the node ceiling) is recorded
+    and the loop goes on; any other failure stops. Returns {run: exit code} for every run that was NOT
+    meshed because of a stop."""
     from core import run_layout
 
+    stopped: dict[str, int] = {}
     for cell in cells():
         run = cell["run"]
         if only and run not in only:
@@ -177,11 +181,17 @@ def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print) -> N
         done = subprocess.run([sys.executable, "-m", "tools.mesh_cli", str(project_dir), run,
                                "--size", f"{cell['size']:g}"], cwd=PROJECT_ROOT,
                               capture_output=True, text=True)
-        last = (done.stdout.strip().splitlines() or [""])[0]
-        echo(f"    exit {done.returncode}: {last}")
+        text = done.stdout + done.stderr
+        if done.returncode == 3:
+            reason = next((ln.strip() for ln in text.splitlines() if "CEILING" in ln or "MEMORY" in ln.upper()), "")
+            echo(f"    exit 3 (resource stop, ask the user; NOT meshed): {reason}")
+            stopped[run] = 3
+            continue
+        echo(f"    exit {done.returncode}: {(done.stdout.strip().splitlines() or [''])[0]}")
         if done.returncode != 0:
-            echo(done.stdout[-800:] + done.stderr[-800:])
+            echo(text[-800:])
             raise SystemExit(done.returncode)
+    return stopped
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -198,12 +208,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     project_dir = PROJECT_ROOT / "projects" / args.project
     build_project(project_dir, only)
-    if args.mesh:
-        mesh_runs(project_dir, only)
+    stopped = mesh_runs(project_dir, only) if args.mesh else {}
     print()
     print("Written, nothing solved. Solve a cell with:")
     print(f"  .venv/bin/python run.py projects/{args.project} <run>      "
           f"(controls and twins first, then the nl run that reads them)")
+    if stopped:
+        print()
+        print(f"NOT MESHED, the resource policy asks the user (exit 3): {', '.join(stopped)}.")
+        return 3
     return 0
 
 

@@ -116,5 +116,28 @@ class GeneratorTests(unittest.TestCase):
         self.assertNotIn("Solving stage", done.stdout + done.stderr)
 
 
+class MeshStopTests(unittest.TestCase):
+    def test_a_resource_stop_is_recorded_and_the_other_meshes_go_on(self):
+        from unittest import mock
+
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            run, size = cmd[4], cmd[-1]
+            calls.append(run)
+            if size == "2.5":
+                return subprocess.CompletedProcess(cmd, 3, stdout="NODE CEILING EXCEEDED (predicted).\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="Mesh: element size x, 1 nodes, 1 iteration(s).\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "p"
+            gen.build_project(project, echo=lambda *_: None)
+            with mock.patch.object(subprocess, "run", fake_run):
+                stopped = gen.mesh_runs(project, echo=lambda *_: None)
+        self.assertEqual(sorted(stopped), ["ctl_2p5", "lin_2p5_350", "nl_2p5_350"])
+        self.assertEqual(len(calls), len(gen.cells()))                  # nothing after a stop was skipped
+        self.assertTrue(all(code == 3 for code in stopped.values()))
+
+
 if __name__ == "__main__":
     unittest.main()
