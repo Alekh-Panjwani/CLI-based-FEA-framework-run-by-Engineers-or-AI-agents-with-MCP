@@ -945,7 +945,15 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         from tools.convergence import (
             PEEQ_PROVISIONAL_NOTE, PEEQ_TOLERANCE, peeq_clean_assessment)
 
+        # One verdict for the estimate and for the narrative below (same rule as the
+        # study code, tools.convergence.peeq_extrapolation): a saved manifest written by
+        # earlier code may hold an estimate next to a verdict that is not "converged".
+        verdict = peeq_clean_assessment(records)
         peeq_estimate = manifest.get("peeq_extrapolation")
+        peeq_null_reason = manifest.get("peeq_extrapolation_null_reason")
+        if peeq_estimate and (verdict is None or verdict["state"] != "converged"):
+            peeq_estimate = None
+            peeq_null_reason = peeq_null_reason or "convergence_not_established"
         data.update({
             "peeq_all_node": [record.get("max_peeq") for record in records],
             "peeq_away_from_constraints": [
@@ -957,7 +965,7 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             "peeq_extrapolated": peeq_estimate["extrapolated_value"] if peeq_estimate else None,
             "peeq_percent_from_estimate": (
                 peeq_estimate["percent_from_estimate"] if peeq_estimate else None),
-            "peeq_extrapolation_null_reason": manifest.get("peeq_extrapolation_null_reason"),
+            "peeq_extrapolation_null_reason": peeq_null_reason,
             "peeq_plot_path": _relative_plot_path("peeq"),
             "peeq_provisional_note": PEEQ_PROVISIONAL_NOTE,
         })
@@ -977,7 +985,6 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         else:
             all_text = ("the all-node maximum may not converge at a clamp and is not quoted "
                         "as converged. ")
-        verdict = peeq_clean_assessment(records)
         if verdict is None or verdict["state"] == "not_assessed":
             why = (f" ({verdict['reason']})" if verdict is not None else "")
             clean_text = ("The maximum away from constraints was NOT ASSESSED for the last "

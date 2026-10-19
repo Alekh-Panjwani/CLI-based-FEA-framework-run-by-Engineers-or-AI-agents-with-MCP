@@ -419,6 +419,26 @@ class ConvergedWordingNeedsMonotoneShrinkingSeries(unittest.TestCase):
         self.assertIn("convergence not established: the last change of 6.67% exceeds the "
                       "threshold of 5%", convergence.build_report(records))
 
+    def test_saved_manifest_estimate_is_gated_on_verdict_H1(self):
+        # CRITIC_4 H1: a manifest written by earlier code may hold an estimate next to a
+        # verdict that is not "converged"; the report data must not pass it through.
+        from viewing import report_writer
+        sizes = [4.0, 3.2, 2.7, 2.2]                 # the pre-stated subset: not established
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _make_project(Path(tmp))
+            _study(project, sizes, values=_real(sizes))
+            path = run_layout.study_manifest_file(run_layout.run_root(project, BASE_RUN))
+            manifest = json.loads(path.read_text())
+            manifest["peeq_extrapolation"] = {"extrapolated_value": 0.123,
+                                              "percent_from_estimate": 0.01}
+            manifest["peeq_extrapolation_null_reason"] = None
+            path.write_text(json.dumps(manifest))
+            data = report_writer._data_convergence(
+                run_layout.run_root(project, BASE_RUN))["data"]
+        self.assertIsNone(data["peeq_extrapolated"])
+        self.assertIsNone(data["peeq_percent_from_estimate"])
+        self.assertIsNotNone(data["peeq_extrapolation_null_reason"])
+
     def test_monotone_shrinking_series_keeps_its_estimate_G1(self):
         report, manifest, section, page = self._everything([5.0, 4.0, 3.0, 2.5], CONVERGING_B)
         self.assertIn("Estimated converged peak plastic strain away from constraints", report)
