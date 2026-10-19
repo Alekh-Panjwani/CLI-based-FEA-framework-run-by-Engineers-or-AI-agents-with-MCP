@@ -1,0 +1,707 @@
+"""
+Unit tests for the validation case "cantilever_plastic_large_deflection"
+(postprocessing/plastic_ld_validation.py): the verdict logic and the break tests of the Tester's
+PREREG_1 that can be done at unit level.
+
+Run with:
+    python -m unittest tests.test_plastic_ld_validation -v
+
+All inputs are SYNTHETIC: displacement fields manufactured from the first-principles reference
+itself (plane sections on a regular node cloud), a hand-made reaction field, and minimal solved-input
+files. No finite-element solve is run. A PASS here shows that the code agrees with its own reference on
+an exact field, not that CalculiX is right; the real links (the twin's and control's config read in
+run.py, the real solved .inp, the real reactions) are covered only by real solves.
+"""
+
+import copy
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+from core import pipeline_config as cfg, run_layout
+from core.logging_setup import PipelineError
+from postprocessing import plastic_ld_reference as ref
+from postprocessing import plastic_ld_validation as pv
+
+REPO = Path(__file__).resolve().parent.parent
+MATERIAL = json.loads((REPO / "core/materials/library/benchmark_plastic_finite_strain.json")
+                      .read_text(encoding="utf-8"))
+MATERIAL = dict(MATERIAL)
+MATERIAL.setdefault("name", "benchmark_plastic_finite_strain")
+
+L, B, H = 400.0, 20.0, 20.0
+E_MOD, NU = 21000.0, 0.3
+KGA = ref.shear_stiffness(E_MOD, NU, B, H)
+LAW = ref.SectionLaw.from_material(MATERIAL, B, H)
+ELEMENT_SIZE = 4.0
+YC = ZC = 10.0
+TOL_OK = {"dy": 0.006, "ds": 0.003, "R": 0.006, "C4": 0.003}   # the PREREG floors: inside the 350 N window
+
+# the layers of the synthetic node cloud: the clamp, the slabs at 20 and 30 mm, the tip
+LAYERS = [0.0] + [20.0 + d for d in (-4.0, -2.0, 0.0, 2.0, 4.0)] + [30.0 + d for d in (-4.0, -2.0, 0.0, 2.0, 4.0)] + [L]
+GRID = np.linspace(0.0, 20.0, 7)
+
+
+def _cloud():
+    xyz = []
+    for x in LAYERS:
+        for y in GRID:
+            for z in GRID:
+                xyz.append((x, y, z))
+    return np.array(xyz)
+
+
+XYZ = _cloud()
+N_NODES = len(XYZ)
+IDS = np.arange(1, N_NODES + 1)
+CLAMP_IDS = [int(i) for i, p in zip(IDS, XYZ) if p[0] == 0.0]
+FACE_IDS = [int(i) for i, p in zip(IDS, XYZ) if p[0] == L]
+NODE_SETS = {"FIXED_END": CLAMP_IDS, "LOAD_FACE": FACE_IDS}
+
+
+def _pose_nl(p, x):
+    """(x_axis_advance, y, phi) of the large-deflection reference at arclength x, in the load direction."""
+    if x == 0.0:
+        return 0.0, 0.0, 0.0
+    if x == L:
+        r = ref.large_deflection_from_clamp(p, L, 0.0, LAW, KGA, 200)
+        return r["x_tip"], r["y_tip"], r["phi_tip"]
+    r = ref.large_deflection_from_clamp(p, L, x, LAW, KGA, 200)
+    return (r["M0"] - r["moment_station"]) / p, r["y_station"], r["phi_station"]
+
+
+def _pose_lin(p, x):
+    if x == 0.0:
+        return 0.0, 0.0, 0.0
+    phi = ref.linear_twin_station_angle(p, L, x, LAW)
+    y = ref._gauss_panels(lambda xi: ref.linear_twin_station_angle(p, L, xi, LAW), 0.0, x, 8) + p * x / KGA
+    return x, y, phi
+
+
+def _pose_control(p, x):
+    ei = E_MOD * B * H ** 3 / 12.0
+    phi = p / ei * (L * x - x * x / 2.0)
+    y = p / ei * (L * x * x / 2.0 - x ** 3 / 6.0) + p * x / KGA
+    return x, y, phi
+
+
+def parsed_from_poses(pose, p, sign=-1.0, with_reactions=True, tip_moment_x=None):
+    """A parsed-results dict whose displacement field is plane sections placed by `pose(x)`. `sign`
+    is the load direction along y (-1 = down). The reaction field of the clamp (if asked) carries
+    sum RF_y = +P (opposite to the load) and a moment about the origin of P times `tip_moment_x`."""
+    disp = np.zeros((N_NODES, 3))
+    cache = {x: pose(p, x) for x in sorted(set(LAYERS))}
+    for k, (x, y, z) in enumerate(XYZ):
+        adv, yax, phi = cache[x]
+        eta = y - YC
+        disp[k, 0] = adv - x + (-sign) * eta * math.sin(phi)
+        disp[k, 1] = sign * yax + eta * (math.cos(phi) - 1.0)
+    nodal_force = np.zeros((N_NODES, 3))
+    if with_reactions:
+        m_arm = cache[L][0] if tip_moment_x is None else tip_moment_x
+        clamp = [i for i, pt in enumerate(XYZ) if pt[0] == 0.0]
+        eta_c = XYZ[clamp, 1] - YC
+        nodal_force[clamp, 1] = -sign * p / len(clamp)
+        nodal_force[clamp, 0] = (p * m_arm / np.sum(eta_c ** 2)) * eta_c
+    peeq = np.zeros(N_NODES)
+    mises = np.zeros(N_NODES)
+    return {"node_ids": IDS.copy(), "coordinates": XYZ.copy(), "displacement": disp,
+            "nodal_force": nodal_force, "peeq": peeq, "mises": mises}
+
+
+_FIELD_CACHE: dict = {}
+
+
+def fields(p):
+    """(nl, lin) parsed dicts at load p, cached (the construction is the slow part)."""
+    if p not in _FIELD_CACHE:
+        nl = parsed_from_poses(_pose_nl, p)
+        nl["peeq"][0] = 0.012
+        _FIELD_CACHE[p] = (nl, parsed_from_poses(_pose_lin, p))
+    return _FIELD_CACHE[p]
+
+
+def control_fields(p=40.0):
+    key = ("c", p)
+    if key not in _FIELD_CACHE:
+        _FIELD_CACHE[key] = parsed_from_poses(_pose_control, p)
+    return _FIELD_CACHE[key]
+
+
+def inp_text(element_type="C3D10", nlgeom=False, n_nodes=N_NODES, plastic_rows=None, static=None):
+    rows = plastic_rows or [(float(r["true_stress"]), float(r["plastic_strain"]))
+                            for r in MATERIAL["plasticity"]["hardening_curve"]]
+    lines = ["*HEADING", "** MODEL KEYWORDS", "*NODE"]
+    lines += [f"{i}, 0., 0., 0." for i in range(1, n_nodes + 1)]
+    lines += [f"*ELEMENT, TYPE={element_type}, ELSET=BODY", "1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10", "2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
+              "*MATERIAL, NAME=BENCHMARK_PLASTIC_FINITE_STRAIN", "*ELASTIC,TYPE=ISO", "2.1e4,0.3,294.",
+              "*PLASTIC"]
+    lines += [f"{s:.7e},{e:.7e},2.94e+02" for s, e in rows]
+    lines += ["*STEP,NLGEOM" if nlgeom else "*STEP,NLGEOM=NO", "*STATIC",
+              static or "5.0000000e-02,1.0000000e+00,1.0000000e-05,5.0000000e-02", "*CLOAD", "999,2,-350.", "*END STEP"]
+    return "\n".join(lines) + "\n"
+
+
+def write_run(project: Path, name: str, parsed, *, element_size=ELEMENT_SIZE, inp=None, results=True):
+    root = run_layout.run_root(project, name)
+    (root / "mesh").mkdir(parents=True, exist_ok=True)
+    (root / "mesh" / "mesh_state.json").write_text(json.dumps(
+        {"state_version": 1, "built": True, "mesher_type": "tet", "element_size": element_size, "stats": {}}),
+        encoding="utf-8")
+    raw = run_layout.raw_dir(root)
+    raw.mkdir(parents=True, exist_ok=True)
+    if inp is not None:
+        (raw / f"proj_{name}.inp").write_text(inp, encoding="utf-8")
+    if results and parsed is not None:
+        np.savez(run_layout.parsed_results_file(run_layout.results_dir(root)), **parsed)
+    return root
+
+
+def sibling_config(force, material="benchmark_plastic_finite_strain", plasticity=True, nlgeom=False):
+    return {"force_n": force, "material": material, "plasticity": plasticity, "nlgeom": nlgeom}
+
+
+def spec_for(p, role="plastic_nlgeom", **override):
+    s = {"role": role, "target": "LOAD_FACE", "clamp_target": "FIXED_END", "direction": 1,
+         "force": -p, "length": L, "width": B, "height": H, "station": 20.0, "slab_half_width": ELEMENT_SIZE,
+         "control_run": "ctl", "twin_run": "lin", "force_n": -p, "clamp_dofs": [1, 2, 3],
+         "plasticity": True, "nlgeom": role == "plastic_nlgeom",
+         "twin_config": sibling_config(-p), "control_config": sibling_config(-40.0)}
+    s.update(override)
+    return s
+
+
+class Project:
+    """A throw-away project holding the nl run, its twin and its control."""
+
+    def __init__(self, p=350.0, **kw):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name) / "proj"
+        self.p = p
+        nl, lin = fields(p)
+        self.nl = nl
+        self.run_dir = write_run(self.dir, "nl", nl, inp=kw.get("nl_inp", inp_text(nlgeom=True)))
+        write_run(self.dir, "lin", lin, inp=kw.get("lin_inp", inp_text()),
+                  element_size=kw.get("lin_size", ELEMENT_SIZE), results=kw.get("lin_results", True))
+        write_run(self.dir, "ctl", control_fields(), inp=kw.get("ctl_inp", inp_text()),
+                  results=kw.get("ctl_results", True))
+
+    def close(self):
+        self.tmp.cleanup()
+
+    def validate(self, parsed=None, spec=None, tolerances=TOL_OK, material=MATERIAL):
+        return pv.validate_cantilever_plastic_large_deflection(
+            parsed if parsed is not None else self.nl, NODE_SETS,
+            spec if spec is not None else spec_for(self.p), material,
+            project_dir=self.dir, run_dir=self.run_dir, tolerances=tolerances)
+
+
+def checks_by_name(result):
+    return {c.name: c for c in result.checks}
+
+
+class ProjectCase(unittest.TestCase):
+    P = 350.0
+    project_kwargs: dict = {}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.project = Project(cls.P, **cls.project_kwargs)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.project.close()
+
+
+# --------------------------------------------------------------------------- #
+# The verdict function on its own
+# --------------------------------------------------------------------------- #
+
+class VerdictOrderTests(unittest.TestCase):
+    def check(self, status, name="X"):
+        return pv.Check(name, "gated", status, "detail")
+
+    def test_pass_needs_every_check_met(self):
+        self.assertEqual(pv._verdict([self.check("met"), self.check("met")])[0], "pass")
+        self.assertEqual(pv._verdict([self.check("met"), self.check("not_gateable")])[0], "inconclusive")
+
+    def test_inconclusive_data_comes_before_a_miss(self):
+        self.assertEqual(pv._verdict([self.check("missed"), self.check("inconclusive")])[0], "inconclusive")
+
+    def test_a_gated_miss_beats_a_clause_that_is_not_gateable(self):
+        state, reason = pv._verdict([self.check("missed", "C1"), self.check("not_gateable", "C2")])
+        self.assertEqual(state, "fail")
+        self.assertIn("C1", reason)
+
+    def test_classify_never_compares_with_an_unset_or_nonfinite_value(self):
+        for error in (None, float("nan"), float("inf")):
+            self.assertEqual(pv._classify("C2", error, 0.01, None, None).status, "inconclusive")
+        unset = pv._classify("C2", 0.0001, None, "tolerance X UNSET - NO VERDICT", None)
+        self.assertEqual(unset.status, "not_gateable")
+        self.assertIn("UNSET", unset.detail)
+        self.assertEqual(pv._classify("C2", 0.0001, 0.01, None, 0.005).status, "not_gateable")   # above ceiling
+        self.assertEqual(pv._classify("C2", 0.0001, 0.004, None, 0.005).status, "met")
+        self.assertEqual(pv._classify("C2", -0.02, 0.01, None, None).status, "missed")
+
+    def test_the_tolerance_resolver_names_every_unusable_value(self):
+        usable, problems = pv._resolve_tolerances(None)
+        self.assertEqual(set(problems), {"dy", "ds", "R", "C4"})          # all ship unset
+        self.assertTrue(all("UNSET - NO VERDICT" in p for p in problems.values()))
+        for bad, word in ((float("nan"), "not finite"), (float("inf"), "not finite"), (0.0, "not positive"),
+                          (-0.01, "not positive"), ("0.01", "not a number"), (True, "not a number")):
+            _, problems = pv._resolve_tolerances({"dy": bad, "ds": 0.003, "R": 0.006, "C4": 0.003})
+            self.assertIn(word, problems["dy"], msg=repr(bad))
+        _, problems = pv._resolve_tolerances({"dy": 0.01, "ds": 0.003, "R": 0.006, "C4": 0.02})
+        self.assertIn("above its cap", problems["C4"])
+        with self.assertRaises(PipelineError):
+            pv._resolve_tolerances({"nonsense": 1.0})
+
+    def test_the_shipped_tolerances_are_unset(self):
+        for name in ("VALIDATION_PLASTIC_LD_DY_REL_TOL", "VALIDATION_PLASTIC_LD_DSIN_REL_TOL",
+                     "VALIDATION_PLASTIC_LD_R_PP_TOL", "VALIDATION_PLASTIC_LD_C4_REL_TOL"):
+            self.assertIsNone(getattr(cfg, name), name)
+
+
+# --------------------------------------------------------------------------- #
+# The nlgeom role on an exact synthetic field
+# --------------------------------------------------------------------------- #
+
+class NlgeomRoleAt350(ProjectCase):
+    def test_exact_field_with_all_tolerances_set_passes_and_says_consistency_only(self):
+        r = self.project.validate()
+        self.assertEqual(r.state, "pass", msg=r.reason + "\n" + r.report())
+        self.assertTrue(r.passed)
+        text = r.report()
+        self.assertIn(pv.SCOPE_SENTENCE, text)
+        self.assertIn("on the calibration cells this is consistency only", text)
+        self.assertIn("PROVISIONAL", text)
+        by = checks_by_name(r)
+        for name in ("C1.lever_arm", "C1F.force_sum", "C2.e_dy", "C2.e_dsin", "C3.e_R", "C3.e_Rs", "C4.e_control"):
+            self.assertEqual(by[name].status, "met", msg=name)
+        # the estimator is exact on an exact plane-section field to a small fraction of any tolerance
+        for key in ("e_dy", "e_dsin", "e_R", "e_Rs", "e_C4"):
+            self.assertLess(abs(r.numbers[key]), 6e-4, msg=key)
+
+    def test_the_report_json_is_strict_json(self):
+        for tolerances in (TOL_OK, None):
+            data = self.project.validate(tolerances=tolerances).as_data()
+            text = json.dumps(data, allow_nan=False)           # raises on NaN or infinity
+            self.assertEqual(json.loads(text)["case"], pv.CASE)
+
+    def test_all_tolerances_unset_is_inconclusive_with_every_error_still_printed(self):
+        r = self.project.validate(tolerances=None)
+        self.assertEqual(r.state, "inconclusive")
+        self.assertFalse(r.passed)
+        text = r.report()
+        for name in ("VALIDATION_PLASTIC_LD_DY_REL_TOL", "VALIDATION_PLASTIC_LD_DSIN_REL_TOL",
+                     "VALIDATION_PLASTIC_LD_R_PP_TOL", "VALIDATION_PLASTIC_LD_C4_REL_TOL"):
+            self.assertIn(f"tolerance {name} UNSET - NO VERDICT", text)
+        by = checks_by_name(r)
+        for name in ("C2.e_dy", "C2.e_dsin", "C3.e_R", "C3.e_Rs", "C4.e_control"):
+            self.assertEqual(by[name].status, "not_gateable", msg=name)
+            self.assertIsNotNone(by[name].error, msg=name)          # computed and carried
+            self.assertIsNone(by[name].tolerance, msg=name)
+        self.assertIn("UNSET", text)
+        self.assertEqual(r.as_data()["tolerances"]["VALIDATION_PLASTIC_LD_DY_REL_TOL"], None)
+
+    def test_one_unset_tolerance_alone_blocks_a_pass(self):
+        for key in ("dy", "ds", "R", "C4"):
+            tol = dict(TOL_OK)
+            tol[key] = None
+            r = self.project.validate(tolerances=tol)
+            self.assertEqual(r.state, "inconclusive", msg=key)
+            self.assertFalse(r.passed)
+
+    def test_nan_tolerance_or_error_gives_inconclusive(self):
+        tol = dict(TOL_OK)
+        tol["dy"] = float("nan")
+        r = self.project.validate(tolerances=tol)
+        self.assertEqual(r.state, "inconclusive")
+        self.assertIn("not finite", r.report())
+        # a NaN error (poisoned displacement): the fit fails or the error is not finite, never a pass
+        poisoned = copy.deepcopy(self.project.nl)
+        slab_rows = [i for i, pt in enumerate(XYZ) if pt[0] == 20.0][:3]
+        poisoned["displacement"][slab_rows, 0] = np.nan
+        r = self.project.validate(parsed=poisoned)
+        self.assertEqual(r.state, "inconclusive")
+        self.assertEqual(checks_by_name(r)["C0.fe_fit"].status, "inconclusive")
+        self.assertFalse(r.passed)
+
+    def test_ceilings_are_computed_at_run_time_and_printed(self):
+        r = self.project.validate()
+        self.assertAlmostEqual(100 * r.ceilings["d_sin"], 1.537, delta=0.003)
+        self.assertAlmostEqual(100 * r.ceilings["dy"], 1.267, delta=0.004)
+        self.assertIn("Discrimination ceilings", r.report())
+
+    def test_a_tolerance_above_the_ceiling_is_not_gateable(self):
+        tol = dict(TOL_OK)
+        tol["dy"] = 0.0135                      # above the 1.267 percent ceiling at 350 N
+        r = self.project.validate(tolerances=tol)
+        self.assertEqual(r.state, "inconclusive")
+        self.assertEqual(checks_by_name(r)["C2.e_dy"].status, "not_gateable")
+
+    def test_reported_items_are_present(self):
+        r = self.project.validate()
+        text = r.report()
+        for word in ("atan2", "whole-tip y vs from-clamp", "station 30 mm", "finite-strain", "Et = H", "max PEEQ"):
+            self.assertIn(word, text)
+        self.assertEqual(r.numbers["stations"][0]["station_mm"], 30.0)
+
+    # ---- C1 and C1F --------------------------------------------------------------------
+    def test_c1_undeformed_lever_arm_fails(self):                # B9 (N-5): M0 = P L instead of P x_tip
+        wrong = parsed_from_poses(_pose_nl, self.P, tip_moment_x=L)
+        wrong["peeq"][0] = 0.012
+        r = self.project.validate(parsed=wrong)
+        self.assertEqual(checks_by_name(r)["C1.lever_arm"].status, "missed")
+        self.assertEqual(r.state, "fail")
+        self.assertAlmostEqual(100 * checks_by_name(r)["C1.lever_arm"].error, 2.2138, delta=0.01)
+
+    def test_c1_miss_is_a_fail_even_when_another_clause_is_not_gateable(self):
+        wrong = parsed_from_poses(_pose_nl, self.P, tip_moment_x=L)
+        wrong["peeq"][0] = 0.012
+        r = self.project.validate(parsed=wrong, tolerances=None)
+        self.assertEqual(r.state, "fail")
+
+    def test_c1f_force_sum_break_fails(self):                    # B10: reactions x 1.001
+        scaled = copy.deepcopy(self.project.nl)
+        scaled["nodal_force"] = scaled["nodal_force"] * 1.001
+        r = self.project.validate(parsed=scaled)
+        self.assertEqual(checks_by_name(r)["C1F.force_sum"].status, "missed")
+        self.assertEqual(r.state, "fail")
+
+    def test_missing_reactions_or_an_empty_clamp_mask_is_inconclusive(self):
+        no_rf = {k: v for k, v in self.project.nl.items() if k != "nodal_force"}
+        r = self.project.validate(parsed=no_rf)
+        self.assertEqual(r.state, "inconclusive")
+        self.assertEqual(checks_by_name(r)["C1.lever_arm"].status, "inconclusive")
+        r = pv.validate_cantilever_plastic_large_deflection(
+            self.project.nl, {"LOAD_FACE": FACE_IDS, "FIXED_END": []}, spec_for(self.P), MATERIAL,
+            project_dir=self.project.dir, run_dir=self.project.run_dir, tolerances=TOL_OK)
+        self.assertEqual(r.state, "inconclusive")
+
+    # ---- B1, B8: wrong data in the nl role -------------------------------------------------
+    def test_b1_lin_twin_results_in_the_nl_role_fail_c2_and_c3(self):
+        lin = fields(self.P)[1]
+        r = self.project.validate(parsed=lin)
+        by = checks_by_name(r)
+        for name in ("C2.e_dy", "C2.e_dsin", "C3.e_R", "C3.e_Rs"):
+            self.assertEqual(by[name].status, "missed", msg=name)
+        self.assertEqual(r.state, "fail")
+
+    def test_b8_the_elastic_control_in_the_plastic_role_is_inconclusive(self):
+        r = self.project.validate(parsed=control_fields())
+        self.assertEqual(r.state, "inconclusive")
+        self.assertEqual(checks_by_name(r)["C1.lever_arm"].status, "inconclusive")
+
+    # ---- B2 to B7: broken reference, edited in a scratch way (monkeypatch) --------------------
+    def _with_reference(self, patch_law=None, wrong_lever=False):
+        original_from_material = ref.SectionLaw.from_material
+        original_station = ref.large_deflection_from_station
+        patches = []
+        if patch_law is not None:
+            patches.append(mock.patch.object(ref.SectionLaw, "from_material",
+                                             classmethod(lambda cls, m, w, h: patch_law(original_from_material(m, w, h)))))
+        if wrong_lever:
+            # the reference function as the validator's gate calls it is edited; the ceilings, which
+            # the reference module computes by itself, are left alone (as in a scratch edit of one function)
+            def broken(force, remaining, start_angle, law, kga, n_steps=ref.N_STEPS_GATE):
+                real = dict(original_station(force, remaining, start_angle, law, kga, n_steps))
+                wl = ref.wrong_lever_arm(force, L, L - remaining, start_angle, law, kga, n_steps)
+                real.update(dy=wl["dy"], d_sin=wl["d_sin"])
+                return real
+
+            class Proxy:
+                def __getattr__(self, name):
+                    return broken if name == "large_deflection_from_station" else getattr(ref, name)
+
+            patches.append(mock.patch.object(pv, "ref", Proxy()))
+        for p in patches:
+            p.start()
+        try:
+            return self.project.validate()
+        finally:
+            for p in patches:
+                p.stop()
+
+    def test_b2_to_b6_wrong_material_in_the_reference_fail_c2(self):
+        variants = {
+            "B2": lambda lw: lw.scaled(1.2, 1.2),
+            "B3": lambda lw: ref.SectionLaw.from_tangent(lw.E, lw.sy, lw.H, lw.b, lw.h, lw.limit),
+            "B4": lambda lw: lw.scaled(1.2, 1.0),
+            "B5": lambda lw: lw.scaled(1.0, 1.2),
+            "B6": lambda lw: lw.scaled(0.8, 1.0),
+        }
+        for name, patch in variants.items():
+            r = self._with_reference(patch_law=patch)
+            self.assertEqual(checks_by_name(r)["C2.e_dy"].status, "missed", msg=name)
+            self.assertEqual(checks_by_name(r)["C2.e_dsin"].status, "missed", msg=name)
+            self.assertEqual(r.state, "fail", msg=name)
+
+    def test_b7_wrong_lever_arm_in_the_reference_fails_c2(self):
+        r = self._with_reference(wrong_lever=True)
+        self.assertEqual(checks_by_name(r)["C2.e_dy"].status, "missed")
+        self.assertEqual(checks_by_name(r)["C2.e_dsin"].status, "missed")
+        self.assertEqual(r.state, "fail")
+
+    def test_the_unbroken_code_still_passes_where_the_breaks_fail(self):
+        self.assertEqual(self.project.validate().state, "pass")
+
+    # ---- C0 -------------------------------------------------------------------------------
+    def test_station_other_than_20_is_inconclusive(self):
+        r = self.project.validate(spec=spec_for(self.P, station=30.0))
+        self.assertEqual(r.state, "inconclusive")
+        self.assertIn("C0.station", checks_by_name(r))
+        self.assertEqual(checks_by_name(r)["C0.station"].status, "inconclusive")
+
+    def test_slab_half_width_other_than_the_element_size_is_inconclusive(self):
+        r = self.project.validate(spec=spec_for(self.P, slab_half_width=3.0))
+        self.assertEqual(checks_by_name(r)["C0.slab"].status, "inconclusive")
+        self.assertEqual(r.state, "inconclusive")
+
+    def test_unusable_run_roles_and_keys_raise(self):
+        with self.assertRaises(PipelineError):
+            self.project.validate(spec=spec_for(self.P, role="plastic_lin"))
+        broken = spec_for(self.P)
+        del broken["clamp_target"]
+        with self.assertRaises(PipelineError):
+            self.project.validate(spec=broken)
+
+    def test_missing_sibling_configs_are_inconclusive_not_a_pass(self):
+        r = self.project.validate(spec=spec_for(self.P, twin_config=None))
+        self.assertEqual(r.state, "inconclusive")
+        self.assertEqual(checks_by_name(r)["C0.twin_config"].status, "inconclusive")
+        r = self.project.validate(spec=spec_for(self.P, control_config=None))
+        self.assertEqual(checks_by_name(r)["C0.control_config"].status, "inconclusive")
+        self.assertEqual(r.state, "inconclusive")
+
+    def test_twin_material_or_analysis_or_force_mismatch_is_inconclusive(self):
+        cases = {
+            "C0.twin_material": spec_for(self.P, twin_config=sibling_config(-self.P, material="ss304")),
+            "C0.twin_analysis": spec_for(self.P, twin_config=sibling_config(-self.P, nlgeom=True)),
+            "C0.twin_force": spec_for(self.P, twin_config=sibling_config(-self.P * 1.01)),
+            "C0.twin_direction": spec_for(self.P, twin_config=sibling_config(self.P)),
+        }
+        for name, spec in cases.items():
+            r = self.project.validate(spec=spec)
+            self.assertEqual(r.state, "inconclusive", msg=name)
+            self.assertEqual(checks_by_name(r)[name].status, "inconclusive", msg=name)
+
+    def test_this_run_with_nlgeom_off_or_plasticity_off_is_inconclusive(self):
+        for key in ("nlgeom", "plasticity"):
+            r = self.project.validate(spec=spec_for(self.P, **{key: False}))
+            self.assertEqual(r.state, "inconclusive", msg=key)
+            self.assertEqual(checks_by_name(r)["C0.analysis"].status, "inconclusive")
+
+    def test_hex_fixture_is_inconclusive_with_no_numbers(self):                  # B13
+        with tempfile.TemporaryDirectory() as tmp:
+            hex_dir = Path(tmp) / "p"
+            nl = self.project.nl
+            run_dir = write_run(hex_dir, "nl", nl, inp=inp_text(element_type="C3D20R", nlgeom=True))
+            r = pv.validate_cantilever_plastic_large_deflection(
+                nl, NODE_SETS, spec_for(self.P), MATERIAL, project_dir=hex_dir, run_dir=run_dir, tolerances=TOL_OK)
+        self.assertEqual(r.state, "inconclusive")
+        self.assertTrue(r.no_numbers)
+        self.assertEqual(r.numbers.get("e_dy"), None)
+        self.assertIn("Not measured for this element type", r.reason)
+        self.assertIn("No numbers are given", r.report())
+
+    def test_missing_solved_input_is_inconclusive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = write_run(Path(tmp) / "p", "nl", self.project.nl, inp=None)
+            r = pv.validate_cantilever_plastic_large_deflection(
+                self.project.nl, NODE_SETS, spec_for(self.P), MATERIAL, project_dir=Path(tmp) / "p",
+                run_dir=run_dir, tolerances=TOL_OK)
+        self.assertEqual(r.state, "inconclusive")
+        self.assertTrue(r.no_numbers)
+
+    def test_the_run_without_an_nlgeom_keyword_or_the_20_increment_schedule_is_inconclusive(self):
+        for kwargs, name in (({"nlgeom": False}, "C0.nlgeom_inp"),
+                             ({"nlgeom": True, "static": "1.0e-01,1.0,1e-5,1.0e-01"}, "C0.increments")):
+            with tempfile.TemporaryDirectory() as tmp:
+                project = Path(tmp) / "p"
+                run_dir = write_run(project, "nl", self.project.nl, inp=inp_text(**kwargs))
+                write_run(project, "lin", fields(self.P)[1], inp=inp_text())
+                write_run(project, "ctl", control_fields(), inp=inp_text())
+                r = pv.validate_cantilever_plastic_large_deflection(
+                    self.project.nl, NODE_SETS, spec_for(self.P), MATERIAL, project_dir=project,
+                    run_dir=run_dir, tolerances=TOL_OK)
+            self.assertEqual(r.state, "inconclusive", msg=name)
+            self.assertEqual(checks_by_name(r)[name].status, "inconclusive", msg=name)
+
+    def test_a_different_plastic_table_in_the_inp_is_inconclusive(self):
+        rows = [(24.0, 0.0), (80.0, 0.01), (130.0, 0.02), (290.0, 0.05), (550.0, 0.1), (1075.0, 0.2),
+                (1600.0, 0.3), (2125.0, 0.4)]
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "p"
+            run_dir = write_run(project, "nl", self.project.nl, inp=inp_text(nlgeom=True, plastic_rows=rows))
+            write_run(project, "lin", fields(self.P)[1], inp=inp_text())
+            write_run(project, "ctl", control_fields(), inp=inp_text())
+            r = pv.validate_cantilever_plastic_large_deflection(
+                self.project.nl, NODE_SETS, spec_for(self.P), MATERIAL, project_dir=project, run_dir=run_dir,
+                tolerances=TOL_OK)
+        self.assertEqual(checks_by_name(r)["C0.plastic_table"].status, "inconclusive")
+        self.assertEqual(r.state, "inconclusive")
+
+
+class TwinAndControlFiles(unittest.TestCase):
+    """Real-file C0 checks on the twin and control (their saved results and solved .inp)."""
+
+    def run_case(self, **kw):
+        project = Project(350.0, **kw)
+        try:
+            return project.validate()
+        finally:
+            project.close()
+
+    def test_twin_with_nlgeom_in_its_inp_is_inconclusive(self):
+        r = self.run_case(lin_inp=inp_text(nlgeom=True))
+        self.assertEqual(checks_by_name(r)["C0.twin_nlgeom_inp"].status, "inconclusive")
+        self.assertEqual(r.state, "inconclusive")
+
+    def test_twin_with_another_element_size_is_inconclusive(self):
+        r = self.run_case(lin_size=3.5)
+        self.assertEqual(checks_by_name(r)["C0.twin_mesh"].status, "inconclusive")
+        self.assertEqual(r.state, "inconclusive")
+
+    def test_twin_with_another_node_count_is_inconclusive(self):
+        r = self.run_case(lin_inp=inp_text(n_nodes=N_NODES - 7))
+        self.assertEqual(checks_by_name(r)["C0.twin_counts"].status, "inconclusive")
+
+    def test_twin_with_a_different_plastic_table_text_is_inconclusive(self):
+        rows = [(24.0, 0.0), (76.5, 0.01), (129.0, 0.02), (286.5, 0.05), (549.0, 0.1), (1074.0, 0.2),
+                (1599.0, 0.3), (2125.0, 0.4)]
+        r = self.run_case(lin_inp=inp_text(plastic_rows=rows))
+        self.assertEqual(checks_by_name(r)["C0.twin_plastic_table"].status, "inconclusive")
+
+    def test_missing_control_results_or_twin_results_are_inconclusive(self):
+        r = self.run_case(ctl_results=False)
+        self.assertEqual(checks_by_name(r)["C0.control_results"].status, "inconclusive")
+        self.assertEqual(r.state, "inconclusive")
+        r = self.run_case(lin_results=False)
+        self.assertEqual(checks_by_name(r)["C0.twin_results"].status, "inconclusive")
+        self.assertEqual(r.state, "inconclusive")
+
+    def test_control_with_nlgeom_in_its_inp_is_inconclusive(self):
+        r = self.run_case(ctl_inp=inp_text(nlgeom=True))
+        self.assertEqual(checks_by_name(r)["C0.control_nlgeom_inp"].status, "inconclusive")
+
+
+class NotYieldedAndLoads(unittest.TestCase):
+    def test_a_run_that_did_not_yield_is_inconclusive(self):
+        project = Project(60.0)
+        try:
+            r = project.validate()
+            self.assertEqual(r.state, "inconclusive")
+            self.assertEqual(checks_by_name(r)["C0.yielded"].status, "inconclusive")
+        finally:
+            project.close()
+
+    def test_a_non_gateable_load_with_every_other_clause_good_is_inconclusive(self):    # P-1 and B14
+        project = Project(250.0)
+        try:
+            r = project.validate(tolerances=TOL_OK)            # 0.6 percent against a 0.475 percent ceiling
+            by = checks_by_name(r)
+            self.assertEqual(by["C2.e_dy"].status, "not_gateable")
+            self.assertEqual(by["C1.lever_arm"].status, "met")
+            self.assertEqual(by["C1F.force_sum"].status, "met")
+            self.assertEqual(r.state, "inconclusive")
+            self.assertFalse(r.passed)
+            self.assertIn("discrimination ceiling", r.reason)
+        finally:
+            project.close()
+
+    def test_a_gated_miss_with_another_clause_not_gateable_is_a_fail(self):
+        project = Project(250.0)
+        try:
+            wrong = parsed_from_poses(_pose_nl, 250.0, tip_moment_x=L)
+            wrong["peeq"][0] = 0.01
+            self.assertEqual(project.validate(parsed=wrong).state, "fail")      # C1 missed; C2 not gateable
+        finally:
+            project.close()
+
+
+# --------------------------------------------------------------------------- #
+# The control role
+# --------------------------------------------------------------------------- #
+
+class ControlRole(unittest.TestCase):
+    def run_control(self, parsed=None, tolerances=TOL_OK, force=-40.0, **spec_over):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "p"
+            run_dir = write_run(project, "ctl", parsed if parsed is not None else control_fields(abs(force)),
+                                inp=inp_text())
+            spec = spec_for(abs(force), role="control", force_n=force, force=force, **spec_over)
+            return pv.validate_cantilever_plastic_large_deflection(
+                parsed if parsed is not None else control_fields(abs(force)), NODE_SETS, spec, MATERIAL,
+                project_dir=project, run_dir=run_dir, tolerances=tolerances)
+
+    def test_exact_control_passes_with_a_tolerance_and_is_inconclusive_without(self):
+        r = self.run_control()
+        self.assertEqual(r.state, "pass", msg=r.reason)
+        self.assertIn("measurement chain", r.report())
+        self.assertLess(abs(r.numbers["e_C4"]), 6e-4)
+        r = self.run_control(tolerances=None)
+        self.assertEqual(r.state, "inconclusive")
+        self.assertIn("UNSET - NO VERDICT", r.report())
+        self.assertIsNotNone(r.numbers["e_C4"])
+
+    def test_a_wrong_control_measurement_fails(self):
+        bad = copy.deepcopy(control_fields())
+        bad["displacement"][:, 1] *= 1.02
+        r = self.run_control(parsed=bad)
+        self.assertEqual(r.state, "fail")
+
+    def test_a_control_that_yielded_or_is_too_loaded_is_inconclusive(self):
+        yielded = copy.deepcopy(control_fields())
+        yielded["peeq"][3] = 1e-3
+        self.assertEqual(self.run_control(parsed=yielded).state, "inconclusive")
+        heavy = self.run_control(force=-100.0)
+        self.assertEqual(heavy.state, "inconclusive")
+        self.assertEqual(checks_by_name(heavy)["C0.control_elastic"].status, "inconclusive")
+
+    def test_a_control_with_nlgeom_on_is_inconclusive(self):
+        self.assertEqual(self.run_control(nlgeom=True).state, "inconclusive")
+
+    def test_the_signed_load_direction_is_handled(self):
+        up = parsed_from_poses(_pose_control, 40.0, sign=+1.0)
+        r = self.run_control(parsed=up, force=+40.0)
+        self.assertEqual(r.state, "pass", msg=r.reason)
+
+
+class SignedLoadDirection(unittest.TestCase):
+    def test_an_upward_load_gives_the_same_errors(self):
+        up = parsed_from_poses(_pose_nl, 350.0, sign=+1.0)
+        up["peeq"][0] = 0.012
+        yc, zc = pv.section_centre(up, FACE_IDS)
+        st = pv.fit_station_pose(up, 20.0, ELEMENT_SIZE, yc, zc, +1.0)
+        nl = fields(350.0)[0]
+        st_down = pv.fit_station_pose(nl, 20.0, ELEMENT_SIZE, yc, zc, -1.0)
+        self.assertAlmostEqual(st["sin_theta"], st_down["sin_theta"], places=12)
+        self.assertAlmostEqual(st["uy0"], -st_down["uy0"], places=12)
+
+
+class InpReader(unittest.TestCase):
+    def test_facts_of_a_solved_input_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.inp"
+            path.write_text(inp_text(nlgeom=True, n_nodes=11), encoding="utf-8")
+            f = pv.read_inp_facts(path)
+        self.assertEqual(f["element_types"], {"C3D10"})
+        self.assertEqual((f["n_nodes"], f["n_elements"], f["nlgeom"], f["n_steps"]), (11, 2, True, 1))
+        self.assertEqual(len(f["plastic_rows"]), 8)
+        self.assertEqual(f["static_row"][0], 0.05)
+
+    def test_nlgeom_no_is_not_nlgeom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.inp"
+            path.write_text(inp_text(nlgeom=False, n_nodes=3), encoding="utf-8")
+            self.assertFalse(pv.read_inp_facts(path)["nlgeom"])
+
+
+if __name__ == "__main__":
+    unittest.main()
