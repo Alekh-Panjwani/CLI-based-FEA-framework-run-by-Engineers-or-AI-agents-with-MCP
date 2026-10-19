@@ -6,6 +6,7 @@ Generator of the benchmark project for the validation case
     .venv/bin/python -m tools.make_plastic_ld_benchmark --mesh          # also build every mesh
     .venv/bin/python -m tools.make_plastic_ld_benchmark --list          # print the cells, write nothing
     .venv/bin/python -m tools.make_plastic_ld_benchmark --project NAME  # another project folder name
+    .venv/bin/python -m tools.make_plastic_ld_benchmark --cells r2 [--mesh]   # round 2 (PREREG_2) cells
 
 It writes projects/<project>/ : the 400 x 20 x 20 mm cantilever STEP (byte-identical to the one the
 deleted plasticity_cantilever benchmark held, commit 84c925a^), the project_config.py, and one run
@@ -38,6 +39,20 @@ CELLS (names are fixed; sizes in mm, loads in N along -y)
                                               with NL_PLASTIC_INITIAL_INCREMENT and
                                               NL_PLASTIC_MAX_INCREMENT set to 0.025. Its validator
                                               verdict is INCONCLUSIVE by C0 (20 increments), by design.
+ROUND 2 (--cells r2; PREREG_2 section 3.2; default project plastic_cantilever_ld_r2; every run folder
+is prefixed r2_; the round-1 cells above are spent and stay in plastic_cantilever_ld untouched). The cells
+are a different, smaller set, all under the 50,000-node nonlinear ceiling of core/resource_policy.py
+(NODE_CEILING_NONLINEAR; the 2.5 mm mesh is refused by it and is NEVER generated here, a test pins that
+no r2 cell is below 3.0 mm; the policy is never overridden):
+    controls      r2_ctl_3p0, r2_ctl_3p5      40 N, role control (shared by the cells below)
+    V1            r2_lin_3p0_350, r2_nl_3p0_350    3.0 mm, 350 N
+    V2            r2_lin_3p5_400, r2_nl_3p5_400    3.5 mm, 400 N
+    V3            r2_lin_3p0_400, r2_nl_3p0_400    3.0 mm, 400 N
+    I             r2_lin_3p5_250, r2_nl_3p5_250    3.5 mm, 250 N (must be INCONCLUSIVE: window closed)
+The halving run (cell H, 40 increments) is NOT generated: the Tester makes it in a scratch copy of the code
+(its own projects/ folder, because the code differs). The twin and the control read from the r2_ siblings
+by name. Nothing is solved.
+
 The nl runs carry VALIDATION role plastic_nlgeom with control_run and twin_run; the controls carry
 role control; the linear twins carry no VALIDATION block (the nlgeom run reads them).
 """
@@ -67,6 +82,10 @@ TAG_FIXTURE_SHA256 = "3fd8fcd467bc58783e5bcab235a6f78bf45adf0060752cf7f348f28e08
 LENGTH, WIDTH, HEIGHT, STATION = 400.0, 20.0, 20.0, 20.0
 CONTROL_FORCE = 40.0
 MESHES = {"4p0": 4.0, "3p5": 3.5, "2p5": 2.5, "3p0": 3.0}      # name -> element size, mm
+DEFAULT_PROJECT_R2 = "plastic_cantilever_ld_r2"
+R2_PREFIX = "r2_"
+R2_MIN_SIZE = 3.0       # mm: below this the pipeline mesh exceeds NODE_CEILING_NONLINEAR (50,000 nodes)
+CELL_SETS = ("r1", "r2")
 
 
 def _validation(role: str, force: float, size: float, **extra) -> dict:
@@ -89,9 +108,40 @@ def _config(force: float, nlgeom: bool, validation: dict | None) -> dict:
     return config
 
 
-def cells() -> list[dict]:
+def cells_r2() -> list[dict]:
+    """The PREREG_2 section 3.2 cells (V1, V2, V3, I and their two controls), run folders prefixed r2_.
+    The halving run is not here (the Tester builds it in a scratch code copy)."""
+    out: list[dict] = []
+    for mesh in ("3p0", "3p5"):
+        size = MESHES[mesh]
+        run = f"{R2_PREFIX}ctl_{mesh}"
+        out.append({"run": run, "mesh": mesh, "size": size, "force": CONTROL_FORCE, "kind": "control",
+                    "config": _config(CONTROL_FORCE, False, _validation("control", CONTROL_FORCE, size))})
+    for cell_name, mesh, force in (("V1", "3p0", 350.0), ("V2", "3p5", 400.0), ("V3", "3p0", 400.0),
+                                   ("I", "3p5", 250.0)):
+        size = MESHES[mesh]
+        if size < R2_MIN_SIZE:
+            raise ValueError(f"cell {cell_name}: {size} mm is below the {R2_MIN_SIZE} mm node-ceiling limit")
+        tag = int(force)
+        twin = f"{R2_PREFIX}lin_{mesh}_{tag}"
+        out.append({"run": twin, "mesh": mesh, "size": size, "force": force, "kind": "twin",
+                    "cell": cell_name, "config": _config(force, False, None)})
+        out.append({"run": f"{R2_PREFIX}nl_{mesh}_{tag}", "mesh": mesh, "size": size, "force": force,
+                    "kind": "nl", "cell": cell_name,
+                    "config": _config(force, True, _validation("plastic_nlgeom", force, size,
+                                                               control_run=f"{R2_PREFIX}ctl_{mesh}",
+                                                               twin_run=twin))})
+    return out
+
+
+def cells(cell_set: str = "r1") -> list[dict]:
     """Every cell: {"run", "mesh", "size", "force", "kind", "config"}. The order is the creation order
-    (the first run records the tags, the others replicate them)."""
+    (the first run records the tags, the others replicate them). cell_set "r1" is the PREREG_1 list
+    (default, unchanged), "r2" the PREREG_2 list."""
+    if cell_set == "r2":
+        return cells_r2()
+    if cell_set != "r1":
+        raise ValueError(f"unknown cell set {cell_set!r}; known: {', '.join(CELL_SETS)}")
     out: list[dict] = []
 
     def add(run, mesh, force, kind, config):
@@ -121,7 +171,8 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def build_project(project_dir: Path, only: list[str] | None = None, echo=print) -> list[str]:
+def build_project(project_dir: Path, only: list[str] | None = None, echo=print,
+                  cell_set: str = "r1") -> list[str]:
     """Create the project skeleton, copy the STEP, and write every missing run. Returns the names of the
     runs written now. Existing runs are left alone (a run is never overwritten)."""
     from core import project_files
@@ -144,7 +195,7 @@ def build_project(project_dir: Path, only: list[str] | None = None, echo=print) 
     from core import run_layout
 
     runs_dir = run_layout.runs_dir(project_dir)
-    for cell in cells():
+    for cell in cells(cell_set):
         run = cell["run"]
         if only and run not in only:
             continue
@@ -161,7 +212,8 @@ def build_project(project_dir: Path, only: list[str] | None = None, echo=print) 
     return written
 
 
-def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print) -> dict[str, int]:
+def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print,
+              cell_set: str = "r1") -> dict[str, int]:
     """Build the mesh of every run at its own element size with the headless mesh command. A mesh the
     resource policy refuses (exit 3, a question for the user, for example the node ceiling) is recorded
     and the loop goes on; any other failure stops. Returns {run: exit code} for every run that was NOT
@@ -169,7 +221,7 @@ def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print) -> d
     from core import run_layout
 
     stopped: dict[str, int] = {}
-    for cell in cells():
+    for cell in cells(cell_set):
         run = cell["run"]
         if only and run not in only:
             continue
@@ -196,22 +248,26 @@ def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print) -> d
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="make_plastic_ld_benchmark", description=__doc__.split("\n\n")[0])
-    parser.add_argument("--project", default=DEFAULT_PROJECT, help="project folder name under projects/")
+    parser.add_argument("--cells", choices=CELL_SETS, default="r1",
+                        help="r1 = PREREG_1 cells (default), r2 = PREREG_2 cells (default project "
+                             f"{DEFAULT_PROJECT_R2}, runs prefixed {R2_PREFIX})")
+    parser.add_argument("--project", default=None, help="project folder name under projects/")
     parser.add_argument("--mesh", action="store_true", help="also build every mesh (no solve)")
     parser.add_argument("--only", default="", help="comma-separated run names to write (default all)")
     parser.add_argument("--list", action="store_true", help="print the cells and write nothing")
     args = parser.parse_args(argv)
     only = [s.strip() for s in args.only.split(",") if s.strip()] or None
     if args.list:
-        for cell in cells():
+        for cell in cells(args.cells):
             print(f"{cell['run']:<18} {cell['kind']:<8} {cell['force']:>5g} N  mesh {cell['size']:g} mm")
         return 0
-    project_dir = PROJECT_ROOT / "projects" / args.project
-    build_project(project_dir, only)
-    stopped = mesh_runs(project_dir, only) if args.mesh else {}
+    project_name = args.project or (DEFAULT_PROJECT_R2 if args.cells == "r2" else DEFAULT_PROJECT)
+    project_dir = PROJECT_ROOT / "projects" / project_name
+    build_project(project_dir, only, cell_set=args.cells)
+    stopped = mesh_runs(project_dir, only, cell_set=args.cells) if args.mesh else {}
     print()
     print("Written, nothing solved. Solve a cell with:")
-    print(f"  .venv/bin/python run.py projects/{args.project} <run>      "
+    print(f"  .venv/bin/python run.py projects/{project_name} <run>      "
           f"(controls and twins first, then the nl run that reads them)")
     if stopped:
         print()
