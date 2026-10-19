@@ -293,6 +293,18 @@ class NlgeomRoleAt350(ProjectCase):
             text = json.dumps(data, allow_nan=False)           # raises on NaN or infinity
             self.assertEqual(json.loads(text)["case"], pv.CASE)
 
+    def test_the_report_text_is_read_correctly_by_the_html_report_writer(self):
+        """The one consumer of validation.txt that parses the text (viewing/report_writer.py): a PASS, a
+        FAIL and an INCONCLUSIVE result must come out as passed True, False and None (no verdict)."""
+        from viewing import report_writer
+        wrong = parsed_from_poses(_pose_nl, self.P, tip_moment_x=L)
+        wrong["peeq"][0] = 0.012
+        for result, expected in ((self.project.validate(), True), (self.project.validate(parsed=wrong), False),
+                                 (self.project.validate(tolerances=None), None)):
+            parsed = report_writer._parse_validation(result.report())
+            self.assertIs(parsed["data"]["passed"], expected, msg=result.state)
+            self.assertEqual(parsed["data"]["case"], pv.CASE)
+
     def test_all_tolerances_unset_is_inconclusive_with_every_error_still_printed(self):
         r = self.project.validate(tolerances=None)
         self.assertEqual(r.state, "inconclusive")
