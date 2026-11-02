@@ -747,12 +747,28 @@ def _symmetry_lines(symmetry_plane: str) -> list[str]:
     ]
 
 
+def _gravity_lines(gravity: dict) -> list[str]:
+    """The GRAVITY assignment and its docstring, as render_config() writes them. `gravity` is
+    the validated dict: "direction" (three numbers, written as given) and optional "g"
+    (mm/s^2, written explicitly, default 9810.0)."""
+    direction = ", ".join(_num(float(v)) for v in gravity["direction"])
+    g = _num(float(gravity.get("g", 9810.0)))
+    return [
+        f'GRAVITY = {{"direction": [{direction}], "g": {g}}}',
+        '"""Self-weight: a body load on the whole part (the BODY element set), in the',
+        "direction a free body would fall, with g in mm/s^2 (standard gravity is 9810,",
+        "NOT 9.81). Needs the material's density. Not an entry in LOADS - see",
+        'solving/gravity_options.py."""',
+    ]
+
+
 def render_config(material: str,
                   constraints: list[dict], loads: list[dict],
                   project: str, run_name: str,
                   symmetry_plane: str | None = None,
                   analysis: dict | None = None,
-                  validation_source: str | None = None) -> str:
+                  validation_source: str | None = None,
+                  gravity: dict | None = None) -> str:
     """
     Render a run_config.py from the answers given.
 
@@ -771,6 +787,10 @@ def render_config(material: str,
             VALIDATION assignment, carried across an edit unchanged. None
             writes the explanatory "absent" comment, byte-identical to before
             this parameter existed.
+        gravity: Optional validated GRAVITY dict ({"direction": [...], "g": ...}),
+            written as a GRAVITY block after LOADS/SYMMETRY_PLANE. None writes
+            nothing - the config produced is byte-identical to before this
+            parameter existed.
     """
     lines = [
         '"""',
@@ -804,6 +824,9 @@ def render_config(material: str,
 
     if symmetry_plane:
         lines += [""] + _symmetry_lines(symmetry_plane)
+
+    if gravity:
+        lines += [""] + _gravity_lines(gravity)
 
     if analysis and analysis.get("plasticity") and analysis.get("nlgeom"):
         # D12 (2026-10-05): lifted. Both flags together use the dedicated
