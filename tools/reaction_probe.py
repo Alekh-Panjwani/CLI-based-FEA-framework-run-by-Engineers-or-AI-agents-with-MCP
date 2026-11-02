@@ -29,6 +29,8 @@ REASON CODES of a refusal (the "reason" field):
   loaded_tag        the tag carries a load: its RF is the load passing through the coupling,
                     not a support reaction
   no_held_dof       the tag carries no boundary condition: its RF is an internal-force sum
+  dof_held_twice    a node-DOF of the tag's own mask is also held by another constraint entry:
+                    CalculiX prints RF = 0 at such a node-DOF, so the sum would be an undercount
   no_nodes_in_result  none of the tag's nodes is in the result
   bad_reference_point --about is not three finite numbers
 
@@ -108,6 +110,26 @@ def read_node_sets(inp_path: Path) -> dict[str, list[int]]:
 
 
 # ---------------------------------------------------------------------------------- the result
+def _doubly_held(tag: str, node_sets: dict[str, list[int]],
+                 constraints: list[dict]) -> dict[tuple[str, int], set[int]]:
+    """Node-DOFs of the tag's own mask that ANOTHER constraint entry also holds (valued or plain).
+    Returns {(other tag, dof): the node ids}. CalculiX prints RF = 0 at such a node-DOF."""
+    found: dict[tuple[str, int], set[int]] = {}
+    own = [e for e in constraints if str(e.get("target", "")).upper() == tag]
+    for mine in own:
+        mine_nodes = {int(n) for n in node_sets.get(tag, [])}
+        for other_entry in constraints:
+            if other_entry is mine:
+                continue
+            other = str(other_entry.get("target", "")).upper()
+            common = mine_nodes & {int(n) for n in node_sets.get(other, [])}
+            if not common:
+                continue
+            for dof in {int(d) for d in mine["dof"]} & {int(d) for d in other_entry["dof"]}:
+                found.setdefault((other, dof), set()).update(common)
+    return found
+
+
 def _refused(reason: str, message: str, **fields: Any) -> dict[str, Any]:
     return {"status": "refused", "reason": reason, "message": message, **fields}
 
@@ -201,6 +223,18 @@ def probe(project_dir: Path, run: str, tag: str, about: list[float] | None = Non
             "no_held_dof", f"Tag {tag_name} holds no DOF (it carries no boundary condition). Its nodal "
             "force is an internal-force sum, not a reaction. Probe a tag that has a constraint.",
             **base, source_files=sources)
+
+    twice = _doubly_held(tag_name, node_sets, constraints)
+    if twice:
+        parts = [f"{other} (dof {dof}, {len(nodes)} nodes)" for (other, dof), nodes in sorted(twice.items())]
+        return _refused(
+            "dof_held_twice",
+            f"Tag {tag_name} shares node-DOFs with another constraint entry: {'; '.join(parts)}. "
+            "CalculiX reports zero reaction at a node-DOF that is held by two entries, so the sum "
+            "over this tag would be wrong (an undercount that looks fine). Refused. Hold each "
+            "node-DOF in one entry only.", **base, source_files=sources,
+            held_twice=[{"other_tag": other, "dof": dof, "nodes": len(nodes)}
+                        for (other, dof), nodes in sorted(twice.items())])
 
     with np.load(npz_path) as data:
         missing = [k for k in ("node_ids", "nodal_force", "coordinates") if k not in data.files]
