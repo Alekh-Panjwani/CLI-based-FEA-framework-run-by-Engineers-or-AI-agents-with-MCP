@@ -162,6 +162,33 @@ def _shared_nodes(tag: str, node_sets: dict[str, list[int]], rows_ids: set[int],
     return {"count": count, "tags": others, "note": note}
 
 
+def held_tags(project_dir: Path, run: str) -> tuple[list[str], str | None]:
+    """The tags of a run that the probe can be asked about by its rules: tags with a constraint
+    entry in run_config.py and no load (a loaded tag is refused, no_held_dof tags carry nothing).
+    Returns (tags, None), or ([], reason sentence) when the config cannot be read. Used by the
+    menu to offer a choice; probe() still makes every refusal itself."""
+    config_path = run_layout.config_file(run_layout.run_root(Path(project_dir), run))
+    try:
+        config = load_config_module(config_path, "run_config")
+        constraints = list(getattr(config, "CONSTRAINTS", []) or [])
+        loads = list(getattr(config, "LOADS", []) or [])
+        loaded = {str(e.get("target", "")).upper() for e in loads}
+        return sorted({str(e["target"]).upper() for e in constraints} - loaded), None
+    except Exception as exc:  # noqa: BLE001
+        return [], f"run_config.py of {Path(project_dir).name}/{run} cannot be read: {exc}"
+
+
+def parse_about(text: str) -> list[float]:
+    """'x,y,z' -> three finite floats (mm); ValueError otherwise."""
+    try:
+        values = [float(p) for p in text.split(",")]
+    except ValueError:
+        values = []
+    if len(values) != 3 or not all(np.isfinite(values)):
+        raise ValueError("a reference point needs three numbers: x,y,z (mm)")
+    return values
+
+
 def probe(project_dir: Path, run: str, tag: str, about: list[float] | None = None) -> dict[str, Any]:
     """Build the result dict for one tag of one run. Never raises for a refusal: the dict says so."""
     tag_name = str(tag).upper()
@@ -305,12 +332,9 @@ def format_text(result: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------------- command line
 def _about(text: str) -> list[float]:
     try:
-        values = [float(p) for p in text.split(",")]
+        return parse_about(text)
     except ValueError:
-        values = []
-    if len(values) != 3 or not all(np.isfinite(values)):
-        raise argparse.ArgumentTypeError("--about needs three numbers: x,y,z (mm)")
-    return values
+        raise argparse.ArgumentTypeError("--about needs three numbers: x,y,z (mm)") from None
 
 
 def build_parser() -> argparse.ArgumentParser:
