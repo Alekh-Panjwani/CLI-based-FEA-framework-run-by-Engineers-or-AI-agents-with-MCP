@@ -974,6 +974,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         run_layout.require_current_layout(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         existing_config = load_config_module(existing_path, "existing_run_config")
+        if getattr(existing_config, "GRAVITY", None) is not None:
+            # TEMPORARY (L1.2 Session A): the guided questions know nothing of gravity, so
+            # the "no loads" check and the summary would misreport this run. Stop before any
+            # question, with the file untouched. Removed in Session B (the menu path).
+            raise PipelineError(
+                "TEMPORARY (L1.2 Session A): runs with GRAVITY cannot be edited through guided "
+                "setup yet; menu path pending Session B. Edit run_config.py by hand, or copy "
+                "the run with 'Copy a run'. Nothing was written."
+            )
         # Read BEFORE any question is asked: an unsafe block stops the edit
         # here, with the file untouched, rather than after a full session.
         carried = _extract_validation(existing_path)
