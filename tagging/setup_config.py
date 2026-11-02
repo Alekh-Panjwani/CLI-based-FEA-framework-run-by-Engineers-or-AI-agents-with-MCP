@@ -69,6 +69,7 @@ from solving.analysis_options import (
     parse_analysis,
     refuse_unsupported,
 )
+from solving import displacement_options
 from solving.gravity_options import (
     GRAVITY_VALIDATION_CASES, gravity_validation_refusal, has_any_load, parse_gravity)
 
@@ -104,7 +105,7 @@ def available_cases_text() -> str:
                              else gravity_mark if case in GRAVITY_VALIDATION_CASES else "")
                      for case in VALIDATION_CASES)
 
-CONSTRAINT_KEYS = {"target", "dof"}
+CONSTRAINT_KEYS = {"target", "dof", "value"}   # "value": prescribed displacement in mm (L2.2)
 FORCE_KEYS = {"target", "type", "vector", "offset"}
 PRESSURE_KEYS = {"target", "type", "magnitude"}
 
@@ -131,7 +132,8 @@ def _vector3(value: Any) -> bool:
 
 def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: list[str]) -> None:
     if not isinstance(constraints, list):
-        problems.append("constraints must be a list of {\"target\", \"dof\"} objects.")
+        problems.append("constraints must be a list of {\"target\", \"dof\"} objects "
+                        "(an entry may carry a \"value\", a prescribed displacement in mm).")
         return
     if not constraints:
         problems.append("constraints is empty: at least one constrained region is required "
@@ -146,7 +148,7 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
             problems.append(f"{label}: missing {', '.join(repr(k) for k in missing)}.")
         extra = sorted(set(entry) - CONSTRAINT_KEYS)
         if extra:
-            problems.append(f"{label}: unknown key(s) {', '.join(map(repr, extra))}; allowed: target, dof.")
+            problems.append(f"{label}: unknown key(s) {', '.join(map(repr, extra))}; allowed: target, dof, value.")
         target = entry.get("target")
         if "target" in entry:
             if not isinstance(target, str) or not target.strip():
@@ -164,14 +166,21 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
             elif sorted(dof) != list(range(min(dof), max(dof) + 1)):
                 problems.append(f"{label}: \"dof\" {dof} is not contiguous; split it into separate "
                                 f"constraint entries.")
+        if "value" in entry:
+            reason = displacement_options.value_problem(entry["value"])
+            if reason:
+                problems.append(f"{label}: {reason}")
+    problems.extend(displacement_options.same_tag_overlap_problems(constraints))
 
 
 def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str],
-                 gravity: Any = None) -> None:
+                 gravity: Any = None, prescribed_displacement: bool = False) -> None:
     if not isinstance(loads, list):
         problems.append("loads must be a list of load objects.")
         return
-    if not has_any_load(loads, gravity):
+    # A run with a prescribed displacement (a constraint entry with "value") is driven by it, so
+    # an empty list is valid there. has_any_load itself is unchanged (L2.2-C2a2 teaches it).
+    if not prescribed_displacement and not has_any_load(loads, gravity):
         problems.append("loads is empty: at least one load is required (with nothing pushing "
                         "on it every displacement would be zero).")
     for i, entry in enumerate(loads):
@@ -395,7 +404,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
         except PipelineError as exc:
             problems.append(str(exc))
     if "loads" in config:
-        _check_loads(config["loads"], tags, problems, gravity)
+        _check_loads(config["loads"], tags, problems, gravity,
+                     displacement_options.has_valued_entry(config.get("constraints")))
 
     # symmetry plane
     symmetry_plane = None
@@ -459,8 +469,12 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
 
 
 def _normalised(config: dict[str, Any]) -> dict[str, Any]:
-    constraints = [{"target": str(e["target"]).upper(), "dof": [int(d) for d in e["dof"]]}
-                   for e in config["constraints"]]
+    constraints = []
+    for e in config["constraints"]:
+        entry = {"target": str(e["target"]).upper(), "dof": [int(d) for d in e["dof"]]}
+        if "value" in e:            # prescribed displacement (L2.2): never dropped
+            entry["value"] = float(e["value"])
+        constraints.append(entry)
     loads = []
     for e in config.get("loads") or []:      # absent or [] only with gravity (validated)
         if e["type"] == "force":
