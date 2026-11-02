@@ -40,6 +40,16 @@ PLASTICITY_STRAIN_MEASURE = "equivalent_plastic_logarithmic"
 CURVE_POINT_KEYS = ("plastic_strain", "true_stress")
 
 
+# Optional density, in tonne/mm^3 (the pipeline's mm-N-MPa-tonne unit system).
+# Validated whenever present; REQUIRED only for runs with gravity
+# (require_density). PROVISIONAL range: steel is 7.85e-9, water 1e-9, and the
+# lightest and heaviest engineering solids sit well inside 1e-12 .. 1e-7. The
+# usual mistake is the kg/m^3 number (7850), which is ~1e12 times too large.
+DENSITY_KEY = "density"
+DENSITY_MIN = 1e-12  # PROVISIONAL (tonne/mm^3), exclusive
+DENSITY_MAX = 1e-7   # PROVISIONAL (tonne/mm^3), exclusive
+
+
 def has_plasticity(material: dict[str, Any]) -> bool:
     """Return True when a loaded material declares a plasticity block."""
     return PLASTICITY_KEY in material
@@ -155,6 +165,38 @@ def _validate_plasticity(name: str, data: dict[str, Any]) -> None:
             )
 
 
+def _validate_density(name: str, data: dict[str, Any]) -> None:
+    """Validate the optional density of material `name` (called only when the
+    key is present). The range is PROVISIONAL."""
+    rho = data[DENSITY_KEY]
+    if not _is_real_number(rho) or not DENSITY_MIN < float(rho) < DENSITY_MAX:
+        raise PipelineError(
+            f"Material '{name}': density must be a finite number in tonne/mm^3 "
+            f"between {DENSITY_MIN:g} and {DENSITY_MAX:g} (PROVISIONAL range; "
+            f"steel is 7.85e-9), got {rho!r}. A value such as 7850 is the "
+            f"kg/m^3 figure: divide by 1e12 to get tonne/mm^3."
+        )
+
+
+def require_density(material: dict[str, Any]) -> float:
+    """
+    Return the density (tonne/mm^3) of a loaded material, refusing a material
+    without one. Density is required for runs with gravity ONLY; materials
+    stay valid without it for every other run.
+
+    Raises:
+        PipelineError: If the material has no density.
+    """
+    if DENSITY_KEY not in material:
+        raise PipelineError(
+            f"Material '{material.get('name', '?')}' has no density, and density "
+            f"is required for gravity runs (and for gravity runs only). Add "
+            f"\"density\" (tonne/mm^3, e.g. 7.85e-9 for steel) to the material "
+            f"file, or choose a material that has one."
+        )
+    return float(material[DENSITY_KEY])
+
+
 def available_materials() -> list[str]:
     """Return the names of every material JSON file in the library."""
     return sorted(p.stem for p in LIBRARY_DIR.glob("*.json"))
@@ -218,6 +260,9 @@ def load_material(name: str) -> dict[str, Any]:
             f"Material '{name}' has Poisson's ratio {poisson}, outside the physically "
             f"admissible range for an isotropic solid (-1.0 < nu < 0.5)."
         )
+
+    if DENSITY_KEY in data:
+        _validate_density(name, data)
 
     if PLASTICITY_KEY in data:
         _validate_plasticity(name, data)
