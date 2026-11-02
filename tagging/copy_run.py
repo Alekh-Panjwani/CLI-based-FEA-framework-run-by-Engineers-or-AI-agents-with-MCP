@@ -138,6 +138,9 @@ class RunSnapshot:
     validation: dict[str, Any] | None
     symmetry_plane: str | None
     constraints: list[dict[str, Any]] = field(default_factory=list)
+    gravity: dict[str, Any] | None = None
+    """The run's GRAVITY dict (L1.2), or None when the run has none. Read for DISPLAY only
+    (the summary line); the edit loop never changes it (Session B adds that)."""
 
 
 def read_snapshot(run_config_path: Path) -> RunSnapshot:
@@ -169,6 +172,7 @@ def read_snapshot_from_text(source: str) -> RunSnapshot:
         validation=values.get("VALIDATION"),
         symmetry_plane=values.get("SYMMETRY_PLANE"),
         constraints=values.get("CONSTRAINTS", []),
+        gravity=values.get("GRAVITY"),
     )
 
 
@@ -201,15 +205,27 @@ def describe_force(entry: dict[str, Any]) -> str:
     )
 
 
+def describe_gravity(gravity: Any) -> str:
+    """One display line for a GRAVITY dict (L1.2); a value that is not readable is said so."""
+    if not isinstance(gravity, dict) or "direction" not in gravity:
+        return "Gravity: set, but not readable here (edit run_config.py by hand)"
+    direction = ", ".join(f"{v:g}" if isinstance(v, (int, float)) else str(v)
+                          for v in gravity["direction"])
+    g = gravity.get("g", 9810.0)
+    return f"Gravity: direction ({direction}), g = {g:g} mm/s^2 (self-weight, whole body)"
+
+
 def summarize(snapshot: RunSnapshot) -> list[str]:
     """Plain lines describing a run's current configuration, for the
     "print a plain summary" step of the edit loop."""
     lines = [f"Material: {snapshot.material}"]
     force_entries = [e for e in snapshot.loads if e.get("type") == "force"]
-    if not force_entries:
+    if not force_entries and snapshot.gravity is None:
         lines.append("Loads: none (or none editable here)")
     for entry in snapshot.loads:
         lines.append(f"Load - {describe_force(entry)}")
+    if snapshot.gravity is not None:
+        lines.append(describe_gravity(snapshot.gravity))
     if snapshot.analysis and snapshot.analysis.get("nlgeom"):
         lines.append(
             f"Large deflection: ON (max_increments="
