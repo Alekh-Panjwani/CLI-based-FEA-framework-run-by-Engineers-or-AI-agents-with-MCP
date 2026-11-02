@@ -325,21 +325,61 @@ class ProbeCommandTests(unittest.TestCase):
         self.assertTrue(any("prescribed displacement" in d for d in res["disclaimer"]))
         self.assertIn("prescribed displacement 0.1 mm", text)
 
-    def test_shared_node_with_the_same_dof_is_noted_as_overlapping(self):
-        constraints = [{"target": "A", "dof": [1]}, {"target": "B", "dof": [1, 2]}]
+    def test_shared_node_with_a_different_dof_is_allowed_and_noted(self):
+        # A holds dof 1, B holds dof 2 on the shared node 3: no node-DOF is held twice, so both are ok.
+        constraints = [{"target": "A", "dof": [1]}, {"target": "B", "dof": [2]}]
         parsed = {"node_ids": np.array([1, 2, 3]), "coordinates": np.zeros((3, 3)),
                   "nodal_force": np.array([[1.0, 0, 0], [2.0, 0, 0], [4.0, 5, 0]])}
         with tempfile.TemporaryDirectory() as tmp:
             project = make_run(tmp, constraints=constraints, loads=[], parsed=parsed,
                                sets={"A": [1, 2, 3], "B": [3]})
-            _, out_a = run_probe(project, "A")
-            _, out_b = run_probe(project, "B")
+            code_a, out_a = run_probe(project, "A")
+            code_b, out_b = run_probe(project, "B")
         a, b = json.loads(out_a), json.loads(out_b)
+        self.assertEqual((code_a, code_b), (0, 0))
         self.assertEqual(a["shared_nodes"]["count"], 1)
-        self.assertEqual(a["shared_nodes"]["tags"]["B"]["dofs_held_by_both"], [1])
-        self.assertIn("overlap", a["shared_nodes"]["note"])
-        np.testing.assert_allclose(a["force"], [7.0, 0, 0])       # node 3's x counted in A ...
-        np.testing.assert_allclose(b["force"], [4.0, 5.0, 0])     # ... and in B: sums overlap
+        np.testing.assert_allclose(a["force"], [7.0, 0, 0])
+        np.testing.assert_allclose(b["force"], [0, 5.0, 0])
+
+    def test_a_node_dof_held_by_two_entries_is_refused_dof_held_twice(self):
+        # The YMIN / FIXED_END case: CalculiX prints RF = 0 at a doubly held node-DOF, so any sum is
+        # an undercount. Both tags are refused, each naming the other, the dof and the node count.
+        constraints = [{"target": "A", "dof": [1]}, {"target": "B", "dof": [1, 2]}]
+        parsed = {"node_ids": np.array([1, 2, 3]), "coordinates": np.zeros((3, 3)),
+                  "nodal_force": np.array([[1.0, 0, 0], [2.0, 0, 0], [0.0, 0, 0]])}
+        with tempfile.TemporaryDirectory() as tmp:
+            project = make_run(tmp, constraints=constraints, loads=[], parsed=parsed,
+                               sets={"A": [1, 2, 3], "B": [3]})
+            code_a, out_a = run_probe(project, "A")
+            code_b, out_b = run_probe(project, "B")
+            _, text_a = run_probe(project, "A", as_json=False)
+        a, b = json.loads(out_a), json.loads(out_b)
+        for res, other, code in ((a, "B", code_a), (b, "A", code_b)):
+            self.assertEqual(code, 1)
+            self.assertEqual((res["status"], res["reason"]), ("refused", "dof_held_twice"))
+            self.assertNotIn("force", res)
+            self.assertIn(other, res["message"])
+            self.assertIn("zero reaction", res["message"])
+            self.assertEqual(res["held_twice"], [{"other_tag": other, "dof": 1, "nodes": 1}])
+        self.assertIn("1 nodes", a["message"])
+        self.assertIn("dof_held_twice", text_a)
+
+    def test_a_valued_entry_on_a_shared_dof_is_refused_too(self):
+        constraints = [{"target": "A", "dof": [1]}, {"target": "B", "dof": [1], "value": 0.1}]
+        with tempfile.TemporaryDirectory() as tmp:
+            project = make_run(tmp, constraints=constraints, loads=[], sets={"A": [1, 2, 3], "B": [3]})
+            code, out = run_probe(project, "A")
+        self.assertEqual((code, json.loads(out)["reason"]), (1, "dof_held_twice"))
+
+    def test_a_mutant_without_the_dof_held_twice_check_fails_the_refusal_test(self):
+        constraints = [{"target": "A", "dof": [1]}, {"target": "B", "dof": [1, 2]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            project = make_run(tmp, constraints=constraints, loads=[], sets={"A": [1, 2, 3], "B": [3]})
+            with mock.patch.object(reaction_probe, "_doubly_held", lambda *a, **k: {}):
+                code, out = run_probe(project, "A")
+        # the mutant returns a number again, which the refusal test above forbids
+        self.assertEqual(code, 0)
+        self.assertNotEqual(json.loads(out)["reason"], "dof_held_twice")
 
     def test_bad_about_is_a_usage_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -375,6 +415,66 @@ class CommandWiringTests(unittest.TestCase):
             self.assertEqual(cli.main(["reaction", "p"]), 2)
             self.assertEqual(cli.main(["reaction", "p", "r1"]), 2)
             self.assertEqual(cli.main(["reaction", "p", "r1", "--json"]), 2)
+
+
+class BannerTests(unittest.TestCase):
+    """`fea reaction ... --json` is PURE JSON on stdout; other commands keep their banner."""
+
+    HARNESS = (
+        "import subprocess, sys\n"
+        "import cli\n"
+        "real = subprocess.run\n"
+        "tmp = sys.argv[1]\n"
+        "cli.resolve_project = lambda name: name\n"
+        "cli.subprocess.run = lambda cmd, **kw: real([tmp if c == 'projects/p' else c for c in cmd], **kw)\n"
+        "sys.exit(cli.main(sys.argv[2:]))\n")
+
+    def _run_cli_through_pipe(self, project, argv):
+        """The real cli.main -> execute_module -> child path with stdout a pipe (capture_output).
+        Only the project folder is redirected to a temp folder, nothing is written in the repo."""
+        import subprocess
+        import sys
+        return subprocess.run([sys.executable, "-c", self.HARNESS, str(project), *argv],
+                              capture_output=True, text=True, cwd=str(cli.PROJECT_ROOT))
+
+    def test_json_stdout_through_a_real_pipe_is_pure_json_for_ok_and_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = make_run(tmp, **CANTILEVER)
+            for tag, status in (("FIXED_END", "ok"), ("YMIN", "refused")):
+                done = self._run_cli_through_pipe(project, ["reaction", "p", "r1", tag, "--json"])
+                self.assertEqual(json.loads(done.stdout)["status"], status, done.stdout + done.stderr)
+                self.assertTrue(done.stdout.lstrip().startswith("{"), done.stdout[:80])
+            text = self._run_cli_through_pipe(project, ["reaction", "p", "r1", "FIXED_END"])
+            self.assertIn("$ python -m tools.reaction_probe", text.stdout)   # no --json: banner kept
+
+    def test_the_reaction_banner_is_kept_without_json_and_for_other_modules(self):
+        for module, args, banner in (("tools.reaction_probe", ["projects/p", "r1", "T"], True),
+                                     ("tools.convergence", ["projects/p", "r1", "--json"], True),
+                                     ("tools.reaction_probe", ["projects/p", "r1", "T", "--json"], False)):
+            out = io.StringIO()
+            with mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+                    redirect_stdout(out):
+                cli.execute_module(module, args)
+            expected = "\n  $ " + " ".join(["python", "-m", module, *args]) + "\n\n"
+            self.assertEqual(out.getvalue(), expected if banner else "")
+
+    def test_a_mutant_restoring_the_json_banner_fails_the_pure_json_check(self):
+        # The same pure-JSON check run against a cli whose execute_module always prints the banner.
+        mutant = self.HARNESS.replace(
+            "sys.exit(", "import re\nsrc = open(cli.__file__).read()\n"
+            "assert 'module == \"tools.reaction_probe\" and \"--json\" in arguments' in src\n"
+            "orig = cli.execute_module\n"
+            "cli.execute_module = lambda m, a: (print('\\n  $ x\\n'), orig(m, a))[1]\n"
+            "sys.exit(")
+        with tempfile.TemporaryDirectory() as tmp:
+            project = make_run(tmp, **CANTILEVER)
+            import subprocess
+            import sys
+            done = subprocess.run([sys.executable, "-c", mutant, str(project),
+                                   "reaction", "p", "r1", "FIXED_END", "--json"],
+                                  capture_output=True, text=True, cwd=str(cli.PROJECT_ROOT))
+        with self.assertRaises(ValueError):
+            json.loads(done.stdout)
 
 
 class ModuleCouplingTests(unittest.TestCase):
