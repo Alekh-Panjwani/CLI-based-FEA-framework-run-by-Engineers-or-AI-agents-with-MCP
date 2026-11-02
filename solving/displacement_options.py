@@ -1,0 +1,161 @@
+"""
+Prescribed displacement (L2.2): the optional "value" of a constraint entry.
+
+A CONSTRAINTS entry in run_config.py is
+
+    {"target": TAG, "dof": [1, 2, 3]}                      a plain support (held at zero)
+    {"target": TAG, "dof": [1], "value": 0.1}              prescribed displacement
+
+"value" is the displacement in mm, ONE number for every dof of that entry
+(dof stays contiguous within 1..3, so a different value per dof needs a
+separate entry). Absent "value" is completely unchanged behaviour: the entry is
+a support at zero and the .inp is byte-identical to before.
+
+Rules (D2 and R3 of the L2/O2 plan, decided before any measurement):
+  * the value is a finite real number: a bool, NaN, inf or a string is refused;
+  * the value 0 is REFUSED, with the message that a plain support (an entry
+    without "value") is used for zero, so there is one way to say "held at zero";
+  * dof 4..6 (rotations) stay refused: solid elements have no rotation;
+  * a valued entry and another entry of the SAME tag with an overlapping dof is
+    refused (CalculiX gives no warning when one node-DOF has two boundary
+    conditions; the last one wins, so the result would be wrong and look fine).
+    This module checks the config level only; the node-set level (two tags
+    sharing a node) is checked where the node sets are known.
+
+This module is deliberately small and pure, modelled on
+solving/gravity_options.py: no I/O, no pipeline imports beyond PipelineError.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+from core.logging_setup import PipelineError
+
+ALLOWED_ENTRY_KEYS = {"target", "dof", "value"}
+UNIT = "mm"
+
+TEMPORARY_STOP_TEXT = "Prescribed displacement is not complete yet (L2.2 in progress)"
+"""TEMPORARY(L2.2-C2a1): the one text of every temporary stop (run.py, build_model,
+guided setup and Edit values). It is removed stop by stop as L2.2 completes."""
+
+
+@dataclass(frozen=True)
+class DisplacementEntry:
+    """One parsed, validated prescribed-displacement entry."""
+
+    target: str
+    dof: tuple[int, ...]
+    value: float
+
+
+def has_value(entry: Any) -> bool:
+    """True when this constraint entry carries a "value" key (a prescribed displacement)."""
+    return isinstance(entry, dict) and "value" in entry
+
+
+def valued_entries(constraints: Any) -> list[dict]:
+    """The entries of a CONSTRAINTS list that carry a "value" (empty for None or a plain list)."""
+    if not isinstance(constraints, (list, tuple)):
+        return []
+    return [e for e in constraints if has_value(e)]
+
+
+def has_valued_entry(constraints: Any) -> bool:
+    """True when at least one constraint entry carries a "value"."""
+    return bool(valued_entries(constraints))
+
+
+def value_problem(value: Any) -> str | None:
+    """None when `value` is a usable prescribed displacement, else the reason (one sentence)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return (f"\"value\" must be a finite number of {UNIT} (not a string, not true/false), "
+                f"got {value!r}.")
+    if not math.isfinite(value):
+        return f"\"value\" must be a finite number, got {value!r} (NaN and infinity are refused)."
+    if value == 0:
+        return ("\"value\" is 0: a displacement of zero is a plain support. Remove \"value\" "
+                "from the entry; a plain support (an entry without \"value\") holds the "
+                "degrees of freedom at zero.")
+    return None
+
+
+def dof_problem(dof: Any) -> str | None:
+    """None when `dof` is a non-empty, contiguous list of integers within 1..3, else the reason."""
+    if (not isinstance(dof, (list, tuple)) or not dof
+            or not all(isinstance(d, int) and not isinstance(d, bool) for d in dof)):
+        return "\"dof\" must be a non-empty list of integers from 1 to 3."
+    if any(d < 1 or d > 3 for d in dof):
+        return (f"\"dof\" {list(dof)} has a value outside 1 (x), 2 (y), 3 (z); rotations "
+                f"(4 to 6) are not supported (solid elements have no rotation).")
+    if sorted(dof) != list(range(min(dof), max(dof) + 1)):
+        return f"\"dof\" {list(dof)} is not contiguous; split it into separate constraint entries."
+    return None
+
+
+def parse_displacement_entry(entry: Any) -> DisplacementEntry:
+    """
+    Parse and validate one valued constraint entry.
+
+    Raises:
+        PipelineError: if the entry is not a dict, has an unknown key, has no usable
+            target or dof, or has no valid "value" (a plain entry is not parsed here).
+    """
+    if not isinstance(entry, dict):
+        raise PipelineError("A prescribed-displacement entry must be a dictionary "
+                            "{\"target\", \"dof\", \"value\"}.")
+    unknown = sorted(set(entry) - ALLOWED_ENTRY_KEYS)
+    if unknown:
+        raise PipelineError(
+            f"Constraint entry has unrecognised key(s): {', '.join(map(str, unknown))}. "
+            f"Allowed keys: {', '.join(sorted(ALLOWED_ENTRY_KEYS))}.")
+    target = entry.get("target")
+    if not isinstance(target, str) or not target.strip():
+        raise PipelineError("A prescribed-displacement entry needs a non-empty \"target\" tag name.")
+    if "value" not in entry:
+        raise PipelineError(f"Constraint on '{target}' has no \"value\": it is a plain support.")
+    problem = dof_problem(entry.get("dof"))
+    if problem:
+        raise PipelineError(f"Constraint on '{target}': {problem}")
+    problem = value_problem(entry["value"])
+    if problem:
+        raise PipelineError(f"Constraint on '{target}': {problem}")
+    return DisplacementEntry(target=target.upper(),
+                             dof=tuple(sorted(entry["dof"])), value=float(entry["value"]))
+
+
+def same_tag_overlap_problems(constraints: Any) -> list[str]:
+    """
+    R3, config level: one sentence for every pair of entries of the same tag whose dofs
+    overlap when at least one of the two carries a "value". Entries that are not
+    well-formed are skipped here (their own checks report them). Plain entries that
+    overlap each other (the existing behaviour) are not reported.
+    """
+    problems: list[str] = []
+    if not isinstance(constraints, (list, tuple)):
+        return problems
+    usable: list[tuple[int, str, set[int], bool]] = []
+    for i, entry in enumerate(constraints):
+        if not isinstance(entry, dict) or not isinstance(entry.get("target"), str):
+            continue
+        dof = entry.get("dof")
+        if (not isinstance(dof, (list, tuple))
+                or not all(isinstance(d, int) and not isinstance(d, bool) for d in dof)):
+            continue
+        usable.append((i, entry["target"].strip().upper(), set(dof), "value" in entry))
+    for a in range(len(usable)):
+        for b in range(a + 1, len(usable)):
+            i, tag_i, dof_i, valued_i = usable[a]
+            j, tag_j, dof_j, valued_j = usable[b]
+            if tag_i != tag_j or not (valued_i or valued_j):
+                continue
+            shared = sorted(dof_i & dof_j)
+            if shared:
+                problems.append(
+                    f"constraints[{i}] and constraints[{j}] both act on tag {tag_i!r} in "
+                    f"dof {shared}, and one of them carries a \"value\". A node-DOF with two "
+                    f"boundary conditions is refused (the solver would silently use the last "
+                    f"one); give each dof to one entry only.")
+    return problems
