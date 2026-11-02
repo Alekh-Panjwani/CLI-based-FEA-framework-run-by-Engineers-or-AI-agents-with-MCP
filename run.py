@@ -50,6 +50,7 @@ from solving.analysis_options import (  # noqa: E402
     parse_analysis,
     refuse_unsupported,
 )
+from solving.gravity_options import parse_gravity  # noqa: E402
 
 log = get_logger("run")
 
@@ -284,6 +285,10 @@ def _run_core(
     loads = list(getattr(run_config, "LOADS", []))
     symmetry_plane = getattr(run_config, "SYMMETRY_PLANE", None)
     rec.update(loads=loads, constraints=constraints, symmetry_plane=symmetry_plane)
+    # GRAVITY (L1.2): an optional body load, parsed loudly here, before meshing or
+    # solving. Absent = None = unchanged behaviour. Like ANALYSIS it deliberately does
+    # not feed the mesh fingerprint (compute_fingerprint takes no load or gravity input).
+    gravity = parse_gravity(getattr(run_config, "GRAVITY", None))
     # A misspelled plane used to fail only AFTER the solve (a KeyError in the
     # symmetry check, losing the equilibrium and validation output). Refuse it now.
     if symmetry_plane:
@@ -303,6 +308,16 @@ def _run_core(
     # on the upper face but measured at the free end. It still needs a physical
     # group, or there is no node set to read.
     validation_spec = getattr(run_config, "VALIDATION", None)
+    if gravity is not None and validation_spec:
+        # TEMPORARY (L1.2 Session A): the validators compare a result to a closed
+        # form that knows nothing of self-weight, so a gravity run with a VALIDATION
+        # block would give a meaningless verdict. Removed in L1.2 Session B.
+        raise PipelineError(
+            "TEMPORARY (L1.2 Session A): GRAVITY together with a VALIDATION block is "
+            "not supported yet (the validators do not account for self-weight; "
+            "Session B adds this). Remove VALIDATION or GRAVITY. Nothing was meshed "
+            "or solved."
+        )
     if validation_spec and validation_spec.get("target"):
         required_tags.add(str(validation_spec["target"]).upper())
 
@@ -340,7 +355,10 @@ def _run_core(
     check_material_matches_analysis(
         analysis_options, material_name, material_loader.has_plasticity(material)
     )
-    refuse_unsupported(analysis_options, loads, symmetry_plane)
+    if gravity is not None:
+        # Density is required for gravity runs only (material_loader.require_density).
+        material_loader.require_density(material)
+    refuse_unsupported(analysis_options, loads, symmetry_plane, gravity)
     # The plasticity + large-deflection cantilever case is refused HERE, before meshing and solving,
     # when its role, ANALYSIS, clamp target or load do not fit (no solver time is spent on a run
     # whose validation could not be read). Only the new case name reaches this branch.
@@ -440,6 +458,7 @@ def _run_core(
             entity_dims={name.upper(): entry["dim"]
                          for name, entry in manifest["tags"].items()},
             analysis=analysis_options,
+            gravity=gravity,
         )
 
         # Captured before the model context closes; needed for validation.
