@@ -1,8 +1,7 @@
 """
 Unit tests for build_model's gravity guards (L1.2 chunk C1): the optional
 gravity parameter, the refusals that fire there, and the shared no-load rule.
-The body force itself is written by chunk C3; until then build_model refuses
-a valid gravity run with a TEMPORARY message (tested here, to be updated by C3).
+The body force itself is written by chunk C3 (tests/test_gravity_builder.py).
 
 Run with:
     python -m unittest tests.test_gravity_builder_guards -v
@@ -65,10 +64,14 @@ class BuilderGravityGuardTests(unittest.TestCase):
             build(FORCE, None, GRAVITY, material(density=None))
         self.assertIn("density", str(ctx.exception))
 
-    def test_valid_gravity_hits_the_temporary_stop_not_a_silent_build(self):
-        with self.assertRaises(PipelineError) as ctx:
-            build([], None, GRAVITY)
-        self.assertIn("TEMPORARY (L1.2 Session A)", str(ctx.exception))
+    def test_gravity_only_is_built_not_refused_as_no_load_and_not_stopped(self):
+        # C3 removed the TEMPORARY stop: a valid gravity-only run builds on a real
+        # (two-cube) mesh and carries the gravity record.
+        from tests.test_gravity_builder import build as real_build
+        meta, text = real_build(GRAVITY)
+        self.assertEqual(meta["loads"], [])
+        self.assertIn("gravity", meta)
+        self.assertIn("GRAV", text)
 
     def test_no_gravity_and_no_loads_refused_with_the_old_message(self):
         with self.assertRaises(PipelineError) as ctx:

@@ -38,6 +38,8 @@ from pygccx import enums
 from pygccx import model as ccx_model
 from pygccx import model_keywords as mk
 from pygccx import step_keywords as sk
+from pygccx.model_keywords.density import Density
+from pygccx.step_keywords.dload import Dload
 
 from core import pipeline_config as cfg
 from core.logging_setup import PipelineError, get_logger
@@ -48,6 +50,7 @@ from solving.analysis_options import (
     check_material_matches_analysis,
     refuse_unsupported,
 )
+from solving import body_force
 from solving.gravity_options import GravityOptions, has_any_load
 
 log = get_logger(__name__)
@@ -131,6 +134,54 @@ def load_mesh_into_model(model, mesh_path: Path, expected_face_names: set[str],
     log.info("pygccx mesh: %d nodes, %d elements", n_nodes, n_elements)
 
 
+def _body_elements(mesh, body_set) -> list[tuple[str, tuple[int, ...]]]:
+    """(type name, node ids) of every element in the BODY element set."""
+    out = []
+    for eid in body_set.ids:
+        element = mesh.elements[eid]
+        out.append((element.type.name, tuple(element.node_ids)))
+    return out
+
+
+def _check_gravity_element_types(mesh) -> None:
+    """Refuse loudly, before any solve, if the body has an element type whose
+    gravity load is not computed independently (solving.body_force)."""
+    body_set = mesh.get_el_set_by_name(BODY_GROUP_NAME)
+    for type_name in sorted({t for t, _ in _body_elements(mesh, body_set)}):
+        body_force.check_supported(type_name)
+
+
+def _gravity_metadata(mesh, body_set, density: float, gravity: GravityOptions,
+                      constrained_nodes: set[int]) -> dict[str, Any]:
+    """
+    The JSON-friendly gravity record the equilibrium check consumes.
+
+    The body force is computed here from the element shape functions
+    (solving.body_force), NOT read back from the solver. `constrained_node_loads`
+    holds the consistent gravity load (3-vector, newtons, keyed by node id as a
+    string) of every node that lies in a constraint node set. It carries all
+    three components: the equilibrium check applies its own boolean node-DOF
+    mask to it (the same mask as its reaction sum), so each node-DOF is counted
+    once however many constraint entries name the node.
+    """
+    elements = _body_elements(mesh, body_set)
+    result = body_force.body_force(elements, mesh.nodes, density, gravity.vector)
+    return {
+        "direction": list(gravity.unit_direction),
+        "g": gravity.g,
+        "rho": density,
+        "volume": result.volume,
+        "centroid": list(result.centroid),
+        "weight": list(result.weight),
+        "element_types": sorted({t for t, _ in elements}),
+        "n_elements": len(elements),
+        "constrained_node_loads": {
+            str(n): list(result.nodal_loads[n])
+            for n in sorted(constrained_nodes) if n in result.nodal_loads
+        },
+    }
+
+
 def build_model(
     model,
     material: dict[str, Any],
@@ -191,16 +242,13 @@ def build_model(
         # With gravity this also refuses nlgeom alone (not only plasticity), and
         # a pressure load; without gravity it is exactly the old plastic-only call.
         refuse_unsupported(options, loads, None, gravity)
+    density = None
     if gravity is not None:
-        material_loader.require_density(material)
-        # TEMPORARY (L1.2 Session A, chunk C3 pending): the density and the
-        # gravity load are not written to the input file yet. Refuse rather
-        # than silently build a model without the body force. Removed by C3.
-        raise PipelineError(
-            "TEMPORARY (L1.2 Session A): GRAVITY is parsed and checked but not yet "
-            "applied by build_model (chunk C3 pending); refusing rather than "
-            "solving without the body force."
-        )
+        density = material_loader.require_density(material)
+        # Every element type of the body must be one whose gravity load is
+        # computed here independently of the solver; refuse BEFORE solving
+        # (pygccx's default 8-node brick is C3D8I, which is refused).
+        _check_gravity_element_types(mesh)
 
     model.add_model_keywords(
         mk.Heading("FEA_pipeline_plastic_static" if plastic
@@ -215,6 +263,10 @@ def build_model(
         material=ccx_material,
     )
     material_keywords: list[Any] = [ccx_material, elastic]
+    if gravity is not None:
+        # pygccx's own Density (tonne/mm^3); its default temperature row (294)
+        # matches Elastic's, and CalculiX accepts it (MEASURED, MEASURE_0 item 1).
+        material_keywords.append(Density(density))
     if plastic:
         # Von Mises isotropic hardening: true stress against equivalent plastic
         # strain, stress first (the order CalculiX and pygccx expect). A
@@ -237,6 +289,7 @@ def build_model(
             "rigid body modes and the solver will report a singular stiffness matrix."
         )
 
+    constrained_nodes: set[int] = set()
     for entry in constraints:
         name = str(entry["target"]).upper()
         dofs = sorted(int(d) for d in entry["dof"])
@@ -265,6 +318,7 @@ def build_model(
         )
         label = "".join(_DOF_LABELS[d] for d in dofs)
         metadata["constraints"].append({"target": name, "dof": dofs})
+        constrained_nodes.update(int(n) for n in node_set.ids)
         log.info("Constraint: '%s' fixed in %s (%d nodes)", name, label, len(node_set.ids))
 
     # ------------------------------------------------------------------- loads
@@ -304,6 +358,21 @@ def build_model(
     model.add_steps(step)
 
     entity_dims = {k.upper(): v for k, v in (entity_dims or {}).items()}
+
+    if gravity is not None:
+        body_set = mesh.get_el_set_by_name(BODY_GROUP_NAME)
+        unit = gravity.unit_direction
+        step_keywords.append(
+            Dload(body_set, enums.EDloadType.GRAV, (gravity.g, unit[0], unit[1], unit[2]))
+        )
+        metadata["gravity"] = _gravity_metadata(
+            mesh, body_set, density, gravity, constrained_nodes
+        )
+        log.info(
+            "Load: gravity g=%.6g mm/s^2 along %s on the whole body (rho %.6g t/mm^3), "
+            "weight %s N",
+            gravity.g, list(unit), density, metadata["gravity"]["weight"],
+        )
 
     for entry in loads:
         name = str(entry["target"]).upper()
