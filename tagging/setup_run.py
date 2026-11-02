@@ -24,7 +24,8 @@ from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
 from solving import analysis_options, displacement_options
-from solving.gravity_options import gravity_validation_refusal, has_any_load, parse_gravity
+from solving.gravity_options import (
+    NO_LOADS_TEXT, gravity_validation_refusal, has_any_load, parse_gravity)
 from tagging import fingerprint
 from tagging import run_record
 
@@ -1269,10 +1270,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 "be held."
             )
         # The shared predicate (solving.gravity_options.has_any_load): gravity counts.
-        if not has_any_load(loads, current_gravity_options()):
+        if not has_any_load(loads, current_gravity_options(), constraints):
             raise PipelineError(
-                "No loads were set. With nothing pushing on it, every displacement would "
-                "be zero."
+                f"{NO_LOADS_TEXT} No loads were set. With nothing pushing on it, every "
+                f"displacement would be zero."
             )
         return prompts.SKIP
 
@@ -1293,13 +1294,17 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         material with a density (load_material also refuses an out-of-range one, e.g. the
         kg/m^3 figure 7850), and gravity cannot be combined with a pressure load."""
         gravity = current_gravity_options()
-        if gravity is None:
+        constraints, loads = collect()
+        # A prescribed displacement (a constraint with a "value") always reaches the check, with
+        # or without gravity (L2.2-C2a2); a run without either keeps the old early skip.
+        if gravity is None and not displacement_options.has_valued_entry(constraints):
             return prompts.SKIP
         try:
-            material_loader.require_density(material_loader.load_material(state["material"]))
-            _constraints, loads = collect()
+            if gravity is not None:
+                material_loader.require_density(material_loader.load_material(state["material"]))
             analysis_options.refuse_unsupported(
-                analysis_options.parse_analysis(None), loads, current_symmetry_plane(), gravity)
+                analysis_options.parse_analysis(None), loads, current_symmetry_plane(), gravity,
+                constraints)
         except PipelineError as exc:
             raise PipelineError(f"{exc} Nothing was written.") from exc
         return prompts.SKIP
@@ -1330,7 +1335,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def nlgeom_step(_state: dict):
         material = state["material"]
-        _constraints, loads = collect()
+        constraints, loads = collect()
         symmetry_plane = current_symmetry_plane()
         previous = state.get("nlgeom")
         if previous is None:
@@ -1366,7 +1371,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                     plastic_options, material, True
                 )
                 analysis_options.refuse_unsupported(
-                    plastic_options, loads, symmetry_plane, current_gravity_options())
+                    plastic_options, loads, symmetry_plane, current_gravity_options(),
+                    constraints)
             except PipelineError as exc:
                 raise PipelineError(f"{exc} Nothing was written.") from exc
             state["nlgeom"] = nlgeom_choice
@@ -1386,7 +1392,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             try:
                 analysis_options.refuse_unsupported(
                     analysis_options.parse_analysis(candidate), loads, symmetry_plane,
-                    current_gravity_options()
+                    current_gravity_options(), constraints
                 )
             except PipelineError as exc:
                 print()

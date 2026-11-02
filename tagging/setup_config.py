@@ -71,7 +71,8 @@ from solving.analysis_options import (
 )
 from solving import displacement_options
 from solving.gravity_options import (
-    GRAVITY_VALIDATION_CASES, gravity_validation_refusal, has_any_load, parse_gravity)
+    GRAVITY_VALIDATION_CASES, NO_LOADS_TEXT, gravity_validation_refusal, has_any_load,
+    parse_gravity)
 
 log = get_logger(__name__)
 
@@ -174,15 +175,17 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
 
 
 def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str],
-                 gravity: Any = None, prescribed_displacement: bool = False) -> None:
+                 gravity: Any = None, constraints: Any = None) -> None:
     if not isinstance(loads, list):
         problems.append("loads must be a list of load objects.")
         return
-    # A run with a prescribed displacement (a constraint entry with "value") is driven by it, so
-    # an empty list is valid there. has_any_load itself is unchanged (L2.2-C2a2 teaches it).
-    if not prescribed_displacement and not has_any_load(loads, gravity):
-        problems.append("loads is empty: at least one load is required (with nothing pushing "
-                        "on it every displacement would be zero).")
+    # ONE rule (L2.2-C2a2): has_any_load counts a face load, gravity or a prescribed
+    # displacement (a constraint entry with "value"), so a displacement-driven run may have
+    # an empty list here.
+    if not has_any_load(loads, gravity, constraints):
+        problems.append(f"{NO_LOADS_TEXT} (loads is empty: at least one load, gravity or a "
+                        f"constraint with a \"value\" is required; with nothing driving it every "
+                        f"displacement would be zero).")
     for i, entry in enumerate(loads):
         label = f"loads[{i}]"
         if not isinstance(entry, dict):
@@ -404,8 +407,7 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
         except PipelineError as exc:
             problems.append(str(exc))
     if "loads" in config:
-        _check_loads(config["loads"], tags, problems, gravity,
-                     displacement_options.has_valued_entry(config.get("constraints")))
+        _check_loads(config["loads"], tags, problems, gravity, config.get("constraints"))
 
     # symmetry plane
     symmetry_plane = None
@@ -438,10 +440,14 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
     if gravity is not None and "loads" not in config:
         loads_ok = True          # gravity-only: the load list is simply empty
     loads_list = config.get("loads") or []
-    if loads_ok and (options is not None or gravity is not None):
+    # A valued constraint (prescribed displacement) must always reach the check (L2.2-C2a2):
+    # it is refused with nlgeom, plasticity, gravity, any load or a symmetry plane.
+    constraints_list = config.get("constraints")
+    valued = displacement_options.has_valued_entry(constraints_list)
+    if loads_ok and (options is not None or gravity is not None or valued):
         try:
             refuse_unsupported(options if options is not None else AnalysisOptions(),
-                               loads_list, symmetry_plane, gravity)
+                               loads_list, symmetry_plane, gravity, constraints_list)
         except PipelineError as exc:
             problems.append(str(exc))
 

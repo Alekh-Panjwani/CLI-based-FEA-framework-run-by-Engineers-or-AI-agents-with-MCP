@@ -367,7 +367,7 @@ def _run_core(
     if gravity is not None:
         # Density is required for gravity runs only (material_loader.require_density).
         material_loader.require_density(material)
-    refuse_unsupported(analysis_options, loads, symmetry_plane, gravity)
+    refuse_unsupported(analysis_options, loads, symmetry_plane, gravity, constraints)
     # The plasticity + large-deflection cantilever case is refused HERE, before meshing and solving,
     # when its role, ANALYSIS, clamp target or load do not fit (no solver time is spent on a run
     # whose validation could not be read). Only the new case name reaches this branch.

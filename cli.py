@@ -1201,7 +1201,7 @@ def _copy_run_menu(project: str) -> None:
 
                     problem = copy_run.validate_new_analysis(
                         snapshot.loads, snapshot.symmetry_plane, new_analysis,
-                        snapshot.gravity,
+                        snapshot.gravity, snapshot.constraints,
                     )
                     if not problem:
                         problem = copy_run.validate_material_analysis(

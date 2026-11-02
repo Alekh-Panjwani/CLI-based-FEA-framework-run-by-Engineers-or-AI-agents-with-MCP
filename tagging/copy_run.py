@@ -292,15 +292,18 @@ def validate_new_material(name: str, gravity: Any = None) -> str | None:
 
 def validate_new_analysis(loads: list[dict[str, Any]], symmetry_plane: str | None,
                           candidate: dict[str, Any] | None,
-                          gravity: Any = None) -> str | None:
+                          gravity: Any = None,
+                          constraints: Any = None) -> str | None:
     """None if `candidate` (an ANALYSIS dict or None) is acceptable for
     these loads/symmetry_plane (and the run's raw GRAVITY value, L1.2), applying the
     exact same solving.analysis_options checks run.py itself applies - so large
     deflection or plasticity on a gravity run is refused at copy time; else the
-    PipelineError's own message, never silently downgraded."""
+    PipelineError's own message, never silently downgraded. `constraints` (the run's
+    CONSTRAINTS, optional) lets a prescribed displacement be refused with nlgeom,
+    plasticity, gravity, a load or a symmetry plane (L2.2)."""
     try:
         options = analysis_options.parse_analysis(candidate)
-        analysis_options.refuse_unsupported(options, loads, symmetry_plane, gravity)
+        analysis_options.refuse_unsupported(options, loads, symmetry_plane, gravity, constraints)
     except PipelineError as exc:
         return str(exc)
     return None
