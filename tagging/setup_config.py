@@ -26,7 +26,13 @@ JSON format (all keys lower case):
     }
 
 Required: material, constraints, loads. Optional: analysis, symmetry_plane,
-validation, tags.
+validation, tags, gravity. "loads" may be absent (or empty) ONLY when "gravity" is
+given: a run needs a face load or gravity.
+
+"gravity": {"direction": [dx, dy, dz], "g": 9810.0} is a self-weight body load on the
+whole body (direction required and never defaulted; g in mm/s^2, default 9810.0). It
+needs a material with a density, and is refused together with a pressure load, large
+deflection or plasticity (see solving/gravity_options.py).
 
 The "tags" setting says where the run's tags come from (tags live inside each run):
 
@@ -58,15 +64,17 @@ from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from tagging import run_record
 from solving.analysis_options import (
+    AnalysisOptions,
     check_material_matches_analysis,
     parse_analysis,
     refuse_unsupported,
 )
+from solving.gravity_options import has_any_load, parse_gravity
 
 log = get_logger(__name__)
 
 REQUIRED_KEYS = ("material", "constraints", "loads")
-OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags")
+OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity")
 SYMMETRY_PLANES = ("XY", "YZ", "XZ")
 VALIDATION_CASES = (
     "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
@@ -154,11 +162,12 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
                                 f"constraint entries.")
 
 
-def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str]) -> None:
+def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str],
+                 gravity: Any = None) -> None:
     if not isinstance(loads, list):
         problems.append("loads must be a list of load objects.")
         return
-    if not loads:
+    if not has_any_load(loads, gravity):
         problems.append("loads is empty: at least one load is required (with nothing pushing "
                         "on it every displacement would be zero).")
     for i, entry in enumerate(loads):
@@ -311,7 +320,9 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
     if not isinstance(config, dict):
         return ["The configuration must be a JSON object."]
 
-    missing = [k for k in REQUIRED_KEYS if k not in config]
+    # "loads" is required unless gravity is given (a run needs a face load or gravity).
+    required = [k for k in REQUIRED_KEYS if not (k == "loads" and "gravity" in config)]
+    missing = [k for k in required if k not in config]
     if missing:
         problems.append("Missing required field(s): " + ", ".join(missing) + ". "
                         "The material, the constraints and the loads are never defaulted.")
@@ -364,8 +375,28 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
 
     if "constraints" in config:
         _check_constraints(config["constraints"], tags, problems)
+
+    # gravity (L1.2): parsed with the pipeline's own parser; None when absent or refused
+    gravity = None
+    if "gravity" in config:
+        try:
+            gravity = parse_gravity(config["gravity"])
+        except PipelineError as exc:
+            problems.append(f"gravity: {exc}")
+        if gravity is None and config["gravity"] is None:
+            problems.append("gravity is null: give {\"direction\": [dx, dy, dz]} or remove the key.")
+    if gravity is not None and material is not None:
+        try:
+            material_loader.require_density(material)
+        except PipelineError as exc:
+            problems.append(str(exc))
+    if gravity is not None and config.get("validation") is not None:
+        # TEMPORARY (L1.2 Session A): same stop as run.py; removed in Session B.
+        problems.append("TEMPORARY (L1.2 Session A): gravity together with a validation block is not "
+                        "supported yet (the validators do not account for self-weight; Session B adds "
+                        "this). Remove validation or gravity.")
     if "loads" in config:
-        _check_loads(config["loads"], tags, problems)
+        _check_loads(config["loads"], tags, problems, gravity)
 
     # symmetry plane
     symmetry_plane = None
@@ -395,9 +426,13 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
                         f"switch plasticity on ({{\"plasticity\": true}}); a plastic material is never "
                         f"solved as elastic.")
     loads_ok = isinstance(config.get("loads"), list) and all(isinstance(e, dict) for e in config["loads"])
-    if options is not None and loads_ok:
+    if gravity is not None and "loads" not in config:
+        loads_ok = True          # gravity-only: the load list is simply empty
+    loads_list = config.get("loads") or []
+    if loads_ok and (options is not None or gravity is not None):
         try:
-            refuse_unsupported(options, config["loads"], symmetry_plane)
+            refuse_unsupported(options if options is not None else AnalysisOptions(),
+                               loads_list, symmetry_plane, gravity)
         except PipelineError as exc:
             problems.append(str(exc))
 
@@ -412,7 +447,7 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
                 problems.append(f"validation case {validation.get('case')!r} is not implemented; "
                                 f"available: {available_cases_text()}.")
             elif loads_ok:
-                mismatch = config_patch.check_validation_matches_loads(config["loads"], validation)
+                mismatch = config_patch.check_validation_matches_loads(loads_list, validation)
                 if mismatch:
                     problems.append(mismatch)
     return problems
@@ -465,6 +500,12 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
     problems = validate_config(project_dir, run_name, config)
     if problems:
         raise ConfigRefused(problems)
+    if config.get("gravity") is not None:
+        # TEMPORARY (L1.2 Session A, chunk C5 pending): the config is valid, but
+        # render_config does not write GRAVITY yet, so writing the run would drop it
+        # silently. Refuse instead; removed by C5.
+        raise ConfigRefused(["TEMPORARY (L1.2 Session A): the 'gravity' key is validated but not yet "
+                             "written into run_config.py (chunk C5 pending); nothing was written."])
     text = render_from_config(project_dir, run_name, config)
 
     # Read the rendered text back (parsed, never executed) and compare, so a
