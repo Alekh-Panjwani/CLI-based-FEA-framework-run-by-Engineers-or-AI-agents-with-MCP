@@ -37,7 +37,7 @@ which is where the reactions actually live.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -374,6 +374,19 @@ class ConstrainedReaction:
     reaction_for_balance: np.ndarray
     gravity_correction: np.ndarray | None
     per_constraint: list[tuple[str, np.ndarray, int]]
+    # L2.2 (displacement-aware, optional, defaults keep every old caller unchanged):
+    # per_constraint_entry is PARALLEL to per_constraint (same length and order): the
+    # config entry each row came from, so a row whose entry carries a "value" is a driven
+    # entry. per_constraint itself stays a list of 3-tuples (unpacked by check_equilibrium
+    # and read by the gravity validators). missing_driven: the targets of valued entries
+    # that matched no node in the result (a driven entry that cannot be read).
+    per_constraint_entry: list[dict[str, Any]] = field(default_factory=list)
+    missing_driven: list[str] = field(default_factory=list)
+
+
+def _is_driven(entry: Any) -> bool:
+    """A constraint entry that carries a "value" is a prescribed displacement (L2.2)."""
+    return isinstance(entry, dict) and "value" in entry
 
 
 def constrained_reaction(
@@ -403,6 +416,8 @@ def constrained_reaction(
     # node contributes only its constrained components.
     mask = np.zeros_like(forces)
     per_constraint: list[tuple[str, np.ndarray, int]] = []
+    per_constraint_entry: list[dict[str, Any]] = []
+    missing_driven: list[str] = []
 
     for entry in constraints:
         name = str(entry["target"]).upper()
@@ -410,6 +425,8 @@ def constrained_reaction(
         rows = [index_of[int(n)] for n in node_sets.get(name, [])
                 if int(n) in index_of]
         if not rows:
+            if _is_driven(entry):
+                missing_driven.append(name)
             continue
 
         contribution = np.zeros(3)
@@ -417,6 +434,7 @@ def constrained_reaction(
             contribution[dof] = forces[rows, dof].sum()
             mask[rows, dof] = 1.0
         per_constraint.append((name, contribution, len(rows)))
+        per_constraint_entry.append(entry)
 
     reaction = (forces * mask).sum(axis=0)
     reaction_for_balance = reaction
@@ -438,7 +456,110 @@ def constrained_reaction(
         reaction_for_balance=reaction_for_balance,
         gravity_correction=gravity_correction,
         per_constraint=per_constraint,
+        per_constraint_entry=per_constraint_entry,
+        missing_driven=missing_driven,
     )
+
+
+def _displacement_report(held: ConstrainedReaction) -> str:
+    """
+    The equilibrium text of a run that carries at least one prescribed displacement
+    (a constraint entry with a "value"; L2.2). Nothing is applied as a load, so the
+    reactions over ALL held node-DOFs, driven entries included, must add up to zero.
+
+    The residual is judged against the REACTION SCALE (the largest reaction of one
+    entry), not against an applied load (there is none: 0/0 would print a meaningless
+    0.00%) and not against ABSOLUTE_FLOOR alone: CalculiX prints a reaction to about 7
+    significant digits, so a 1.9e4 N reaction leaves a 3e-3 N rounding residual that a fixed
+    1e-3 N floor would call an imbalance. The threshold is RELATIVE_TOLERANCE (0.5 %) of the
+    reaction scale; there is no absolute floor on the residual. A reaction scale that is
+    itself at or below ABSOLUTE_FLOOR means the displacement drives no reaction at all
+    (a value that was not applied, or a body that is free to translate); that is reported as
+    a failure, never as a pass. PROVISIONAL, like every threshold here.
+
+    New line labels deliberately do not start with "Applied load", "Residual" or "Reaction
+    at constraints" (viewing/report_writer.py parses those by label). The FAIL text never
+    contains the word BALANCED and the PASS text never contains DOES NOT BALANCE, because
+    the verdict consumers (equilibrium_failed, equilibrium_banner, report_writer, run.py's
+    exit code) all test those substrings.
+    """
+    from solving.displacement_options import describe_entry
+
+    entries = list(zip(held.per_constraint, held.per_constraint_entry))
+    scale = max(float(np.linalg.norm(total)) for (_, total, _), _ in entries)
+    reaction = held.reaction
+    residual_magnitude = float(np.linalg.norm(reaction))
+    tolerance = RELATIVE_TOLERANCE * scale
+    scale_usable = scale > ABSOLUTE_FLOOR
+    balanced = scale_usable and residual_magnitude <= tolerance
+    percent = residual_magnitude / scale * 100.0 if scale_usable else float("nan")
+
+    lines = [
+        "",
+        "EQUILIBRIUM",
+        "-" * 60,
+        "This run is driven by a prescribed displacement and has no applied load, so",
+        "the reactions at all held node-DOFs, driven entries included, must add up to",
+        "zero. Each node contributes only the directions it is actually held in.",
+        "",
+        "Driven entries (the reaction is REPORTED: it is what the displacement causes):",
+    ]
+    for (name, total, count), entry in entries:
+        if _is_driven(entry):
+            lines.append(
+                f"  {name:<14} {describe_entry(entry)}: ({total[0]:>12.4g}, {total[1]:>12.4g}, "
+                f"{total[2]:>12.4g}) N   over {count} nodes"
+            )
+    plain = [(n, t, c) for (n, t, c), e in entries if not _is_driven(e)]
+    if plain:
+        lines.append("Supports (held at zero):")
+        for name, total, count in plain:
+            lines.append(
+                f"  {name:<14} ({total[0]:>12.4g}, {total[1]:>12.4g}, "
+                f"{total[2]:>12.4g}) N   over {count} nodes"
+            )
+    lines += [
+        "",
+        _vector_line("Net force, all held DOFs", reaction, "N", 30),
+        f"{'Reaction scale':<30} {scale:.6g} N   (the largest reaction of one entry)",
+        f"{'Tolerance':<30} {tolerance:.4g} N   ({RELATIVE_TOLERANCE:.1%} of the reaction scale)",
+        "",
+    ]
+    if balanced:
+        lines.append(f"  BALANCED - residual is {percent:.6f}% of the reaction scale.")
+        lines.append("  The driven reaction is carried by the supports, as it must be.")
+    else:
+        lines.append("  *** DOES NOT BALANCE ***")
+        if scale_usable:
+            lines.append(
+                f"  The residual is {percent:.6f}% of the reaction scale, above the "
+                f"{RELATIVE_TOLERANCE:.1%} threshold."
+            )
+            lines.append("  The reaction of the driven entries is not being carried by the held")
+            lines.append("  DOFs. Usual causes: a driven or supporting face missing from the")
+            lines.append("  constraints, or an unintended constraint. Check the tagged faces")
+            lines.append("  before trusting any number from this run.")
+        else:
+            lines.append(
+                f"  The reaction scale is {scale:.4g} N, not above {ABSOLUTE_FLOOR:g} N: the "
+                f"prescribed displacement drives no reaction, so nothing can be compared."
+            )
+            lines.append("  Usual causes: the body is free to move in the driven direction, or the")
+            lines.append("  value was not applied. Check the tagged faces and the value.")
+    lines += [
+        "",
+        "  This check cannot see a wrong prescribed value: the driven reaction and the",
+        "  support reactions cancel whatever value was prescribed. A wrong value is",
+        "  caught only by an independent comparison with a hand calculation (for a bar",
+        "  stretched by delta, A E delta / L).",
+        "  No moment check is made: with no applied load there is no eccentric load.",
+    ]
+    log.info(
+        "Equilibrium (prescribed displacement): net force %s N, reaction scale %.6g N, "
+        "residual %.6f%% of the scale -> %s",
+        np.round(reaction, 4), scale, percent, "balanced" if balanced else "IMBALANCED",
+    )
+    return "\n".join(lines)
 
 
 def check_equilibrium(
@@ -465,12 +586,27 @@ def check_equilibrium(
         A report for the summary. Empty if reaction data is unavailable.
     """
     grav = validated_gravity(gravity) if gravity is not None else None
+    # L2.2: a run with at least one prescribed displacement (a constraint entry with a
+    # "value") is read differently (see _displacement_report). Every other run takes
+    # exactly the path below it always took.
+    displacement_run = any(_is_driven(e) for e in constraints)
+    if displacement_run and (grav is not None or loads):
+        raise PipelineError(
+            "Prescribed displacement run: the equilibrium check reads a run driven by the "
+            "displacement alone, and this one also has a load or gravity. Refusing to "
+            "check it as if it had none."
+        )
 
     if "nodal_force" not in parsed:
         if grav is not None:
             raise PipelineError(
                 "Gravity run: the result has no nodal forces, so the equilibrium "
                 "check cannot be done. Refusing to skip it."
+            )
+        if displacement_run:
+            raise PipelineError(
+                "Prescribed displacement run: the result has no nodal forces, so the "
+                "equilibrium check cannot be done. Refusing to skip it."
             )
         return ""
 
@@ -482,6 +618,16 @@ def check_equilibrium(
     mask = held.mask
     per_constraint = held.per_constraint
 
+    if displacement_run and (not per_constraint or held.missing_driven):
+        # never a silent "" (which run.py turns into "not checked") for a driven run
+        raise PipelineError(
+            "Prescribed displacement run: "
+            + (f"the driven entr{'y' if len(held.missing_driven) == 1 else 'ies'} "
+               f"{', '.join(held.missing_driven)} matched no node in the result"
+               if held.missing_driven else "no constrained node was found in the result")
+            + ", so the equilibrium check cannot be done. Refusing to skip it."
+        )
+
     if not per_constraint:
         if grav is not None:
             raise PipelineError(
@@ -489,6 +635,9 @@ def check_equilibrium(
                 "equilibrium check cannot be done. Refusing to skip it."
             )
         return ""
+
+    if displacement_run:
+        return _displacement_report(held)
 
     reaction = held.reaction
     reaction_for_balance = held.reaction_for_balance
@@ -669,6 +818,15 @@ def equilibrium_banner(report: str) -> str:
     if "DOES NOT BALANCE" not in report:
         return ""
     rule = "=" * 70
+    if "of the reaction scale" in report:
+        # a prescribed-displacement run (L2.2): there is no applied load to speak of
+        return (
+            f"{rule}\n"
+            f"  *** EQUILIBRIUM CHECK FAILED ***\n"
+            f"  The reactions at the held DOFs do not add up to zero (prescribed displacement run).\n"
+            f"  See the EQUILIBRIUM section above before trusting this result.\n"
+            f"{rule}"
+        )
     return (
         f"{rule}\n"
         f"  *** EQUILIBRIUM CHECK FAILED ***\n"
