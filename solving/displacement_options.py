@@ -159,3 +159,90 @@ def same_tag_overlap_problems(constraints: Any) -> list[str]:
                     f"boundary conditions is refused (the solver would silently use the last "
                     f"one); give each dof to one entry only.")
     return problems
+
+
+# --------------------------------------------------------------------------- #
+# L2.2-C2a2: the combinations a prescribed displacement is refused with (R1) and
+# the node-set level overlap (R3).
+# --------------------------------------------------------------------------- #
+
+def _valued_names(constraints: Any) -> str:
+    return ", ".join(sorted({str(e.get("target", "?")).upper() for e in valued_entries(constraints)}))
+
+
+def combination_problems(constraints: Any, options: Any, loads: Any, symmetry_plane: Any,
+                         gravity: Any) -> list[str]:
+    """
+    R1: one sentence per unsupported combination of a prescribed displacement (a constraint
+    entry with a "value") with large deflection, plasticity, GRAVITY, any load or a symmetry
+    plane. Empty when no entry carries a value. A prescribed displacement has been checked
+    in a linear-static, elastic, load-free run only (one bar, tet and hex); every other
+    combination is refused rather than risk a wrong answer that looks fine.
+    """
+    if not has_valued_entry(constraints):
+        return []
+    names = _valued_names(constraints)
+    head = f"A prescribed displacement (constraint \"value\" on {names})"
+    tail = "so the run is refused rather than risk a wrong answer."
+    problems: list[str] = []
+    if getattr(options, "nlgeom", False):
+        problems.append(
+            f"{head} is not supported together with large deflection (nlgeom): it has only "
+            f"been checked for linear-static analysis, {tail} Turn large deflection off, or "
+            f"remove the \"value\".")
+    if getattr(options, "plasticity", False):
+        problems.append(
+            f"{head} is not supported together with plasticity: it has only been checked for "
+            f"elastic analysis, {tail} Use a material without a plasticity curve, or remove "
+            f"the \"value\".")
+    if gravity is not None:
+        problems.append(
+            f"{head} is not supported together with GRAVITY: it has only been checked on a "
+            f"run driven by the displacement alone, {tail} Remove GRAVITY, or remove the "
+            f"\"value\".")
+    if loads:
+        problems.append(
+            f"{head} is not supported together with a load (LOADS is not empty): the "
+            f"equilibrium reading for a run driven by a displacement has been checked "
+            f"without any applied load, {tail} Remove the loads, or remove the \"value\".")
+    if symmetry_plane:
+        problems.append(
+            f"{head} is not supported together with a symmetry plane ({symmetry_plane}): "
+            f"that combination has not been checked, {tail} Remove the symmetry plane, or "
+            f"remove the \"value\".")
+    return problems
+
+
+def node_dof_conflicts(constraints: Any, nodes_by_tag: dict[str, Any]) -> list[str]:
+    """
+    R3, node-set level. One sentence for every node-DOF that sits in a valued entry and in
+    ANY other entry (valued or plain, the same tag or another tag, shared nodes included).
+    `nodes_by_tag` maps the upper-case tag name to its node ids. Different dofs at a shared
+    node are not a conflict. CalculiX gives no warning for two conditions on one node-DOF
+    and the last one wins (MEASURED at C1), so this is refused before solving.
+    """
+    problems: list[str] = []
+    if not isinstance(constraints, (list, tuple)):
+        return problems
+    rows: list[tuple[int, str, set[int], set[int], bool]] = []
+    for i, entry in enumerate(constraints):
+        tag = str(entry["target"]).upper()
+        rows.append((i, tag, {int(d) for d in entry["dof"]},
+                     {int(n) for n in nodes_by_tag.get(tag, ())}, has_value(entry)))
+    for a in range(len(rows)):
+        for b in range(a + 1, len(rows)):
+            i, tag_i, dof_i, nodes_i, valued_i = rows[a]
+            j, tag_j, dof_j, nodes_j, valued_j = rows[b]
+            if not (valued_i or valued_j):
+                continue
+            dofs = sorted(dof_i & dof_j)
+            nodes = sorted(nodes_i & nodes_j)
+            if dofs and nodes:
+                problems.append(
+                    f"constraints[{i}] (tag {tag_i!r}) and constraints[{j}] (tag {tag_j!r}) "
+                    f"both act on dof {dofs} of {len(nodes)} shared node(s) (for example node "
+                    f"{nodes[0]}), and at least one carries a \"value\". CalculiX gives no "
+                    f"warning for two conditions on one node-DOF and the last one wins, so the "
+                    f"result would be wrong and look fine; the run is refused. Give each "
+                    f"node-DOF to one entry only.")
+    return problems

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from core.logging_setup import PipelineError
+from solving import displacement_options
 
 ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity"}
 DEFAULT_MAX_INCREMENTS = 100
@@ -117,7 +118,8 @@ def _refuse_gravity_combinations(options: AnalysisOptions,
 
 
 def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
-                       symmetry_plane: str | None, gravity: Any = None) -> None:
+                       symmetry_plane: str | None, gravity: Any = None,
+                       constraints: Any = None) -> None:
     """Version 1 scope limits: validated or refused, never silently wrong.
 
     Large deflection and plasticity are each validated on their own, narrow
@@ -135,7 +137,16 @@ def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
     gravity: the parsed GRAVITY (solving.gravity_options.GravityOptions) or
     None (default: every existing 3-argument caller is unchanged). When given,
     gravity with nlgeom, with plasticity, or with a pressure load is refused.
+
+    constraints: the CONSTRAINTS list or None (default: every existing caller is
+    unchanged). When an entry carries a "value" (a prescribed displacement, L2.2) the run
+    is refused with nlgeom, plasticity, GRAVITY, any load or a symmetry plane, each with
+    its own message.
     """
+    displacement_problems = displacement_options.combination_problems(
+        constraints, options, loads, symmetry_plane, gravity)
+    if displacement_problems:
+        raise PipelineError(" ".join(displacement_problems))
     if gravity is not None:
         _refuse_gravity_combinations(options, loads)
     if not (options.nlgeom or options.plasticity):

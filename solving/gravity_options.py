@@ -111,20 +111,26 @@ def parse_gravity(spec: Any) -> GravityOptions | None:
     return GravityOptions(direction=vector, g=float(g))
 
 
-def has_any_load(loads: Any, gravity: Any = None) -> bool:
-    """
-    True when a run has something pushing on it: at least one face load, or
-    gravity. This is the single predicate behind every "no loads" refusal
-    (build_model, guided setup, headless setup).
+NO_LOADS_TEXT = "The run configuration defines no loads and no prescribed displacement."
+"""The one refusal text of a run with nothing driving it (L2.2): no face load, no gravity and
+no constraint entry with a "value"."""
 
-    L2.2 will add the prescribed-displacement clause here, so that every
-    refusal point learns it at once.
+
+def has_any_load(loads: Any, gravity: Any = None, constraints: Any = None) -> bool:
+    """
+    True when a run has something driving it: at least one face load, gravity, or a
+    prescribed displacement (a constraint entry with a "value", L2.2). This is the single
+    predicate behind every "no loads" refusal (build_model, guided setup, headless setup).
 
     Args:
         loads: The LOADS list (may be empty or None).
         gravity: The parsed GRAVITY (a GravityOptions) or None.
+        constraints: The CONSTRAINTS list or None (default: unchanged behaviour).
     """
-    return bool(loads) or gravity is not None
+    if bool(loads) or gravity is not None:
+        return True
+    return any(isinstance(e, dict) and "value" in e
+               for e in (constraints if isinstance(constraints, (list, tuple)) else ()))
 
 
 # --------------------------------------------------------------------------- #
