@@ -89,9 +89,9 @@ class RunGravityTests(unittest.TestCase):
             self.assertEqual(self._run("", loads=FORCE, mesh=True), 0)
 
     def test_gravity_only_is_not_refused_as_no_load_and_is_solved(self):
-        # C3 removed the temporary stop: the run builds, solves and returns an exit
-        # code (0 or 2; whether the equilibrium check passes is C4's test).
-        self.assertIn(self._run(GOOD, loads=[], mesh=True), (0, 2))
+        # C3 removed the temporary stop, C4 wired the equilibrium check: a gravity-only
+        # real solve (tet mesh, cantilever fixed at one end) must pass it, exit code 0.
+        self.assertEqual(self._run(GOOD, loads=[], mesh=True), 0)
 
     def test_neither_loads_nor_gravity_is_still_refused(self):
         self.assertEqual(self._refused("", loads=[], mesh=True),

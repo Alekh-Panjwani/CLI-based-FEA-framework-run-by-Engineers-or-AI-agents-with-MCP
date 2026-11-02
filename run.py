@@ -559,6 +559,7 @@ def _run_core(
         constraints=constraints,
         loads=build_metadata["loads"],
         manifest_tags={k.upper(): v for k, v in manifest["tags"].items()},
+        gravity=build_metadata["gravity"] if gravity is not None else None,
     )
 
     rec["equilibrium"] = (equilibrium_report or "not checked").strip()
