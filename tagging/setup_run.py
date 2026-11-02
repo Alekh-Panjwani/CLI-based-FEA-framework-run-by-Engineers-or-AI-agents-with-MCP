@@ -23,7 +23,7 @@ from core import prompts
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
-from solving import analysis_options
+from solving import analysis_options, displacement_options
 from solving.gravity_options import gravity_validation_refusal, has_any_load, parse_gravity
 from tagging import fingerprint
 from tagging import run_record
@@ -535,6 +535,8 @@ def _build_change_summary(
         if "dof" in entry:
             dof = entry["dof"]
             labels = "".join(AXES[d][0] for d in dof)
+            if "value" in entry:
+                return f"prescribed displacement {entry['value']:g} mm in {labels}"
             return "fully fixed" if len(dof) == 3 else f"held in {labels} only"
         if entry["type"] == "force":
             vector = entry["vector"]
@@ -718,6 +720,15 @@ def _constraint_lines(constraints: list[dict]) -> list[str]:
     for entry in constraints:
         dof = entry["dof"]
         labels = "".join(AXES[d][0] for d in dof)
+        if "value" in entry:
+            # Prescribed displacement (L2.2): the value is written, never dropped. float()
+            # then repr() round-trips exactly; an int 1 is written 1.0 and reads back equal.
+            value = float(entry["value"])
+            lines.append(
+                f'    {{"target": "{entry["target"]}", "dof": {dof}, "value": {value!r}}},'
+                f"  # prescribed displacement {value:g} mm in {labels}"
+            )
+            continue
         comment = "fully fixed" if len(dof) == 3 else f"held in {labels} only"
         lines.append(
             f'    {{"target": "{entry["target"]}", "dof": {dof}}},'
@@ -997,6 +1008,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         run_layout.require_current_layout(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         existing_config = load_config_module(existing_path, "existing_run_config")
+        # TEMPORARY(L2.2-C2a1): the guided questions cannot ask for or keep a prescribed
+        # displacement, so an edit of a run that has one is refused BEFORE any question
+        # (never re-asked, never rewritten as a zero hold). Removed when L2.2 completes.
+        if displacement_options.has_valued_entry(getattr(existing_config, "CONSTRAINTS", None)):
+            raise PipelineError(
+                f"{displacement_options.TEMPORARY_STOP_TEXT}. Run '{run_name}' has a constraint "
+                f"with a \"value\" (a prescribed displacement); Edit values would lose it, so "
+                f"nothing was changed. Nothing was written."
+            )
         try:
             parse_gravity(getattr(existing_config, "GRAVITY", None))
         except PipelineError as exc:
