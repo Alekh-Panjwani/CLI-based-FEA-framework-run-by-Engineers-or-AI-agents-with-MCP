@@ -2170,6 +2170,11 @@ fea - FEA pipeline
                                default); prints one line; exit 3 = ask the user
   fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
   fea check <project> [run]    solver determinism self-test
+  fea reaction <project> <run> <TAG> [--about x,y,z] [--json]
+                               force and moment of a tag's reaction in a SOLVED run
+                               (a tag that holds DOFs; RF = the force the support exerts on
+                               the body; the moment is about the tag's bounding-box centre
+                               unless --about is given; exit 0 = ok, 1 = refused, 2 = usage)
 
 Anything after the project and run is passed straight through, so the
 underlying options still work:
@@ -2217,7 +2222,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     if command not in ("run", "view", "tag", "untag", "setup",
-                       "converge", "check", "mesh"):
+                       "converge", "check", "mesh", "reaction"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -2291,6 +2296,15 @@ def main(argv: list[str]) -> int:
                 return 1
             run = runs[0]
         return execute_module("tools.convergence",
+                              [f"projects/{project}", run, *remainder])
+
+    if command == "reaction":
+        # fea reaction <project> <run> <TAG> [--about x,y,z] [--json]: all three are needed,
+        # nothing is guessed (a run or tag left out is a usage error, exit 2).
+        if run is None or not remainder or remainder[0].startswith("-"):
+            print("Usage:  fea reaction <project> <run> <TAG> [--about x,y,z] [--json]")
+            return 2
+        return execute_module("tools.reaction_probe",
                               [f"projects/{project}", run, *remainder])
 
     if command == "check":
