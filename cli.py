@@ -388,7 +388,9 @@ def run_menu(project: str, run: str) -> None:
              + ([("results", "View results"), ("report", "Generate report")]
                 if has_results(project, run) else [])
              + ([("open_report", "Open a saved report")] if has_report(project, run) else [])
-             + ([("paraview", "Open results in ParaView")] if has_results(project, run) else [])),
+             + ([("paraview", "Open results in ParaView")] if has_results(project, run) else [])
+             + ([("reaction", "Reaction at a tagged face  -  force and moment a support carries")]
+                if has_results(project, run) else [])),
             ("CHECKS AND STUDIES",
              [("converge", "Check mesh convergence  -  is the mesh fine enough?"),
               ("check", "Check solver determinism")] if has_results(project, run) else []),
@@ -476,11 +478,56 @@ def _run_action(project: str, run: str, action: str) -> None:
         open_saved_report(project, run)
     elif action == "paraview":
         execute("view.py", [f"projects/{project}", run, "--paraview"])
+    elif action == "reaction":
+        reaction_probe_menu(project, run)
     elif action == "converge":
         convergence_menu(project, run)
     elif action == "check":
         execute_module("tools.check_solver_determinism",
                        [f"projects/{project}", run, "--sweep"])
+
+
+def reaction_probe_menu(project: str, run: str) -> None:
+    """RESULTS > "Reaction at a tagged face": choose one of the run's tags that holds a DOF,
+    optionally a reference point for the moment, and print the probe's own text (tools.reaction_probe,
+    called directly: no subprocess, so a negative coordinate needs no "--about=" form). A refusal
+    is printed as the probe's message. "/b" steps back one question, "/q" cancels (the
+    GoBack / ChainCancelled they raise is handled by prompts.cancelled_guard around the action)."""
+    from tools import reaction_probe
+
+    tags, problem = reaction_probe.held_tags(PROJECTS_DIR / project, run)
+    if problem:
+        print(f"\n  {problem}\n")
+        return
+    if not tags:
+        print("\n  No tag of this run holds a degree of freedom, so there is no support "
+              "reaction to read. (A tag that carries a load is not offered either.)\n")
+        return
+    state: dict = {}
+
+    def tag_step(_state: dict):
+        _state["tag"] = choose_with_default(
+            "Reaction at which tagged face?", [(t, t) for t in tags],
+            default_index=(tags.index(_state["tag"]) + 1) if _state.get("tag") in tags else 1)
+
+    def about_step(_state: dict):
+        print("\n      The moment is taken about a reference point. Leave it blank to use the")
+        print("      middle of the face's bounding box (named in the result), or type x,y,z in mm.")
+        while True:
+            raw = prompts.ask_text("Reference point x,y,z in mm (blank = default)", default="")
+            if not raw:
+                _state["about"] = None
+                return
+            try:
+                _state["about"] = reaction_probe.parse_about(raw)
+            except ValueError as exc:
+                print(f"      {exc}")
+                continue
+            return
+
+    prompts.run_chain([tag_step, about_step], state)
+    result = reaction_probe.probe(PROJECTS_DIR / project, run, state["tag"], state["about"])
+    print(reaction_probe.format_text(result))
 
 
 def interactive() -> int:

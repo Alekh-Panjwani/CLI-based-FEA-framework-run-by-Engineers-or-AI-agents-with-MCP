@@ -48,6 +48,7 @@ CAPABILITIES = {
     "Generate report": ("run", "report"),
     "Open a saved report": ("run", "open_report"),
     "Open results in ParaView": ("run", "paraview"),
+    "Reaction at a tagged face": ("run", "reaction"),
     "Check mesh convergence": ("run", "converge"),
     "Check solver determinism": ("run", "check"),
 }
@@ -55,7 +56,7 @@ PROJECT_ORDER = ["run:run1", "run:run2", "setup", "geometry", "copy_run", "delet
                  "delete_project"]
 SETUP_ORDER = ["tag", "taglist", "tags", "untag", "edit_run"]
 RUN_ORDER = ["edit_setup", "mesh_state", "mesh", "run",
-             "summary", "results", "report", "open_report", "paraview", "converge", "check"]
+             "summary", "results", "report", "open_report", "paraview", "reaction", "converge", "check"]
 
 
 def full_project(root: Path):
