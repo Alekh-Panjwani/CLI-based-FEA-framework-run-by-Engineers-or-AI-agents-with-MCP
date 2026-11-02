@@ -1087,7 +1087,7 @@ def _copy_run_menu(project: str) -> None:
                 if action == "force":
                     targets = copy_run.editable_force_targets(snapshot)
                     if not targets:
-                        print("\n  No editable force loads in this run. Pressure loads, offsets, "
+                        print("\n  No editable force loads in this run. Pressure loads, offsets, gravity, "
                               "constraints, tags and the symmetry plane are not editable here - "
                               "use 'Set up a new run' for those.\n")
                         continue

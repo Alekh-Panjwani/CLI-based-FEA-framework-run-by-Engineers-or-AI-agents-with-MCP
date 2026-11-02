@@ -192,6 +192,12 @@ class CopyMenuTests(_Library):
         self.copy("my_copy", "4", "2", "", "5", "1")
         self.assertIn("nlgeom", self.new_text())
 
+    def test_gravity_only_run_says_gravity_is_not_editable_in_copy(self):
+        self.make(AXIS)
+        _, out = self.copy("my_copy", "1", "5", "1")
+        self.assertIn("No editable force loads in this run. Pressure loads, offsets, gravity,", out)
+        self.assertEqual(self.new_text(), self.text)
+
     # --- BN-7: no silent drop
     def test_oblique_gravity_is_shown_and_copied_byte_for_byte(self):
         self.make(OBLIQUE)
