@@ -137,7 +137,7 @@ class RunGravityTests(unittest.TestCase):
 
     def test_neither_loads_nor_gravity_is_still_refused(self):
         self.assertEqual(self._refused("", loads=[], mesh=True),
-                         "The run configuration defines no loads.")
+                         "The run configuration defines no loads and no prescribed displacement.")
 
 
 class FingerprintTests(unittest.TestCase):

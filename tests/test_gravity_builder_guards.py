@@ -97,7 +97,8 @@ class BuilderGravityGuardTests(unittest.TestCase):
     def test_no_gravity_and_no_loads_refused_with_the_old_message(self):
         with self.assertRaises(PipelineError) as ctx:
             build([], None, None)
-        self.assertEqual(str(ctx.exception), "The run configuration defines no loads.")
+        self.assertEqual(str(ctx.exception),
+                         "The run configuration defines no loads and no prescribed displacement.")
 
     def test_no_gravity_with_a_load_builds_as_before(self):
         build(FORCE, None, None)    # must not raise (deliberate-failure twin)

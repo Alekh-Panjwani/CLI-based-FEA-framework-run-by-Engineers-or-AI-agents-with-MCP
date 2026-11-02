@@ -142,6 +142,7 @@ class SetupConfigRefusesTests(unittest.TestCase):
         text = str(self._refused(dict(GOOD, constraints=[], loads=[])))
         self.assertIn("constraints is empty", text)
         self.assertIn("loads is empty", text)
+        self.assertIn("defines no loads and no prescribed displacement", text)
 
     def test_unknown_material_tag_edge_and_dof_problems(self):
         config = {"material": "unobtainium",

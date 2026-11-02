@@ -160,6 +160,7 @@ class NewRunTests(SetupFixture):
     def test_no_loads_and_no_gravity_is_still_refused(self):
         message, _, project = self.refused(new_run_answers(NO_LOAD, GRAVITY_NO))
         self.assertIn("No loads were set", message)
+        self.assertIn("defines no loads and no prescribed displacement", message)
         self.assert_nothing_written(project)
 
     def test_gravity_does_not_excuse_missing_constraints(self):
@@ -463,6 +464,7 @@ class EditTests(unittest.TestCase):
         with self.assertRaises(PipelineError) as raised:
             self.edit({"Include the part's own weight": "1"})
         self.assertIn("No loads were set", str(raised.exception))
+        self.assertIn("defines no loads and no prescribed displacement", str(raised.exception))
         self.assertEqual(self.read(), original)
 
     def test_an_existing_malformed_gravity_is_refused_before_any_question(self):

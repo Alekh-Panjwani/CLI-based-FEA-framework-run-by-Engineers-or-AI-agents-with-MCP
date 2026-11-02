@@ -168,6 +168,7 @@ class NewSetupStepBackTests(SetupFixture):
             except PipelineError as exc:
                 # No load remains, so setup refuses - and writes nothing.
                 self.assertIn("No loads were set", str(exc))
+                self.assertIn("defines no loads and no prescribed displacement", str(exc))
         self.assert_nothing_written(project)
 
 

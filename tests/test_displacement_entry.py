@@ -29,6 +29,7 @@ from tagging import config_patch, copy_run, setup_config, setup_run
 from tests import _project_builder as beam
 
 STOP = "Prescribed displacement is not complete yet (L2.2 in progress)"
+NO_LOADS_TEXT = "The run configuration defines no loads and no prescribed displacement."
 FIXED = [{"target": "FIXED_END", "dof": [1, 2, 3]}]
 VALUED = [{"target": "FIXED_END", "dof": [1, 2, 3]},
           {"target": "LOAD_FACE", "dof": [1], "value": 0.1}]
@@ -177,12 +178,14 @@ class HeadlessValidationTests(_Headless):
         del cfg["loads"]
         self.assertIn("Missing required field(s): loads", self.text(cfg))
 
-    def test_a_valued_entry_with_a_force_load_is_accepted_at_config_level(self):
-        # the combination refusal is C2a2 (refuse_unsupported); config level only checks the entry
-        self.assertEqual(self.problems(config(loads=FORCE)), [])
+    def test_a_valued_entry_with_a_force_load_is_refused_at_config_level(self):
+        # C2a2 (R1): the combination is refused through refuse_unsupported
+        self.assertIn("not supported together with a load", self.text(config(loads=FORCE)))
 
     def test_no_value_and_empty_loads_is_still_refused_as_before(self):
-        self.assertIn("loads is empty", self.text(config(constraints=FIXED)))
+        text = self.text(config(constraints=FIXED))
+        self.assertIn("loads is empty", text)
+        self.assertIn(NO_LOADS_TEXT, text)
 
     def test_each_bad_value_refused(self):
         for bad in (True, float("nan"), float("inf"), -float("inf"), "0.1", None, [1], 0, 0.0):
@@ -416,19 +419,11 @@ class BuilderTests(unittest.TestCase):
                 face_centroids={"LOAD_FACE": [0.0, 0.0, 0.0]})
             return meta, mk
 
-    def test_T_b_a_valued_entry_is_refused_by_build_model(self):
-        with self.assertRaises(PipelineError) as ctx:
-            self.build(VALUED)
-        self.assertIn(STOP, str(ctx.exception))
-        self.assertIn("Nothing was built", str(ctx.exception))
-
-    def test_T_b_no_boundary_is_written_for_a_valued_entry(self):
-        with mock.patch.object(pygccx_builder, "mk") as mk, mock.patch.object(pygccx_builder, "sk"):
-            with self.assertRaises(PipelineError):
-                pygccx_builder.build_model(
-                    mock.MagicMock(), self.material(), VALUED, FORCE,
-                    face_centroids={"LOAD_FACE": [0.0, 0.0, 0.0]})
-        mk.Boundary.assert_not_called()
+    # T-b was replaced in C2a2 by the real step-level path (tests/test_displacement_build.py).
+    def test_a_valued_entry_is_no_longer_stopped_by_build_model(self):
+        meta, mk = self.build(VALUED, loads=[])
+        self.assertEqual(meta["constraints"][1], {"target": "LOAD_FACE", "dof": [1], "value": 0.1})
+        self.assertEqual(mk.Boundary.call_count, 1)      # only the plain entry is model-level
 
     def test_T_b_twin_plain_entries_still_build_and_write_the_same_boundary(self):
         meta, mk = self.build(FIXED)
@@ -437,11 +432,11 @@ class BuilderTests(unittest.TestCase):
         kwargs = mk.Boundary.call_args.kwargs
         self.assertEqual((kwargs["first_dof"], kwargs["last_dof"]), (1, 3))
 
-    def test_a_valued_entry_with_a_wrong_value_is_also_stopped(self):
-        # the stop comes first; the value rules are the module's and the headless config's
+    def test_a_valued_entry_with_a_wrong_value_is_refused_by_build_model(self):
         with self.assertRaises(PipelineError) as ctx:
-            self.build([FIXED[0], {"target": "LOAD_FACE", "dof": [1], "value": float("nan")}])
-        self.assertIn(STOP, str(ctx.exception))
+            self.build([FIXED[0], {"target": "LOAD_FACE", "dof": [1], "value": float("nan")}],
+                       loads=[])
+        self.assertIn("finite", str(ctx.exception))
 
     def test_metadata_helper_keeps_the_value_for_valued_entries_only(self):
         self.assertEqual(

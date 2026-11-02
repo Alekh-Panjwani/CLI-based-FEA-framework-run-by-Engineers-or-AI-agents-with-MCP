@@ -63,6 +63,7 @@ class GravityConfigTests(unittest.TestCase):
     def test_neither_loads_nor_gravity_refused_as_before(self):
         self.assertIn("Missing required field(s): loads.", self.text(config()))
         self.assertIn("loads is empty", self.text(config(loads=[])))
+        self.assertIn("defines no loads and no prescribed displacement", self.text(config(loads=[])))
 
     def test_bad_gravity_refused_with_the_parser_reason(self):
         for bad in ({"direction": [0, 0, 0]}, {"g": 9810}, {"direction": [0, 0, -1], "g": 0},
