@@ -24,6 +24,7 @@ from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
 from solving import analysis_options
+from solving.gravity_options import has_any_load
 from tagging import fingerprint
 from tagging import run_record
 
@@ -1101,7 +1102,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 "solver will report a singular stiffness matrix. At least one entity must "
                 "be held."
             )
-        if not loads:
+        # The shared predicate (solving.gravity_options.has_any_load). The guided
+        # setup has no gravity question yet, so gravity is None here; passing the
+        # value is TODO(L1.2 B) with the menu path.
+        if not has_any_load(loads, None):
             raise PipelineError(
                 "No loads were set. With nothing pushing on it, every displacement would "
                 "be zero."
@@ -1181,6 +1185,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 analysis_options.check_material_matches_analysis(
                     plastic_options, material, True
                 )
+                # TODO(L1.2 B): pass the run's gravity as a 4th argument once the guided
+                # setup carries it (refuse_unsupported already accepts it).
                 analysis_options.refuse_unsupported(plastic_options, loads, symmetry_plane)
             except PipelineError as exc:
                 raise PipelineError(f"{exc} Nothing was written.") from exc
