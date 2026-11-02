@@ -67,6 +67,21 @@ class RequireDensityTests(unittest.TestCase):
     def test_present_returns_value(self):
         self.assertEqual(material_loader.require_density(_material(density=7.9e-9)), 7.9e-9)
 
+    def test_invalid_values_refused_like_load_material(self):
+        # F1: the same range check as load_material (one shared function)
+        for bad in (math.nan, 0, -7.85e-9, 7850, 1e-13, math.inf, "7.85e-9", None, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(PipelineError) as ctx:
+                    material_loader.require_density(_material(density=bad))
+                self.assertIn("tonne/mm^3", str(ctx.exception))
+        with self.assertRaises(PipelineError) as ctx:
+            material_loader.require_density(_material(density=7850))
+        self.assertIn("kg/m^3", str(ctx.exception))
+        self.assertIn("tmpmat", str(ctx.exception))
+
+    def test_good_value_accepted(self):
+        self.assertEqual(material_loader.require_density(_material(density=7.85e-9)), 7.85e-9)
+
     def test_absent_refused_naming_material_and_gravity(self):
         with self.assertRaises(PipelineError) as ctx:
             material_loader.require_density(_material())

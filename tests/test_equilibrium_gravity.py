@@ -409,8 +409,13 @@ class BuilderMetadataFeedsTheCheckTests(unittest.TestCase):
 
 
 def _build_meta(material, gravity):
+    from unittest import mock
+    from core.materials import material_loader
     from tests import test_gravity_builder as tb
-    metadata, _ = tb.build(gravity, material=material)
+    # RHO_T (7.9e-3) is a scaled-up value for the synthetic balance tests and is outside the
+    # PROVISIONAL density range that build_model now enforces (F1); lift only the upper bound here.
+    with mock.patch.object(material_loader, "DENSITY_MAX", 1.0):
+        metadata, _ = tb.build(gravity, material=material)
     return json.loads(json.dumps(metadata["gravity"]))
 
 

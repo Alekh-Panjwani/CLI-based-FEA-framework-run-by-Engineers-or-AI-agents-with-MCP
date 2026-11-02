@@ -64,6 +64,27 @@ class BuilderGravityGuardTests(unittest.TestCase):
             build(FORCE, None, GRAVITY, material(density=None))
         self.assertIn("density", str(ctx.exception))
 
+    def test_gravity_with_kg_per_m3_density_refused_at_build_model(self):
+        # F1 (TEST_3): a hand-built material dict never passes load_material, so
+        # build_model itself must refuse 7850 (kg/m^3), not write it to the .inp.
+        for bad in (7850, 7850.0, float("nan"), 0, -7.85e-9, 1e-13):
+            with self.subTest(density=bad):
+                with self.assertRaises(PipelineError) as ctx:
+                    build(FORCE, None, GRAVITY, material(density=bad))
+                self.assertIn("tonne/mm^3", str(ctx.exception))
+
+    def test_kg_per_m3_density_never_reaches_the_inp(self):
+        # deliberate-failure twin of the next test: same real mesh, only the density differs
+        from tests.test_gravity_builder import build as real_build
+        with self.assertRaises(PipelineError) as ctx:
+            real_build(GRAVITY, material=material(density=7850))
+        self.assertIn("kg/m^3", str(ctx.exception))
+
+    def test_good_density_built_into_the_inp(self):
+        from tests.test_gravity_builder import build as real_build
+        _, text = real_build(GRAVITY, material=material(density=7.85e-9))
+        self.assertIn("*density\n7.8500000e-09,", text.lower())
+
     def test_gravity_only_is_built_not_refused_as_no_load_and_not_stopped(self):
         # C3 removed the TEMPORARY stop: a valid gravity-only run builds on a real
         # (two-cube) mesh and carries the gravity record.

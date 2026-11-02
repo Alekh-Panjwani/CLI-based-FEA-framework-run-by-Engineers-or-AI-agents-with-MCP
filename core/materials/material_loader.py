@@ -184,8 +184,13 @@ def require_density(material: dict[str, Any]) -> float:
     without one. Density is required for runs with gravity ONLY; materials
     stay valid without it for every other run.
 
+    The value is checked by the SAME function load_material uses
+    (_validate_density: finite, and inside the PROVISIONAL range), so a
+    hand-built material dict (build_model, a spec) is refused exactly like a
+    material file, e.g. 7850 (kg/m^3) is refused.
+
     Raises:
-        PipelineError: If the material has no density.
+        PipelineError: If the material has no density, or an invalid one.
     """
     if DENSITY_KEY not in material:
         raise PipelineError(
@@ -194,6 +199,7 @@ def require_density(material: dict[str, Any]) -> float:
             f"\"density\" (tonne/mm^3, e.g. 7.85e-9 for steel) to the material "
             f"file, or choose a material that has one."
         )
+    _validate_density(material.get("name", "?"), material)
     return float(material[DENSITY_KEY])
 
 
