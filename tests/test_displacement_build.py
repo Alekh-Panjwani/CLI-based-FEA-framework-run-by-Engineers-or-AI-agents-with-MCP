@@ -528,7 +528,7 @@ class GuidedWiringTests(SetupFixture):
     def test_every_refuse_unsupported_call_in_setup_run_passes_the_constraints(self):
         source = inspect.getsource(setup_run)
         pieces = source.split("analysis_options.refuse_unsupported(")[1:]
-        self.assertEqual(len(pieces), 3)
+        self.assertEqual(len(pieces), 4)       # C5 added the symmetry question's own call (was 3)
         for piece in pieces:
             call = piece.split("except PipelineError")[0]
             self.assertIn("constraints", call)
