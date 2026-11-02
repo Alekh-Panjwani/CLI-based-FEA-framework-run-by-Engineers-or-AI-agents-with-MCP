@@ -282,9 +282,12 @@ def _entity_steps(name: str, entry: dict[str, Any],
         if is_face:
             options.append(("pressure", "Carries a pressure"))
         options.append(("none", "Nothing - only used for measuring results"))
+        # Last, so the numbers of the older answers do not move; Enter still means "Nothing".
+        default_index = len(options)
+        options.append(("displacement",
+                        "Prescribed displacement - moved a set distance in one direction"))
 
         role_keys = [k for k, _ in options]
-        default_index = len(options)
         previous = state.get(key("role"), existing_role)
         if previous in role_keys:
             default_index = role_keys.index(previous) + 1
@@ -302,6 +305,38 @@ def _entity_steps(name: str, entry: dict[str, Any],
             [("1", "x"), ("2", "y"), ("3", "z")],
             default=int(default),
         )
+
+    def displacement_axis_step(state: dict):
+        if not role_is(state, "displacement"):
+            return prompts.SKIP
+        default = state.get(key("disp_axis"))
+        if default is None:
+            default = (str(existing["dof"][0])
+                       if existing_role == "displacement" and existing.get("dof") else "1")
+        print()
+        print("      The face is pushed or pulled a set distance (not a force). Every")
+        print("      other held face is a support; the reaction is what the solver reports.")
+        state[key("disp_axis")] = ask_axis(
+            "Moved in which direction?",
+            [("1", "x"), ("2", "y"), ("3", "z")],
+            default=int(default),
+        )
+
+    def displacement_value_step(state: dict):
+        if not role_is(state, "displacement"):
+            return prompts.SKIP
+        default = state.get(key("disp_value"))
+        if default is None and existing_role == "displacement":
+            default = existing["value"]
+        while True:
+            value = ask_number(
+                "Displacement in mm (negative moves it the other way)", default=default)
+            problem = displacement_options.value_problem(value)
+            if problem:
+                print(f"      {problem}")
+                continue
+            break
+        state[key("disp_value")] = float(value)
 
     def force_axis_step(state: dict):
         if not role_is(state, "force"):
@@ -394,7 +429,8 @@ def _entity_steps(name: str, entry: dict[str, Any],
         print("      pushes on the surface rather than pulling.")
         state[key("pressure")] = ask_number("Pressure in MPa", default=default)
 
-    return [role_step, symmetry_axis_step, force_axis_step, force_magnitude_step,
+    return [role_step, symmetry_axis_step, displacement_axis_step, displacement_value_step,
+            force_axis_step, force_magnitude_step,
             through_step, offset_axis_step, offset_distance_step, pressure_step]
 
 
@@ -411,6 +447,9 @@ def _entity_role_from_state(state: dict, name: str) -> dict[str, Any] | None:
         return {"kind": "constraint", "dof": [1, 2, 3]}
     if role == "symmetry":
         return {"kind": "constraint", "dof": [int(state[key("sym_axis")])]}
+    if role == "displacement":
+        return {"kind": "constraint", "dof": [int(state[key("disp_axis")])],
+                "value": float(state[key("disp_value")])}
     if role == "force":
         vector = [0.0, 0.0, 0.0]
         vector[AXES[int(state[key("axis")])][1]] = state[key("magnitude")]
@@ -449,6 +488,27 @@ def ask_entity_role(name: str, entry: dict[str, Any],
     return _entity_role_from_state(state, name)
 
 
+def _valued_edit_problem(constraints: Any) -> str | None:
+    """None when the guided questions can keep every prescribed displacement of `constraints`
+    (one dof, and the only constraint entry of its tag), else one sentence saying what they
+    cannot keep. The questions give each tag one role, so anything else would be rewritten."""
+    if not displacement_options.has_valued_entry(constraints):
+        return None
+    per_tag: dict[str, int] = {}
+    for entry in constraints:
+        tag = str(entry["target"]).upper()
+        per_tag[tag] = per_tag.get(tag, 0) + 1
+    for entry in displacement_options.valued_entries(constraints):
+        tag = str(entry["target"]).upper()
+        if len(entry["dof"]) != 1:
+            return (f"the prescribed displacement on {tag} acts in dof {list(entry['dof'])} "
+                    f"and the questions give one direction.")
+        if per_tag[tag] > 1:
+            return (f"{tag} has more than one constraint entry, one with a \"value\"; "
+                    f"the questions give each tag one role.")
+    return None
+
+
 def _existing_defaults_for_tag(run_config, tag_name: str) -> dict[str, Any] | None:
     """
     Look up a tag's currently-configured role and value from an
@@ -465,6 +525,12 @@ def _existing_defaults_for_tag(run_config, tag_name: str) -> dict[str, Any] | No
     nobody has assigned a role to.
     """
     tag_name = tag_name.upper()
+
+    for entry in getattr(run_config, "CONSTRAINTS", []):
+        if str(entry["target"]).upper() == tag_name and "value" in entry:
+            # A prescribed displacement (L2.2): shown as such, with its direction and value as
+            # the default answers - never as a symmetry plane or a fixed face.
+            return {"role": "displacement", "dof": list(entry["dof"]), "value": entry["value"]}
 
     for entry in getattr(run_config, "CONSTRAINTS", []):
         if str(entry["target"]).upper() == tag_name:
@@ -537,7 +603,7 @@ def _build_change_summary(
             dof = entry["dof"]
             labels = "".join(AXES[d][0] for d in dof)
             if "value" in entry:
-                return f"prescribed displacement {entry['value']:g} mm in {labels}"
+                return displacement_options.describe_entry(entry)
             return "fully fixed" if len(dof) == 3 else f"held in {labels} only"
         if entry["type"] == "force":
             vector = entry["vector"]
@@ -1009,14 +1075,14 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         run_layout.require_current_layout(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         existing_config = load_config_module(existing_path, "existing_run_config")
-        # TEMPORARY(L2.2-C2a1): the guided questions cannot ask for or keep a prescribed
-        # displacement, so an edit of a run that has one is refused BEFORE any question
-        # (never re-asked, never rewritten as a zero hold). Removed when L2.2 completes.
-        if displacement_options.has_valued_entry(getattr(existing_config, "CONSTRAINTS", None)):
+        # The guided questions keep ONE role per tag: a prescribed displacement is kept (its
+        # direction and value are the defaults) unless the file holds something the questions
+        # cannot express; that is refused BEFORE any question, never silently rewritten.
+        problem = _valued_edit_problem(getattr(existing_config, "CONSTRAINTS", None))
+        if problem:
             raise PipelineError(
-                f"{displacement_options.TEMPORARY_STOP_TEXT}. Run '{run_name}' has a constraint "
-                f"with a \"value\" (a prescribed displacement); Edit values would lose it, so "
-                f"nothing was changed. Nothing was written."
+                f"Run '{run_name}': {problem} Edit values would lose part of it, so nothing "
+                f"was changed. Edit run_config.py by hand. Nothing was written."
             )
         try:
             parse_gravity(getattr(existing_config, "GRAVITY", None))
@@ -1156,7 +1222,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             if role is None:
                 continue
             if role["kind"] == "constraint":
-                constraints.append({"target": name, "dof": role["dof"]})
+                entry = {"target": name, "dof": role["dof"]}
+                if "value" in role:
+                    entry["value"] = role["value"]
+                constraints.append(entry)
             else:
                 loads.append({"target": name, **{k: v for k, v in role.items() if k != "kind"}})
         return constraints, loads
@@ -1329,6 +1398,16 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         state["symmetry"] = ask_choice(
             "Is this run symmetric about a plane?", symmetry_options, default=default,
         )
+        constraints, loads = collect()
+        if displacement_options.has_valued_entry(constraints) and current_symmetry_plane():
+            # R1: a prescribed displacement is refused with a symmetry plane (the later checks
+            # of this chain read the plane only when large deflection is asked).
+            try:
+                analysis_options.refuse_unsupported(
+                    analysis_options.parse_analysis(None), loads, current_symmetry_plane(),
+                    current_gravity_options(), constraints)
+            except PipelineError as exc:
+                raise PipelineError(f"{exc} Nothing was written.") from exc
 
     # ------------------------------------------------------ large deflection
     existing_analysis = getattr(existing_config, "ANALYSIS", None) if existing_config else None
@@ -1414,6 +1493,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print("  SUMMARY")
         print("=" * 66)
         for entry in constraints:
+            if "value" in entry:
+                print(f"  {entry['target']:<20} {displacement_options.describe_entry(entry)}")
+                continue
             labels = "".join(AXES[d][0] for d in entry["dof"])
             held = "fully fixed" if len(entry["dof"]) == 3 else f"held in {labels}"
             print(f"  {entry['target']:<20} {held}")

@@ -317,7 +317,7 @@ class ConstraintLinesTests(unittest.TestCase):
     def test_describe_of_a_change_names_the_displacement(self):
         lines = setup_run._build_change_summary(
             "ss304", FIXED, [], "ss304", VALUED, [])
-        self.assertTrue(any("prescribed displacement 0.1 mm in x" in line for line in lines))
+        self.assertTrue(any("prescribed 0.1 mm in x" in line for line in lines))
 
 
 class ConfigPatchTests(unittest.TestCase):
@@ -448,48 +448,10 @@ class BuilderTests(unittest.TestCase):
         self.assertNotIn("value", pygccx_builder.constraint_metadata({"target": "a", "dof": [1]}, "A", [1]))
 
 
-# --------------------------------------------------------------------------- #
-# T-c (guided setup / Edit values); T-a (run.py) was removed in C2b, see test_displacement_build.RunPyWiringTests
-# --------------------------------------------------------------------------- #
-class EditValuesStopTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.project = beam.make_project(Path(self._tmp.name))
-
-    def _edit(self, text):
-        beam.write_run_text(self.project, "r1", text)
-        config_path = run_layout.config_file(beam.run_dir_of(self.project, "r1"))
-        before = config_path.read_bytes()
-        asked = []
-        with mock.patch("sys.stdout"), \
-                mock.patch.object(setup_run, "_input", side_effect=lambda p: asked.append(p) or "") as _in:
-            try:
-                setup_run.setup_run(self.project, "r1", edit=True)
-                error = None
-            except PipelineError as exc:
-                error = exc
-        return error, asked, before, config_path.read_bytes()
-
-    def test_T_c_edit_values_refuses_a_valued_run_before_any_question_and_writes_nothing(self):
-        error, asked, before, after = self._edit(setup_run.render_config("ss304", VALUED, FORCE, "beamcopy", "r1"))
-        self.assertIsNotNone(error)
-        self.assertIn(STOP, str(error))
-        self.assertIn("Nothing was written", str(error))
-        self.assertEqual(asked, [])
-        self.assertEqual(before, after)
-
-    def test_T_c_twin_a_plain_run_is_not_stopped_and_pressing_enter_keeps_it(self):
-        error, asked, before, after = self._edit(setup_run.render_config("ss304", FIXED, FORCE, "beamcopy", "r1"))
-        self.assertTrue(error is None or STOP not in str(error))
-        self.assertTrue(asked)          # it asked its questions
-
-    def test_T_c_guided_new_run_cannot_produce_a_value(self):
-        # collect() builds {"target","dof"} only: the guided path has no way to write a "value"
-        import inspect
-        source = inspect.getsource(setup_run._setup_run)
-        self.assertIn('constraints.append({"target": name, "dof": role["dof"]})', source)
-        self.assertNotIn('"value"', source.split("def collect()")[1].split("def current_symmetry_plane")[0])
+# T-c (guided setup / Edit values) was REMOVED in the C5 chunk (menu integration): its tests, which
+# pinned the refusal, are replaced by tests/test_displacement_guided.py (the guided role, Edit values
+# round trip, the refusals of what the questions cannot keep). T-a (run.py) was removed in C2b, see
+# test_displacement_build.RunPyWiringTests.
 
 
 if __name__ == "__main__":
