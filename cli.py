@@ -1286,6 +1286,14 @@ def _copy_run_menu(project: str) -> None:
         print(f"\n  {kept_problem}\n")
         return
 
+    # L2.2: a copy carries the source run's CONSTRAINTS (a prescribed displacement "value"
+    # included) exactly; the same final guard as for GRAVITY.
+    constraints_problem = copy_run.constraints_kept(
+        source_config_path.read_text(encoding="utf-8"), current_text)
+    if constraints_problem:
+        print(f"\n  {constraints_problem}\n")
+        return
+
     result = copy_run.copy_run_files(project_dir, source, new_name, keep_mesh=keep_mesh)
     if not result.ok:
         print(f"\n  {result.reason}\n")

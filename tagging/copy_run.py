@@ -226,6 +226,10 @@ def summarize(snapshot: RunSnapshot) -> list[str]:
         lines.append(f"Load - {describe_force(entry)}")
     if snapshot.gravity is not None:
         lines.append(describe_gravity(snapshot.gravity))
+    for entry in snapshot.constraints if isinstance(snapshot.constraints, list) else []:
+        if isinstance(entry, dict) and "value" in entry:     # L2.2: shown, never editable here
+            lines.append(f"Prescribed displacement - {entry.get('target')}: dof {entry.get('dof')} "
+                         f"= {entry['value']} mm (kept unchanged in a copy)")
     if snapshot.analysis and snapshot.analysis.get("nlgeom"):
         lines.append(
             f"Large deflection: ON (max_increments="
@@ -312,6 +316,19 @@ def gravity_kept(source_text: str, new_text: str) -> str | None:
     if before == after:
         return None
     return ("The copy would not carry the source run's GRAVITY unchanged (source: "
+            f"{before!r}, copy: {after!r}). Nothing was written.")
+
+
+def constraints_kept(source_text: str, new_text: str) -> str | None:
+    """None when the new run_config text carries exactly the source run's CONSTRAINTS (the copy
+    loop never edits them), else a message. The L2.2 twin of gravity_kept(): a prescribed
+    displacement (an entry with a "value") is copied as written, never dropped, re-defaulted
+    or rewritten as a zero hold. The final guard before a copy is written."""
+    before = read_snapshot_from_text(source_text).constraints
+    after = read_snapshot_from_text(new_text).constraints
+    if config_patch._same_value(before, after):
+        return None
+    return ("The copy would not carry the source run's CONSTRAINTS unchanged (source: "
             f"{before!r}, copy: {after!r}). Nothing was written.")
 
 
