@@ -37,6 +37,7 @@ which is where the reactions actually live.
 """
 
 import math
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -354,6 +355,92 @@ def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correc
     return lines
 
 
+@dataclass(frozen=True)
+class ConstrainedReaction:
+    """The reaction at the held node-DOFs, as check_equilibrium uses it.
+
+    mask: array like the nodal forces, 1.0 where that node-DOF is held (each
+    node-DOF once, whatever the number of constraint entries naming it).
+    reaction: sum of the printed nodal force over the held node-DOFs.
+    gravity_correction: the gravity load sitting on those same held node-DOFs,
+    or None when there is no gravity. reaction_for_balance: reaction minus that
+    correction (equal to reaction without gravity); the value to balance
+    against the applied load. per_constraint: (name, per-entry sum, node count)
+    for entries that matched nodes in the result.
+    """
+
+    mask: np.ndarray
+    reaction: np.ndarray
+    reaction_for_balance: np.ndarray
+    gravity_correction: np.ndarray | None
+    per_constraint: list[tuple[str, np.ndarray, int]]
+
+
+def constrained_reaction(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    constraints: list[dict[str, Any]],
+    gravity: dict[str, Any] | None = None,
+) -> ConstrainedReaction:
+    """
+    The single place where the constrained node-DOF mask, the reaction sum and
+    the gravity correction are made. check_equilibrium and the gravity
+    validators both call it, so there is one mask and no second copy of the
+    arithmetic.
+
+    gravity: build_metadata["gravity"] or None. Needs parsed["nodal_force"] and
+    parsed["node_ids"]; raises PipelineError if gravity is malformed.
+    """
+    grav = validated_gravity(gravity) if gravity is not None else None
+    node_ids = parsed["node_ids"]
+    forces = parsed["nodal_force"]
+    index_of = {int(n): i for i, n in enumerate(node_ids)}
+
+    # A node held in only one direction has a true reaction in that direction
+    # only. Its other two force components are internal forces, which cancel
+    # against neighbouring elements and are meaningless taken alone. Summing all
+    # three at a symmetry plane produces a large spurious imbalance, so each
+    # node contributes only its constrained components.
+    mask = np.zeros_like(forces)
+    per_constraint: list[tuple[str, np.ndarray, int]] = []
+
+    for entry in constraints:
+        name = str(entry["target"]).upper()
+        dofs = [int(d) - 1 for d in entry["dof"]]
+        rows = [index_of[int(n)] for n in node_sets.get(name, [])
+                if int(n) in index_of]
+        if not rows:
+            continue
+
+        contribution = np.zeros(3)
+        for dof in dofs:
+            contribution[dof] = forces[rows, dof].sum()
+            mask[rows, dof] = 1.0
+        per_constraint.append((name, contribution, len(rows)))
+
+    reaction = (forces * mask).sum(axis=0)
+    reaction_for_balance = reaction
+    gravity_correction = None
+    if grav is not None:
+        # The gravity load on the held node-DOFs: the same boolean mask as the
+        # reaction sum, so each node-DOF counts once whatever the entries are.
+        correction_array = np.zeros_like(forces)
+        for node, vec in grav["node_loads"].items():
+            row = index_of.get(node)
+            if row is not None:
+                correction_array[row] = vec
+        gravity_correction = (correction_array * mask).sum(axis=0)
+        reaction_for_balance = reaction - gravity_correction
+
+    return ConstrainedReaction(
+        mask=mask,
+        reaction=reaction,
+        reaction_for_balance=reaction_for_balance,
+        gravity_correction=gravity_correction,
+        per_constraint=per_constraint,
+    )
+
+
 def check_equilibrium(
     parsed: dict[str, Any],
     node_sets: dict[str, list[int]],
@@ -391,27 +478,9 @@ def check_equilibrium(
     forces = parsed["nodal_force"]
     index_of = {int(n): i for i, n in enumerate(node_ids)}
 
-    # A node held in only one direction has a true reaction in that direction
-    # only. Its other two force components are internal forces, which cancel
-    # against neighbouring elements and are meaningless taken alone. Summing all
-    # three at a symmetry plane produces a large spurious imbalance, so each
-    # node contributes only its constrained components.
-    mask = np.zeros_like(forces)
-    per_constraint: list[tuple[str, np.ndarray, int]] = []
-
-    for entry in constraints:
-        name = str(entry["target"]).upper()
-        dofs = [int(d) - 1 for d in entry["dof"]]
-        rows = [index_of[int(n)] for n in node_sets.get(name, [])
-                if int(n) in index_of]
-        if not rows:
-            continue
-
-        contribution = np.zeros(3)
-        for dof in dofs:
-            contribution[dof] = forces[rows, dof].sum()
-            mask[rows, dof] = 1.0
-        per_constraint.append((name, contribution, len(rows)))
+    held = constrained_reaction(parsed, node_sets, constraints, gravity)
+    mask = held.mask
+    per_constraint = held.per_constraint
 
     if not per_constraint:
         if grav is not None:
@@ -421,21 +490,12 @@ def check_equilibrium(
             )
         return ""
 
-    reaction = (forces * mask).sum(axis=0)
-    reaction_for_balance = reaction
+    reaction = held.reaction
+    reaction_for_balance = held.reaction_for_balance
+    gravity_correction = held.gravity_correction
 
-    gravity_correction = None
     applied_force_total = None
     if grav is not None:
-        # The gravity load on the held node-DOFs: the same boolean mask as the
-        # reaction sum, so each node-DOF counts once whatever the entries are.
-        correction_array = np.zeros_like(forces)
-        for node, vec in grav["node_loads"].items():
-            row = index_of.get(node)
-            if row is not None:
-                correction_array[row] = vec
-        gravity_correction = (correction_array * mask).sum(axis=0)
-        reaction_for_balance = reaction - gravity_correction
         applied_force_total, has_pressure = _gravity_force_total(loads)
         applied = applied_force_total + grav["weight"]
         how = "exact"

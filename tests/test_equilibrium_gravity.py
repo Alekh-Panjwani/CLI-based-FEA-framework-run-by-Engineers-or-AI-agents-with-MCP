@@ -347,6 +347,50 @@ class ReportWriterParsesGravityTextTests(unittest.TestCase):
         self.assertIsNone(report_writer._parse_equilibrium_moment(text))
 
 
+class ConstrainedReactionHelperTests(unittest.TestCase):
+    """The public helper that check_equilibrium and the gravity validators share
+    (L1.2 Session B, chunk B1)."""
+
+    def _setup(self, d, constraints):
+        pairs = mask_pairs(constraints)
+        held = sorted({n for n, _ in pairs})
+        true = true_reaction(pairs, [], d)
+        return printed(pairs, true, d), gravity_meta(d, held), pairs
+
+    def test_mask_is_each_held_node_dof_once(self):
+        # two entries naming the same node-DOFs: the mask still counts them once
+        cons = [{"target": "FIXED_END", "dof": [1, 2, 3]}, {"target": "FIXED_END", "dof": [1]}]
+        parsed, meta, pairs = self._setup(D_AXIAL, cons)
+        held = equilibrium.constrained_reaction(parsed, ec.NODE_SETS, cons, meta)
+        got = sorted((ec.NODE_IDS[r], c) for r, c in zip(*np.nonzero(held.mask)))
+        self.assertEqual(got, pairs)
+
+    def test_reaction_for_balance_is_minus_weight_for_a_hanging_bar(self):
+        parsed, meta, _ = self._setup(D_AXIAL, HANG)
+        held = equilibrium.constrained_reaction(parsed, ec.NODE_SETS, HANG, meta)
+        np.testing.assert_allclose(held.reaction_for_balance, -np.array(meta["weight"]), atol=1e-9)
+        self.assertGreater(np.linalg.norm(held.gravity_correction), 0.0)
+
+    def test_without_gravity_no_correction_and_reaction_equal(self):
+        parsed, _, _ = self._setup(D_AXIAL, HANG)
+        held = equilibrium.constrained_reaction(parsed, ec.NODE_SETS, HANG, None)
+        self.assertIsNone(held.gravity_correction)
+        np.testing.assert_array_equal(held.reaction, held.reaction_for_balance)
+
+    def test_helper_values_are_the_ones_printed_by_check_equilibrium(self):
+        parsed, meta, _ = self._setup(D_OBLIQUE, HANG)
+        held = equilibrium.constrained_reaction(parsed, ec.NODE_SETS, HANG, meta)
+        text = equilibrium.check_equilibrium(parsed, ec.NODE_SETS, HANG, [], ec.TAGS, gravity=meta)
+        line = equilibrium._vector_line("Corrected reaction", held.reaction_for_balance, "N", 30)
+        self.assertIn(line.split("(")[1], text)
+
+    def test_malformed_gravity_is_refused_by_the_helper(self):
+        parsed, meta, _ = self._setup(D_AXIAL, HANG)
+        del meta["weight"]
+        with self.assertRaises(PipelineError):
+            equilibrium.constrained_reaction(parsed, ec.NODE_SETS, HANG, meta)
+
+
 class BuilderMetadataFeedsTheCheckTests(unittest.TestCase):
     def test_metadata_from_build_model_is_accepted_and_balances(self):
         from pygccx import enums
