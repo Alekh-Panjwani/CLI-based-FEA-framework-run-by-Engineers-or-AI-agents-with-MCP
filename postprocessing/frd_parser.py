@@ -99,6 +99,9 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
         Stress keys are absent if stress output was not requested.
         peeq           (n,)   float array, equivalent plastic strain - present
                               only when the run requested it (plastic runs).
+        strain         (n, 6) float array, total strain XX YY ZZ XY YZ ZX (tensor shear) -
+                              present only when the run requested it (ANALYSIS "strain").
+        strain_eq      (n,)   float array, equivalent strain sqrt(2/3 dev:dev) - same condition.
 
     Raises:
         PipelineError: If the file has no displacement result set.

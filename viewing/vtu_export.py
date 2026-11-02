@@ -14,6 +14,13 @@ Fields present in the converted file:
     RF           reaction force vector, N
     ERROR        CalculiX stress error estimate, %
 
+Only when the run asked for strain (ANALYSIS "strain", O1.1; MEASURED, ccx2paraview 3.2.0):
+
+    E            total strain tensor, 6 components XX YY ZZ XY YZ ZX (tensor shear)
+    E_Mises      ccx2paraview's stress-form "Mises" of the strain: no factor 2/3 (the catalogue's
+                 equivalent strain E_eq is this times 2/3, see viewing/fields.py)
+    E_Principal  principal strains, columns Min Mid Max Worst
+
 The `ERROR` field deserves attention. It estimates the discretisation error in
 the stress field element by element. High values mark regions where the mesh is
 too coarse for the stress result to be believed - which is exactly the
