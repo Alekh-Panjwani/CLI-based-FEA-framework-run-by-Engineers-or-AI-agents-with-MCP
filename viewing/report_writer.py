@@ -267,6 +267,19 @@ _MOMENT_INTRO = (
 )
 
 
+def _moment_detail(text: str) -> str:
+    """The moment section's explanatory sentence. The static _MOMENT_INTRO talks about an
+    off-centroid pilot node only, which is wrong for a gravity-only run and incomplete for
+    gravity plus an eccentric force; when the equilibrium text says gravity is present
+    ("Gravity is present, so the moment is checked too ..." or "... Gravity is present too,
+    so the moment of ..."), the text's own paragraph is used instead. Non-gravity text:
+    unchanged."""
+    for paragraph in re.split(r"\n\s*\n", text):
+        if "Gravity is present" in paragraph:
+            return " ".join(paragraph.split())
+    return _MOMENT_INTRO
+
+
 def _parse_equilibrium_force(text: str) -> dict[str, Any]:
     residual_percent = _find_float(r"residual is ([\d.]+)% of the applied load", text)
     passed = "*** DOES NOT BALANCE ***" not in text if (
@@ -332,7 +345,7 @@ def _parse_equilibrium_moment(text: str) -> dict[str, Any] | None:
         "data": data,
         "narrative": {
             "headline": headline,
-            "detail": _MOMENT_INTRO,
+            "detail": _moment_detail(text),
         },
     }
 
