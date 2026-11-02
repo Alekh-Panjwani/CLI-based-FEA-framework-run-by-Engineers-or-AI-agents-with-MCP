@@ -32,7 +32,7 @@ from core.fs_safety import remove_tree
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
-from solving import analysis_options
+from solving import analysis_options, gravity_options
 from tagging import config_patch
 from tagging import run_record
 
@@ -140,7 +140,7 @@ class RunSnapshot:
     constraints: list[dict[str, Any]] = field(default_factory=list)
     gravity: dict[str, Any] | None = None
     """The run's GRAVITY dict (L1.2), or None when the run has none. Read for DISPLAY only
-    (the summary line); the edit loop never changes it (Session B adds that)."""
+    (the summary line); the edit loop never changes it - gravity_kept() guards that."""
 
 
 def read_snapshot(run_config_path: Path) -> RunSnapshot:
@@ -266,30 +266,53 @@ def force_axis_and_value(snapshot: RunSnapshot, target: str) -> tuple[int, float
     raise KeyError(target)
 
 
-def validate_new_material(name: str) -> str | None:
+def validate_new_material(name: str, gravity: Any = None) -> str | None:
     """None if `name` is a usable material (same unit-system check
-    material_loader.load_material() already enforces); else the reason."""
+    material_loader.load_material() already enforces); else the reason.
+
+    GRAVITY (L1.2): when the copied run has a GRAVITY block (`gravity` is its raw value),
+    the material must also carry a density, exactly as run.py, build_model, the headless
+    setup and the guided setup require it (material_loader.require_density: an absent
+    density and an out-of-range one such as the kg/m^3 figure 7850 are refused with the
+    same messages as there). A GRAVITY block that cannot be read is refused too, so a
+    change is never made on a run whose gravity is not understood."""
     try:
-        material_loader.load_material(name)
+        material = material_loader.load_material(name)
+        if gravity is not None:
+            gravity_options.parse_gravity(gravity)
+            material_loader.require_density(material)
     except PipelineError as exc:
         return str(exc)
     return None
 
 
 def validate_new_analysis(loads: list[dict[str, Any]], symmetry_plane: str | None,
-                          candidate: dict[str, Any] | None) -> str | None:
+                          candidate: dict[str, Any] | None,
+                          gravity: Any = None) -> str | None:
     """None if `candidate` (an ANALYSIS dict or None) is acceptable for
-    these loads/symmetry_plane, applying the exact same
-    solving.analysis_options checks run.py itself applies; else the
+    these loads/symmetry_plane (and the run's raw GRAVITY value, L1.2), applying the
+    exact same solving.analysis_options checks run.py itself applies - so large
+    deflection or plasticity on a gravity run is refused at copy time; else the
     PipelineError's own message, never silently downgraded."""
     try:
         options = analysis_options.parse_analysis(candidate)
-        # TODO(L1.2 B): pass the copied run's gravity (4th argument) and require its
-        # density when the material is changed (material_loader.require_density).
-        analysis_options.refuse_unsupported(options, loads, symmetry_plane)
+        analysis_options.refuse_unsupported(options, loads, symmetry_plane, gravity)
     except PipelineError as exc:
         return str(exc)
     return None
+
+
+def gravity_kept(source_text: str, new_text: str) -> str | None:
+    """None when the new run_config text carries exactly the source run's GRAVITY value
+    (the copy loop never edits it), else a message. The final guard before a copy is
+    written: a hand-edited or oblique gravity is copied as written, never normalised,
+    re-defaulted or dropped (L1.2)."""
+    before = read_snapshot_from_text(source_text).gravity
+    after = read_snapshot_from_text(new_text).gravity
+    if before == after:
+        return None
+    return ("The copy would not carry the source run's GRAVITY unchanged (source: "
+            f"{before!r}, copy: {after!r}). Nothing was written.")
 
 
 def validate_material_analysis(material_name: Any,

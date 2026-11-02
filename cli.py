@@ -1145,7 +1145,7 @@ def _copy_run_menu(project: str) -> None:
                     )
                     if choice == snapshot.material:
                         continue
-                    problem = copy_run.validate_new_material(choice)
+                    problem = copy_run.validate_new_material(choice, snapshot.gravity)
                     if problem:
                         print(f"\n  {problem}\n")
                         continue
@@ -1201,6 +1201,7 @@ def _copy_run_menu(project: str) -> None:
 
                     problem = copy_run.validate_new_analysis(
                         snapshot.loads, snapshot.symmetry_plane, new_analysis,
+                        snapshot.gravity,
                     )
                     if not problem:
                         problem = copy_run.validate_material_analysis(
@@ -1278,6 +1279,12 @@ def _copy_run_menu(project: str) -> None:
         return
     new_name = state["new_name"]
     keep_mesh = state["keep_mesh"]
+
+    kept_problem = copy_run.gravity_kept(
+        source_config_path.read_text(encoding="utf-8"), current_text)
+    if kept_problem:
+        print(f"\n  {kept_problem}\n")
+        return
 
     result = copy_run.copy_run_files(project_dir, source, new_name, keep_mesh=keep_mesh)
     if not result.ok:
