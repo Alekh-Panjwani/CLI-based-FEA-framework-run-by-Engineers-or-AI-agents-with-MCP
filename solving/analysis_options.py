@@ -92,8 +92,32 @@ def _unsupported_combinations(loads: list[dict[str, Any]],
     return problems
 
 
+def _refuse_gravity_combinations(options: AnalysisOptions,
+                                 loads: list[dict[str, Any]]) -> None:
+    """L1.2: GRAVITY (a body load) is validated for linear-static, elastic
+    runs with force loads only. Refused loudly, never silently wrong."""
+    if options.nlgeom or options.plasticity:
+        which = " and ".join(
+            name for name, on in (("large deflection (nlgeom)", options.nlgeom),
+                                  ("plasticity", options.plasticity)) if on)
+        raise PipelineError(
+            f"GRAVITY is not supported together with {which}: the self-weight "
+            f"load has only been validated for linear-static elastic analysis, "
+            f"so the run is refused rather than risk a wrong answer. Remove "
+            f"GRAVITY, or turn {which} off."
+        )
+    if any(str(e.get("type", "force")).lower() == "pressure" for e in loads):
+        raise PipelineError(
+            "GRAVITY together with a pressure load is not supported yet: the "
+            "equilibrium check can compare a pressure load by magnitude only "
+            "(its direction comes from the CAD face normal and is not "
+            "reliable), so it cannot be combined with a signed body force. "
+            "Use a force load instead of the pressure, or remove GRAVITY."
+        )
+
+
 def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
-                       symmetry_plane: str | None) -> None:
+                       symmetry_plane: str | None, gravity: Any = None) -> None:
     """Version 1 scope limits: validated or refused, never silently wrong.
 
     Large deflection and plasticity are each validated on their own, narrow
@@ -107,7 +131,13 @@ def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
     Each of nlgeom and plasticity, alone or combined, with an offset force, a
     pressure load or a symmetry plane remains refused (D12.4): none of those
     three has been checked at all, under either flag.
+
+    gravity: the parsed GRAVITY (solving.gravity_options.GravityOptions) or
+    None (default: every existing 3-argument caller is unchanged). When given,
+    gravity with nlgeom, with plasticity, or with a pressure load is refused.
     """
+    if gravity is not None:
+        _refuse_gravity_combinations(options, loads)
     if not (options.nlgeom or options.plasticity):
         return
     problems = _unsupported_combinations(loads, symmetry_plane)
