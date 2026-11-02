@@ -1,7 +1,7 @@
 """
 Tests for the "gravity" key of the headless configuration (tagging/setup_config.py):
-validation, the optional "loads" rule, and the refusals. Writing a gravity run is
-refused by a TEMPORARY stop until chunk C5 renders GRAVITY into run_config.py.
+validation, the optional "loads" rule, the refusals, and the round trip headless config ->
+run_config.py -> the parse run.py performs.
 
 Run with:
     python -m unittest tests.test_gravity_setup_config -v
@@ -99,10 +99,83 @@ class GravityConfigTests(unittest.TestCase):
     def test_unknown_top_level_key_still_refused(self):
         self.assertIn("Unknown top-level key(s): gravitee", self.text(config(loads=FORCE, gravitee=1)))
 
-    def test_writing_a_gravity_run_is_stopped_until_c5_and_writes_nothing(self):
-        with self.assertRaises(setup_config.ConfigRefused) as ctx:
-            setup_config.write_run_from_config(self.project, "r1", config(gravity=GRAVITY, loads=FORCE))
-        self.assertIn("TEMPORARY (L1.2 Session A)", str(ctx.exception))
+    def _written(self, cfg, name="r1"):
+        import io
+        from contextlib import redirect_stdout
+        with redirect_stdout(io.StringIO()):
+            path = setup_config.write_run_from_config(self.project, name, cfg)
+        return path.read_text(encoding="utf-8")
+
+    def _run_config_gravity(self, text):
+        """What run.py does: execute the file and parse GRAVITY with the pipeline's parser."""
+        from solving.gravity_options import parse_gravity
+        namespace = {}
+        exec(compile(text, "run_config.py", "exec"), namespace)
+        return parse_gravity(namespace.get("GRAVITY")), namespace
+
+    def test_round_trip_gravity_only_loads_absent(self):
+        from solving.gravity_options import parse_gravity
+        cfg = config(gravity={"direction": [0, -2, 0], "g": 9000.0})
+        gravity, ns = self._run_config_gravity(self._written(cfg))
+        self.assertEqual(gravity, parse_gravity(cfg["gravity"]))
+        self.assertEqual(gravity.unit_direction, (0.0, -1.0, 0.0))
+        self.assertEqual(gravity.g, 9000.0)
+        self.assertEqual(ns["LOADS"], [])
+
+    def test_round_trip_gravity_only_loads_empty_list(self):
+        from solving.gravity_options import parse_gravity
+        cfg = config(gravity={"direction": [1, 1, 0]}, loads=[])
+        gravity, ns = self._run_config_gravity(self._written(cfg))
+        self.assertEqual(gravity, parse_gravity({"direction": [1, 1, 0]}))
+        self.assertEqual(gravity.g, 9810.0)
+        self.assertEqual(ns["LOADS"], [])
+
+    def test_round_trip_gravity_with_a_force_load(self):
+        cfg = config(gravity=GRAVITY, loads=FORCE)
+        gravity, ns = self._run_config_gravity(self._written(cfg))
+        self.assertEqual(gravity.unit_direction, (0.0, -1.0, 0.0))
+        self.assertEqual(ns["LOADS"][0]["vector"], [0.0, -500.0, 0.0])
+
+    def test_round_trip_oblique_direction_exact(self):
+        cfg = config(gravity={"direction": [0.1, -0.3, 0.7], "g": 9810.5})
+        gravity, _ = self._run_config_gravity(self._written(cfg))
+        self.assertEqual(gravity.direction, (0.1, -0.3, 0.7))
+        self.assertEqual(gravity.g, 9810.5)
+
+    def test_run_without_gravity_has_no_gravity_block(self):
+        text = self._written(config(loads=FORCE))
+        self.assertNotIn("GRAVITY", text)
+        self.assertNotIn("gravity", text.lower().replace("gravity_options", ""))
+
+    def test_render_config_is_unchanged_apart_from_the_gravity_block(self):
+        from tagging import setup_run
+        args = dict(material="ss304", constraints=[{"target": "FIXED_END", "dof": [1, 2, 3]}],
+                    loads=[{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -500.0, 0.0]}],
+                    project="p", run_name="r", symmetry_plane="XY")
+        plain = setup_run.render_config(**args)
+        self.assertEqual(plain, setup_run.render_config(**args, gravity=None))
+        with_g = setup_run.render_config(**args, gravity={"direction": [0, -1, 0], "g": 9810.0})
+        block = "\n" + "\n".join(setup_run._gravity_lines({"direction": [0, -1, 0], "g": 9810.0})) + "\n"
+        self.assertIn(block, with_g)
+        self.assertEqual(with_g.replace(block, "", 1), plain)
+
+    def test_written_gravity_run_reads_back_as_summary_line(self):
+        from tagging import copy_run
+        snap = copy_run.read_snapshot_from_text(self._written(config(gravity=GRAVITY)))
+        self.assertTrue(any(l.startswith("Gravity: direction (0, -1, 0)")
+                            for l in copy_run.summarize(snap)))
+
+    def test_deliberate_failure_readback_catches_a_dropped_gravity(self):
+        # The old behaviour (render_config ignoring gravity) must be caught by the read-back
+        # check, not written: simulate it and see the run is refused and nothing written.
+        real = setup_config.render_from_config
+
+        def dropping(project_dir, run_name, cfg):
+            return real(project_dir, run_name, {k: v for k, v in cfg.items() if k != "gravity"})
+        with mock.patch.object(setup_config, "render_from_config", dropping):
+            with self.assertRaises(Exception) as ctx:
+                setup_config.write_run_from_config(self.project, "r1", config(gravity=GRAVITY, loads=FORCE))
+        self.assertIn("does not read back", str(ctx.exception))
         self.assertFalse(run_layout.run_root(self.project, "r1").exists())
 
 

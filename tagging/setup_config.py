@@ -457,7 +457,7 @@ def _normalised(config: dict[str, Any]) -> dict[str, Any]:
     constraints = [{"target": str(e["target"]).upper(), "dof": [int(d) for d in e["dof"]]}
                    for e in config["constraints"]]
     loads = []
-    for e in config["loads"]:
+    for e in config.get("loads") or []:      # absent or [] only with gravity (validated)
         if e["type"] == "force":
             entry = {"target": str(e["target"]).upper(), "type": "force",
                      "vector": [float(v) for v in e["vector"]]}
@@ -485,6 +485,7 @@ def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any])
         project=Path(project_dir).name, run_name=run_name,
         symmetry_plane=symmetry.upper() if symmetry else None,
         analysis=config.get("analysis"), validation_source=validation_source,
+        gravity=config.get("gravity"),
     )
 
 
@@ -500,12 +501,6 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
     problems = validate_config(project_dir, run_name, config)
     if problems:
         raise ConfigRefused(problems)
-    if config.get("gravity") is not None:
-        # TEMPORARY (L1.2 Session A, chunk C5 pending): the config is valid, but
-        # render_config does not write GRAVITY yet, so writing the run would drop it
-        # silently. Refuse instead; removed by C5.
-        raise ConfigRefused(["TEMPORARY (L1.2 Session A): the 'gravity' key is validated but not yet "
-                             "written into run_config.py (chunk C5 pending); nothing was written."])
     text = render_from_config(project_dir, run_name, config)
 
     # Read the rendered text back (parsed, never executed) and compare, so a
@@ -513,7 +508,8 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
     snapshot = copy_run.read_snapshot_from_text(text)
     norm = _normalised(config)
     if (snapshot.material != config["material"] or snapshot.constraints != norm["constraints"]
-            or snapshot.loads != norm["loads"]):
+            or snapshot.loads != norm["loads"]
+            or parse_gravity(snapshot.gravity) != parse_gravity(config.get("gravity"))):
         raise PipelineError("Internal check failed: the rendered run_config.py does not read back "
                             "as the given configuration. Nothing was written.")
     # The menu lists a project only if it has project_config.py (and needs runs/):
