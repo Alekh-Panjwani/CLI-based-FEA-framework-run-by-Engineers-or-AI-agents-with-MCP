@@ -449,38 +449,8 @@ class BuilderTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# T-a (run.py) and T-c (guided setup / Edit values)
+# T-c (guided setup / Edit values); T-a (run.py) was removed in C2b, see test_displacement_build.RunPyWiringTests
 # --------------------------------------------------------------------------- #
-class RunStopTests(unittest.TestCase):
-    def _run(self, constraints):
-        with tempfile.TemporaryDirectory() as tmp:
-            project = beam.make_project(Path(tmp))
-            text = setup_run.render_config("ss304", constraints, FORCE, "beamcopy", "r1")
-            beam.write_run_text(project, "r1", text)
-            from meshing import mesh_run_state
-            with mock.patch("sys.stdout"), \
-                    mock.patch.object(mesh_run_state, "load_state", side_effect=AssertionError("mesh state read")) as load_state, \
-                    mock.patch.object(run_module.material_loader, "load_material",
-                                      side_effect=AssertionError("material loaded")) as load_material:
-                try:
-                    run_module.run(project, "r1", export_vtu=False, quiet=True)
-                finally:
-                    self.calls = (load_state.call_count, load_material.call_count)
-
-    def test_T_a_run_py_refuses_a_valued_entry_before_meshing_or_solving(self):
-        with self.assertRaises(PipelineError) as ctx:
-            self._run(VALUED)
-        self.assertIn(STOP, str(ctx.exception))
-        self.assertIn("nothing was meshed or solved", str(ctx.exception))
-        self.assertEqual(self.calls, (0, 0))        # no mesh state read, no material loaded
-
-    def test_T_a_twin_a_plain_run_is_not_stopped_there(self):
-        # the plain twin goes on past the stop (and fails later, for want of a mesh state)
-        with self.assertRaises(AssertionError) as ctx:
-            self._run(FIXED)
-        self.assertNotIn(STOP, str(ctx.exception))
-
-
 class EditValuesStopTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

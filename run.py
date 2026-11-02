@@ -50,7 +50,6 @@ from solving.analysis_options import (  # noqa: E402
     parse_analysis,
     refuse_unsupported,
 )
-from solving import displacement_options  # noqa: E402
 from solving.gravity_options import GRAVITY_VALIDATION_CASES, gravity_validation_refusal, parse_gravity  # noqa: E402
 
 log = get_logger("run")
@@ -283,14 +282,6 @@ def _run_core(
     mesh_path = run_layout.mesh_file(run_dir)
 
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
-    # TEMPORARY(L2.2-C2a1): a prescribed displacement (a constraint entry with a "value") is
-    # refused here, BEFORE any meshing, mesh check or solving (this is the first use of
-    # CONSTRAINTS in run(); rec.update, the mesh precondition and build_model all come after).
-    # Removed when L2.2 is complete (C2b).
-    if displacement_options.has_valued_entry(constraints):
-        raise PipelineError(
-            f"{displacement_options.TEMPORARY_STOP_TEXT}. run_config.py has a constraint with a "
-            f"\"value\" (a prescribed displacement); nothing was meshed or solved.")
     loads = list(getattr(run_config, "LOADS", []))
     symmetry_plane = getattr(run_config, "SYMMETRY_PLANE", None)
     rec.update(loads=loads, constraints=constraints, symmetry_plane=symmetry_plane)

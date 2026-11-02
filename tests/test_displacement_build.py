@@ -19,7 +19,6 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import cli
@@ -326,22 +325,23 @@ class BuildModelTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# run.py: the call site passes the constraints.  T-a (the temporary stop) is kept, so the stop is stepped
-# over here with a shim; run.py is NOT able to solve a valued run in this chunk (tested in test_displacement_entry).
+# run.py: the call site passes the constraints.  L2.2-C2b removed the temporary stop T-a, so the rule at
+# run.py's refuse_unsupported call now fires BEHAVIOURALLY: a valued run with each unsupported combination is
+# refused with its own text BEFORE any mesh state is read, any mesh is read or any solve starts (the mesh
+# state loader is a trap that raises a different error, so a refusal that came after it would show).
 # --------------------------------------------------------------------------- #
 class RunPyWiringTests(unittest.TestCase):
-    def _run(self, constraints, loads=(), analysis=None, extra="", plastic=False, bypass=True):
-        shim = SimpleNamespace(has_valued_entry=lambda c: False,
-                               TEMPORARY_STOP_TEXT=dopt.TEMPORARY_STOP_TEXT)
+    def _run(self, constraints, loads=(), analysis=None, extra="", plastic=False):
+        from meshing import mesh_run_state
         with tempfile.TemporaryDirectory() as tmp:
             project = beam.make_project(Path(tmp))
             text = setup_run.render_config(
                 material="ss304", constraints=constraints, loads=list(loads), project="beamcopy",
                 run_name="r1", analysis=analysis) + extra
             beam.write_run_text(project, "r1", text)
-            patches = [mock.patch("sys.stdout")]
-            if bypass:
-                patches.append(mock.patch.object(run_module, "displacement_options", shim))
+            patches = [mock.patch("sys.stdout"),
+                       mock.patch.object(mesh_run_state, "load_state",
+                                         side_effect=AssertionError("mesh state read: the refusal came too late"))]
             if plastic:
                 patches.append(mock.patch.object(run_module.material_loader, "load_material",
                                                  return_value=material(plastic=True)))
@@ -375,10 +375,16 @@ class RunPyWiringTests(unittest.TestCase):
         self.assertIn("refuse_unsupported(analysis_options, loads, symmetry_plane, gravity, constraints)",
                       source)
 
-    def test_a_valued_run_is_still_stopped_end_to_end_by_T_a(self):
-        with self.assertRaises(PipelineError) as ctx:
-            self._run(VALUED, bypass=False)
-        self.assertIn(dopt.TEMPORARY_STOP_TEXT, str(ctx.exception))
+    def test_the_temporary_stop_is_gone_a_valued_run_goes_on_to_the_mesh_stage(self):
+        # no refusal for a valid valued run: it reaches the mesh-state check (no mesh was built in this
+        # scratch project), where the trap above fires
+        with self.assertRaises(AssertionError) as ctx:
+            self._run(VALUED)
+        self.assertIn("mesh state read", str(ctx.exception))
+        self.assertNotIn(dopt.TEMPORARY_STOP_TEXT, str(ctx.exception))
+
+    def test_run_py_no_longer_mentions_the_temporary_stop(self):
+        self.assertNotIn("TEMPORARY_STOP_TEXT", inspect.getsource(run_module))
 
 
 # --------------------------------------------------------------------------- #
