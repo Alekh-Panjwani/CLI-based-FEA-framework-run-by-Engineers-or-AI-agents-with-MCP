@@ -373,7 +373,7 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
             reason="This run's ANALYSIS carries a plasticity setting, which is tied "
                    "to its material and is not edited here - use 'Set up a new run'.",
         )
-    wants_block = bool(analysis and analysis.get("nlgeom"))
+    wants_block = bool(analysis and (analysis.get("nlgeom") or analysis.get("strain")))
 
     if node is None:
         if not wants_block:
@@ -417,15 +417,8 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
         new_source = _remove_analysis_trailer_comment(new_source)
         return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
 
-    max_increments = analysis.get("max_increments", 100)
-    new_block = [
-        f'ANALYSIS = {{"nlgeom": True, "max_increments": {max_increments}}}',
-        '"""Large deflection (geometric nonlinearity): the solver accounts for',
-        "the part's changing shape as it deforms, instead of assuming",
-        'displacements stay small. Not yet supported together with an offset',
-        "(eccentric) force load, a pressure load, or a symmetry plane - the run",
-        'is refused rather than risk an unvalidated combination."""',
-    ]
+    from tagging import setup_run
+    new_block = setup_run.analysis_block_lines(analysis)
     new_source = _splice(source, block_start, block_end, new_block)
     new_source = _ensure_analysis_trailer_comment(new_source)
     return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
@@ -538,16 +531,8 @@ def _insert_analysis_block(source: str, tree: ast.Module, analysis: dict) -> Pat
         return PatchResult(
             False, reason="LOADS is not defined in this file - cannot place ANALYSIS.",
         )
-    max_increments = analysis.get("max_increments", 100)
-    block = [
-        "",
-        f'ANALYSIS = {{"nlgeom": True, "max_increments": {max_increments}}}',
-        '"""Large deflection (geometric nonlinearity): the solver accounts for',
-        "the part's changing shape as it deforms, instead of assuming",
-        'displacements stay small. Not yet supported together with an offset',
-        "(eccentric) force load, a pressure load, or a symmetry plane - the run",
-        'is refused rather than risk an unvalidated combination."""',
-    ]
+    from tagging import setup_run
+    block = ["", *setup_run.analysis_block_lines(analysis)]
     lines = source.splitlines(keepends=True)
     insert_at = loads_node.end_lineno  # 0-indexed slice point = after this line
     new_lines = [line + "\n" for line in block]
@@ -744,7 +729,8 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
     except Exception as exc:  # noqa: BLE001 - an unreadable file is a refusal, not a crash
         return PatchResult(False, reason=f"The existing run_config.py cannot be read ({exc}).")
 
-    new_analysis = analysis if analysis and (analysis.get("nlgeom") or analysis.get("plasticity")) else None
+    new_analysis = (analysis if analysis and (analysis.get("nlgeom") or analysis.get("plasticity")
+                                              or analysis.get("strain")) else None)
     old_analysis = getattr(old, "ANALYSIS", None)
     old_plane = getattr(old, "SYMMETRY_PLANE", None) or None
     text = source

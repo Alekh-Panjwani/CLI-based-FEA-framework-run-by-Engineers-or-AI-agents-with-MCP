@@ -245,6 +245,8 @@ def summarize(snapshot: RunSnapshot) -> list[str]:
         lines.append("Large deflection: off")
     if snapshot.analysis and snapshot.analysis.get("plasticity"):
         lines.append("Plasticity: ON (curve from the material)")
+    if snapshot.analysis and snapshot.analysis.get("strain"):
+        lines.append("Strain output: ON (kept unchanged in a copy)")
     if snapshot.validation:
         case = snapshot.validation.get("case", "?")
         force = snapshot.validation.get("force")

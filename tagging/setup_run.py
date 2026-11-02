@@ -781,6 +781,40 @@ def _carried_max_increments(existing_analysis: Any,
     return default
 
 
+def analysis_block_lines(analysis: dict) -> list[str]:
+    """The ANALYSIS assignment and its docstring for a run with large deflection and/or the
+    O1.1 strain output (never plasticity). Without "strain" the lines are EXACTLY those written
+    before O1.1 existed. Shared by render_config() and tagging/config_patch.py so a patched file
+    and a freshly written one cannot differ."""
+    nlgeom = bool(analysis.get("nlgeom"))
+    strain = bool(analysis.get("strain"))
+    if nlgeom:
+        max_increments = analysis.get("max_increments", 100)
+        strain_part = ', "strain": True' if strain else ""
+        lines = [
+            f'ANALYSIS = {{"nlgeom": True, "max_increments": {max_increments}{strain_part}}}',
+            '"""Large deflection (geometric nonlinearity): the solver accounts for',
+            "the part's changing shape as it deforms, instead of assuming",
+            'displacements stay small. Not yet supported together with an offset',
+            "(eccentric) force load, a pressure load, or a symmetry plane - the run",
+            'is refused rather than risk an unvalidated combination."""',
+        ]
+        if strain:
+            lines[-1:] = [
+                'is refused rather than risk an unvalidated combination.',
+                '"strain": True also writes the total (Lagrange) strain to the results (O1.1)."""',
+            ]
+        return lines
+    return [
+        'ANALYSIS = {"strain": True}',
+        '"""Strain output (O1.1): the solver also writes the total strain (CalculiX E) to the',
+        "results, and the strain components, the equivalent strain and the maximum shear join",
+        "the report and the exported fields. Small-strain (engineering-style) total strain here,",
+        "because large deflection is off. Not supported together with plasticity in this slice.",
+        '"""',
+    ]
+
+
 def _constraint_lines(constraints: list[dict]) -> list[str]:
     """The per-entry lines of the CONSTRAINTS list, as render_config() writes them."""
     lines: list[str] = []
@@ -929,6 +963,11 @@ def render_config(material: str,
     if gravity:
         lines += [""] + _gravity_lines(gravity)
 
+    if analysis and analysis.get("strain") and analysis.get("plasticity"):
+        # O1.1: refused in this slice (analysis_options.parse_analysis refuses it too); never written
+        # as a plastic block with the strain key silently dropped.
+        raise PipelineError("ANALYSIS 'strain' is not supported together with plasticity in this "
+                            "slice. Nothing was written.")
     if analysis and analysis.get("plasticity") and analysis.get("nlgeom"):
         # D12 (2026-10-05): lifted. Both flags together use the dedicated
         # NL_PLASTIC_* increment schedule (solving/pygccx_builder.py,
@@ -961,17 +1000,8 @@ def render_config(material: str,
             "load, or a symmetry plane - the run is refused rather than risk an",
             'unvalidated combination."""',
         ]
-    elif analysis and analysis.get("nlgeom"):
-        max_increments = analysis.get("max_increments", 100)
-        lines += [
-            "",
-            f'ANALYSIS = {{"nlgeom": True, "max_increments": {max_increments}}}',
-            '"""Large deflection (geometric nonlinearity): the solver accounts for',
-            "the part's changing shape as it deforms, instead of assuming",
-            'displacements stay small. Not yet supported together with an offset',
-            "(eccentric) force load, a pressure load, or a symmetry plane - the run",
-            'is refused rather than risk an unvalidated combination."""',
-        ]
+    elif analysis and (analysis.get("nlgeom") or analysis.get("strain")):
+        lines += [""] + analysis_block_lines(analysis)
 
     if validation_source is not None:
         lines += ["", validation_source, ""]
@@ -983,7 +1013,7 @@ def render_config(material: str,
             "# so it is absent here - see the bundled example projects for how it is used.",
             "",
         ]
-    if analysis and analysis.get("nlgeom"):
+    if analysis and (analysis.get("nlgeom") or analysis.get("strain")):
         # Mentioned only on a run that actually wrote an ANALYSIS block above -
         # a run with none gets a config byte-identical to before this feature
         # existed, including this trailing comment text.
@@ -1411,6 +1441,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     # ------------------------------------------------------ large deflection
     existing_analysis = getattr(existing_config, "ANALYSIS", None) if existing_config else None
+    # O1.1: the strain output is not asked here (no menu question tonight, INCOMPLETE: menu path); an
+    # edit CARRIES a run's strain key so that Edit values never drops it silently.
+    carried_strain = isinstance(existing_analysis, dict) and existing_analysis.get("strain") is True
 
     def nlgeom_step(_state: dict):
         material = state["material"]
@@ -1440,6 +1473,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                  ("yes", "Yes - plasticity together with large deflection (D12)")],
                 default=nlgeom_default,
             )
+            if carried_strain:
+                raise PipelineError(
+                    "This run has the strain output on (ANALYSIS 'strain'), which is not supported "
+                    "together with plasticity in this slice. Nothing was written.")
             candidate = {"plasticity": True,
                          "max_increments": _carried_max_increments(existing_analysis)}
             if nlgeom_choice == "yes":
@@ -1465,9 +1502,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 default=nlgeom_default,
             )
             if nlgeom_choice == "no":
-                state["nlgeom"], state["analysis"] = "no", None
+                state["nlgeom"], state["analysis"] = "no", ({"strain": True} if carried_strain else None)
                 return
             candidate = {"nlgeom": True, "max_increments": _carried_max_increments(existing_analysis, 100)}
+            if carried_strain:
+                candidate["strain"] = True
             try:
                 analysis_options.refuse_unsupported(
                     analysis_options.parse_analysis(candidate), loads, symmetry_plane,
@@ -1516,6 +1555,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             print(f"  {'plasticity':<20} yes (curve from the material)")
         if analysis and analysis.get("nlgeom"):
             print(f"  {'large deflection':<20} yes")
+        if analysis and analysis.get("strain"):
+            print(f"  {'strain output':<20} yes (kept from the run)")
         print(f"  {'writing to':<20} {config_path}")
         print("=" * 66)
 

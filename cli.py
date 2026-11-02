@@ -1236,7 +1236,9 @@ def _copy_run_menu(project: str) -> None:
                               "really want a linear run here.\n")
                         continue
 
-                    new_analysis = None
+                    # O1.1: the run's strain key is carried through this edit, never dropped.
+                    strain_kept = bool(snapshot.analysis and snapshot.analysis.get("strain") is True)
+                    new_analysis = {"strain": True} if strain_kept else None
                     if turn_on:
                         default_increments = (
                             snapshot.analysis.get("max_increments", 100) if snapshot.analysis else 100
@@ -1248,6 +1250,8 @@ def _copy_run_menu(project: str) -> None:
                             print(f"\n  '{raw}' is not a whole number.\n")
                             continue
                         new_analysis = {"nlgeom": True, "max_increments": max_increments}
+                        if strain_kept:
+                            new_analysis["strain"] = True
 
                     problem = copy_run.validate_new_analysis(
                         snapshot.loads, snapshot.symmetry_plane, new_analysis,
