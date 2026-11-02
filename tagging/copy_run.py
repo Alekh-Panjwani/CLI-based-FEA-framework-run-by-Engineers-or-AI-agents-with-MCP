@@ -268,6 +268,8 @@ def validate_new_analysis(loads: list[dict[str, Any]], symmetry_plane: str | Non
     PipelineError's own message, never silently downgraded."""
     try:
         options = analysis_options.parse_analysis(candidate)
+        # TODO(L1.2 B): pass the copied run's gravity (4th argument) and require its
+        # density when the material is changed (material_loader.require_density).
         analysis_options.refuse_unsupported(options, loads, symmetry_plane)
     except PipelineError as exc:
         return str(exc)
