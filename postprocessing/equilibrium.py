@@ -461,6 +461,100 @@ def constrained_reaction(
     )
 
 
+@dataclass(frozen=True)
+class TagResultant:
+    """
+    The force and moment of ONE tag's own held node-DOFs (O2.1, the reaction probe).
+
+    force: sum of the printed nodal force (RF) over the tag's rows at the DOFs held by the
+    tag's OWN constraint entries (N). RF is the force the support exerts on the body.
+    moment: sum over the same node-DOFs of (r - reference_point) x F, r = UNDEFORMED
+    coordinates (N*mm); linear static only, where the undeformed position is the right lever.
+    reference_point, reference_method: the point used and how it was made (always reported).
+    dofs_held: the DOFs (1..3) named by the tag's own entries. node_count: tag nodes found in the
+    result. nodes_in_set: nodes in the tag's node set (the rest are not in the result, for
+    example a pilot node). entries: the tag's own constraint entries.
+    """
+
+    tag: str
+    force: np.ndarray
+    moment: np.ndarray
+    reference_point: np.ndarray
+    reference_method: str
+    dofs_held: list[int]
+    node_count: int
+    nodes_in_set: int
+    entries: list[dict[str, Any]]
+
+
+BBOX_CENTRE_METHOD = "bounding_box_centre"
+USER_REFERENCE_METHOD = "user_supplied"
+
+
+def tag_bounding_box_centre(parsed: dict[str, Any], node_sets: dict[str, list[int]],
+                            tag: str) -> np.ndarray:
+    """
+    The geometric centre of a tag's nodes: the middle of their axis-aligned bounding box in the
+    undeformed coordinates. Unlike the mean of the node coordinates it is NOT pulled toward the
+    corner nodes by the mid-side nodes of a quadratic tetrahedron face (measured in round 1: the
+    node mean of a 5 mm C3D10 face sits 0.10 mm off the face centre and turns a pure axial
+    reaction into a spurious moment of about 2000 N*mm). Exact for a face whose outline is a
+    rectangle aligned with the axes, or any outline symmetric about the centre of its box (disc,
+    ellipse, ring); NOT the area centroid of an unsymmetric outline (L shape, triangle).
+    """
+    index_of = {int(n): i for i, n in enumerate(parsed["node_ids"])}
+    rows = [index_of[int(n)] for n in node_sets.get(str(tag).upper(), []) if int(n) in index_of]
+    if not rows:
+        raise PipelineError(f"Tag {tag}: none of its nodes is in the result, so it has no centre.")
+    xyz = np.asarray(parsed["coordinates"], dtype=float)[rows]
+    return (xyz.min(axis=0) + xyz.max(axis=0)) / 2.0
+
+
+def tag_resultant(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    constraints: list[dict[str, Any]],
+    tag: str,
+    reference_point: Any = None,
+) -> TagResultant:
+    """
+    The per-tag force and moment of the reaction (O2.1). The mask logic is constrained_reaction's
+    own: it is called with ONLY the tag's own constraint entries, so the mask holds exactly the
+    node-DOFs those entries hold (not the union over all entries, and nothing a neighbouring tag
+    holds on a shared node). The sums of different tags may therefore overlap on a shared node.
+
+    reference_point: None = the tag's bounding-box centre (tag_bounding_box_centre); otherwise
+    three numbers, used as given. Raises PipelineError when the tag has no entry or no node in the
+    result (the caller decides what to refuse: nothing is guessed here).
+    """
+    name = str(tag).upper()
+    own = [e for e in constraints if str(e.get("target", "")).upper() == name]
+    if not own:
+        raise PipelineError(f"Tag {name} has no constraint entry: it holds no DOF, so it has no reaction.")
+    held = constrained_reaction(parsed, node_sets, own)
+    index_of = {int(n): i for i, n in enumerate(parsed["node_ids"])}
+    rows = [index_of[int(n)] for n in node_sets.get(name, []) if int(n) in index_of]
+    if not rows:
+        raise PipelineError(f"Tag {name}: none of its nodes is in the result.")
+    if reference_point is None:
+        ref = tag_bounding_box_centre(parsed, node_sets, name)
+        method = BBOX_CENTRE_METHOD
+    else:
+        ref = np.asarray([float(v) for v in reference_point], dtype=float)
+        if ref.shape != (3,) or not np.all(np.isfinite(ref)):
+            raise PipelineError("The reference point must be three finite numbers x, y, z.")
+        method = USER_REFERENCE_METHOD
+    xyz = np.asarray(parsed["coordinates"], dtype=float)
+    force_array = np.asarray(parsed["nodal_force"], dtype=float) * held.mask
+    moment = np.cross(xyz[rows] - ref, force_array[rows]).sum(axis=0)
+    dofs = sorted({int(d) for e in own for d in e["dof"]})
+    return TagResultant(
+        tag=name, force=held.reaction.copy(), moment=moment, reference_point=ref,
+        reference_method=method, dofs_held=dofs, node_count=len(rows),
+        nodes_in_set=len(node_sets.get(name, [])), entries=own,
+    )
+
+
 def _displacement_report(held: ConstrainedReaction) -> str:
     """
     The equilibrium text of a run that carries at least one prescribed displacement
