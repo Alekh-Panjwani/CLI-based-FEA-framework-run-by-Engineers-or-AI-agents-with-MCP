@@ -479,3 +479,47 @@ of My (C0)."""
 VALIDATION_PLASTIC_LD_DISCRIMINATION_K = 3.0
 """A gated tolerance must not exceed min(nlgeom effect, smallest break) / K at the run's load
 (PREREG 4.3), computed at run time by the validator."""
+
+
+# --------------------------------------------------------------------------- #
+# Self-weight (gravity) validation cases (L1.2 Session B)
+# --------------------------------------------------------------------------- #
+# All PROVISIONAL: chosen by the Lead before any Session B solve (TOLERANCES_B.txt),
+# informed by exploratory Session A measurements, not tuned to make a check pass.
+# Coarse-mesh results are DIRECTION ONLY and never "validated" (rulebook 2.12).
+
+VALIDATION_SELF_WEIGHT_TIP_REL_TOL = 0.01
+"""PROVISIONAL. Cantilever self-weight: relative tolerance of the mean tip deflection
+against Euler-Bernoulli rho*g*A*L^4/(8*E*I). This is the quantity that GATES. The
+shear-corrected closed form (cantilever_udl_tip_deflection) is reported beside it and
+does not gate."""
+
+VALIDATION_SELF_WEIGHT_REACTION_REL_TOL = 0.001
+"""PROVISIONAL. Hanging bar: relative tolerance of the corrected end reaction (a vector
+residual against -rho*g*A*L along gravity, sign included), as a fraction of rho*g*A*L."""
+
+VALIDATION_SELF_WEIGHT_STRESS_REL_TOL = 0.01
+"""PROVISIONAL, POST-HOC (owner decision 2026-11-02, after the per-node and
+one-element-station readings failed on the clamp end effect): hanging bar, every
+slab-mean axial stress against rho*g*(distance from the free end)."""
+
+VALIDATION_SELF_WEIGHT_SLAB_START_WIDTHS = 1.0
+"""PROVISIONAL, POST-HOC. The first stress slab starts this many slab widths from the
+clamp plane. The slab width is the MEASURED cross-section extent (the larger transverse
+extent), never a typed number: 20 mm on the 400x20x20 beam."""
+
+VALIDATION_SELF_WEIGHT_SLAB_END_FRACTION = 0.9
+"""PROVISIONAL. The last stress slab ends no further than this fraction of the length
+from the clamp (the free end has its own end effect)."""
+
+VALIDATION_SELF_WEIGHT_AXIS_AMBIGUITY_REL = 0.05
+"""PROVISIONAL. If the two largest extents of the result coordinates are within this
+relative difference, the long axis is ambiguous and the validator refuses."""
+
+VALIDATION_SELF_WEIGHT_ALIGN_DEGREES = 1.0
+"""PROVISIONAL. The gravity direction must lie within this many degrees of a coordinate
+axis, or the validator refuses (the closed forms need an axis-aligned load)."""
+
+VALIDATION_SELF_WEIGHT_END_FRACTION = 0.01
+"""PROVISIONAL. The nodes held along the long axis (and the cantilever tip tag) must sit
+within this fraction of the length from an end of the part, or the validator refuses."""

@@ -2502,3 +2502,475 @@ def _table_stress_at_plastic_strain(
             fraction = (plastic_strain - lower) / (upper - lower)
             return stresses[index] + fraction * (stresses[index + 1] - stresses[index])
     raise PipelineError("Internal error: the hardening curve could not be read forward.")
+
+
+# --------------------------------------------------------------------------- #
+# SELF-WEIGHT (GRAVITY) VALIDATION CASES (L1.2 Session B)
+# --------------------------------------------------------------------------- #
+#
+# Two cases compare a gravity-only run against a closed form of its own weight.
+# Both read EVERYTHING from the run itself (the geometry from the result
+# coordinates, rho from the material, g and the direction from GRAVITY): the
+# VALIDATION block carries only "case" (and, for the cantilever, "target", the
+# tip tag). They assume a prismatic bar of RECTANGULAR section, with the section
+# extents measured from the result coordinates; a part that is not a straight
+# rectangular bar gets a wrong comparison, not a refusal, and that is a stated
+# limit of the cases.
+#
+#   hanging_bar_self_weight  gravity along the long axis, pointing away from the
+#       clamp. Gates: (1) the corrected end reaction against -rho*g*A*L along
+#       gravity, sign included; (2) the slab-mean axial stress against
+#       rho*g*(distance from the free end), tension positive.
+#   cantilever_self_weight   gravity along a coordinate axis perpendicular to the
+#       long axis. Gates: the signed mean tip deflection along gravity against
+#       Euler-Bernoulli rho*g*A*L^4/(8*E*I). The shear-corrected closed form
+#       (cantilever_udl_tip_deflection with pressure = rho*g*h) is reported only.
+#
+# POST-HOC (owner decision 2026-11-02): the stress criterion "slab means, the
+# first slab one section width from the clamp, within 1%" was written AFTER the
+# per-node and the one-element readings were measured to fail on the clamp end
+# effect. It is not a pre-registered criterion and is never reused to validate
+# anything else. A passing check is evidence only about what it checked: the
+# corrected reaction uses the same correction as the equilibrium check
+# (equilibrium.constrained_reaction), so its PASS is not independent evidence of
+# that correction.
+
+SELF_WEIGHT_REFUSAL_PREFIX = ("Self-weight validation refused after the solve "
+                              "(checked from the result geometry): ")
+_AXIS_NAMES = "xyz"
+
+
+def _refuse_self_weight(reason: str) -> PipelineError:
+    return PipelineError(SELF_WEIGHT_REFUSAL_PREFIX + reason)
+
+
+@dataclass
+class SelfWeightCheck:
+    """One gating (or reported-only) quantity of a self-weight validation."""
+
+    quantity: str
+    simulated: float
+    expected: float
+    unit: str
+    relative_error: float
+    tolerance: float
+    gates: bool = True
+    note: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return abs(self.relative_error) <= self.tolerance
+
+
+@dataclass
+class SelfWeightValidationResult:
+    """
+    Outcome of a self-weight validation (case hanging_bar_self_weight or
+    cantilever_self_weight). `status` is "PASS" or "FAIL", explicit and separate
+    from the narrative; `passed` is True only when every gating check passed.
+    Refusals are not results: they raise PipelineError.
+    """
+
+    case: str
+    checks: list[SelfWeightCheck]
+    geometry: dict[str, Any]
+    notes: list[str]
+    slabs: list[dict[str, float]]
+
+    @property
+    def gating(self) -> list[SelfWeightCheck]:
+        return [c for c in self.checks if c.gates]
+
+    @property
+    def passed(self) -> bool:
+        return all(c.passed for c in self.gating)
+
+    @property
+    def status(self) -> str:
+        return "PASS" if self.passed else "FAIL"
+
+    state = property(lambda self: "pass" if self.passed else "fail")
+
+    def _block(self, c: SelfWeightCheck) -> list[str]:
+        sign_line = f"{c.relative_error:+.3%}"
+        lines = [
+            f"Case               : {self.case}",
+            f"Quantity           : {c.quantity}",
+            f"Simulated          : {c.simulated:.6g} {c.unit}",
+            f"Expected           : {c.expected:.6g} {c.unit}   (error {sign_line})",
+            f"Tolerance          : {c.tolerance:.1%}",
+        ]
+        if c.note:
+            lines.append(f"Basis              : {c.note}")
+        lines.append(f"Result             : {'PASS' if c.passed else 'FAIL'}")
+        return lines
+
+    def report(self) -> str:
+        # One Case/Quantity/Simulated/Tolerance/Result block per GATING quantity.
+        # viewing/report_writer._parse_validation reads the FIRST block only, so
+        # a failing block is written first: the report banner can then never show
+        # PASS while a gating quantity failed. Reported-only quantities follow
+        # as notes, with no Result line.
+        gating = sorted(self.gating, key=lambda c: c.passed)   # stable: failures first
+        lines = ["ANALYTICAL VALIDATION (self-weight)", "=" * 60]
+        for index, check in enumerate(gating):
+            if index:
+                lines.append("")
+            lines += self._block(check)
+        lines += ["", f"Overall status     : {self.status} "
+                      f"({sum(c.passed for c in gating)} of {len(gating)} gating quantities pass)"]
+        reported = [c for c in self.checks if not c.gates]
+        for c in reported:
+            lines.append(f"Reported only      : {c.quantity}: simulated {c.simulated:.6g} {c.unit} vs "
+                         f"{c.expected:.6g} {c.unit} (error {c.relative_error:+.3%}; "
+                         f"{'within' if c.passed else 'outside'} {c.tolerance:.1%}; does not gate)")
+        geo = self.geometry
+        lines += ["", "Geometry read from the result coordinates (rectangular section assumed): "
+                      f"long axis {geo['long_axis']}, length {geo['length_mm']:.6g} mm, "
+                      f"section {geo['width_mm']:.6g} x {geo['height_mm']:.6g} mm "
+                      f"(height along gravity for the cantilever), rho {geo['rho']:.6g} tonne/mm^3, "
+                      f"g {geo['g']:.6g} mm/s^2."]
+        if self.slabs:
+            lines += ["", "Stress slabs, measured from the clamp plane at "
+                          f"{geo['clamp_plane_mm']:.6g} mm (tension positive; POST-HOC criterion):",
+                      f"  {'from (mm)':>10} {'to (mm)':>9} {'nodes':>6} {'mean S (MPa)':>13} "
+                      f"{'expected':>10} {'error':>9}"]
+            for s in self.slabs:
+                lines.append(f"  {s['from_mm']:>10.5g} {s['to_mm']:>9.5g} {int(s['nodes']):>6d} "
+                             f"{s['mean_mpa']:>13.6g} {s['expected_mpa']:>10.6g} {s['error']:>+9.3%}")
+        lines += [""] + self.notes
+        return "\n".join(lines) + "\n"
+
+    def as_data(self) -> dict[str, Any]:
+        """Plain numbers, strings and booleans for results/validation_report.json.
+        'status' is the explicit verdict ("PASS" or "FAIL")."""
+        return {
+            "case": self.case,
+            "status": self.status,
+            "state": self.state,
+            "passed": bool(self.passed),
+            "geometry": {k: (float(v) if isinstance(v, (int, float, np.floating)) else v)
+                         for k, v in self.geometry.items()},
+            "checks": [{
+                "quantity": c.quantity, "simulated": float(c.simulated),
+                "expected": float(c.expected), "unit": c.unit,
+                "relative_error": float(c.relative_error), "tolerance": float(c.tolerance),
+                "gates": bool(c.gates), "within_tolerance": bool(c.passed), "basis": c.note,
+            } for c in self.checks],
+            "stress_slabs": [{k: float(v) for k, v in s.items()} for s in self.slabs],
+            "post_hoc_stress_criterion": bool(self.slabs),
+            "notes": list(self.notes),
+        }
+
+
+def _self_weight_geometry(parsed: dict[str, Any], gravity_meta: dict[str, Any]) -> dict[str, Any]:
+    """Long axis, gravity axis and extents, from the result coordinates and the gravity
+    metadata. Refuses (loudly, labelled as post-solve) what cannot be established."""
+    if "coordinates" not in parsed:
+        raise _refuse_self_weight("the parsed results carry no node coordinates.")
+    coordinates = np.asarray(parsed["coordinates"], dtype=float)
+    lows, highs = coordinates.min(axis=0), coordinates.max(axis=0)
+    extents = highs - lows
+    order = np.argsort(extents)[::-1]
+    long_axis = int(order[0])
+    if extents[order[0]] <= 0:
+        raise _refuse_self_weight("the part has no extent.")
+    if (extents[order[0]] - extents[order[1]]) <= cfg.VALIDATION_SELF_WEIGHT_AXIS_AMBIGUITY_REL * extents[order[0]]:
+        raise _refuse_self_weight(
+            f"the long axis is ambiguous: the two largest extents are "
+            f"{extents[order[0]]:.6g} mm and {extents[order[1]]:.6g} mm, within "
+            f"{cfg.VALIDATION_SELF_WEIGHT_AXIS_AMBIGUITY_REL:.0%} of each other.")
+    try:
+        direction = np.asarray(gravity_meta["direction"], dtype=float)
+        g = float(gravity_meta["g"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _refuse_self_weight("the gravity metadata carries no direction and g.") from exc
+    norm = float(np.linalg.norm(direction))
+    if direction.shape != (3,) or not np.isfinite(norm) or norm <= 0 or not np.isfinite(g) or g <= 0:
+        raise _refuse_self_weight("the gravity metadata is malformed.")
+    direction = direction / norm
+    gravity_axis = int(np.argmax(np.abs(direction)))
+    if abs(direction[gravity_axis]) < math.cos(math.radians(cfg.VALIDATION_SELF_WEIGHT_ALIGN_DEGREES)):
+        raise _refuse_self_weight(
+            f"the gravity direction {np.round(direction, 4).tolist()} is not within "
+            f"{cfg.VALIDATION_SELF_WEIGHT_ALIGN_DEGREES:g} degree of a coordinate axis; "
+            f"the closed forms need an axis-aligned load.")
+    return {
+        "long_axis_index": long_axis, "long_axis": _AXIS_NAMES[long_axis],
+        "gravity_axis_index": gravity_axis,
+        "gravity_sign": 1.0 if direction[gravity_axis] > 0 else -1.0,
+        "extents": extents, "lows": lows, "highs": highs,
+        "length_mm": float(extents[long_axis]), "g": g,
+        "direction": direction,
+        "coordinates": coordinates,
+    }
+
+
+def _held_axial_plane(held, parsed: dict[str, Any], geo: dict[str, Any]) -> float:
+    """Mean long-axis coordinate of the nodes held along the long axis. Refuses when
+    there are none, or when they do not sit at one end of the part."""
+    axis = geo["long_axis_index"]
+    rows = np.nonzero(held.mask[:, axis])[0]
+    if rows.size == 0:
+        raise _refuse_self_weight(
+            f"no node is held along the long axis ({geo['long_axis']}); the part is not clamped "
+            f"against its own weight in that direction.")
+    plane = float(geo["coordinates"][rows, axis].mean())
+    low, high = float(geo["lows"][axis]), float(geo["highs"][axis])
+    tolerance = cfg.VALIDATION_SELF_WEIGHT_END_FRACTION * geo["length_mm"]
+    if min(abs(plane - low), abs(plane - high)) > tolerance:
+        raise _refuse_self_weight(
+            f"the nodes held along {geo['long_axis']} have mean coordinate {plane:.6g} mm, which is not "
+            f"at an end of the part ({low:.6g} to {high:.6g} mm, tolerance {tolerance:.3g} mm).")
+    return plane
+
+
+def _self_weight_common(
+    parsed: dict[str, Any], node_sets: dict[str, list[int]], spec: dict[str, Any],
+    material: dict[str, Any],
+):
+    """Inputs shared by both cases: gravity metadata, density, geometry, the shared
+    corrected reaction. Refuses a spec that was not built by run.py."""
+    from postprocessing import equilibrium
+
+    if spec.get("loads"):
+        raise PipelineError(
+            "Self-weight validation needs a run with no LOADS (gravity is the only load); "
+            "run.py refuses this before meshing, so this call did not come from run.py.")
+    for key in ("gravity", "constraints"):
+        if key not in spec or not spec[key]:
+            raise PipelineError(f"Self-weight validation needs '{key}' in its spec (run.py builds it "
+                                f"from the run's own GRAVITY and CONSTRAINTS); got none.")
+    for needed in ("nodal_force", "node_ids", "displacement"):
+        if needed not in parsed:
+            raise PipelineError(f"Self-weight validation needs '{needed}' in the parsed results.")
+    gravity_meta = spec["gravity"]
+    material_loader.require_density(material)
+    rho = float(material["density"])
+    if "rho" in gravity_meta and not math.isclose(float(gravity_meta["rho"]), rho, rel_tol=1e-9):
+        raise PipelineError(
+            f"The density in the gravity metadata ({gravity_meta['rho']!r}) differs from the "
+            f"material's density ({rho!r}); the run is inconsistent.")
+    geo = _self_weight_geometry(parsed, gravity_meta)
+    geo["rho"] = rho
+    held = equilibrium.constrained_reaction(parsed, node_sets, list(spec["constraints"]), gravity_meta)
+    if not held.per_constraint:
+        raise _refuse_self_weight("no constrained node was found in the result.")
+    return gravity_meta, geo, held
+
+
+def validate_hanging_bar_self_weight(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    analytical_spec: dict[str, Any],
+    material: dict[str, Any],
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
+) -> SelfWeightValidationResult:
+    """
+    Hanging bar: gravity along the long axis, pointing away from the clamp.
+
+    Gating quantities (both signed): the corrected end reaction against
+    -rho*g*A*L along gravity (the vector residual, as a fraction of rho*g*A*L,
+    within VALIDATION_SELF_WEIGHT_REACTION_REL_TOL), and every slab-mean axial
+    stress against rho*g*(distance of the slab's mean position from the free end),
+    tension positive, within VALIDATION_SELF_WEIGHT_STRESS_REL_TOL (POST-HOC).
+    The slab width is the measured larger transverse extent; slabs run from one
+    width past the clamp plane to the end fraction of the length; slab members are
+    the nodes whose coordinate lies in [from, to) (half-open, 1e-6 of a width of
+    slack, so a node on a boundary plane lands in one slab only).
+
+    analytical_spec is built by run.py: {"case", "gravity": build_metadata gravity,
+    "constraints": the run's CONSTRAINTS, "loads": the run's LOADS (must be empty)}.
+    """
+    gravity_meta, geo, held = _self_weight_common(parsed, node_sets, analytical_spec, material)
+    axis = geo["long_axis_index"]
+    if geo["gravity_axis_index"] != axis:
+        raise _refuse_self_weight(
+            f"the hanging bar needs gravity along the long axis ({geo['long_axis']}); gravity "
+            f"points along {_AXIS_NAMES[geo['gravity_axis_index']]}. Use cantilever_self_weight "
+            f"for a transverse load.")
+    clamp = _held_axial_plane(held, parsed, geo)
+    low, high = float(geo["lows"][axis]), float(geo["highs"][axis])
+    clamp_at_low = abs(clamp - low) <= abs(clamp - high)
+    away = 1.0 if clamp_at_low else -1.0                    # axial direction pointing away from the clamp
+    if geo["gravity_sign"] != away:
+        raise _refuse_self_weight(
+            f"gravity points toward the clamp (the bar would be in compression); the hanging bar "
+            f"case needs gravity pointing away from the clamp end ({geo['long_axis']} "
+            f"{'+' if away > 0 else '-'}).")
+
+    transverse = [i for i in range(3) if i != axis]
+    section = [float(geo["extents"][i]) for i in transverse]
+    area = section[0] * section[1]
+    length = geo["length_mm"]
+    rho, g = geo["rho"], geo["g"]
+    weight = rho * g * area * length
+    gvec = geo["direction"]
+
+    # (1) corrected end reaction against -W along gravity: signed, the whole vector
+    expected_vec = -weight * gvec
+    residual = held.reaction_for_balance - expected_vec
+    reaction_error = float(np.linalg.norm(residual)) / weight
+    along = float(np.dot(held.reaction_for_balance, gvec))
+    reaction_check = SelfWeightCheck(
+        quantity="corrected end reaction along gravity (signed; whole-vector residual gates)",
+        simulated=along, expected=-weight, unit="N",
+        relative_error=reaction_error if abs(reaction_error) > 0 else 0.0,
+        tolerance=cfg.VALIDATION_SELF_WEIGHT_REACTION_REL_TOL,
+        note="reaction minus the gravity load on the held node-DOFs, from equilibrium.constrained_reaction "
+             "(the same correction as the equilibrium check, so not independent evidence of it); "
+             "expected -rho*g*A*L along gravity",
+    )
+    # signed along-gravity error is reported in the basis note; the gate is the vector residual
+    reaction_check.note += f"; along-gravity error {(along + weight) / weight:+.3%}"
+
+    # (2) slab-mean axial stress (POST-HOC)
+    if "stress" not in parsed:
+        raise PipelineError("Self-weight validation of the hanging bar needs stress in the results.")
+    stress = np.asarray(parsed["stress"], dtype=float)[:, axis]
+    coords = geo["coordinates"][:, axis]
+    slab_width = max(section)
+    away_distance = (coords - clamp) * away                  # distance from the clamp plane, along the bar
+    slack = 1e-6 * slab_width
+    count = int(math.floor(cfg.VALIDATION_SELF_WEIGHT_SLAB_END_FRACTION * length / slab_width + 1e-9)) - int(
+        cfg.VALIDATION_SELF_WEIGHT_SLAB_START_WIDTHS)
+    if count < 1:
+        raise _refuse_self_weight(
+            f"the bar is too short for the stress slabs: slab width {slab_width:.6g} mm, length "
+            f"{length:.6g} mm leaves no slab between {cfg.VALIDATION_SELF_WEIGHT_SLAB_START_WIDTHS:g} "
+            f"widths and {cfg.VALIDATION_SELF_WEIGHT_SLAB_END_FRACTION:.0%} of the length.")
+    far_end = high if away > 0 else low
+    slabs: list[dict[str, float]] = []
+    for j in range(count):
+        start = (cfg.VALIDATION_SELF_WEIGHT_SLAB_START_WIDTHS + j) * slab_width
+        stop = start + slab_width
+        members = np.nonzero((away_distance >= start - slack) & (away_distance < stop - slack))[0]
+        if members.size == 0:
+            raise _refuse_self_weight(
+                f"stress slab {start:.6g} to {stop:.6g} mm from the clamp holds no node.")
+        x_mean = float(coords[members].mean())
+        expected = rho * g * (far_end - x_mean) * away
+        mean = float(stress[members].mean())
+        slabs.append({"from_mm": start, "to_mm": stop, "nodes": float(members.size),
+                      "mean_mpa": mean, "expected_mpa": expected,
+                      "error": (mean - expected) / expected})
+    worst = max(slabs, key=lambda s: abs(s["error"]))
+    stress_check = SelfWeightCheck(
+        quantity="slab-mean axial stress, every slab (POST-HOC criterion: slabs one section width "
+                 "from the clamp, tension positive)",
+        simulated=worst["mean_mpa"], expected=worst["expected_mpa"], unit="MPa",
+        relative_error=worst["error"],
+        tolerance=cfg.VALIDATION_SELF_WEIGHT_STRESS_REL_TOL,
+        note=f"worst of {len(slabs)} slabs of width {slab_width:.6g} mm "
+             f"({worst['from_mm']:.6g} to {worst['to_mm']:.6g} mm from the clamp); expected "
+             f"rho*g*(distance of the slab's mean node position from the free end); POST-HOC, "
+             f"not pre-registered",
+    )
+
+    geometry = {"long_axis": geo["long_axis"], "length_mm": length, "width_mm": section[0],
+                "height_mm": section[1], "rho": rho, "g": g, "clamp_plane_mm": clamp,
+                "slab_width_mm": slab_width, "weight_n": weight}
+    result = SelfWeightValidationResult(
+        case="hanging_bar_self_weight", checks=[reaction_check, stress_check],
+        geometry=geometry, slabs=slabs,
+        notes=["The stress criterion (slab means from one section width past the clamp, within 1%) is "
+               "POST-HOC: written after the per-node and one-element-station readings failed on the clamp "
+               "end effect. It is not reused for any other validation and does not make this result "
+               "'validated'; on a coarse mesh the result is DIRECTION ONLY.",
+               "A passing check is evidence only about what it checked. The corrected reaction uses the "
+               "same correction as the equilibrium check, so this PASS is not independent evidence of it."],
+    )
+    log.info("Validation: hanging bar self-weight, reaction error %.3e, worst stress slab %+.3f%% -> %s",
+             reaction_error, worst["error"] * 100.0, result.status)
+    return result
+
+
+def validate_cantilever_self_weight(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    analytical_spec: dict[str, Any],
+    material: dict[str, Any],
+    project_dir: Path | None = None,
+    run_dir: Path | None = None,
+) -> SelfWeightValidationResult:
+    """
+    Cantilever self-weight: gravity along a coordinate axis perpendicular to the
+    long axis.
+
+    Gating: the SIGNED unweighted node mean of the tip tag's displacement along
+    gravity against Euler-Bernoulli rho*g*A*L^4/(8*E*I), within
+    VALIDATION_SELF_WEIGHT_TIP_REL_TOL; a deflection against gravity gives an error
+    near -200% and FAILS. Reported only: the shear-corrected closed form from
+    cantilever_udl_tip_deflection (pressure = rho*g*h, width = the other transverse
+    extent). The section height is the extent along the gravity axis, the width the
+    remaining transverse extent, both measured from the result coordinates.
+
+    analytical_spec is built by run.py: {"case", "target": the tip tag, "gravity",
+    "constraints", "loads" (must be empty)}.
+    """
+    gravity_meta, geo, held = _self_weight_common(parsed, node_sets, analytical_spec, material)
+    axis = geo["long_axis_index"]
+    gaxis = geo["gravity_axis_index"]
+    if gaxis == axis:
+        raise _refuse_self_weight(
+            f"the cantilever needs gravity perpendicular to the long axis ({geo['long_axis']}); gravity "
+            f"points along it. Use hanging_bar_self_weight for an axial load.")
+    clamp = _held_axial_plane(held, parsed, geo)
+    low, high = float(geo["lows"][axis]), float(geo["highs"][axis])
+    tip_end = high if abs(clamp - low) <= abs(clamp - high) else low
+
+    target = str(analytical_spec.get("target", "")).upper()
+    if not target or target not in node_sets:
+        raise PipelineError(
+            f"Validation case 'cantilever_self_weight' needs a tip tag in \"target\"; "
+            f"'{analytical_spec.get('target')}' has no node set in this run.")
+    node_index = {int(n): i for i, n in enumerate(parsed["node_ids"])}
+    rows = [node_index[int(n)] for n in node_sets[target] if int(n) in node_index]
+    if not rows:
+        raise PipelineError(f"None of the nodes of tip tag '{target}' appear in the result file.")
+    tip_axial = float(geo["coordinates"][rows, axis].mean())
+    if abs(tip_axial - tip_end) > cfg.VALIDATION_SELF_WEIGHT_END_FRACTION * geo["length_mm"]:
+        raise _refuse_self_weight(
+            f"the tip tag '{target}' has mean {geo['long_axis']} coordinate {tip_axial:.6g} mm, which is "
+            f"not at the end opposite the clamp ({tip_end:.6g} mm).")
+
+    height = float(geo["extents"][gaxis])
+    width = float(geo["extents"][3 - axis - gaxis])
+    length = geo["length_mm"]
+    rho, g = geo["rho"], geo["g"]
+    euler, timoshenko = cantilever_udl_tip_deflection(
+        pressure=rho * g * height, length=length, width=width, height=height,
+        youngs_modulus=float(material["youngs_modulus"]),
+        poissons_ratio=float(material["poissons_ratio"]),
+    )
+    along = float(np.mean(np.asarray(parsed["displacement"], dtype=float)[rows] @ geo["direction"]))
+    tip_check = SelfWeightCheck(
+        quantity="tip deflection along gravity (signed; unweighted mean over the tip tag nodes), "
+                 "against Euler-Bernoulli",
+        simulated=along, expected=euler, unit="mm",
+        relative_error=(along - euler) / euler,
+        tolerance=cfg.VALIDATION_SELF_WEIGHT_TIP_REL_TOL,
+        note=f"rho*g*A*L^4/(8*E*I) with the section measured as {width:.6g} x {height:.6g} mm "
+             f"(height along gravity); node mean, not area weighted",
+    )
+    shear_check = SelfWeightCheck(
+        quantity="tip deflection against the shear-corrected closed form",
+        simulated=along, expected=timoshenko, unit="mm",
+        relative_error=(along - timoshenko) / timoshenko,
+        tolerance=cfg.VALIDATION_SELF_WEIGHT_TIP_REL_TOL, gates=False,
+    )
+    geometry = {"long_axis": geo["long_axis"], "length_mm": length, "width_mm": width,
+                "height_mm": height, "rho": rho, "g": g, "clamp_plane_mm": clamp,
+                "tip_target": target}
+    result = SelfWeightValidationResult(
+        case="cantilever_self_weight", checks=[tip_check, shear_check],
+        geometry=geometry, slabs=[],
+        notes=["Euler-Bernoulli gates; the shear-corrected value is reported only. On a coarse mesh the "
+               "result is DIRECTION ONLY and never 'validated'. The tolerance is PROVISIONAL.",
+               "A passing check is evidence only about what it checked: the tip deflection of this part "
+               "under its own weight, for a straight rectangular bar."],
+    )
+    log.info("Validation: cantilever self-weight, tip %.6g mm vs Euler-Bernoulli %.6g mm (%+.3f%%) -> %s",
+             along, euler, tip_check.relative_error * 100.0, result.status)
+    return result
