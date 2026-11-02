@@ -104,6 +104,9 @@ AXES = {1: "x", 2: "y", 3: "z"}
 
 
 def _describe_constraint(entry: dict) -> str:
+    if "value" in entry:     # L2.2: a prescribed displacement is never described as a support
+        from solving.displacement_options import describe_entry
+        return describe_entry(entry)
     dof = entry["dof"]
     if len(dof) == 3:
         return "fully fixed"
@@ -162,7 +165,11 @@ def _data_run_summary(project: str, run_name: str, run_dir: Path,
             })
 
     gravity_text = _describe_gravity(getattr(run_config, "GRAVITY", None)) if run_config else None
-    if gravity_text is None:
+    driven_count = sum(1 for e in constraints if "value" in e)
+    if gravity_text is None and not loads and driven_count:
+        # L2.2: a run driven by a prescribed displacement alone has no loads, and says so
+        load_count_text = "no applied load (prescribed displacement)"
+    elif gravity_text is None:
         load_count_text = f"{len(loads)} load(s)"
     elif loads:
         load_count_text = f"{len(loads)} load(s) + gravity"
@@ -177,7 +184,8 @@ def _data_run_summary(project: str, run_name: str, run_dir: Path,
             "material": material.get("display_name", material.get("name")) if material else None,
             "element_size_mm": _current_mesh_element_size(run_dir),
             "constraints": [
-                {"target": e["target"], "dof": e["dof"], "description": _describe_constraint(e)}
+                {"target": e["target"], "dof": e["dof"], "description": _describe_constraint(e),
+                 **({"value_mm": e["value"]} if "value" in e else {})}
                 for e in constraints
             ],
             "loads": load_entries,
@@ -280,8 +288,25 @@ def _moment_detail(text: str) -> str:
     return _MOMENT_INTRO
 
 
+# The headline of a run driven by a prescribed displacement (L2.2): the residual is a
+# percentage of the REACTION SCALE, since there is no applied load to compare with. A second,
+# deliberate pattern; the "applied load" patterns below are unchanged.
+_REACTION_SCALE_RESIDUAL = r"residual is ([\d.]+)% of the reaction scale"
+_REACTION_SCALE_HEADLINE = r"BALANCED - residual is [\d.]+% of the reaction scale\."
+_DISPLACEMENT_DETAIL = (
+    "This run is driven by a prescribed displacement and has no applied load, so the "
+    "reactions at all held node-DOFs must add up to zero; the residual is a percentage of the "
+    "reaction scale (the largest reaction of one entry). The check cannot see a wrong "
+    "prescribed value, because the driven reaction and the support reactions cancel whatever "
+    "the value is; only an independent hand calculation catches that."
+)
+
+
 def _parse_equilibrium_force(text: str) -> dict[str, Any]:
     residual_percent = _find_float(r"residual is ([\d.]+)% of the applied load", text)
+    on_reaction_scale = residual_percent is None and "of the reaction scale" in text
+    if on_reaction_scale:
+        residual_percent = _find_float(_REACTION_SCALE_RESIDUAL, text)
     passed = "*** DOES NOT BALANCE ***" not in text if (
         "BALANCED" in text or "DOES NOT BALANCE" in text
     ) else None
@@ -298,9 +323,15 @@ def _parse_equilibrium_force(text: str) -> dict[str, Any]:
         data["magnitude_difference_N"] = _find_float(
             r"Magnitude difference\s+([\d.eE+-]+)", text
         )
+    if on_reaction_scale:
+        # additional keys for the displacement form only: other runs' data is unchanged
+        data["basis"] = "reaction_scale"
+        data["reaction_scale_N"] = _find_float(r"Reaction scale\s+([\d.eE+-]+) N", text)
+        data["net_force_N"] = _find_vector("Net force, all held DOFs", text)
 
     headline_match = re.search(
-        r"^\s*(BALANCED - residual is [\d.]+% of the applied load\.|\*\*\* DOES NOT BALANCE \*\*\*.*)$",
+        r"^\s*(BALANCED - residual is [\d.]+% of the applied load\.|"
+        + _REACTION_SCALE_HEADLINE + r"|\*\*\* DOES NOT BALANCE \*\*\*.*)$",
         text, re.MULTILINE,
     )
     headline = headline_match.group(1).strip() if headline_match else (
@@ -311,7 +342,8 @@ def _parse_equilibrium_force(text: str) -> dict[str, Any]:
         "data": data,
         "narrative": {
             "headline": headline,
-            "detail": f"{_EQUILIBRIUM_INTRO} {_EQUILIBRIUM_CAVEAT}",
+            "detail": (_DISPLACEMENT_DETAIL if on_reaction_scale
+                       else f"{_EQUILIBRIUM_INTRO} {_EQUILIBRIUM_CAVEAT}"),
         },
     }
 

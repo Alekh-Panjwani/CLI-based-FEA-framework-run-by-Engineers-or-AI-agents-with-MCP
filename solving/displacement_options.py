@@ -82,6 +82,21 @@ def value_problem(value: Any) -> str | None:
     return None
 
 
+_AXIS_LETTER = {1: "x", 2: "y", 3: "z"}
+
+
+def describe_entry(entry: Any) -> str:
+    """
+    One wording for a valued constraint entry, used by the report, the run summary, the
+    equilibrium text and the Copy-a-run summary so they never disagree: the value (mm) and
+    the direction, for example "prescribed 0.1 mm in x" or "prescribed -0.05 mm in x, y".
+    The value is shown to 10 significant digits, so what is printed is what is applied.
+    """
+    value = format(float(entry["value"]), ".10g")
+    axes = ", ".join(_AXIS_LETTER.get(d, str(d)) for d in entry.get("dof", []))
+    return f"prescribed {value} {UNIT} in {axes}"
+
+
 def dof_problem(dof: Any) -> str | None:
     """None when `dof` is a non-empty, contiguous list of integers within 1..3, else the reason."""
     if (not isinstance(dof, (list, tuple)) or not dof

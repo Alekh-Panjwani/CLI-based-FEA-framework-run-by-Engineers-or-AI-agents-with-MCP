@@ -220,16 +220,22 @@ def summarize(snapshot: RunSnapshot) -> list[str]:
     "print a plain summary" step of the edit loop."""
     lines = [f"Material: {snapshot.material}"]
     force_entries = [e for e in snapshot.loads if e.get("type") == "force"]
+    driven = [e for e in (snapshot.constraints if isinstance(snapshot.constraints, list) else [])
+              if isinstance(e, dict) and "value" in e]
     if not force_entries and snapshot.gravity is None:
-        lines.append("Loads: none (or none editable here)")
+        if driven and not snapshot.loads:
+            lines.append("Loads: none (the run is driven by a prescribed displacement, below)")
+        else:
+            lines.append("Loads: none (or none editable here)")
     for entry in snapshot.loads:
         lines.append(f"Load - {describe_force(entry)}")
     if snapshot.gravity is not None:
         lines.append(describe_gravity(snapshot.gravity))
     for entry in snapshot.constraints if isinstance(snapshot.constraints, list) else []:
         if isinstance(entry, dict) and "value" in entry:     # L2.2: shown, never editable here
-            lines.append(f"Prescribed displacement - {entry.get('target')}: dof {entry.get('dof')} "
-                         f"= {entry['value']} mm (kept unchanged in a copy)")
+            from solving.displacement_options import describe_entry
+            lines.append(f"Prescribed displacement - {entry.get('target')}: dof {entry.get('dof')}, "
+                         f"{describe_entry(entry)} (kept unchanged in a copy)")
     if snapshot.analysis and snapshot.analysis.get("nlgeom"):
         lines.append(
             f"Large deflection: ON (max_increments="

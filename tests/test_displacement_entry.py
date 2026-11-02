@@ -370,7 +370,7 @@ class CopyRunTests(unittest.TestCase):
 
     def test_summary_shows_the_prescribed_displacement(self):
         lines = copy_run.summarize(copy_run.read_snapshot_from_text(self.SOURCE))
-        self.assertTrue(any(l.startswith("Prescribed displacement - LOAD_FACE: dof [1] = 0.1 mm")
+        self.assertTrue(any(l.startswith("Prescribed displacement - LOAD_FACE: dof [1], prescribed 0.1 mm in x")
                             for l in lines))
 
     def test_summary_of_a_plain_run_is_unchanged(self):

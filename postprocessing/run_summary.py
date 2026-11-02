@@ -63,6 +63,17 @@ def _describe_gravity(gravity: dict[str, Any]) -> str:
     return f"direction ({direction}), g = {float(gravity.get('g', 0.0)):g} mm/s^2 (self-weight, whole body)"
 
 
+def _describe_constraint(c: dict[str, Any]) -> str:
+    """One Constraints line. A plain entry reads exactly as it always did; an entry with a
+    "value" is a prescribed displacement and is described WITH its value and direction (L2.2),
+    never as a bare "dof [1]" that reads like a zero support."""
+    line = f"  {c.get('target')}: dof {list(c.get('dof', []))}"
+    if isinstance(c, dict) and "value" in c:
+        from solving.displacement_options import describe_entry
+        line += f" - {describe_entry(c)}"
+    return line
+
+
 def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     """The text of run_summary.txt from the collected record."""
     run_dir = Path(run_dir)
@@ -90,12 +101,15 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     setup.append(f"Material      : {rec.get('material', 'not reached')}")
     setup.append("Loads (as applied):")
     gravity = rec.get("gravity")
+    driven = [c for c in rec.get("constraints", []) if isinstance(c, dict) and "value" in c]
     setup += [f"  {_describe_load(l)}" for l in rec.get("loads", [])] or [
-        "  none (the only load is gravity, below)" if gravity else "  none read"]
+        "  none (the only load is gravity, below)" if gravity else
+        "  none (the run is driven by a prescribed displacement, below)" if driven else
+        "  none read"]
     if gravity:
         setup.append(f"Gravity        : {_describe_gravity(gravity)}")
     setup.append("Constraints (as applied):")
-    setup += [f"  {c.get('target')}: dof {list(c.get('dof', []))}" for c in rec.get("constraints", [])] or ["  none read"]
+    setup += [_describe_constraint(c) for c in rec.get("constraints", [])] or ["  none read"]
     if rec.get("symmetry_plane"):
         setup.append(f"Symmetry plane : {rec['symmetry_plane']}")
     out += _lines_for("SETUP", setup)
