@@ -566,6 +566,10 @@ def build_model(
         # (Phase 0, confirmed by a real solver warning), so this is a scalar;
         # no plastic-strain tensor is available through *EL FILE.
         element_results.append(enums.EElFileResults.PEEQ)
+    if analysis is not None and analysis.strain:
+        # O1.1, opt-in only (ANALYSIS "strain"): total (Lagrange) strain, written to the .frd under
+        # the name TOSTRAIN. Never requested otherwise, so the .inp of every other run is unchanged.
+        element_results.append(enums.EElFileResults.E)
     step_keywords.extend([
         sk.NodeFile([enums.ENodeFileResults.U, enums.ENodeFileResults.RF]),
         sk.ElFile(element_results),

@@ -19,7 +19,7 @@ from typing import Any
 from core.logging_setup import PipelineError
 from solving import displacement_options
 
-ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity"}
+ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain"}
 DEFAULT_MAX_INCREMENTS = 100
 MAX_INCREMENTS_LIMIT = 10000
 
@@ -31,6 +31,9 @@ class AnalysisOptions:
     nlgeom: bool = False
     max_increments: int = DEFAULT_MAX_INCREMENTS
     plasticity: bool = False
+    strain: bool = False
+    """O1.1: also request the total strain (E) from the solver. OPT-IN, default off, so
+    the .inp of every run that does not ask for it stays byte-identical."""
 
 
 def parse_analysis(spec: Any) -> AnalysisOptions:
@@ -64,6 +67,15 @@ def parse_analysis(spec: Any) -> AnalysisOptions:
     plasticity = spec.get("plasticity", False)
     if not isinstance(plasticity, bool):
         raise PipelineError("ANALYSIS 'plasticity' must be True or False.")
+    strain = spec.get("strain", False)
+    if not isinstance(strain, bool):
+        raise PipelineError("ANALYSIS 'strain' must be True or False.")
+    if strain and plasticity:
+        raise PipelineError(
+            "ANALYSIS 'strain' is not supported together with plasticity in this slice: the "
+            "strain output (O1.1) has only been checked on elastic runs, so the run is refused "
+            "rather than risk a wrong answer. Turn 'strain' off, or turn plasticity off."
+        )
     inc = spec.get("max_increments", DEFAULT_MAX_INCREMENTS)
     if isinstance(inc, bool) or not isinstance(inc, int) \
             or not 1 <= inc <= MAX_INCREMENTS_LIMIT:
@@ -71,7 +83,8 @@ def parse_analysis(spec: Any) -> AnalysisOptions:
             f"ANALYSIS 'max_increments' must be a whole number from 1 to "
             f"{MAX_INCREMENTS_LIMIT}."
         )
-    return AnalysisOptions(nlgeom=nlgeom, max_increments=inc, plasticity=plasticity)
+    return AnalysisOptions(nlgeom=nlgeom, max_increments=inc, plasticity=plasticity,
+                           strain=strain)
 
 
 def _unsupported_combinations(loads: list[dict[str, Any]],
