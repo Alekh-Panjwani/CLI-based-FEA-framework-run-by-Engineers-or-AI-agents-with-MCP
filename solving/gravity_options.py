@@ -125,3 +125,72 @@ def has_any_load(loads: Any, gravity: Any = None) -> bool:
         gravity: The parsed GRAVITY (a GravityOptions) or None.
     """
     return bool(loads) or gravity is not None
+
+
+# --------------------------------------------------------------------------- #
+# Gravity validation cases (L1.2 Session B)
+# --------------------------------------------------------------------------- #
+
+GRAVITY_VALIDATION_CASES = ("hanging_bar_self_weight", "cantilever_self_weight")
+"""The validation cases that compare a gravity run against a self-weight closed
+form. They need GRAVITY and nothing else pushing on the part; every other case is
+refused on a gravity run (its closed form knows nothing of self-weight)."""
+
+_GRAVITY_VALIDATION_KEYS = {"case", "target"}
+
+
+def gravity_validation_refusal(validation: Any, gravity: Any, loads: Any,
+                               gravity_key_present: bool | None = None) -> str | None:
+    """
+    The pre-mesh pairing rules between GRAVITY and the VALIDATION block (one
+    place, used by run.py and by headless setup). Returns a refusal message, or
+    None when the pairing is allowed.
+
+      - a gravity validation case on a run without GRAVITY: refused;
+      - a gravity validation case with any LOADS entry (face load or pressure):
+        refused (the closed form carries self-weight only);
+      - a gravity validation case with keys other than "case" and "target", or the
+        cantilever case without a "target" tip tag: refused;
+      - GRAVITY with any other validation case: refused, naming the reason.
+
+    Geometry-dependent refusals (axis, direction, extents) cannot be made here;
+    the validators make them after the solve and label them so.
+
+    gravity_key_present: pass False when GRAVITY is absent from a config that is
+    being checked, True when present but possibly refused already (then the
+    "no GRAVITY" message is not repeated). Default: derived from `gravity`.
+    """
+    if not validation or not isinstance(validation, dict):
+        return None
+    case = str(validation.get("case", "")).lower()
+    if gravity_key_present is None:
+        gravity_key_present = gravity is not None
+    if case in GRAVITY_VALIDATION_CASES:
+        if not gravity_key_present:
+            return (f"Validation case '{case}' compares the run against a self-weight closed "
+                    f"form, so the run needs a GRAVITY block. Add GRAVITY, or choose a "
+                    f"different validation case.")
+        if loads:
+            return (f"Validation case '{case}' needs a run whose only load is gravity: LOADS "
+                    f"must be empty (a face load or pressure would be compared against a "
+                    f"closed form that does not contain it). Remove the LOADS entries, or "
+                    f"choose a different validation case.")
+        unknown = sorted(set(validation) - _GRAVITY_VALIDATION_KEYS)
+        if unknown:
+            return (f"Validation case '{case}' takes only the keys 'case' and 'target', not "
+                    f"{', '.join(map(str, unknown))}: everything else (gravity, material, "
+                    f"geometry) is read from the run itself.")
+        if case == "cantilever_self_weight" and not (
+                isinstance(validation.get("target"), str) and validation["target"]):
+            return ("Validation case 'cantilever_self_weight' needs \"target\": the name of the "
+                    "tag on the free end (the tip), where the deflection is measured.")
+        if "target" in validation and not (isinstance(validation["target"], str)
+                                           and validation["target"]):
+            return f"Validation case '{case}': \"target\" must be a non-empty tag name."
+        return None
+    if gravity is not None:
+        return (f"Validation case '{case}' cannot be used on a run with GRAVITY: its closed "
+                f"form knows nothing of self-weight, so the verdict would be meaningless. "
+                f"Remove GRAVITY, or use one of the gravity validation cases "
+                f"({', '.join(GRAVITY_VALIDATION_CASES)}).")
+    return None

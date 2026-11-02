@@ -50,7 +50,7 @@ from solving.analysis_options import (  # noqa: E402
     parse_analysis,
     refuse_unsupported,
 )
-from solving.gravity_options import parse_gravity  # noqa: E402
+from solving.gravity_options import GRAVITY_VALIDATION_CASES, gravity_validation_refusal, parse_gravity  # noqa: E402
 
 log = get_logger("run")
 
@@ -311,16 +311,13 @@ def _run_core(
     # on the upper face but measured at the free end. It still needs a physical
     # group, or there is no node set to read.
     validation_spec = getattr(run_config, "VALIDATION", None)
-    if gravity is not None and validation_spec:
-        # TEMPORARY (L1.2 Session A): the validators compare a result to a closed
-        # form that knows nothing of self-weight, so a gravity run with a VALIDATION
-        # block would give a meaningless verdict. Removed in L1.2 Session B.
-        raise PipelineError(
-            "TEMPORARY (L1.2 Session A): GRAVITY together with a VALIDATION block is "
-            "not supported yet (the validators do not account for self-weight; "
-            "Session B adds this). Remove VALIDATION or GRAVITY. Nothing was meshed "
-            "or solved."
-        )
+    # GRAVITY and VALIDATION pair only as the self-weight cases allow (L1.2 Session B,
+    # replacing the Session A temporary stop): a gravity validation case needs GRAVITY and no
+    # LOADS; any other case is refused on a gravity run (its closed form knows nothing of
+    # self-weight). All of this is decided before meshing.
+    pairing_refusal = gravity_validation_refusal(validation_spec, gravity, loads)
+    if pairing_refusal:
+        raise PipelineError(pairing_refusal + " Nothing was meshed or solved.")
     if validation_spec and validation_spec.get("target"):
         required_tags.add(str(validation_spec["target"]).upper())
 
@@ -640,6 +637,8 @@ def _run_core(
             "bar_plastic_finite_strain": validation.validate_bar_plastic_finite_strain,
             "cantilever_plastic_large_deflection":
                 plastic_ld_validation.validate_cantilever_plastic_large_deflection,
+            "hanging_bar_self_weight": validation.validate_hanging_bar_self_weight,
+            "cantilever_self_weight": validation.validate_cantilever_self_weight,
         }
         if case not in validators:
             raise PipelineError(
@@ -735,6 +734,15 @@ def _run_core(
             # which the validator answers with INCONCLUSIVE.
             spec = plastic_ld_validation.complete_spec(
                 spec, constraints, loads, analysis_options.nlgeom, analysis_options.plasticity, project_dir)
+        if case in GRAVITY_VALIDATION_CASES:
+            # The self-weight validators read everything from the run itself: GRAVITY (through the
+            # build metadata, with the held-node loads the corrected reaction needs), the
+            # CONSTRAINTS (the same node sets as the equilibrium check) and the (empty) LOADS. The
+            # VALIDATION block only names the case and, for the cantilever, the tip tag. The
+            # pre-mesh refusal above guarantees gravity is set and LOADS is empty.
+            spec = {"case": case, "target": spec.get("target"),
+                    "gravity": build_metadata["gravity"],
+                    "constraints": constraints, "loads": loads}
         result = validators[case](
             parsed=parsed,
             node_sets=node_sets,

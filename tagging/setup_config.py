@@ -69,7 +69,8 @@ from solving.analysis_options import (
     parse_analysis,
     refuse_unsupported,
 )
-from solving.gravity_options import has_any_load, parse_gravity
+from solving.gravity_options import (
+    GRAVITY_VALIDATION_CASES, gravity_validation_refusal, has_any_load, parse_gravity)
 
 log = get_logger(__name__)
 
@@ -80,6 +81,7 @@ VALIDATION_CASES = (
     "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
     "bar_bilinear_plastic", "cantilever_plastic_increment", "bar_plastic_finite_strain",
     "cantilever_plastic_large_deflection",
+    "hanging_bar_self_weight", "cantilever_self_weight",
 )
 """The cases run.py can validate (kept in step with run.py's validators table;
 a test asserts it)."""
@@ -97,7 +99,9 @@ def available_cases_text() -> str:
     case can give no verdict; PREREG_2 amendment A10.2)."""
     unset = any(getattr(pipeline_config, name) is None for name in PLASTIC_LD_TOLERANCE_CONSTANTS)
     mark = " (PENDING: menu path; tolerances " + ("unset" if unset else "PROVISIONAL") + ")"
-    return ", ".join(case + (mark if case == "cantilever_plastic_large_deflection" else "")
+    gravity_mark = " (needs GRAVITY and no loads)"
+    return ", ".join(case + (mark if case == "cantilever_plastic_large_deflection"
+                             else gravity_mark if case in GRAVITY_VALIDATION_CASES else "")
                      for case in VALIDATION_CASES)
 
 CONSTRAINT_KEYS = {"target", "dof"}
@@ -390,11 +394,6 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
             material_loader.require_density(material)
         except PipelineError as exc:
             problems.append(str(exc))
-    if gravity is not None and config.get("validation") is not None:
-        # TEMPORARY (L1.2 Session A): same stop as run.py; removed in Session B.
-        problems.append("TEMPORARY (L1.2 Session A): gravity together with a validation block is not "
-                        "supported yet (the validators do not account for self-weight; Session B adds "
-                        "this). Remove validation or gravity.")
     if "loads" in config:
         _check_loads(config["loads"], tags, problems, gravity)
 
@@ -446,10 +445,16 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
             if case not in VALIDATION_CASES:
                 problems.append(f"validation case {validation.get('case')!r} is not implemented; "
                                 f"available: {available_cases_text()}.")
-            elif loads_ok:
-                mismatch = config_patch.check_validation_matches_loads(loads_list, validation)
-                if mismatch:
-                    problems.append(mismatch)
+            else:
+                # GRAVITY and VALIDATION pair as in run.py (one shared rule, solving.gravity_options)
+                pairing = gravity_validation_refusal(
+                    validation, gravity, loads_list if loads_ok else [], gravity_key_present="gravity" in config)
+                if pairing:
+                    problems.append(pairing)
+                elif loads_ok:
+                    mismatch = config_patch.check_validation_matches_loads(loads_list, validation)
+                    if mismatch:
+                        problems.append(mismatch)
     return problems
 
 

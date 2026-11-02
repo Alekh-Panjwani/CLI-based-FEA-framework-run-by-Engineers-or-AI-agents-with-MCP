@@ -91,10 +91,56 @@ class GravityConfigTests(unittest.TestCase):
                       self.text(config(gravity=GRAVITY, loads=[], analysis={"nlgeom": True})))
         self.assertEqual(self.problems(config(loads=FORCE, analysis={"nlgeom": True})), [])    # twin
 
-    def test_gravity_with_validation_has_the_temporary_stop(self):
+    # The Session A temporary stop T-c is replaced on purpose by the pairing rules of Session B (BN-8),
+    # the same rules as run.py (one shared function, solving.gravity_options).
+    def test_gravity_with_an_existing_validation_case_is_refused_naming_the_reason(self):
         text = self.text(config(gravity=GRAVITY, loads=FORCE, validation=VALIDATION))
-        self.assertIn("TEMPORARY (L1.2 Session A)", text)
+        self.assertIn("cantilever_end_load", text)
+        self.assertIn("cannot be used on a run with GRAVITY", text)
+        self.assertNotIn("TEMPORARY", text)
         self.assertEqual(self.problems(config(loads=FORCE, validation=VALIDATION)), [])    # twin
+
+    def test_gravity_validation_cases_are_accepted_with_gravity_and_no_loads(self):
+        for case in ("hanging_bar_self_weight", "cantilever_self_weight"):
+            with self.subTest(case=case):
+                self.assertEqual(self.problems(config(
+                    gravity=GRAVITY, validation={"case": case, "target": "LOAD_FACE"})), [])
+                self.assertEqual(self.problems(config(
+                    gravity=GRAVITY, loads=[], validation={"case": case, "target": "LOAD_FACE"})), [])
+
+    def test_gravity_validation_case_without_gravity_is_refused(self):
+        for case in ("hanging_bar_self_weight", "cantilever_self_weight"):
+            with self.subTest(case=case):
+                text = self.text(config(loads=FORCE, validation={"case": case, "target": "LOAD_FACE"}))
+                self.assertIn("needs a GRAVITY block", text)
+
+    def test_gravity_validation_case_with_loads_is_refused(self):
+        for case in ("hanging_bar_self_weight", "cantilever_self_weight"):
+            with self.subTest(case=case):
+                text = self.text(config(gravity=GRAVITY, loads=FORCE,
+                                        validation={"case": case, "target": "LOAD_FACE"}))
+                self.assertIn("LOADS must be empty", text)
+
+    def test_gravity_validation_case_with_a_bad_spec_shape_is_refused(self):
+        for key in ("force", "direction", "pressure"):
+            with self.subTest(key=key):
+                text = self.text(config(gravity=GRAVITY, validation={"case": "hanging_bar_self_weight", key: 1}))
+                self.assertIn("takes only the keys", text)
+        self.assertIn("needs \"target\"", self.text(config(
+            gravity=GRAVITY, validation={"case": "cantilever_self_weight"})))
+        self.assertIn("non-empty tag name", self.text(config(
+            gravity=GRAVITY, validation={"case": "hanging_bar_self_weight", "target": ""})))
+
+    def test_available_cases_text_lists_the_gravity_cases(self):
+        text = setup_config.available_cases_text()
+        for case in ("hanging_bar_self_weight", "cantilever_self_weight"):
+            self.assertIn(case, text)
+        self.assertIn("needs GRAVITY and no loads", text)
+
+    def test_unknown_validation_case_still_refused_with_the_available_list(self):
+        text = self.text(config(gravity=GRAVITY, validation={"case": "cantilever_self_weigth"}))
+        self.assertIn("is not implemented", text)
+        self.assertIn("hanging_bar_self_weight", text)
 
     def test_unknown_top_level_key_still_refused(self):
         self.assertIn("Unknown top-level key(s): gravitee", self.text(config(loads=FORCE, gravitee=1)))

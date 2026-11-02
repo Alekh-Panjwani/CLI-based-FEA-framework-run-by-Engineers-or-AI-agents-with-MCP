@@ -1,7 +1,7 @@
 """
 Unit tests for run.py's handling of the GRAVITY block (L1.2 chunk C1): the
-parse, the refusals (density, nlgeom/plasticity, pressure, the TEMPORARY
-VALIDATION stop), the no-load rule, and that GRAVITY is not a mesh-fingerprint
+parse, the refusals (density, nlgeom/plasticity, pressure, the GRAVITY/VALIDATION
+pairing rules), the no-load rule, and that GRAVITY is not a mesh-fingerprint
 input. The saved gravity result itself is chunk C3/C4 and the Tester's solves.
 
 Run with:
@@ -54,17 +54,59 @@ class RunGravityTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIn("GRAVITY", self._refused(bad, loads=FORCE))
 
-    def test_gravity_with_validation_has_the_temporary_stop(self):
+    # The Session A temporary stop T-c (GRAVITY + any VALIDATION refused) is replaced on purpose by
+    # the pairing rules of Session B (BN-8): a gravity validation case is allowed on a gravity run
+    # with no LOADS; any other case is refused on a gravity run; a gravity case without GRAVITY or
+    # with LOADS is refused. All of it before meshing.
+    def test_gravity_with_an_existing_validation_case_is_refused_naming_the_reason(self):
         text = self._refused(GOOD, loads=FORCE, validation_source=VALIDATION)
-        self.assertIn("TEMPORARY (L1.2 Session A)", text)
-        self.assertIn("VALIDATION", text)
+        self.assertIn("cantilever_end_load", text)
+        self.assertIn("cannot be used on a run with GRAVITY", text)
+        self.assertIn("self-weight", text)
+        self.assertIn("Nothing was meshed or solved", text)
+        self.assertNotIn("TEMPORARY", text)
 
-    def test_validation_without_gravity_is_not_stopped_by_it(self):
-        # deliberate-failure twin: without GRAVITY the same config is not stopped by the
-        # temporary stop (here it fails later, for want of a mesh).
+    def test_existing_validation_case_without_gravity_is_not_stopped_by_the_pairing(self):
+        # deliberate-failure twin: without GRAVITY the same config is not stopped by the pairing rule
+        # (here it fails later, for want of a mesh).
         with self.assertRaises(Exception) as ctx:
             self._run("", loads=FORCE, validation_source=VALIDATION)
-        self.assertNotIn("TEMPORARY (L1.2 Session A)", str(ctx.exception))
+        self.assertNotIn("cannot be used on a run with GRAVITY", str(ctx.exception))
+
+    def test_gravity_validation_case_without_gravity_is_refused(self):
+        for case in ("hanging_bar_self_weight", "cantilever_self_weight"):
+            with self.subTest(case=case):
+                source = (f'VALIDATION = {{"case": "{case}", "target": "LOAD_FACE"}}\n')
+                text = self._refused("", loads=FORCE, validation_source=source)
+                self.assertIn("needs a GRAVITY block", text)
+
+    def test_gravity_validation_case_with_loads_is_refused(self):
+        for case in ("hanging_bar_self_weight", "cantilever_self_weight"):
+            for loads in (FORCE, PRESSURE):
+                with self.subTest(case=case, kind=loads[0]["type"]):
+                    source = (f'VALIDATION = {{"case": "{case}", "target": "LOAD_FACE"}}\n')
+                    text = self._refused(GOOD, loads=loads, validation_source=source)
+                    self.assertIn("LOADS must be empty", text)
+                    self.assertNotIn("TEMPORARY", text)
+
+    def test_gravity_validation_case_with_gravity_and_no_loads_passes_the_pairing(self):
+        # twin of the two refusals above: the pairing lets it through (it then fails for want of a mesh)
+        for case in ("hanging_bar_self_weight", "cantilever_self_weight"):
+            with self.subTest(case=case):
+                source = (f'VALIDATION = {{"case": "{case}", "target": "LOAD_FACE"}}\n')
+                with self.assertRaises(Exception) as ctx:
+                    self._run(GOOD, loads=(), validation_source=source)
+                self.assertNotIn("cannot be used on a run with GRAVITY", str(ctx.exception))
+                self.assertNotIn("needs a GRAVITY block", str(ctx.exception))
+                self.assertNotIn("LOADS must be empty", str(ctx.exception))
+
+    def test_gravity_validation_case_with_a_forbidden_key_or_no_tip_is_refused(self):
+        for key in ('"force": 1.0', '"direction": 1', '"pressure": 1.0'):
+            with self.subTest(key=key):
+                source = f'VALIDATION = {{"case": "hanging_bar_self_weight", {key}}}\n'
+                self.assertIn("takes only the keys", self._refused(GOOD, loads=(), validation_source=source))
+        source = 'VALIDATION = {"case": "cantilever_self_weight"}\n'
+        self.assertIn("needs \"target\"", self._refused(GOOD, loads=(), validation_source=source))
 
     def test_gravity_with_nlgeom_refused(self):
         text = self._refused(GOOD, loads=FORCE, analysis={"nlgeom": True})
