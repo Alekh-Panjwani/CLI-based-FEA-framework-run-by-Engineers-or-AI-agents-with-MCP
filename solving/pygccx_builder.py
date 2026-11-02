@@ -51,7 +51,7 @@ from solving.analysis_options import (
     refuse_unsupported,
 )
 from solving import body_force, displacement_options
-from solving.gravity_options import GravityOptions, has_any_load
+from solving.gravity_options import NO_LOADS_TEXT, GravityOptions, has_any_load
 
 log = get_logger(__name__)
 
@@ -238,10 +238,13 @@ def build_model(
     check_material_matches_analysis(
         options, material["name"], material_loader.has_plasticity(material)
     )
-    if plastic or gravity is not None:
+    valued = displacement_options.has_valued_entry(constraints)
+    if plastic or gravity is not None or valued:
         # With gravity this also refuses nlgeom alone (not only plasticity), and
         # a pressure load; without gravity it is exactly the old plastic-only call.
-        refuse_unsupported(options, loads, None, gravity)
+        # A prescribed displacement (a constraint with a "value") ALWAYS reaches this check
+        # (L2.2-C2a2): refused with nlgeom, plasticity, gravity, any load.
+        refuse_unsupported(options, loads, None, gravity, constraints)
     density = None
     if gravity is not None:
         density = material_loader.require_density(material)
@@ -289,16 +292,32 @@ def build_model(
             "rigid body modes and the solver will report a singular stiffness matrix."
         )
 
-    # TEMPORARY(L2.2-C2a1): a constraint entry with a "value" (prescribed displacement) must never
-    # be written as a zero hold. The step-level *BOUNDARY comes in L2.2-C2a2, which replaces this
-    # stop. Plain entries (no "value") take the unchanged path below, .inp byte-identical.
-    if displacement_options.has_valued_entry(constraints):
-        raise PipelineError(
-            f"{displacement_options.TEMPORARY_STOP_TEXT}. A constraint entry carries a "
-            f"\"value\", and build_model does not write it yet (it would otherwise become a "
-            f"zero hold). Nothing was built.")
+    # L2.2-C2a2 (R3): a node-DOF in a valued entry AND in any other entry (valued or plain, the
+    # same tag or another one, shared nodes included) is refused BEFORE anything is written or
+    # solved; CalculiX gives no warning for it and the last condition wins (MEASURED at C1).
+    # A valued entry whose tag has no node set is refused too. Runs without a "value" skip this
+    # block entirely (their path, and the .inp, are unchanged).
+    if valued:
+        nodes_by_tag: dict[str, Any] = {}
+        for entry in constraints:
+            tag = str(entry["target"]).upper()
+            if displacement_options.has_value(entry):
+                reason = displacement_options.value_problem(entry["value"])
+                if reason:
+                    raise PipelineError(f"Constraint on '{tag}': {reason} Nothing was built.")
+            try:
+                nodes_by_tag[tag] = mesh.get_node_set_by_name(tag).ids
+            except ValueError as exc:
+                if displacement_options.has_value(entry):
+                    raise PipelineError(
+                        f"The prescribed displacement on '{tag}' needs a node set of that name, "
+                        f"and the mesh has none ({exc}). Nothing was built.") from exc
+        conflicts = displacement_options.node_dof_conflicts(constraints, nodes_by_tag)
+        if conflicts:
+            raise PipelineError(" ".join(conflicts) + " Nothing was built.")
 
     constrained_nodes: set[int] = set()
+    driven_boundary: Any = None   # the ONE step-level *BOUNDARY of all valued entries
     for entry in constraints:
         name = str(entry["target"]).upper()
         dofs = sorted(int(d) for d in entry["dof"])
@@ -314,25 +333,40 @@ def build_model(
             )
 
         node_set = mesh.get_node_set_by_name(name)
-        # pygccx rejects last_dof == first_dof; a single degree of freedom is
-        # expressed by omitting last_dof entirely. Both forms are valid
-        # CalculiX, and single-DOF constraints are how symmetry planes and
-        # line supports are written.
-        model.add_model_keywords(
-            mk.Boundary(
-                node_set,
-                first_dof=dofs[0],
-                last_dof=dofs[-1] if len(dofs) > 1 else None,
+        if displacement_options.has_value(entry):
+            # Prescribed displacement (L2.2): a STEP-level *BOUNDARY with a magnitude (the
+            # model-level class has none). Several (set, dof, value) lines share one keyword
+            # via add_condition; it is placed in the step below. A single dof omits last_dof.
+            value = float(entry["value"])
+            last = dofs[-1] if len(dofs) > 1 else None
+            if driven_boundary is None:
+                driven_boundary = sk.Boundary(node_set, dofs[0], value, last)
+            else:
+                driven_boundary.add_condition(node_set, dofs[0], value, last)
+        else:
+            # pygccx rejects last_dof == first_dof; a single degree of freedom is
+            # expressed by omitting last_dof entirely. Both forms are valid
+            # CalculiX, and single-DOF constraints are how symmetry planes and
+            # line supports are written.
+            model.add_model_keywords(
+                mk.Boundary(
+                    node_set,
+                    first_dof=dofs[0],
+                    last_dof=dofs[-1] if len(dofs) > 1 else None,
+                )
             )
-        )
         label = "".join(_DOF_LABELS[d] for d in dofs)
         metadata["constraints"].append(constraint_metadata(entry, name, dofs))
         constrained_nodes.update(int(n) for n in node_set.ids)
-        log.info("Constraint: '%s' fixed in %s (%d nodes)", name, label, len(node_set.ids))
+        if displacement_options.has_value(entry):
+            log.info("Constraint: '%s' driven in %s by %.6g mm (%d nodes)",
+                     name, label, float(entry["value"]), len(node_set.ids))
+        else:
+            log.info("Constraint: '%s' fixed in %s (%d nodes)", name, label, len(node_set.ids))
 
     # ------------------------------------------------------------------- loads
-    if not has_any_load(loads, gravity):
-        raise PipelineError("The run configuration defines no loads.")
+    if not has_any_load(loads, gravity, constraints):
+        raise PipelineError(NO_LOADS_TEXT)
 
     # A plastic run always uses the incremental step, even with nlgeom off:
     # plasticity is path dependent, so the load is applied in increments the
@@ -519,6 +553,11 @@ def build_model(
                 vector, name, pilot_id,
             )
         metadata["loads"].append(load_metadata)
+
+    # The driven displacements (L2.2), after the step's other keywords, before the output requests
+    # (the order of the MEASURED solved run: *STATIC, *BOUNDARY, *NODE FILE, *EL FILE).
+    if driven_boundary is not None:
+        step_keywords.append(driven_boundary)
 
     # ------------------------------------------------------------ result output
     element_results = [enums.EElFileResults.S]
