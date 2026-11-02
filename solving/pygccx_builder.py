@@ -50,7 +50,7 @@ from solving.analysis_options import (
     check_material_matches_analysis,
     refuse_unsupported,
 )
-from solving import body_force
+from solving import body_force, displacement_options
 from solving.gravity_options import GravityOptions, has_any_load
 
 log = get_logger(__name__)
@@ -289,6 +289,15 @@ def build_model(
             "rigid body modes and the solver will report a singular stiffness matrix."
         )
 
+    # TEMPORARY(L2.2-C2a1): a constraint entry with a "value" (prescribed displacement) must never
+    # be written as a zero hold. The step-level *BOUNDARY comes in L2.2-C2a2, which replaces this
+    # stop. Plain entries (no "value") take the unchanged path below, .inp byte-identical.
+    if displacement_options.has_valued_entry(constraints):
+        raise PipelineError(
+            f"{displacement_options.TEMPORARY_STOP_TEXT}. A constraint entry carries a "
+            f"\"value\", and build_model does not write it yet (it would otherwise become a "
+            f"zero hold). Nothing was built.")
+
     constrained_nodes: set[int] = set()
     for entry in constraints:
         name = str(entry["target"]).upper()
@@ -317,7 +326,7 @@ def build_model(
             )
         )
         label = "".join(_DOF_LABELS[d] for d in dofs)
-        metadata["constraints"].append({"target": name, "dof": dofs})
+        metadata["constraints"].append(constraint_metadata(entry, name, dofs))
         constrained_nodes.update(int(n) for n in node_set.ids)
         log.info("Constraint: '%s' fixed in %s (%d nodes)", name, label, len(node_set.ids))
 
@@ -533,6 +542,16 @@ def build_model(
         cfg.UNIT_SYSTEM,
     )
     return metadata
+
+
+def constraint_metadata(entry: dict, name: str, dofs: list[int]) -> dict[str, Any]:
+    """The build-metadata record of one constraint entry: {"target", "dof"} for a plain support
+    (unchanged), plus "value" (mm, as given) for a prescribed displacement, so a later reader
+    of metadata["constraints"] never mistakes a driven entry for a zero hold (L2.2)."""
+    record: dict[str, Any] = {"target": name, "dof": dofs}
+    if displacement_options.has_value(entry):
+        record["value"] = entry["value"]
+    return record
 
 
 def create_model(ccx_path: str, cgx_path: str, jobname: str, working_dir: Path):
