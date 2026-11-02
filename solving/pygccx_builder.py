@@ -48,6 +48,7 @@ from solving.analysis_options import (
     check_material_matches_analysis,
     refuse_unsupported,
 )
+from solving.gravity_options import GravityOptions, has_any_load
 
 log = get_logger(__name__)
 
@@ -138,6 +139,7 @@ def build_model(
     face_centroids: dict[str, list[float]],
     entity_dims: dict[str, int] | None = None,
     analysis: AnalysisOptions | None = None,
+    gravity: GravityOptions | None = None,
 ) -> dict[str, Any]:
     """
     Populate a pygccx model with material, constraints, loads and a static step.
@@ -164,6 +166,11 @@ def build_model(
             with nlgeom off, and requests PEEQ; it is refused here for a
             material with no plasticity curve, and for a material that has one
             when plasticity is off.
+        gravity: Optional parsed GRAVITY (solving.gravity_options). None is the
+            existing path, UNCHANGED. When given, the material must have a
+            density, and gravity with nlgeom, plasticity or a pressure load is
+            refused here (a second entry point besides run.py). A run may have
+            gravity and no face load.
 
     Returns:
         Metadata about what was applied, for logging and post-processing.
@@ -180,8 +187,20 @@ def build_model(
     check_material_matches_analysis(
         options, material["name"], material_loader.has_plasticity(material)
     )
-    if plastic:
-        refuse_unsupported(options, loads, None)
+    if plastic or gravity is not None:
+        # With gravity this also refuses nlgeom alone (not only plasticity), and
+        # a pressure load; without gravity it is exactly the old plastic-only call.
+        refuse_unsupported(options, loads, None, gravity)
+    if gravity is not None:
+        material_loader.require_density(material)
+        # TEMPORARY (L1.2 Session A, chunk C3 pending): the density and the
+        # gravity load are not written to the input file yet. Refuse rather
+        # than silently build a model without the body force. Removed by C3.
+        raise PipelineError(
+            "TEMPORARY (L1.2 Session A): GRAVITY is parsed and checked but not yet "
+            "applied by build_model (chunk C3 pending); refusing rather than "
+            "solving without the body force."
+        )
 
     model.add_model_keywords(
         mk.Heading("FEA_pipeline_plastic_static" if plastic
@@ -249,7 +268,7 @@ def build_model(
         log.info("Constraint: '%s' fixed in %s (%d nodes)", name, label, len(node_set.ids))
 
     # ------------------------------------------------------------------- loads
-    if not loads:
+    if not has_any_load(loads, gravity):
         raise PipelineError("The run configuration defines no loads.")
 
     # A plastic run always uses the incremental step, even with nlgeom off:
