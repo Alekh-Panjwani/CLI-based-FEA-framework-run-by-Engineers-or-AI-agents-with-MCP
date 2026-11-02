@@ -289,6 +289,9 @@ def _run_core(
     # solving. Absent = None = unchanged behaviour. Like ANALYSIS it deliberately does
     # not feed the mesh fingerprint (compute_fingerprint takes no load or gravity input).
     gravity = parse_gravity(getattr(run_config, "GRAVITY", None))
+    if gravity is not None:
+        # recorded for the run summary (only when set, so other runs' records are unchanged)
+        rec.update(gravity={"direction": list(gravity.unit_direction), "g": gravity.g})
     # A misspelled plane used to fail only AFTER the solve (a KeyError in the
     # symmetry check, losing the equilibrium and validation output). Refuse it now.
     if symmetry_plane:

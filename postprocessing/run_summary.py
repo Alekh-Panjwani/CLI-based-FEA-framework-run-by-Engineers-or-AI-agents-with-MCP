@@ -58,6 +58,11 @@ def _describe_load(load: dict[str, Any]) -> str:
     return text
 
 
+def _describe_gravity(gravity: dict[str, Any]) -> str:
+    direction = ", ".join(f"{float(v):.6g}" for v in gravity.get("direction", []))
+    return f"direction ({direction}), g = {float(gravity.get('g', 0.0)):g} mm/s^2 (self-weight, whole body)"
+
+
 def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     """The text of run_summary.txt from the collected record."""
     run_dir = Path(run_dir)
@@ -84,7 +89,11 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     setup.append(f"Analysis type : {rec.get('analysis', 'not reached')}")
     setup.append(f"Material      : {rec.get('material', 'not reached')}")
     setup.append("Loads (as applied):")
-    setup += [f"  {_describe_load(l)}" for l in rec.get("loads", [])] or ["  none read"]
+    gravity = rec.get("gravity")
+    setup += [f"  {_describe_load(l)}" for l in rec.get("loads", [])] or [
+        "  none (the only load is gravity, below)" if gravity else "  none read"]
+    if gravity:
+        setup.append(f"Gravity        : {_describe_gravity(gravity)}")
     setup.append("Constraints (as applied):")
     setup += [f"  {c.get('target')}: dof {list(c.get('dof', []))}" for c in rec.get("constraints", [])] or ["  none read"]
     if rec.get("symmetry_plane"):

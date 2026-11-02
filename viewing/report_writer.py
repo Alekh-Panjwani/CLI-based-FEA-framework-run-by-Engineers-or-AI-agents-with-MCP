@@ -120,6 +120,16 @@ def _describe_load(entry: dict) -> str:
     return f"{entry['magnitude']:g} MPa pressure"
 
 
+def _describe_gravity(raw: Any) -> str | None:
+    """One line for the run's GRAVITY block (L1.2), or None when the run has none."""
+    if raw is None:
+        return None
+    from solving.gravity_options import parse_gravity
+    gravity = parse_gravity(raw)
+    direction = ", ".join(f"{v:.6g}" for v in gravity.unit_direction)
+    return f"direction ({direction}), g = {gravity.g:g} mm/s^2 (self-weight on the whole body)"
+
+
 # --------------------------------------------------------------------------- #
 # RUN SUMMARY
 # --------------------------------------------------------------------------- #
@@ -151,6 +161,14 @@ def _data_run_summary(project: str, run_name: str, run_dir: Path,
                 "applied_moment_Nmm": moment,
             })
 
+    gravity_text = _describe_gravity(getattr(run_config, "GRAVITY", None)) if run_config else None
+    if gravity_text is None:
+        load_count_text = f"{len(loads)} load(s)"
+    elif loads:
+        load_count_text = f"{len(loads)} load(s) + gravity"
+    else:
+        load_count_text = "gravity (self-weight)"      # never "0 load(s)" for a gravity-only run
+
     return {
         "data": {
             "project": project,
@@ -164,9 +182,10 @@ def _data_run_summary(project: str, run_name: str, run_dir: Path,
             ],
             "loads": load_entries,
             "eccentric_loads": eccentric_entries,
+            **({"gravity": gravity_text} if gravity_text is not None else {}),
         },
         "narrative": {
-            "headline": f"{run_name} - {len(constraints)} constraint(s), {len(loads)} load(s)"
+            "headline": f"{run_name} - {len(constraints)} constraint(s), {load_count_text}"
                        + (f", {len(eccentric_entries)} eccentric" if eccentric_entries else ""),
             "detail": "The configuration actually used for this run, read back from its own "
                      "run_config.py rather than re-typed, so it always matches what was solved.",
@@ -185,6 +204,8 @@ def _html_run_summary(section: dict[str, Any]) -> str:
         rows.append(f"<tr><th>Material</th><td>{html.escape(str(data['material']))}</td></tr>")
     if data.get("element_size_mm") is not None:
         rows.append(f"<tr><th>Element size</th><td>{data['element_size_mm']:g} mm</td></tr>")
+    if data.get("gravity"):
+        rows.append(f"<tr><th>Gravity</th><td>{html.escape(data['gravity'])}</td></tr>")
 
     parts = [f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>']
     parts += ['<table class="kv">', *rows, "</table>"]
