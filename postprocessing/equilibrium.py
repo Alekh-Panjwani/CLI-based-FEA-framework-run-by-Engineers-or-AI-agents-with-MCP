@@ -36,11 +36,12 @@ tells you nothing. The sum has to be taken over the constrained nodes alone,
 which is where the reactions actually live.
 """
 
+import math
 from typing import Any
 
 import numpy as np
 
-from core.logging_setup import get_logger
+from core.logging_setup import PipelineError, get_logger
 
 log = get_logger(__name__)
 
@@ -181,20 +182,209 @@ def reaction_moment_about_origin(
     return total
 
 
+def _vector3(value: Any, what: str) -> np.ndarray:
+    """A finite 3-vector, or a loud error naming what was malformed."""
+    try:
+        arr = np.asarray(value, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise PipelineError(f"Gravity metadata is malformed: {what} is not numeric.") from exc
+    if arr.shape != (3,) or not np.all(np.isfinite(arr)):
+        raise PipelineError(
+            f"Gravity metadata is malformed: {what} must be three finite numbers, got {value!r}."
+        )
+    return arr
+
+
+def validated_gravity(gravity: Any) -> dict[str, Any]:
+    """
+    Check the build_metadata["gravity"] record and return it with arrays.
+
+    Raises PipelineError (never skips) if it is not a dict, lacks a key, or has
+    a malformed vector: a gravity run whose body force cannot be read must not
+    quietly be checked as if there were none.
+    """
+    if not isinstance(gravity, dict):
+        raise PipelineError(
+            f"Gravity metadata is malformed: expected a dict, got {type(gravity).__name__}."
+        )
+    for key in ("weight", "centroid", "constrained_node_loads"):
+        if key not in gravity:
+            raise PipelineError(f"Gravity metadata is malformed: key '{key}' is missing.")
+    loads = gravity["constrained_node_loads"]
+    if not isinstance(loads, dict):
+        raise PipelineError("Gravity metadata is malformed: constrained_node_loads is not a dict.")
+    node_loads: dict[int, np.ndarray] = {}
+    for node, vec in loads.items():
+        try:
+            node_id = int(node)
+        except (TypeError, ValueError) as exc:
+            raise PipelineError(
+                f"Gravity metadata is malformed: node id {node!r} is not an integer."
+            ) from exc
+        node_loads[node_id] = _vector3(vec, f"the load of node {node_id}")
+    return {
+        "weight": _vector3(gravity["weight"], "weight"),
+        "centroid": _vector3(gravity["centroid"], "centroid"),
+        "node_loads": node_loads,
+    }
+
+
+def _vector_line(label: str, vec: np.ndarray, unit: str = "N", width: int = 26) -> str:
+    return (f"{label:<{width}} ({vec[0]:>12.4g}, {vec[1]:>12.4g}, {vec[2]:>12.4g}) {unit}")
+
+
+def _gravity_force_total(loads: list[dict[str, Any]]) -> tuple[np.ndarray, bool]:
+    """Sum of the force loads and whether a pressure load is present. A load of
+    any other kind is refused: the gravity path never skips what it cannot read."""
+    total = np.zeros(3)
+    has_pressure = False
+    for entry in loads:
+        kind = str(entry.get("type", "force")).lower()
+        if kind == "force":
+            total += _vector3(entry.get("vector"), "a force load's vector")
+        elif kind == "pressure":
+            has_pressure = True
+        else:
+            raise PipelineError(
+                f"Equilibrium check with gravity cannot read a load of type '{kind}'."
+            )
+    return total, has_pressure
+
+
+def _gravity_applied_moment(loads: list[dict[str, Any]], grav: dict[str, Any]) -> np.ndarray:
+    """cross(pilot_position, vector) over ALL force loads (eccentric or not),
+    plus cross(centroid, W), about the global origin."""
+    total = np.cross(grav["centroid"], grav["weight"])
+    for entry in loads:
+        position = _vector3(entry.get("pilot_position"), "a force load's pilot_position")
+        total = total + np.cross(position, _vector3(entry["vector"], "a force load's vector"))
+    return total
+
+
+
+def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correction,
+                   corrected, other_loads) -> list[str]:
+    """The gravity block and the moment check of a gravity run, appended after
+    the force report. New line labels do not start with "Applied load" or
+    "Residual" (viewing/report_writer.py parses those by label)."""
+    if "coordinates" not in parsed:
+        raise PipelineError(
+            "Gravity run: the result has no node coordinates, so the moment "
+            "check cannot be done. Refusing to skip it."
+        )
+    weight = grav["weight"]
+    lines = [
+        "",
+        "Gravity (body force)",
+        "Gravity acts on the whole body. Its weight W is part of the applied",
+        "load above, as its own term next to any other load.",
+        "",
+        _vector_line("Body force W", weight),
+        _vector_line("Other applied loads", other_loads),
+        _vector_line("Printed reaction", reaction),
+        _vector_line("Gravity load on held DOFs", correction),
+        _vector_line("Corrected reaction", corrected),
+        "CalculiX leaves the gravity load that sits directly on the held",
+        "node-DOFs out of the reaction it prints there. It is computed here from",
+        "the element shape functions and removed from the printed reaction; the",
+        "force balance above uses the corrected reaction.",
+    ]
+
+    coordinates = np.asarray(parsed["coordinates"], dtype=float)
+    correction_array = np.zeros_like(forces)
+    for node, vec in grav["node_loads"].items():
+        row = index_of.get(node)
+        if row is not None:
+            correction_array[row] = vec
+    corrected_forces = (forces - correction_array) * mask
+    reaction_moment = np.cross(coordinates, corrected_forces).sum(axis=0)
+    applied_moment = _gravity_applied_moment(loads, grav)
+    moment_total = applied_moment + reaction_moment
+    moment_residual = float(np.linalg.norm(moment_total))
+    applied_moment_magnitude = float(np.linalg.norm(applied_moment))
+    moment_tolerance = max(RELATIVE_TOLERANCE * applied_moment_magnitude, MOMENT_ABSOLUTE_FLOOR)
+    moment_balanced = moment_residual <= moment_tolerance
+    moment_fraction = (
+        moment_residual / applied_moment_magnitude if applied_moment_magnitude else 0.0
+    )
+
+    _, any_eccentric = applied_moment_about_origin(loads)
+    lines.append("")
+    if any_eccentric:
+        lines += [
+            "At least one load has an off-centroid pilot node, which introduces",
+            "a moment as well as a force. Gravity is present too, so the moment of",
+            "every force load and of the weight at the body centroid is checked,",
+            "about the global origin.",
+        ]
+    else:
+        c = grav["centroid"]
+        lines += [
+            "Gravity is present, so the moment is checked too: about the global",
+            f"origin, with the weight acting at the body centroid {c[0]:.4g}, {c[1]:.4g}, {c[2]:.4g} mm.",
+        ]
+    lines += [
+        "",
+        _vector_line("Applied moment (about origin)", applied_moment, "N*mm", 30),
+        _vector_line("Reaction moment", reaction_moment, "N*mm", 30),
+        _vector_line("Moment residual", moment_total, "N*mm", 30),
+        "The reaction moment is taken from the corrected reaction.",
+        "",
+    ]
+    if moment_balanced:
+        lines.append(
+            f"  MOMENT BALANCED - residual is {moment_fraction:.2%} of the applied moment."
+        )
+    else:
+        lines.append("  *** MOMENT DOES NOT BALANCE ***")
+        lines.append(
+            f"  Residual is {moment_fraction:.2%} of the applied moment, above the "
+            f"{RELATIVE_TOLERANCE:.1%} threshold."
+        )
+        lines.append("")
+        lines.append("  The moment of the loads and the weight is not being fully reacted.")
+        lines.append("  Usual causes are the same as for a force imbalance: check the tagged")
+        lines.append("  constraint faces before trusting this result.")
+
+    log.info(
+        "Gravity moment equilibrium: reaction %s vs applied %s N*mm, residual %.4g (%.3f%%) -> %s",
+        np.round(reaction_moment, 4), np.round(applied_moment, 4), moment_residual,
+        moment_fraction * 100.0, "balanced" if moment_balanced else "IMBALANCED",
+    )
+    return lines
+
+
 def check_equilibrium(
     parsed: dict[str, Any],
     node_sets: dict[str, list[int]],
     constraints: list[dict[str, Any]],
     loads: list[dict[str, Any]],
     manifest_tags: dict[str, dict[str, Any]],
+    gravity: dict[str, Any] | None = None,
 ) -> str:
     """
     Sum the reactions at the constrained nodes and compare to the applied load.
 
+    gravity: build_metadata["gravity"] of a gravity run, or None (every other
+    run: the output is then exactly what it was before gravity existed). With
+    gravity the body weight W joins the applied load as its own term; the
+    printed reaction is corrected by the gravity load that sits on the held
+    node-DOFs (CalculiX leaves it out of the reaction it prints there; the
+    SAME node-DOF mask as the reaction sum is used, each node-DOF once); and the
+    moment is checked about the origin whenever gravity is present. This check
+    cannot see a wrong density or g input: they scale W and the reaction alike.
+
     Returns:
         A report for the summary. Empty if reaction data is unavailable.
     """
+    grav = validated_gravity(gravity) if gravity is not None else None
+
     if "nodal_force" not in parsed:
+        if grav is not None:
+            raise PipelineError(
+                "Gravity run: the result has no nodal forces, so the equilibrium "
+                "check cannot be done. Refusing to skip it."
+            )
         return ""
 
     node_ids = parsed["node_ids"]
@@ -224,11 +414,33 @@ def check_equilibrium(
         per_constraint.append((name, contribution, len(rows)))
 
     if not per_constraint:
+        if grav is not None:
+            raise PipelineError(
+                "Gravity run: no constrained node was found in the result, so the "
+                "equilibrium check cannot be done. Refusing to skip it."
+            )
         return ""
 
     reaction = (forces * mask).sum(axis=0)
+    reaction_for_balance = reaction
 
-    applied, how = applied_resultant(loads, manifest_tags)
+    gravity_correction = None
+    applied_force_total = None
+    if grav is not None:
+        # The gravity load on the held node-DOFs: the same boolean mask as the
+        # reaction sum, so each node-DOF counts once whatever the entries are.
+        correction_array = np.zeros_like(forces)
+        for node, vec in grav["node_loads"].items():
+            row = index_of.get(node)
+            if row is not None:
+                correction_array[row] = vec
+        gravity_correction = (correction_array * mask).sum(axis=0)
+        reaction_for_balance = reaction - gravity_correction
+        applied_force_total, has_pressure = _gravity_force_total(loads)
+        applied = applied_force_total + grav["weight"]
+        how = "exact"
+    else:
+        applied, how = applied_resultant(loads, manifest_tags)
 
     lines = [
         "",
@@ -250,6 +462,16 @@ def check_equilibrium(
                 f"{total[2]:>12.4g}) N   over {count} nodes"
             )
 
+    if grav is not None and has_pressure:
+        lines += [
+            "",
+            "Force and moment balance not checked: gravity is combined with a pressure",
+            "load, and a pressure resultant's direction cannot be vouched for, so it",
+            "cannot be added to the signed body weight. The reactions above are",
+            "reported without a comparison.",
+        ]
+        return "\n".join(lines)
+
     if applied is None:
         lines += [
             "",
@@ -267,7 +489,7 @@ def check_equilibrium(
     tolerance = max(RELATIVE_TOLERANCE * applied_magnitude, ABSOLUTE_FLOOR)
 
     if how == "exact":
-        residual = reaction + applied
+        residual = reaction_for_balance + applied
         residual_magnitude = float(np.linalg.norm(residual))
         lines.append(
             f"{'Residual':<26} "
@@ -312,9 +534,14 @@ def check_equilibrium(
 
     log.info(
         "Equilibrium: reaction %s vs applied %s, residual %.4g N (%.3f%%) -> %s",
-        np.round(reaction, 4), np.round(applied, 4), residual_magnitude,
+        np.round(reaction_for_balance, 4), np.round(applied, 4), residual_magnitude,
         fraction * 100.0, "balanced" if balanced else "IMBALANCED",
     )
+
+    if grav is not None:
+        lines += _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction,
+                                gravity_correction, reaction_for_balance, applied_force_total)
+        return "\n".join(lines)
 
     applied_moment, any_eccentric = applied_moment_about_origin(loads)
     if any_eccentric:
