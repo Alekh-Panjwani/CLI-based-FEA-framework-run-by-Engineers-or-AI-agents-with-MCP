@@ -565,7 +565,8 @@ def _html_symmetry(section: dict[str, Any] | None) -> str:
 # KEY NUMBERS
 # --------------------------------------------------------------------------- #
 
-def _data_key_numbers(results_dir: Path, material: dict[str, Any] | None) -> dict[str, Any]:
+def _data_key_numbers(results_dir: Path, material: dict[str, Any] | None,
+                      run_dir: Path | None = None) -> dict[str, Any]:
     from postprocessing import frd_parser
 
     data: dict[str, Any] = {}
@@ -576,6 +577,15 @@ def _data_key_numbers(results_dir: Path, material: dict[str, Any] | None) -> dic
         data["max_displacement_mm"] = float(parsed["disp_magnitude"].max())
         if "mises" in parsed:
             data["max_von_mises_mpa"] = float(parsed["mises"].max())
+        if "strain_eq" in parsed:
+            # O1.1: only when the run asked for strain (ANALYSIS "strain"); a run without it has no
+            # such keys, so its report data are exactly as before.
+            from viewing import fields as field_catalogue
+            from viewing.quick_view import run_is_nlgeom
+            nlgeom = run_is_nlgeom(Path(run_dir)) if run_dir is not None else False
+            data["max_equivalent_strain"] = float(parsed["strain_eq"].max())
+            data["max_abs_strain_xx"] = float(abs(parsed["strain"][:, 0]).max())
+            data["strain_kind"] = field_catalogue.strain_kind_label(nlgeom)
 
     summary_text = _read_text(run_layout.results_summary_file(results_dir))
     if summary_text:
@@ -635,6 +645,9 @@ def _html_key_numbers(section: dict[str, Any]) -> str:
     if data.get("max_von_mises_clean_mpa") is not None:
         rows.append(f"<tr><th>Max von Mises (clean, away from constraints)</th>"
                     f"<td>{data['max_von_mises_clean_mpa']:.6g} MPa</td></tr>")
+    if "max_equivalent_strain" in data:
+        rows.append(f"<tr><th>Max equivalent strain (von Mises, nu_eff 0.5; {html.escape(data['strain_kind'])})</th>"
+                    f"<td>{data['max_equivalent_strain']:.6g}</td></tr>")
     plasticity = data.get("plasticity")
     if plasticity is not None and plasticity.get("max_peeq") is not None:
         rows.append(
@@ -1334,7 +1347,7 @@ def build_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
         elif key == "checks":
             section = data_fn(results_dir)
         elif key == "key_numbers":
-            section = data_fn(results_dir, material)
+            section = data_fn(results_dir, material, run_dir)
         elif key == "symmetry":
             section = data_fn(results_dir)
         elif key == "convergence":
