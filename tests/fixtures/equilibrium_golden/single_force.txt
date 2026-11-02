@@ -1,0 +1,16 @@
+
+EQUILIBRIUM
+------------------------------------------------------------
+Whatever load goes in must come back out through the constraints.
+This check needs no reference answer, so it works on a part that has
+none.
+
+Reaction at constraints    (           0,           10,            0) N
+  Each node contributes only the directions it is actually held in.
+Applied load               (           0,          -10,            0) N
+Residual                   (           0,            0,            0) N
+
+  BALANCED - residual is 0.00% of the applied load.
+  The load is being reacted where it should be. This is a necessary
+  check, not a sufficient one: a balanced model can still have too
+  coarse a mesh or the wrong material.

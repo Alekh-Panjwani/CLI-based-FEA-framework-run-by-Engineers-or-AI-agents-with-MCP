@@ -1,0 +1,31 @@
+
+EQUILIBRIUM
+------------------------------------------------------------
+Whatever load goes in must come back out through the constraints.
+This check needs no reference answer, so it works on a part that has
+none.
+
+Reaction at constraints    (           0,            4,           10) N
+  Each node contributes only the directions it is actually held in.
+Applied load               (           0,           -4,          -10) N
+Residual                   (           0,            0,            0) N
+
+  BALANCED - residual is 0.00% of the applied load.
+  The load is being reacted where it should be. This is a necessary
+  check, not a sufficient one: a balanced model can still have too
+  coarse a mesh or the wrong material.
+
+At least one load has an off-centroid pilot node, which introduces
+a moment as well as a force. Checked the same way as force above,
+about the global origin.
+
+Applied moment (about origin)  (          -7,           20,            0) N*mm
+Reaction moment                (           5,          -20,            8) N*mm
+Moment residual                (          -2,            0,            8) N*mm
+
+  *** MOMENT DOES NOT BALANCE ***
+  Residual is 38.92% of the applied moment, above the 0.5% threshold.
+
+  An eccentric load's moment is not being fully reacted. Usual
+  causes are the same as for a force imbalance: check the tagged
+  constraint faces before trusting this result.
