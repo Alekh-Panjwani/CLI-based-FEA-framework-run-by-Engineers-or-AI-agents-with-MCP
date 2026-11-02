@@ -651,8 +651,68 @@ def _same_entries(old: Any, new: Any) -> bool:
     return True
 
 
+_GRAVITY_UNCHANGED = object()
+"""patch_setup_values default for `gravity`: the GRAVITY block is not part of this patch and is
+left exactly as it is (every caller written before the guided gravity question)."""
+
+
+def same_gravity(a: Any, b: Any) -> bool:
+    """True when two raw GRAVITY values (dict or None) mean the same gravity: both absent, or
+    the same direction (compared as unit vectors) and the same g, each read through
+    parse_gravity - so a block with no "g" equals one with g = 9810, and [0, -2, 0] equals
+    [0, -1, 0]. A malformed value raises PipelineError."""
+    from solving.gravity_options import parse_gravity
+    first, second = parse_gravity(a), parse_gravity(b)
+    if first is None or second is None:
+        return first is None and second is None
+    return first.unit_direction == second.unit_direction and first.g == second.g
+
+
+def _patch_gravity(text: str, gravity: dict | None) -> PatchResult:
+    """Insert, replace or remove the GRAVITY block in `text` (the caller has checked that the
+    value changes). Insert: where render_config() writes it, after SYMMETRY_PLANE and its
+    docstring if there is one, else after LOADS. Replace: the assignment only. Remove: the
+    assignment, its blank line before, and its docstring when that is the generated one."""
+    from tagging import setup_run
+
+    tree = ast.parse(text)
+    node = _find_assignment(tree, "GRAVITY")
+    if node is None:
+        if gravity is None:
+            return PatchResult(True, new_text=text)
+        anchor = None
+        plane = _find_assignment(tree, "SYMMETRY_PLANE")
+        if plane is not None:
+            doc_start, doc_end = _find_following_docstring(tree, plane)
+            anchor = doc_end if doc_start is not None else plane.end_lineno
+        else:
+            loads_node = _find_assignment(tree, "LOADS")
+            if loads_node is None:
+                return PatchResult(False, reason="LOADS is not defined in this file.")
+            anchor = loads_node.end_lineno
+        if not text.endswith("\n"):
+            text += "\n"
+        return PatchResult(True, new_text=_splice(
+            text, anchor + 1, anchor, ["", *setup_run._gravity_lines(gravity)]))
+    if not isinstance(node.value, ast.Dict):
+        return PatchResult(False, reason="GRAVITY is not a plain dictionary literal - edit it by hand.")
+    if gravity is not None:
+        return PatchResult(True, new_text=_splice(
+            text, node.lineno, node.end_lineno, setup_run._gravity_lines(gravity)[:1]))
+    doc_start, doc_end = _find_following_docstring(tree, node)
+    generated = False
+    if doc_start is not None:
+        following = tree.body[tree.body.index(node) + 1]
+        generated = following.value.value.startswith("Self-weight: a body load on the whole part")
+    end = doc_end if generated else node.end_lineno
+    lines = text.splitlines(keepends=True)
+    start = node.lineno - 1 if node.lineno >= 2 and lines[node.lineno - 2].strip() == "" else node.lineno
+    return PatchResult(True, new_text=_splice(text, start, end, []))
+
+
 def patch_setup_values(source: str, material: str, constraints: list[dict], loads: list[dict],
-                       symmetry_plane: str | None, analysis: dict | None) -> PatchResult:
+                       symmetry_plane: str | None, analysis: dict | None,
+                       gravity: Any = _GRAVITY_UNCHANGED) -> PatchResult:
     """
     The guided "Edit this run's values" writes through this: only the top-level assignments
     whose VALUE changed are replaced, each by the exact text render_config() would write for it;
@@ -663,6 +723,12 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
     A changed value whose assignment is not in the shape the patcher knows is refused, with the
     reason, and nothing is written. The result is verified by re-importing it: every intended
     value equal exactly, every other top-level name unchanged.
+
+    gravity: the new GRAVITY value ({"direction": [...], "g": ...} or None for none). Added after
+    LOADS (and after SYMMETRY_PLANE, where render_config() puts it), replaced in place (only the
+    assignment: its docstring and comments stay) or removed together with its docstring when
+    that is the usual generated one. Compared through parse_gravity, so a block without "g" or
+    with another way of writing the same direction counts as unchanged. Left alone when not given.
     """
     import tempfile
     from tagging import setup_run
@@ -727,6 +793,20 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
                 start = node.lineno - 1 if lines[node.lineno - 2].strip() == "" else node.lineno
                 text = _splice(text, start, doc_end, [])
 
+    if gravity is not _GRAVITY_UNCHANGED:
+        try:
+            gravity_changed = not same_gravity(getattr(old, "GRAVITY", None), gravity)
+            if gravity is not None:
+                from solving.gravity_options import parse_gravity
+                parse_gravity(gravity)
+        except PipelineError as exc:
+            return PatchResult(False, reason=f"GRAVITY is not valid ({exc}).")
+        if gravity_changed:
+            result = _patch_gravity(text, gravity)
+            if not result.ok:
+                return result
+            text = result.new_text
+
     if not _same_value(old_analysis, new_analysis):
         result = patch_analysis(text, analysis)
         if not result.ok:
@@ -739,10 +819,17 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
         return PatchResult(False, reason=f"Internal error: patched file failed to load ({exc}).")
     intended = {"MATERIAL": material, "CONSTRAINTS": constraints, "LOADS": loads,
                 "SYMMETRY_PLANE": symmetry_plane or None, "ANALYSIS": new_analysis}
+    if gravity is not _GRAVITY_UNCHANGED:
+        intended["GRAVITY"] = gravity
     for name, value in intended.items():
         got = getattr(patched, name, None)
         if name in ("CONSTRAINTS", "LOADS"):
             same = _same_entries(got, value)
+        elif name == "GRAVITY":
+            try:
+                same = same_gravity(got, value)         # through parse_gravity, never ==
+            except PipelineError:
+                same = False
         elif name == "ANALYSIS":
             same = _same_value(got, value)
         else:
