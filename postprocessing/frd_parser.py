@@ -178,6 +178,16 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
             .astype(np.float64).reshape(-1)
         )
 
+    # O1.1: total strain, present only when the run asked for it (ANALYSIS "strain" puts E on the
+    # element file; CalculiX writes the block as TOSTRAIN with components EXX EYY EZZ EXY EYZ EZX,
+    # the order of the STRESS block, MEASURED on a real solve). Absent for every other run, whose
+    # parsed results stay exactly as they were.
+    strain_sets = result.get_result_sets_by(entity=enums.EFrdEntities.TOSTRAIN)
+    if strain_sets:
+        strain = strain_sets[-1].get_values_by_ids(node_ids.tolist()).astype(np.float64)
+        parsed["strain"] = strain
+        parsed["strain_eq"] = equivalent_strain(strain)
+
     log.info(
         "Parsed %d nodes. Max displacement magnitude %.6g mm%s",
         len(node_ids),
@@ -185,6 +195,26 @@ def parse_frd(frd_path: Path) -> dict[str, Any]:
         f", max von Mises {float(parsed['mises'].max()):.6g} MPa" if "mises" in parsed else "",
     )
     return parsed
+
+
+def equivalent_strain(strain: np.ndarray) -> np.ndarray:
+    """
+    Equivalent (von Mises) total strain per node from the (n, 6) tensor components
+    [XX, YY, ZZ, XY, YZ, ZX] (tensor shear components, as CalculiX writes them):
+
+        eps_eq = sqrt(2/3 * e_dev : e_dev),   e_dev = e - tr(e)/3 * I
+
+    This is the von Mises equivalent strain with an effective Poisson ratio of 0.5 (the
+    incompressible, plastic-flow convention): it needs no material constant, it equals the axial
+    strain for a uniaxial incompressible state, and for an elastic uniaxial bar it is
+    2/3 * (1 + nu) * eps_xx. It is NOT ccx2paraview's E_Mises, which applies the STRESS formula to
+    the strain (no 2/3, i.e. (1 + nu) * eps_xx for the same bar).
+    """
+    e = np.asarray(strain, dtype=np.float64)
+    mean = (e[:, 0] + e[:, 1] + e[:, 2]) / 3.0
+    dev_sq = ((e[:, 0] - mean) ** 2 + (e[:, 1] - mean) ** 2 + (e[:, 2] - mean) ** 2
+              + 2.0 * (e[:, 3] ** 2 + e[:, 4] ** 2 + e[:, 5] ** 2))
+    return np.sqrt(2.0 / 3.0 * dev_sq)
 
 
 def save_results(parsed: dict[str, Any], results_dir: Path,
