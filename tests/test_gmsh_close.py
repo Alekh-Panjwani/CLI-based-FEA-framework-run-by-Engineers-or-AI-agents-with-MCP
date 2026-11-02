@@ -154,7 +154,7 @@ class SetupClosesGmshTests(unittest.TestCase):
         run_dir.mkdir(parents=True)
         builder.install_tags(run_dir)
         run_layout.config_file(run_dir).write_text(BASE_CONFIG, encoding="utf-8")
-        self.setup("", "", "", "", "", "", "", "", "2", "", run_name="r1", edit=True)
+        self.setup("", "", "", "", "", "", "", "", "", "2", "", run_name="r1", edit=True)
         self.assert_closed()
 
     def test_a_window_that_was_already_open_is_left_alone(self):

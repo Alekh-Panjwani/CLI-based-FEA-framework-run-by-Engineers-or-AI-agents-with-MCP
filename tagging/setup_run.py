@@ -24,7 +24,7 @@ from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
 from solving import analysis_options
-from solving.gravity_options import has_any_load
+from solving.gravity_options import gravity_validation_refusal, has_any_load, parse_gravity
 from tagging import fingerprint
 from tagging import run_record
 
@@ -55,13 +55,17 @@ def _geometry_opener(project_dir: Path):
     return open_geometry
 
 
-def ask_choice(question: str, options: list[tuple[str, str]], default: int = 1) -> str:
+def ask_choice(question: str, options: list[tuple[str, str]], default: int | None = 1) -> str:
     """
     Ask a numbered multiple-choice question and return the chosen key.
 
     The label is accepted as well as the number. Asked which axis a force acts
     along, typing "x" is the obvious thing to do, and being told to use a number
     instead is a small insult from a tool that clearly understood.
+
+    default=None offers no default: Enter is refused and the question is asked again
+    (used where a guessed answer would be a confident wrong result, e.g. which way
+    gravity points).
     """
     def show() -> None:
         print()
@@ -72,9 +76,14 @@ def ask_choice(question: str, options: list[tuple[str, str]], default: int = 1) 
 
     show()
     while True:
-        answer = prompts.read_answer(f"  > [{default}] ", reader=_reader,
-                                     geometry=_chain_geometry, redraw=show)
+        answer = prompts.read_answer(
+            f"  > [{default}] " if default is not None else "  > ", reader=_reader,
+            geometry=_chain_geometry, redraw=show)
         if not answer:
+            if default is None:
+                print(f"      Enter 1 to {len(options)}, or the name of an option "
+                      f"(there is no default).")
+                continue
             return options[default - 1][0]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
             return options[int(answer) - 1][0]
@@ -481,12 +490,21 @@ def _existing_defaults_for_tag(run_config, tag_name: str) -> dict[str, Any] | No
     return None
 
 
+def _gravity_text(gravity: dict | None) -> str:
+    """One short phrase for a GRAVITY dict in the guided summary ("none" when absent)."""
+    if gravity is None:
+        return "none"
+    direction = ", ".join(f"{float(v):g}" for v in gravity["direction"])
+    return f"direction ({direction}), g = {float(gravity.get('g', 9810.0)):g} mm/s^2"
+
+
 def _build_change_summary(
     old_material: str,
     old_constraints: list[dict], old_loads: list[dict],
     new_material: str,
     new_constraints: list[dict], new_loads: list[dict],
     old_symmetry_plane: str | None = None, new_symmetry_plane: str | None = None,
+    old_gravity: dict | None = None, new_gravity: dict | None = None,
 ) -> list[str]:
     """
     Compare an edit's old and new values, returning only the lines that
@@ -506,6 +524,11 @@ def _build_change_summary(
         lines.append(
             f"  symmetry              {old_symmetry_plane or 'none'} -> "
             f"{new_symmetry_plane or 'none'}"
+        )
+    from tagging import config_patch
+    if not config_patch.same_gravity(old_gravity, new_gravity):
+        lines.append(
+            f"  gravity               {_gravity_text(old_gravity)} -> {_gravity_text(new_gravity)}"
         )
 
     def describe(entry):
@@ -974,15 +997,13 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         run_layout.require_current_layout(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         existing_config = load_config_module(existing_path, "existing_run_config")
-        if getattr(existing_config, "GRAVITY", None) is not None:
-            # TEMPORARY (L1.2 Session A): the guided questions know nothing of gravity, so
-            # the "no loads" check and the summary would misreport this run. Stop before any
-            # question, with the file untouched. Removed in Session B (the menu path).
+        try:
+            parse_gravity(getattr(existing_config, "GRAVITY", None))
+        except PipelineError as exc:
             raise PipelineError(
-                "TEMPORARY (L1.2 Session A): runs with GRAVITY cannot be edited through guided "
-                "setup yet; menu path pending Session B. Edit run_config.py by hand, or copy "
-                "the run with 'Copy a run'. Nothing was written."
-            )
+                f"GRAVITY in {existing_path} is not valid ({exc}) - fix it by hand before "
+                f"editing this run. Nothing was written."
+            ) from exc
         # Read BEFORE any question is asked: an unsafe block stops the edit
         # here, with the file untouched, rather than after a full session.
         carried = _extract_validation(existing_path)
@@ -1126,6 +1147,99 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     def current_run_name() -> str:
         return run_name if run_name is not None else state["run_name"]
 
+    def current_gravity() -> dict | None:
+        """The run's gravity as answered ({"direction": [...], "g": ...}) or None."""
+        if state.get("gravity_use") != "yes":
+            return None
+        return {"direction": list(state["gravity_dir"]), "g": float(state["gravity_g"])}
+
+    def current_gravity_options():
+        return parse_gravity(current_gravity())
+
+    # ---------------------------------------------------------------- gravity
+    # Three chain steps (the yes/no, the direction, g) so that "/b" steps back one question at a
+    # time, as it does for the questions of a tag; the run-level question stands outside the
+    # per-entity chain, after every tag has been asked and before the "no loads" check.
+    existing_gravity = getattr(existing_config, "GRAVITY", None) if existing_config else None
+    gravity_axes = [
+        (f"{sign}{axis}", [(1 if sign == "+" else -1) if k == index else 0 for k in range(3)])
+        for index, axis in enumerate("xyz") for sign in ("+", "-")
+    ]
+
+    def previous_gravity():
+        """The earlier answer if there is one (stepping back), else the file's, else None."""
+        if "gravity_use" in state:
+            return current_gravity()
+        return existing_gravity
+
+    def gravity_use_step(_state: dict):
+        print()
+        print("      Self-weight is a load on the whole part; it needs the material's density.")
+        state["gravity_use"] = ask_choice(
+            "Include the part's own weight (gravity)?",
+            [("no", "No"), ("yes", "Yes - the part's own weight acts on it")],
+            default=2 if previous_gravity() is not None else 1,
+        )
+
+    def gravity_direction_step(_state: dict):
+        if state.get("gravity_use") != "yes":
+            return prompts.SKIP
+        before = state.get("gravity_dir")
+        if before is None and existing_gravity is not None:
+            before = list(existing_gravity["direction"])
+        options = [(name, f"{name}  (the part is pulled toward {name})") for name, _ in gravity_axes]
+        default = None
+        keep = None
+        if before is not None:
+            norm = sum(float(c) ** 2 for c in before) ** 0.5
+            unit = [float(c) / norm for c in before]
+            match = [i for i, (_, vec) in enumerate(gravity_axes)
+                     if all(abs(unit[k] - vec[k]) < 1e-12 for k in range(3))]
+            if match:
+                default = match[0] + 1
+            else:
+                keep = list(before)
+                options.append(("keep", "Keep the direction already in the file ("
+                                + ", ".join(f"{float(v):g}" for v in keep) + ")"))
+                default = len(options)
+        print()
+        print("      Which way does the part fall? Check this against YOUR model's axes -")
+        print("      there is no default for a new run, because a guessed direction would")
+        print("      give a confident wrong result.")
+        choice = ask_choice("Which direction does gravity act in?", options, default=default)
+        state["gravity_dir"] = keep if choice == "keep" else dict(gravity_axes)[choice]
+
+    def gravity_g_step(_state: dict):
+        if state.get("gravity_use") != "yes":
+            return prompts.SKIP
+        default = state.get("gravity_g")
+        if default is None:
+            default = (existing_gravity or {}).get("g", 9810.0)
+        while True:
+            g = ask_number(
+                "Gravity g in mm/s^2 (standard gravity is 9810, NOT 9.81)",
+                default=default, allow_negative=False)
+            try:
+                parse_gravity({"direction": state["gravity_dir"], "g": float(g)})
+            except PipelineError as exc:
+                print(f"      {exc}")
+                continue
+            break
+        state["gravity_g"] = float(g)
+
+    def gravity_validation_step(_state: dict):
+        if carried is None:
+            return prompts.SKIP
+        _constraints, loads = collect()
+        refusal = gravity_validation_refusal(carried[1], current_gravity_options(), loads)
+        if refusal:
+            raise PipelineError(
+                f"{refusal} (A guided edit keeps the VALIDATION block unchanged: edit "
+                f"VALIDATION in run_config.py by hand first, or keep the gravity setting.) "
+                f"Nothing was written."
+            )
+        return prompts.SKIP
+
     def check_roles_step(_state: dict):
         constraints, loads = collect()
         if not constraints:
@@ -1134,10 +1248,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 "solver will report a singular stiffness matrix. At least one entity must "
                 "be held."
             )
-        # The shared predicate (solving.gravity_options.has_any_load). The guided
-        # setup has no gravity question yet, so gravity is None here; passing the
-        # value is TODO(L1.2 B) with the menu path.
-        if not has_any_load(loads, None):
+        # The shared predicate (solving.gravity_options.has_any_load): gravity counts.
+        if not has_any_load(loads, current_gravity_options()):
             raise PipelineError(
                 "No loads were set. With nothing pushing on it, every displacement would "
                 "be zero."
@@ -1155,6 +1267,22 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         state["material"] = ask_choice(
             "Which material?", [(m, m) for m in available], default=default,
         )
+
+    def gravity_material_step(_state: dict):
+        """Asked after BOTH the gravity answer and the material: a gravity run needs a
+        material with a density (load_material also refuses an out-of-range one, e.g. the
+        kg/m^3 figure 7850), and gravity cannot be combined with a pressure load."""
+        gravity = current_gravity_options()
+        if gravity is None:
+            return prompts.SKIP
+        try:
+            material_loader.require_density(material_loader.load_material(state["material"]))
+            _constraints, loads = collect()
+            analysis_options.refuse_unsupported(
+                analysis_options.parse_analysis(None), loads, current_symmetry_plane(), gravity)
+        except PipelineError as exc:
+            raise PipelineError(f"{exc} Nothing was written.") from exc
+        return prompts.SKIP
 
     # ------------------------------------------------------------ symmetry
     symmetry_options = [
@@ -1217,9 +1345,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 analysis_options.check_material_matches_analysis(
                     plastic_options, material, True
                 )
-                # TODO(L1.2 B): pass the run's gravity as a 4th argument once the guided
-                # setup carries it (refuse_unsupported already accepts it).
-                analysis_options.refuse_unsupported(plastic_options, loads, symmetry_plane)
+                analysis_options.refuse_unsupported(
+                    plastic_options, loads, symmetry_plane, current_gravity_options())
             except PipelineError as exc:
                 raise PipelineError(f"{exc} Nothing was written.") from exc
             state["nlgeom"] = nlgeom_choice
@@ -1238,7 +1365,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             candidate = {"nlgeom": True, "max_increments": _carried_max_increments(existing_analysis, 100)}
             try:
                 analysis_options.refuse_unsupported(
-                    analysis_options.parse_analysis(candidate), loads, symmetry_plane
+                    analysis_options.parse_analysis(candidate), loads, symmetry_plane,
+                    current_gravity_options()
                 )
             except PipelineError as exc:
                 print()
@@ -1274,6 +1402,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print(f"  {'material':<20} {material}")
         if symmetry_plane:
             print(f"  {'symmetry':<20} {symmetry_plane} plane")
+        if current_gravity() is not None:
+            print(f"  {'gravity':<20} {_gravity_text(current_gravity())}  (self-weight)")
         if analysis and analysis.get("plasticity"):
             print(f"  {'plasticity':<20} yes (curve from the material)")
         if analysis and analysis.get("nlgeom"):
@@ -1297,6 +1427,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 new_loads=loads,
                 old_symmetry_plane=existing_plane,
                 new_symmetry_plane=symmetry_plane,
+                old_gravity=existing_gravity,
+                new_gravity=current_gravity(),
             )
             print()
             if change_lines:
@@ -1315,6 +1447,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                     print(f"  WARNING: {warning}")
                     print("  The VALIDATION block was not changed; edit it by hand if the")
                     print("  new load is intended.")
+                from solving.gravity_options import GRAVITY_VALIDATION_CASES
+                if (isinstance(carried[1], dict)
+                        and str(carried[1].get("case", "")).lower() in GRAVITY_VALIDATION_CASES
+                        and not config_patch.same_gravity(existing_gravity, current_gravity())):
+                    print("  WARNING: this run carries a self-weight VALIDATION case, which reads")
+                    print("  the run's own gravity; the changed gravity is what it will check")
+                    print("  against (it refuses after the solve if the new direction does not")
+                    print("  fit the case - the bar axis for a hanging bar, across it for a")
+                    print("  cantilever).")
         return prompts.SKIP
 
     def overwrite_step(_state: dict):
@@ -1341,8 +1482,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     for name, entry in sorted(entries.items()):
         tag_defaults = _existing_defaults_for_tag(existing_config, name) if existing_config else None
         steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines)
-    steps += [check_roles_step, material_step, symmetry_step, nlgeom_step,
-              summary_step, overwrite_step, confirm_step]
+    steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
+              check_roles_step, material_step, gravity_material_step,
+              symmetry_step, nlgeom_step, summary_step, overwrite_step, confirm_step]
     prompts.run_chain(steps, state)
 
     constraints, loads = collect()
@@ -1366,7 +1508,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         from tagging import config_patch
         existing_text = config_path.read_bytes().decode("utf-8")
         patched = config_patch.patch_setup_values(
-            existing_text, material, constraints, loads, symmetry_plane, analysis)
+            existing_text, material, constraints, loads, symmetry_plane, analysis,
+            gravity=current_gravity())
         if not patched.ok:
             raise PipelineError(f"{patched.reason} Nothing was written.")
         rendered = patched.new_text
@@ -1375,6 +1518,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             material, constraints, loads, project, run_name,
             symmetry_plane=symmetry_plane, analysis=analysis,
             validation_source=carried[0] if carried else None,
+            gravity=current_gravity(),
         )
 
     if tags_choice == "replicate":

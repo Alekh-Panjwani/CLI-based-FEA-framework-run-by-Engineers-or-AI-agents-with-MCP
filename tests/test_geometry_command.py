@@ -35,11 +35,11 @@ UNCHANGED_HINT = "/b back      /q quit"
 
 # "Edit this run's values", every question kept, then "Overwrite it?" yes, "Write it?" yes.
 # The order: FIXED_END role, LOAD_FACE role, force axis, force (a typed number), through,
-# material, symmetry, large deflection, overwrite, write.
-EDIT = [""] * 8 + ["2", ""]
-EDIT_FORCE, EDIT_SYMMETRY = 3, 6
+# gravity (yes/no), material, symmetry, large deflection, overwrite, write.
+EDIT = [""] * 9 + ["2", ""]
+EDIT_FORCE, EDIT_SYMMETRY = 3, 7
 # "Set up a new run": name, where the tags come from, then as in tests.test_setup_step_back.
-NEW_NAME, NEW_FORCE, NEW_SYMMETRY = 0, 5, 10
+NEW_NAME, NEW_FORCE, NEW_SYMMETRY = 0, 5, 11
 
 
 def with_g(answers, *before):

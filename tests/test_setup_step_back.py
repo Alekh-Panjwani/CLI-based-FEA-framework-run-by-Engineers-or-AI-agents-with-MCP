@@ -27,10 +27,10 @@ from tests.test_edit_run_validation import BASE_CONFIG, VALIDATION_TEXT
 
 # A new run is asked its name first, then where its tags come from (Enter =
 # replicate the previous run's tags). Then FIXED_END role, then LOAD_FACE: role,
-# axis, force, through, offset axis, offset distance; then material (ss304 is
-# number 6), symmetry, large deflection, "Write this configuration?".
+# axis, force, through, offset axis, offset distance; then the gravity question (1 = no);
+# then material (ss304 is number 6), symmetry, large deflection, "Write this configuration?".
 PRELUDE = ["my_run", ""]
-STRAIGHT = PRELUDE + ["1", "3", "2", "-300", "2", "1", "5", "6", "1", "1", "1"]
+STRAIGHT = PRELUDE + ["1", "3", "2", "-300", "2", "1", "5", "1", "6", "1", "1", "1"]
 
 # The same final answers, reached with detours: a wrong answer corrected by
 # stepping back across a sub-question, and a step back across the boundary
@@ -49,6 +49,7 @@ STEPPED = PRELUDE + [
     "2", "-300",        # corrected axis and force
     "",                 # through: Enter keeps the earlier answer (offset)
     "1", "5",           # offset axis x, distance 5
+    "1",                # gravity: no
     "6", "1", "1",      # material, symmetry, large deflection
     "/b", "/b",         # large deflection -> symmetry -> material
     "6", "1", "1",      # material again (ss304 shown as default), symmetry, nlgeom
@@ -87,7 +88,7 @@ class NewSetupStepBackTests(SetupFixture):
         return path, out.getvalue()
 
     def test_the_large_deflection_question_names_geometric_nonlinearity(self):
-        yes = PRELUDE + ["1", "3", "2", "-300", "1", "6", "1", "2", "1"]
+        yes = PRELUDE + ["1", "3", "2", "-300", "1", "1", "6", "1", "2", "1"]
         path, text = self.run_setup(yes)
         self.assertIn("2. Yes - Geometric Nonlinearity - the part bends or rotates enough "
                       "that its shape changes noticeably", text)
@@ -143,7 +144,7 @@ class NewSetupStepBackTests(SetupFixture):
 
     def test_the_offset_note_is_logged_once_the_run_is_written(self):
         project = self.make_project()
-        answers = ["big", ""] + ["1", "3", "2", "-300", "2", "1", "5000", "6", "1", "1", "1"]
+        answers = ["big", ""] + ["1", "3", "2", "-300", "2", "1", "5000", "1", "6", "1", "1", "1"]
         with typed(*answers):
             setup_run.setup_run(project)
         self.assertIn("NOTE:", run_layout.setup_log_file(run_layout.run_root(project, "big")).read_text())
@@ -160,7 +161,7 @@ class NewSetupStepBackTests(SetupFixture):
         answers = ["x", ""] + ["1", "3", "2", "-300", "2", "1", "5",
                    "/b", "/b", "/b", "/b", "/b", "/b",      # back to LOAD_FACE role
                    "1",                                       # fixed instead
-                   "6", "1", "1", "1"]
+                   "1", "6", "1", "1", "1"]
         with typed(*answers):
             try:
                 setup_run.setup_run(project)
@@ -202,10 +203,11 @@ class EditStepBackTests(SetupFixture):
             BASE_CONFIG + "\n" + VALIDATION_TEXT + "\n", encoding="utf-8")
         return project, run_layout.config_file(run_dir)
 
-    # FIXED_END role, LOAD_FACE role, axis, force, through, material,
+    # FIXED_END role, LOAD_FACE role, axis, force, through, gravity (yes/no), material,
     # symmetry, large deflection, "Overwrite it?" (2 = yes), write (1).
-    PLAIN = ["", "", "", "", "", "", "", "", "2", ""]
-    DETOUR = ["", "/b", "", "", "/b", "", "", "", "/b", "", "", "", "", "", "2", "/b", "2", ""]
+    PLAIN = ["", "", "", "", "", "", "", "", "", "2", ""]
+    # the "/b" at the material question steps back across the gravity question (not over it)
+    DETOUR = ["", "/b", "", "", "/b", "", "", "", "/b", "", "", "", "/b", "", "", "", "", "2", "/b", "2", ""]
 
     def edit(self, answers):
         project, config = self.make_edit_project()

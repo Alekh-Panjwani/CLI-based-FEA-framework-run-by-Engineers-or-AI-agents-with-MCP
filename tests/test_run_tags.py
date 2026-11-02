@@ -34,7 +34,7 @@ from tests.test_stale_mesh import _SyntheticProject
 # After the run name and the "where do the tags come from" question (Enter =
 # replicate): the role questions (FIXED_END fixed; LOAD_FACE force along y, -300 N,
 # through the centroid), material (ss304), symmetry (none), large deflection (no), write.
-ROLES = ["1", "3", "2", "-300", "1", "6", "1", "1", "1"]
+ROLES = ["1", "3", "2", "-300", "1", "1", "6", "1", "1", "1"]   # ... through, gravity (no), material ...
 
 
 def _bytes(run_dir):
