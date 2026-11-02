@@ -145,7 +145,9 @@ def execute(script: str, arguments: list[str]) -> int:
 def execute_module(module: str, arguments: list[str]) -> int:
     command = [sys.executable, "-m", module, *arguments]
     printable = " ".join(["python", "-m", module, *arguments])
-    print(f"\n  $ {printable}\n")
+    # flush: the banner must reach a pipe BEFORE the child's output (buffered, it came out after
+    # it, which broke reading `fea reaction ... --json` from a pipe).
+    print(f"\n  $ {printable}\n", flush=True)
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
 
