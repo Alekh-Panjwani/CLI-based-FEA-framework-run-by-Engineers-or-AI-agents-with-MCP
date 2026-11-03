@@ -30,7 +30,10 @@ the checks that do not need it still are. Evaluating all checks is new behaviour
 run.py still raises only the first, which is the one the legacy code raised, because the legacy code
 stopped at the first. An unexpected (non-PipelineError) exception raised by a check is NOT hidden when
 no check has failed before it (the legacy code would have crashed the same way); after a first failure
-it is recorded as PRESOLVE_INTERNAL_ERROR so that it can never replace the legacy message.
+it is recorded as PRESOLVE_INTERNAL_ERROR so that it can never replace the legacy message. This holds
+only because EVERY condition and action that can run after an earlier failure sits inside c.guard (an
+earlier version evaluated the large-deflection condition outside it: a non-dict VALIDATION crashed there
+and replaced the first message; fixed in round 2 and pinned by tests).
 
 Dependency direction: run.py -> solving.presolve_checks -> solving siblings and core. Two lazy imports
 (tagging.config_patch, postprocessing.plastic_ld_validation), exactly the two run.py already made.
@@ -185,15 +188,21 @@ class _Collector:
 
     def guard(self, fn, pipeline_error_id: str | None = None):
         """Run fn(); returns (ok, value). A PipelineError is recorded under pipeline_error_id (its text
-        is the message) or, when no id is given, propagates. Any other unexpected exception propagates
-        when nothing has failed yet (legacy parity: the legacy code would have crashed the same way),
-        else it is recorded as PRESOLVE_INTERNAL_ERROR and can never replace the first message."""
+        is the message). Anything else that is raised (a PipelineError with no id given, or any other
+        exception) propagates when nothing has failed yet (legacy parity: the legacy code would have
+        stopped the same way), else it is recorded as PRESOLVE_INTERNAL_ERROR and can never replace the
+        first message. EVERY condition and action that can run after an earlier failure must be inside
+        a guard (audited in BUILD_2.txt); a test pins it."""
         try:
             return True, fn()
         except PipelineError as exc:
-            if pipeline_error_id is None:
+            if pipeline_error_id is not None:
+                self.add(pipeline_error_id, str(exc))
+                return False, None
+            if not self.failed:
                 raise
-            self.add(pipeline_error_id, str(exc))
+            self.failed.append(FailedCheck(INTERNAL_ERROR_ID,
+                                           f"{type(exc).__name__}: {exc}", "presolve_checks"))
             return False, None
         except Exception as exc:  # noqa: BLE001
             if not self.failed:
@@ -204,7 +213,7 @@ class _Collector:
 
 
 def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec: Any,
-              validation_spec: Any, material_name: Any, analysis_spec: Any
+              validation_spec: Any, material_name: Any, analysis_spec: Any, on_gravity=None
               ) -> tuple[list[FailedCheck], PresolveParsed]:
     c = _Collector()
     parsed = PresolveParsed()
@@ -217,18 +226,23 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
                 c.add(_GRAVITY_IDS[problem[0]], problem[1])
             else:
                 parsed.gravity = parse_gravity(gravity_spec)
+                if on_gravity is not None:
+                    # the legacy code recorded the gravity in the run summary right after parsing it,
+                    # before any later refusal or crash: same order here
+                    on_gravity(parsed.gravity)
         c.guard(_gravity)
 
     # 2. SYMMETRY_PLANE: a misspelled plane used to fail only AFTER the solve
-    if symmetry_plane:
-        def _plane():
-            from postprocessing import symmetry as _symmetry
-            if not isinstance(symmetry_plane, str) or symmetry_plane not in _symmetry.PLANES:
-                c.add("SYMMETRY_PLANE_INVALID",
-                      f"SYMMETRY_PLANE {symmetry_plane!r} in run_config.py is not valid. It must be "
-                      f"exactly one of {', '.join(sorted(_symmetry.PLANES))} (upper case). Nothing was "
-                      f"meshed or solved.")
-        c.guard(_plane)
+    def _plane():
+        if not symmetry_plane:
+            return
+        from postprocessing import symmetry as _symmetry
+        if not isinstance(symmetry_plane, str) or symmetry_plane not in _symmetry.PLANES:
+            c.add("SYMMETRY_PLANE_INVALID",
+                  f"SYMMETRY_PLANE {symmetry_plane!r} in run_config.py is not valid. It must be "
+                  f"exactly one of {', '.join(sorted(_symmetry.PLANES))} (upper case). Nothing was "
+                  f"meshed or solved.")
+    c.guard(_plane)
 
     # 3. nothing to tag: neither constraints nor loads
     def _tags():
@@ -301,20 +315,26 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
 
     # 11. unsupported combinations (L2 displacement, L1 gravity, large deflection, plasticity)
     if analysis is not None:
-        ok, found = c.guard(lambda: unsupported_problems(analysis, loads, symmetry_plane,
-                                                         parsed.gravity, constraints))
-        if ok:
-            for branch, message in found:
+        def _unsupported():
+            for branch, message in unsupported_problems(analysis, loads, symmetry_plane,
+                                                        parsed.gravity, constraints):
                 c.add(_UNSUPPORTED_IDS[branch], message)
+        c.guard(_unsupported)
 
-    # 12. the plasticity + large-deflection cantilever case
-    if analysis is not None and validation_spec and \
-            str(validation_spec.get("case", "")).lower() == LD_CASE:
+    # 12. the plasticity + large-deflection cantilever case. The CONDITION is inside the guard too: a
+    # non-dict VALIDATION makes validation_spec.get raise, and after an earlier failure that must not
+    # replace the first message.
+    if analysis is not None:
         def _ld():
+            if not (validation_spec and str(validation_spec.get("case", "")).lower() == LD_CASE):
+                return
             from postprocessing import plastic_ld_validation as _ld_validation
-            _ld_validation.refuse_bad_configuration(
-                validation_spec, constraints, loads, analysis.nlgeom, analysis.plasticity)
-        c.guard(_ld, "LD_VALIDATION_CONFIG")
+            try:
+                _ld_validation.refuse_bad_configuration(
+                    validation_spec, constraints, loads, analysis.nlgeom, analysis.plasticity)
+            except PipelineError as exc:
+                c.add("LD_VALIDATION_CONFIG", str(exc))
+        c.guard(_ld)
 
     return c.failed, parsed
 
@@ -336,13 +356,12 @@ def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None
                      on_gravity=None) -> PresolveParsed:
     """check_presolve, then raise PresolveRefusal for the first failed check; else return the parsed
     gravity, material and ANALYSIS options. on_gravity(gravity) is called with the parsed GRAVITY (when
-    one parsed) BEFORE any raise, because the legacy code recorded it in the run summary before its
-    later refusals."""
+    one parsed) BEFORE any raise (it is called inside _evaluate right after the parse), because the
+    legacy code recorded it in the run summary before its later refusals and before any later crash."""
     failed, parsed = _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                                gravity_spec=gravity_spec, validation_spec=validation_spec,
-                               material_name=material_name, analysis_spec=analysis_spec)
-    if on_gravity is not None and parsed.gravity is not None:
-        on_gravity(parsed.gravity)
+                               material_name=material_name, analysis_spec=analysis_spec,
+                               on_gravity=on_gravity)
     if failed:
         raise PresolveRefusal(failed)
     return parsed
