@@ -32,7 +32,7 @@ from tagging import interactive, pick, resolve, run_record, setup_config, setup_
 from tests import _project_builder as builder
 from tests._scripted import typed
 
-ROLES = ["1", "3", "2", "-300", "1", "1", "6", "1", "1", "1"]   # ... through, gravity (no), material ...
+ROLES = ["1", "3", "2", "-300", "1", "1", "6", "1", "1", "1", "1"]   # ... through, gravity (no), material, symmetry, large deflection, strain (D2), write
 BASE = {"material": "ss304",
         "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]}],
         "loads": [{"target": "LOAD_FACE", "type": "force", "vector": [0, -200, 0]}]}

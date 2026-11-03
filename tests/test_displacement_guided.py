@@ -45,7 +45,7 @@ FORCE_Y = ["3", "2", "-300", "1"]  # force, y, -300 N, through the centroid
 NO_LOAD = ["5"]                    # "Nothing"
 GRAVITY_NO = ["1"]
 GRAVITY_MINUS_Y = ["2", "4", ""]
-TAIL = ["1", "1", "1"]             # symmetry none, large deflection no, write
+TAIL = ["1", "1", "1", "1"]        # symmetry none, large deflection no, strain no (D2), write
 
 
 def _load(path):
@@ -188,7 +188,7 @@ class GuidedRoleTests(SetupFixture):
 
     def test_role_with_large_deflection_is_asked_again_not_crashed(self):
         # "yes" to large deflection is refused with the existing text and the question comes back
-        answers = new_run(FIXED_END, displaced(), tail=["1", "2", "1", "1"])
+        answers = new_run(FIXED_END, displaced(), tail=["1", "2", "1", "1", "1"])
         path, text = self.run_setup(answers)
         self.assertIn("not supported together with large deflection", text)
         self.assertEqual(text.count("Should this analysis allow for large deflection?"), 2)

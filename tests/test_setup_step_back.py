@@ -29,6 +29,8 @@ from tests.test_edit_run_validation import BASE_CONFIG, VALIDATION_TEXT
 # replicate the previous run's tags). Then FIXED_END role, then LOAD_FACE: role,
 # axis, force, through, offset axis, offset distance; then the gravity question (1 = no);
 # then material (ss304 is number 6), symmetry, large deflection, "Write this configuration?".
+# This run has an OFFSET force, so the strain question (D2) is not asked: see
+# tests/test_strain_question.py for the runs that are asked it.
 PRELUDE = ["my_run", ""]
 STRAIGHT = PRELUDE + ["1", "3", "2", "-300", "2", "1", "5", "1", "6", "1", "1", "1"]
 
@@ -88,7 +90,7 @@ class NewSetupStepBackTests(SetupFixture):
         return path, out.getvalue()
 
     def test_the_large_deflection_question_names_geometric_nonlinearity(self):
-        yes = PRELUDE + ["1", "3", "2", "-300", "1", "1", "6", "1", "2", "1"]
+        yes = PRELUDE + ["1", "3", "2", "-300", "1", "1", "6", "1", "2", "1", "1"]
         path, text = self.run_setup(yes)
         self.assertIn("2. Yes - Geometric Nonlinearity - the part bends or rotates enough "
                       "that its shape changes noticeably", text)
@@ -205,7 +207,8 @@ class EditStepBackTests(SetupFixture):
         return project, run_layout.config_file(run_dir)
 
     # FIXED_END role, LOAD_FACE role, axis, force, through, gravity (yes/no), material,
-    # symmetry, large deflection, "Overwrite it?" (2 = yes), write (1).
+    # symmetry, large deflection, "Overwrite it?" (2 = yes), write (1). (BASE_CONFIG has an offset
+    # force, so the strain question of D2 is not asked here.)
     PLAIN = ["", "", "", "", "", "", "", "", "", "2", ""]
     # the "/b" at the material question steps back across the gravity question (not over it)
     DETOUR = ["", "/b", "", "", "/b", "", "", "", "/b", "", "", "", "/b", "", "", "", "", "2", "/b", "2", ""]

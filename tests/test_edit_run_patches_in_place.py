@@ -120,7 +120,8 @@ class EditPatchesInPlaceTests(unittest.TestCase):
 
     def test_turning_large_deflection_on_and_off_round_trips_and_keeps_max_increments(self):
         original = self.write()
-        self.edit({"large deflection": "2"})
+        # (the strain question of D2 prints after the large-deflection question, so its own key comes first)
+        self.edit({"Should the results also include the strain?": "1", "large deflection": "2"})
         self.assertEqual(_load(self.config).ANALYSIS, {"nlgeom": True, "max_increments": 100})
         with_analysis = self.config.read_text(encoding="utf-8")
         edited = with_analysis.replace('"max_increments": 100', '"max_increments": 50')

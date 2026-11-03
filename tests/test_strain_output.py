@@ -297,14 +297,14 @@ class EditValuesTests(unittest.TestCase):
 
     def test_turning_large_deflection_off_keeps_the_strain_key(self):
         self.write(NL_STRAIN)
-        self.edit({"Should this analysis": "1"})
+        self.edit({"Should the results also include the strain?": "", "Should this analysis": "1"})        # Enter keeps the carried strain (D2 question)
         self.assertEqual(analysis_of(self.config.read_text(encoding="utf-8")), {"strain": True})
 
     def test_a_plain_run_gains_no_strain_key_from_an_edit(self):
         original = self.write(None)
-        self.edit({"Should this analysis": "2"})
+        self.edit({"Should the results also include the strain?": "1", "Should this analysis": "2"})
         self.assertEqual(analysis_of(self.config.read_text(encoding="utf-8")), NL)
-        self.edit({"Should this analysis": "1"})
+        self.edit({"Should the results also include the strain?": "1", "Should this analysis": "1"})
         self.assertEqual(self.config.read_text(encoding="utf-8"), original)
 
 

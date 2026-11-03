@@ -34,7 +34,7 @@ from tests._scripted import typed
 from tests.test_gravity_copy_run_menu import CONFIG as COPY_CONFIG
 from tests.test_gravity_copy_run_menu import _Library
 from tests.test_gravity_guided_setup import (FORCE_Y, GRAVITY_MINUS_Y, GRAVITY_NO, NO_LOAD,
-                                             new_run_answers)
+                                             TAIL_NO_GRAVITY, new_run_answers)
 from tests.test_setup_step_back import SetupFixture
 
 PLAIN = {"target": "FIXED_END", "dof": [1, 2, 3]}
@@ -476,7 +476,7 @@ class GuidedWiringTests(SetupFixture):
             self.assertEqual(self.constraints_of(call), [{"target": "FIXED_END", "dof": [1, 2, 3]}])
 
     def test_the_large_deflection_check_passes_the_constraints(self):
-        calls = self.drive(new_run_answers(FORCE_Y, GRAVITY_NO, tail=["1", "2", "1"]))
+        calls = self.drive(new_run_answers(FORCE_Y, GRAVITY_NO, tail=["1", "2", "1", "1"]))
         self.assertTrue(calls)
         for call in calls:
             self.assertEqual(self.constraints_of(call), [{"target": "FIXED_END", "dof": [1, 2, 3]}])
@@ -496,7 +496,7 @@ class GuidedWiringTests(SetupFixture):
             return real(*args, **kwargs)
         with mock.patch.object(setup_run.analysis_options, "refuse_unsupported", spy), \
                 mock.patch.object(setup_run.displacement_options, "has_valued_entry", lambda c: True), \
-                typed(*new_run_answers(FORCE_Y, GRAVITY_NO)) as (scripted, _out):
+                typed(*new_run_answers(FORCE_Y, GRAVITY_NO, tail=TAIL_NO_GRAVITY)) as (scripted, _out):
             try:
                 setup_run.setup_run(project)
             except PipelineError:
@@ -504,7 +504,7 @@ class GuidedWiringTests(SetupFixture):
         return calls
 
     def test_the_gravity_free_unvalued_run_keeps_the_early_skip(self):
-        calls = self.drive(new_run_answers(FORCE_Y, GRAVITY_NO))
+        calls = self.drive(new_run_answers(FORCE_Y, GRAVITY_NO, tail=TAIL_NO_GRAVITY))
         self.assertEqual(calls, [])             # no gravity, no value, nlgeom "no": no check, as before
 
     def test_the_no_load_check_passes_the_constraints_and_uses_the_new_text(self):

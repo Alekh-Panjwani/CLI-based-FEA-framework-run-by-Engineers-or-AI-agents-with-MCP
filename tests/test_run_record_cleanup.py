@@ -26,7 +26,7 @@ WARNING = ("Note: run 'bad' has an unreadable or invalid run record and is not o
 CONFIG = {"material": "ss304",
           "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]}],
           "loads": [{"target": "LOAD_FACE", "type": "force", "vector": [0, -200, 0]}]}
-ROLES = ["1", "3", "2", "-300", "1", "1", "6", "1", "1", "1"]   # ... through, gravity (no), material ...
+ROLES = ["1", "3", "2", "-300", "1", "1", "6", "1", "1", "1", "1"]   # ... through, gravity (no), material, symmetry, large deflection, strain (D2), write
 BAD_RECORDS = {"garbage": "{not json", "empty": "", "list": "[1, 2]", "true": '{"sequence": true}',
                "false": '{"sequence": false}', "missing": '{"kind": "normal"}'}
 

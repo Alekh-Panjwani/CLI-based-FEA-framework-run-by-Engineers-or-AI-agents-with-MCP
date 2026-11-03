@@ -56,7 +56,8 @@ NO_LOAD = ["5"]                          # "Nothing - only used for measuring re
 PRESSURE = ["4", ""]                     # pressure, default 0.1 MPa
 GRAVITY_NO = ["1"]
 GRAVITY_MINUS_Y = ["2", "4", ""]         # yes, -y (4th), g default
-TAIL = ["1", "1", "1"]                   # symmetry none, large deflection no, write
+TAIL = ["1", "1", "1"]                   # symmetry none, large deflection no, write (a gravity run is not asked the strain question, D2)
+TAIL_NO_GRAVITY = TAIL + ["1"]            # a run WITHOUT gravity is: strain no (D2) comes before the write
 SS304 = "6"                              # position in the real library
 
 
@@ -108,7 +109,7 @@ class NewRunTests(SetupFixture):
         self.assertEqual(text.count("Include the part's own weight (gravity)?"), 1)
 
     def test_no_gravity_twin_writes_exactly_what_it_wrote_before(self):
-        path, _ = self.run_setup(new_run_answers(FORCE_Y, GRAVITY_NO))
+        path, _ = self.run_setup(new_run_answers(FORCE_Y, GRAVITY_NO, tail=TAIL_NO_GRAVITY))
         self.assertNotIn("GRAVITY", path.read_text(encoding="utf-8"))
         self.assertIsNone(getattr(_load(path), "GRAVITY", None))
 
@@ -243,7 +244,7 @@ class RefusalTests(SetupFixture):
         self.assertLess(text.index("Include the part's own weight"), text.index("Which material?"))
 
     def test_the_same_material_without_gravity_is_fine(self):
-        path, error, _, _ = self.attempt(new_run_answers(FORCE_Y, GRAVITY_NO, self.NODENS))
+        path, error, _, _ = self.attempt(new_run_answers(FORCE_Y, GRAVITY_NO, self.NODENS, TAIL_NO_GRAVITY))
         self.assertIsNone(error)
         self.assertEqual(_load(path).MATERIAL, "steel_nodens")
 
@@ -284,7 +285,7 @@ class RefusalTests(SetupFixture):
         self.assertEqual(_load(path).GRAVITY, G_DOWN)
 
     def test_the_same_large_deflection_without_gravity_is_accepted(self):
-        tail = ["1", "2", "1"]
+        tail = ["1", "2", "1", "1"]      # symmetry none, large deflection yes, strain no (D2), write
         path, error, text, _ = self.attempt(new_run_answers(FORCE_Y, GRAVITY_NO, self.GOOD, tail))
         self.assertIsNone(error)
         self.assertNotIn("not supported together", text)
