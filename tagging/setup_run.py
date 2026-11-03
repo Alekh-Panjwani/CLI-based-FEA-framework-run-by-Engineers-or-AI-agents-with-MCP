@@ -1441,8 +1441,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     # ------------------------------------------------------ large deflection
     existing_analysis = getattr(existing_config, "ANALYSIS", None) if existing_config else None
-    # O1.1: the strain output is not asked here (no menu question tonight, INCOMPLETE: menu path); an
-    # edit CARRIES a run's strain key so that Edit values never drops it silently.
+    # O1.1: an edit CARRIES a run's strain key (nlgeom_step) so that Edit values never drops it
+    # silently; strain_step below asks the question, after the material and large deflection are known.
     carried_strain = isinstance(existing_analysis, dict) and existing_analysis.get("strain") is True
 
     def nlgeom_step(_state: dict):
@@ -1520,6 +1520,65 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             state["nlgeom"], state["analysis"] = "yes", candidate
             return
 
+    # ------------------------------------------------------------------ strain
+    def _strain_unsupported_reasons(loads: list[dict], symmetry_plane: str | None,
+                                    gravity: Any) -> list[str]:
+        """What keeps the strain output from being offered. Not measured with O1.1 (PK-18): a
+        symmetry plane, a pressure load and an offset (eccentric) force load; GRAVITY is added by the
+        Builder because no strain run with gravity was measured either (INFERRED from the O1.1 test
+        list, not a measured defect). Plasticity is refused by analysis_options.parse_analysis and is
+        handled by the caller."""
+        reasons: list[str] = []
+        if gravity is not None:
+            reasons.append("GRAVITY (self-weight)")
+        if symmetry_plane:
+            reasons.append(f"a symmetry plane ({symmetry_plane})")
+        if any(entry.get("type") == "pressure" for entry in loads):
+            reasons.append("a pressure load")
+        if any(entry.get("type") == "force" and entry.get("offset") for entry in loads):
+            reasons.append("an offset (eccentric) force load")
+        return reasons
+
+    def strain_step(_state: dict):
+        """O1.1: one guided question for the strain output (ANALYSIS "strain": True). Default NO, so
+        every run that answers with Enter writes the same run_config.py and .inp as before. Asked
+        after the material (nlgeom_step has decided plasticity) and after large deflection. A plastic
+        run is not asked (strain is refused with plasticity); a run with a symmetry plane, a pressure
+        load or an offset force is not asked either and says why, loudly: those combinations were not
+        measured with the strain output. An edit of a run that already has the key keeps it (the
+        question defaults to yes there), with a warning for those combinations."""
+        analysis = state["analysis"]
+        if analysis and analysis.get("plasticity"):
+            return prompts.SKIP
+        _constraints, loads = collect()
+        reasons = _strain_unsupported_reasons(loads, current_symmetry_plane(), current_gravity_options())
+        if reasons:
+            print()
+            if carried_strain:
+                print(f"  WARNING: this run's strain output is kept, but it has not been checked "
+                      f"together with {' or '.join(reasons)}.")
+                return prompts.SKIP
+            print(f"  The strain output is not offered for a run with {' or '.join(reasons)}: that "
+                  f"combination has not been checked, so it is refused rather than risk a wrong answer.")
+            return prompts.SKIP
+        previous = state.get("strain")
+        if previous is None:
+            previous = "yes" if carried_strain else "no"
+        choice = ask_choice(
+            "Should the results also include the strain?",
+            [("no", "No - stresses and displacements only (the standard output)"),
+             ("yes", "Yes - also write the strain, the equivalent strain and the maximum shear "
+                     "(a numerical request: the strain output is not validated)")],
+            default=2 if previous == "yes" else 1,
+        )
+        state["strain"] = choice
+        updated = dict(analysis) if analysis else {}
+        if choice == "yes":
+            updated["strain"] = True
+        else:
+            updated.pop("strain", None)
+        state["analysis"] = updated or None
+
     # ---------------------------------------------------------------- summary
     def summary_step(_state: dict):
         constraints, loads = collect()
@@ -1556,7 +1615,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         if analysis and analysis.get("nlgeom"):
             print(f"  {'large deflection':<20} yes")
         if analysis and analysis.get("strain"):
-            print(f"  {'strain output':<20} yes (kept from the run)")
+            print(f"  {'strain output':<20} yes" + (" (kept from the run)" if carried_strain else ""))
         print(f"  {'writing to':<20} {config_path}")
         print("=" * 66)
 
@@ -1633,7 +1692,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines)
     steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
               check_roles_step, material_step, gravity_material_step,
-              symmetry_step, nlgeom_step, summary_step, overwrite_step, confirm_step]
+              symmetry_step, nlgeom_step, strain_step, summary_step, overwrite_step, confirm_step]
     prompts.run_chain(steps, state)
 
     constraints, loads = collect()
