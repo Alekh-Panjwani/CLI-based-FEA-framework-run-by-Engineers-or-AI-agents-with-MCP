@@ -224,21 +224,29 @@ def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
         raise PipelineError(found[0][1])
 
 
+def material_analysis_problem(options: AnalysisOptions, material_name: str,
+                              material_is_plastic: bool) -> tuple[str, str] | None:
+    """The rules of check_material_matches_analysis in (branch, message) form (the presolve check
+    list builds its ids from the branch); None when the material and the ANALYSIS fit."""
+    if material_is_plastic and not options.plasticity:
+        return ("plastic_material_elastic_analysis",
+                f"Material '{material_name}' has a plasticity curve, but this run's "
+                f"ANALYSIS does not switch plasticity on. Solving it would treat the "
+                f"material as purely elastic and report stresses beyond yield as if "
+                f"they were valid, so the run is refused. Add \"plasticity\": True to "
+                f"ANALYSIS, or choose a material without a plasticity curve.")
+    if options.plasticity and not material_is_plastic:
+        return ("plasticity_without_curve",
+                f"ANALYSIS switches plasticity on, but material '{material_name}' has "
+                f"no plasticity curve, so there is nothing to apply. Choose a material "
+                f"with a plasticity curve, or remove \"plasticity\" from ANALYSIS.")
+    return None
+
+
 def check_material_matches_analysis(options: AnalysisOptions, material_name: str,
                                     material_is_plastic: bool) -> None:
     """A material with a plasticity curve must never be solved as if elastic,
     and plasticity must never be switched on for a material that has no curve."""
-    if material_is_plastic and not options.plasticity:
-        raise PipelineError(
-            f"Material '{material_name}' has a plasticity curve, but this run's "
-            f"ANALYSIS does not switch plasticity on. Solving it would treat the "
-            f"material as purely elastic and report stresses beyond yield as if "
-            f"they were valid, so the run is refused. Add \"plasticity\": True to "
-            f"ANALYSIS, or choose a material without a plasticity curve."
-        )
-    if options.plasticity and not material_is_plastic:
-        raise PipelineError(
-            f"ANALYSIS switches plasticity on, but material '{material_name}' has "
-            f"no plasticity curve, so there is nothing to apply. Choose a material "
-            f"with a plasticity curve, or remove \"plasticity\" from ANALYSIS."
-        )
+    problem = material_analysis_problem(options, material_name, material_is_plastic)
+    if problem is not None:
+        raise PipelineError(problem[1])
