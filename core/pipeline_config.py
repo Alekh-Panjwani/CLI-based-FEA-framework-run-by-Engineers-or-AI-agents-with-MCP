@@ -529,10 +529,14 @@ within this fraction of the length from an end of the part, or the validator ref
 # Prescribed-displacement validation case "bar_prescribed_displacement" (D1)
 # --------------------------------------------------------------------------- #
 
-VALIDATION_PRESCRIBED_REACTION_REL_TOL = 0.03
-"""PROVISIONAL. Relative tolerance of each gated reaction (driven entry, plain supports) against
-E A delta / L, as a fraction of E A delta / L. Chosen by the Builder before any solve of this case
-(round 1, 2026-11-03): 3 % is a guess at the Saint-Venant end effect of an all-dof clamp on a slender
-bar plus mesh error, large enough not to fail a correct run on a coarse mesh and small enough to catch a
-value x0.9 (10 %). The Tester measures the end effect and pre-registers its own tolerance independently;
-this number is not tuned to any result. Coarse results are DIRECTION ONLY."""
+VALIDATION_PRESCRIBED_REACTION_REL_TOL = 0.01
+"""PROVISIONAL (1.0 %, set 2026-11-03 from the Tester's TOLERANCES_2.txt, not from the Builder's runs; was 0.03).
+Relative tolerance of each gated reaction (driven entry, plain supports) against E A delta / L, as a fraction
+of E A delta / L. Basis (MEASURED, DIRECTION ONLY, Smoke tier): the all-dof clamp end effect of CORRECT runs
+was at most 0.61 % (1.5e-3 to 1.7e-3 on 400 x 20 x 20 bars, up to 6.1e-3 on a 100 x 20 x 20 bar), for ss304 and
+le10_steel, L/h from 5 to 20, tet and hex. Rule: 1.5 x the worst measured correct error (0.918 %), rounded up
+to 0.01 because the validator prints the tolerance with "{:.1%}" and 1.0 % is the smallest value at or above
+the rule that prints exactly. SCOPE: valid for the measured set only. A stocky bar with Poisson's ratio near
+0.45 measured 1.6 to 1.7 % correct error, so a CORRECT run outside the measured set can FAIL. What it
+catches: a value error of about 2 % and more, and about 1 % in one sign only (x0.99 on these bars gives about
+-0.4 to -0.85 % and is NOT caught); it does NOT catch 0.25 %. Coarse results are DIRECTION ONLY."""

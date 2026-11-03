@@ -155,6 +155,33 @@ class MutationTests(unittest.TestCase):
         self.assertEqual(run_case(parsed=parsed_for(
             driven_total=ANALYTIC * (1 + 1.01 * tol), fixed_total=-ANALYTIC)).status, "FAIL")
 
+    def test_value_times_point_nine_eight_and_one_oh_two_fail_at_the_one_percent_tolerance(self):
+        # Was a PASS at the old 3 % for x0.98. Built the way the synthetic mutations are: the driven
+        # reaction follows the CONSTRAINTS value, VALIDATION still states the right delta.
+        for factor in (0.98, 1.02):
+            with self.subTest(factor=factor):
+                result = run_case(parsed=parsed_for(driven_total=factor * ANALYTIC,
+                                                    fixed_total=-factor * ANALYTIC),
+                                  spec_=spec(constraint_value=factor * DELTA))
+                self.assertEqual(result.status, "FAIL")
+
+    def test_the_measured_correct_case_end_effects_pass(self):
+        # Twin of the above: the measured correct-case errors (TOLERANCES_2: 0.15 % on L/h 20, 0.61 % on
+        # L/h 5) are inside the tolerance on both gated reactions.
+        for error in (0.0016, 0.0062):
+            with self.subTest(error=error):
+                result = run_case(parsed=parsed_for(driven_total=ANALYTIC * (1 + error),
+                                                    fixed_total=-ANALYTIC * (1 + error)))
+                self.assertEqual(result.status, "PASS")
+
+    def test_the_printed_tolerance_equals_the_applied_one_and_the_report_parser_reads_it(self):
+        self.assertEqual(cfg.VALIDATION_PRESCRIBED_REACTION_REL_TOL, 0.01)
+        text = run_case().report()
+        self.assertIn("Tolerance          : 1.0%", text)
+        printed = report_writer._parse_validation(text)["data"]["tolerance_percent"]
+        self.assertEqual(printed, 1.0)
+        self.assertEqual(printed / 100.0, cfg.VALIDATION_PRESCRIBED_REACTION_REL_TOL)
+
 
 class RefusalTests(unittest.TestCase):
     def test_the_validator_refuses_loads_and_a_missing_result(self):
