@@ -424,6 +424,151 @@ class NonDictValidationAfterAnEarlierFaultTests(unittest.TestCase):
         self.assertEqual([f.id for f in failed], ["SYMMETRY_PLANE_INVALID", pc.INTERNAL_ERROR_ID])
 
 
+class LaterBranchCrashDoesNotReplaceTheFoundProblemTests(unittest.TestCase):
+    """Round 3 (F9/F9b): a malformed load "offset" must not replace an unsupported-combination refusal
+    that was already found. The legacy refuse_unsupported raised the first problem and never evaluated
+    the branches after it, so EVERY caller of it (run.py, build_model, headless setup_config, copy_run,
+    the guided setup_run) raised a PipelineError for these inputs; a later branch crashing with
+    nothing found yet still crashes, as before."""
+
+    BAD_LOAD = dict(FORCE, offset=["a"])
+    DISPLACEMENT = 'A prescribed displacement (constraint "value" on LOAD_FACE) is not supported together with '
+    GRAVITY_NL = "GRAVITY is not supported together with large deflection (nlgeom)"
+    # name -> (constraints, analysis, gravity, first message start, check id, material)
+    CASES = {
+        "valued + nlgeom": ([PLAIN, DRIVEN], {"nlgeom": True}, None,
+                            DISPLACEMENT + "large deflection", "DISPLACEMENT_COMBINATION", "ss304"),
+        "valued + plasticity": ([PLAIN, DRIVEN], {"plasticity": True}, None,
+                                DISPLACEMENT + "plasticity", "DISPLACEMENT_COMBINATION", "benchmark_plastic"),
+        "GRAVITY + nlgeom": ([PLAIN], {"nlgeom": True}, GRAV,
+                             GRAVITY_NL, "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "ss304"),
+    }
+
+    def _options(self, analysis):
+        from solving.analysis_options import parse_analysis
+        return parse_analysis(analysis)
+
+    # ---- the shared function, in (branch, message) form and raised
+    def test_unsupported_problems_keeps_the_found_problem_first(self):
+        from solving.analysis_options import unsupported_problems
+        from solving.gravity_options import parse_gravity
+        for name, (cons, analysis, grav, start, _id, _mat) in self.CASES.items():
+            with self.subTest(case=name):
+                found = unsupported_problems(self._options(analysis), [self.BAD_LOAD], None,
+                                             parse_gravity(grav) if grav else None, cons)
+                self.assertTrue(found[0][1].startswith(start), found[0][1])
+
+    def test_a_crash_with_nothing_found_yet_still_crashes(self):
+        from solving.analysis_options import refuse_unsupported, unsupported_problems
+        for analysis in ({"nlgeom": True}, {"plasticity": True}):
+            with self.subTest(analysis=analysis):
+                for call in (refuse_unsupported, unsupported_problems):
+                    with self.assertRaises(ValueError):
+                        call(self._options(analysis), [self.BAD_LOAD], None, None, [PLAIN])
+
+    def test_a_good_offset_gives_the_same_first_entry_as_the_malformed_one(self):
+        from solving.analysis_options import unsupported_problems
+        good_load = dict(FORCE, offset=[0.0, 0.0, 5.0])
+        for name, (cons, analysis, grav, _start, _id, _mat) in self.CASES.items():
+            from solving.gravity_options import parse_gravity
+            g = parse_gravity(grav) if grav else None
+            with self.subTest(case=name):
+                a = unsupported_problems(self._options(analysis), [good_load], None, g, cons)[0]
+                b = unsupported_problems(self._options(analysis), [self.BAD_LOAD], None, g, cons)[0]
+                self.assertEqual(a, b)
+
+    # ---- every caller measured in BUILD_3 step 1
+    def test_refuse_unsupported_raises_the_pipeline_error(self):
+        from solving.analysis_options import refuse_unsupported
+        from solving.gravity_options import parse_gravity
+        for name, (cons, analysis, grav, start, _id, _mat) in self.CASES.items():
+            with self.subTest(case=name):
+                with self.assertRaises(PipelineError) as caught:
+                    refuse_unsupported(self._options(analysis), [self.BAD_LOAD], None,
+                                       parse_gravity(grav) if grav else None, cons)
+                self.assertTrue(str(caught.exception).startswith(start))
+
+    def test_build_model_raises_the_pipeline_error(self):
+        from solving import pygccx_builder
+        from solving.gravity_options import parse_gravity
+        for name, (cons, analysis, grav, start, _id, mat) in self.CASES.items():
+            with self.subTest(case=name):
+                model = mock.MagicMock()
+                material = {"name": "unit_plain", "unit_system": "mm-N-MPa-t", "youngs_modulus": 210000.0,
+                            "poissons_ratio": 0.3, "density": 7.9e-9}
+                if analysis.get("plasticity"):
+                    material["plasticity"] = {"model": "von_mises_isotropic", "stress_measure": "true",
+                                              "strain_measure": "equivalent_plastic_logarithmic",
+                                              "hardening_curve": [{"plastic_strain": 0.0, "true_stress": 24.0}]}
+                with mock.patch.object(pygccx_builder, "mk"), mock.patch.object(pygccx_builder, "sk"):
+                    with self.assertRaises(PipelineError) as caught:
+                        pygccx_builder.build_model(
+                            model, material, cons, [self.BAD_LOAD],
+                            face_centroids={"LOAD_FACE": [0.0, 0.0, 0.0]},
+                            analysis=self._options(analysis), gravity=parse_gravity(grav) if grav else None)
+                self.assertTrue(str(caught.exception).startswith(start))
+
+    def test_headless_setup_config_lists_the_refusal_and_the_offset_problem(self):
+        from tagging import setup_config
+        for name, (cons, analysis, grav, start, _id, mat) in self.CASES.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                project = beam.make_project(Path(tmp), previous_run="base")
+                cfg = {"material": mat, "constraints": cons, "loads": [self.BAD_LOAD], "analysis": analysis}
+                if grav:
+                    cfg["gravity"] = grav
+                problems = setup_config.validate_config(project, "r1", cfg)
+                self.assertTrue(any(p.startswith(start) for p in problems), problems)
+                self.assertTrue(any("'offset' must be three finite numbers" in p for p in problems), problems)
+
+    def test_copy_run_validate_new_analysis_returns_the_refusal(self):
+        from tagging import copy_run
+        for name, (cons, analysis, grav, start, _id, _mat) in self.CASES.items():
+            with self.subTest(case=name):
+                text = copy_run.validate_new_analysis([self.BAD_LOAD], None, analysis, grav, cons)
+                self.assertIsNotNone(text)
+                self.assertTrue(text.startswith(start), text)
+
+    # ---- run.py as a process
+    def _process(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = beam.make_project(Path(tmp))
+            beam.write_run_text(project, "r1", text)
+            result = subprocess.run([sys.executable, "run.py", str(project), "r1"], cwd=REPO,
+                                    capture_output=True, text=True)
+            summary = (project / "runs" / "r1" / "run_summary.txt").read_text()
+        return result, summary
+
+    def _config(self, cons, analysis, grav, mat, load):
+        return (f"MATERIAL = {mat!r}\nCONSTRAINTS = {cons!r}\nLOADS = [{load!r}]\n"
+                f"ANALYSIS = {analysis!r}\n" + (f"GRAVITY = {grav!r}\n" if grav else ""))
+
+    def test_run_py_keeps_the_legacy_refusal_with_a_malformed_offset(self):
+        for name, (cons, analysis, grav, start, check_id, mat) in self.CASES.items():
+            with self.subTest(case=name):
+                result, summary = self._process(self._config(cons, analysis, grav, mat, self.BAD_LOAD))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("PIPELINE ERROR", result.stderr)
+                self.assertNotIn("UNEXPECTED ERROR", result.stderr)
+                self.assertIn(start, result.stderr)
+                self.assertIn(f"Check id: {check_id}", result.stderr)
+                self.assertIn(start, summary)
+                self.assertNotIn("could not convert", summary)
+
+    def test_run_py_the_same_message_with_a_good_offset(self):
+        for name, (cons, analysis, grav, start, check_id, mat) in self.CASES.items():
+            with self.subTest(case=name):
+                result, _ = self._process(self._config(cons, analysis, grav, mat,
+                                                       dict(FORCE, offset=[0.0, 0.0, 5.0])))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(start, result.stderr)
+                self.assertIn(f"Check id: {check_id}", result.stderr)
+
+    def test_run_py_a_malformed_offset_alone_still_crashes_as_before(self):
+        result, _ = self._process(self._config([PLAIN], {"nlgeom": True}, None, "ss304", self.BAD_LOAD))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("UNEXPECTED ERROR", result.stderr)
+
+
 class NoSolverNeededTests(unittest.TestCase):
     def test_importing_and_running_every_path_needs_neither_calculix_nor_gmsh(self):
         code = (
