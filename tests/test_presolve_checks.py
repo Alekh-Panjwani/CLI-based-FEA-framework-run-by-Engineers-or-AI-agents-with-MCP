@@ -1,0 +1,388 @@
+"""
+Unit tests for the named pre-solve check list (O3.1, solving/presolve_checks.py).
+
+What is checked: every check id is provoked once by a deliberate-failure config and reported with its id;
+the ids are unique and stable (pinned, a new contract); several faults come back in the order run.py has
+always checked them; the message of a check is the legacy text; run.py raises the first failed check as a
+PipelineError subclass whose str() is that text, and the __main__ handler adds one "Check id:" line and
+nothing else; the legacy inline checks are gone from run.py (no double firing); and none of it needs
+CalculiX or gmsh.
+
+Run with:
+    python -m unittest tests.test_presolve_checks -v
+"""
+
+import contextlib
+import copy
+import inspect
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import run as run_module
+from core.logging_setup import PipelineError
+from core.materials import material_loader
+from solving import presolve_checks as pc
+from tests import _project_builder as beam
+
+REPO = Path(__file__).resolve().parent.parent
+
+PLAIN = {"target": "FIXED_END", "dof": [1, 2, 3]}
+DRIVEN = {"target": "LOAD_FACE", "dof": [1], "value": 0.1}
+FORCE = {"target": "LOAD_FACE", "type": "force", "vector": [0.0, -500.0, 0.0]}
+PRESSURE = {"target": "LOAD_FACE", "type": "pressure", "magnitude": 1.0}
+GRAV = {"direction": [0, 0, -1]}
+BAR = {"case": "bar_prescribed_displacement", "delta": 0.1, "length": 400, "width": 20, "height": 20,
+       "youngs_modulus": 193000}
+LD = {"case": "cantilever_plastic_large_deflection", "role": "zzz"}
+
+
+def good(**changes):
+    """A configuration that passes every check (a plain cantilever, one force), with changes."""
+    base = dict(constraints=[PLAIN], loads=[FORCE], symmetry_plane=None, gravity_spec=None,
+                validation_spec=None, material_name="ss304", analysis_spec=None)
+    base.update(copy.deepcopy(changes))
+    return base
+
+
+def ids(**changes):
+    return [f.id for f in pc.check_presolve(**good(**changes))]
+
+
+# id -> (changes to the good configuration, ids expected FIRST). A single fault gives its own id first.
+PROVOKE = {
+    "GRAVITY_NOT_DICT": dict(gravity_spec=[1]),
+    "GRAVITY_UNKNOWN_KEY": dict(gravity_spec={"direction": [0, 0, -1], "x": 1}),
+    "GRAVITY_DIRECTION_MISSING": dict(gravity_spec={"g": 9810.0}),
+    "GRAVITY_DIRECTION_INVALID": dict(gravity_spec={"direction": [0, 0]}),
+    "GRAVITY_DIRECTION_ZERO": dict(gravity_spec={"direction": [0, 0, 0]}),
+    "GRAVITY_DIRECTION_TOO_LARGE": dict(gravity_spec={"direction": [1e308, 1e308, 1e308]}),
+    "GRAVITY_G_INVALID": dict(gravity_spec={"direction": [0, 0, -1], "g": -1}),
+    "SYMMETRY_PLANE_INVALID": dict(symmetry_plane="ab"),
+    "NO_CONSTRAINTS_OR_LOADS": dict(constraints=[], loads=[]),
+    "GRAVITY_CASE_NEEDS_GRAVITY": dict(loads=[], validation_spec={"case": "hanging_bar_self_weight"}),
+    "GRAVITY_CASE_WITH_LOADS": dict(gravity_spec=GRAV, validation_spec={"case": "hanging_bar_self_weight"}),
+    "GRAVITY_CASE_EXTRA_KEYS": dict(loads=[], gravity_spec=GRAV,
+                                    validation_spec={"case": "hanging_bar_self_weight", "foo": 1}),
+    "GRAVITY_CASE_TARGET_MISSING": dict(loads=[], gravity_spec=GRAV,
+                                        validation_spec={"case": "cantilever_self_weight"}),
+    "GRAVITY_CASE_TARGET_EMPTY": dict(loads=[], gravity_spec=GRAV,
+                                      validation_spec={"case": "hanging_bar_self_weight", "target": ""}),
+    "GRAVITY_WITH_NON_GRAVITY_CASE": dict(loads=[], gravity_spec=GRAV,
+                                          validation_spec={"case": "cantilever_end_load"}),
+    "BAR_CASE_VALUED_ENTRY_COUNT": dict(loads=[], validation_spec=BAR),
+    "BAR_CASE_DOF_COUNT": dict(constraints=[PLAIN, {"target": "LOAD_FACE", "dof": [1, 2], "value": 0.1}],
+                               loads=[], validation_spec=BAR),
+    "BAR_CASE_UNKNOWN_KEYS": dict(constraints=[PLAIN, DRIVEN], loads=[],
+                                  validation_spec={**BAR, "target": "X"}),
+    "BAR_CASE_MISSING_KEYS": dict(constraints=[PLAIN, DRIVEN], loads=[],
+                                  validation_spec={k: v for k, v in BAR.items() if k != "width"}),
+    "BAR_CASE_NOT_FINITE": dict(constraints=[PLAIN, DRIVEN], loads=[],
+                                validation_spec={**BAR, "width": float("nan")}),
+    "BAR_CASE_DELTA_ZERO": dict(constraints=[PLAIN, DRIVEN], loads=[], validation_spec={**BAR, "delta": 0}),
+    "BAR_CASE_NOT_POSITIVE": dict(constraints=[PLAIN, DRIVEN], loads=[],
+                                  validation_spec={**BAR, "length": -1}),
+    "VALIDATION_LOAD_MISMATCH": dict(validation_spec={"case": "cantilever_end_load",
+                                                      "force": -100.0, "direction": 1}),
+    "MATERIAL_NOT_NAMED": dict(material_name=None),
+    "MATERIAL_UNUSABLE": dict(material_name="no_such_material"),
+    "ANALYSIS_NOT_DICT": dict(analysis_spec=3),
+    "ANALYSIS_UNKNOWN_KEY": dict(analysis_spec={"x": 1}),
+    "ANALYSIS_NLGEOM_NOT_BOOL": dict(analysis_spec={"nlgeom": "y"}),
+    "ANALYSIS_PLASTICITY_NOT_BOOL": dict(analysis_spec={"plasticity": "y"}),
+    "ANALYSIS_STRAIN_NOT_BOOL": dict(analysis_spec={"strain": "y"}),
+    "ANALYSIS_STRAIN_WITH_PLASTICITY": dict(material_name="benchmark_plastic",
+                                            analysis_spec={"strain": True, "plasticity": True}),
+    "ANALYSIS_MAX_INCREMENTS_INVALID": dict(analysis_spec={"max_increments": 0}),
+    "MATERIAL_PLASTIC_ANALYSIS_ELASTIC": dict(material_name="benchmark_plastic"),
+    "ANALYSIS_PLASTIC_MATERIAL_ELASTIC": dict(analysis_spec={"plasticity": True}),
+    "GRAVITY_MATERIAL_DENSITY": dict(loads=[], gravity_spec=GRAV),          # density removed by a patch below
+    "DISPLACEMENT_COMBINATION": dict(constraints=[PLAIN, DRIVEN], loads=[], analysis_spec={"nlgeom": True}),
+    "GRAVITY_WITH_NLGEOM_OR_PLASTICITY": dict(loads=[], gravity_spec=GRAV, analysis_spec={"nlgeom": True}),
+    "GRAVITY_WITH_PRESSURE_LOAD": dict(loads=[PRESSURE], gravity_spec=GRAV),
+    "NLGEOM_UNSUPPORTED_FEATURES": dict(loads=[PRESSURE], analysis_spec={"nlgeom": True}),
+    "PLASTICITY_UNSUPPORTED_FEATURES": dict(material_name="benchmark_plastic", symmetry_plane="XY",
+                                            analysis_spec={"plasticity": True}),
+    "LD_VALIDATION_CONFIG": dict(material_name="benchmark_plastic", analysis_spec={"plasticity": True},
+                                 validation_spec=LD),
+}
+
+# The ids as they were first shipped. A change here is a change of contract: it must be deliberate.
+PINNED_IDS = (
+    "GRAVITY_NOT_DICT", "GRAVITY_UNKNOWN_KEY", "GRAVITY_DIRECTION_MISSING", "GRAVITY_DIRECTION_INVALID",
+    "GRAVITY_DIRECTION_ZERO", "GRAVITY_DIRECTION_TOO_LARGE", "GRAVITY_G_INVALID",
+    "SYMMETRY_PLANE_INVALID", "NO_CONSTRAINTS_OR_LOADS",
+    "GRAVITY_CASE_NEEDS_GRAVITY", "GRAVITY_CASE_WITH_LOADS", "GRAVITY_CASE_EXTRA_KEYS",
+    "GRAVITY_CASE_TARGET_MISSING", "GRAVITY_CASE_TARGET_EMPTY", "GRAVITY_WITH_NON_GRAVITY_CASE",
+    "BAR_CASE_VALUED_ENTRY_COUNT", "BAR_CASE_DOF_COUNT", "BAR_CASE_UNKNOWN_KEYS", "BAR_CASE_MISSING_KEYS",
+    "BAR_CASE_NOT_FINITE", "BAR_CASE_DELTA_ZERO", "BAR_CASE_NOT_POSITIVE",
+    "VALIDATION_LOAD_MISMATCH", "MATERIAL_NOT_NAMED", "MATERIAL_UNUSABLE",
+    "ANALYSIS_NOT_DICT", "ANALYSIS_UNKNOWN_KEY", "ANALYSIS_NLGEOM_NOT_BOOL", "ANALYSIS_PLASTICITY_NOT_BOOL",
+    "ANALYSIS_STRAIN_NOT_BOOL", "ANALYSIS_STRAIN_WITH_PLASTICITY", "ANALYSIS_MAX_INCREMENTS_INVALID",
+    "MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
+    "GRAVITY_MATERIAL_DENSITY",
+    "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",
+    "NLGEOM_UNSUPPORTED_FEATURES", "PLASTICITY_UNSUPPORTED_FEATURES", "LD_VALIDATION_CONFIG",
+)
+
+
+def without_density(name):
+    data = copy.deepcopy(material_loader.load_material(name))
+    data.pop("density", None)
+    return data
+
+
+class IdContractTests(unittest.TestCase):
+    def test_ids_are_unique(self):
+        self.assertEqual(len(pc.ALL_CHECK_IDS), len(set(pc.ALL_CHECK_IDS)))
+
+    def test_ids_are_stable_and_in_run_order(self):
+        self.assertEqual(pc.ALL_CHECK_IDS, PINNED_IDS)
+
+    def test_every_id_has_an_owner_feature_and_a_provoking_case(self):
+        for check_id, owner in pc.CHECKS:
+            self.assertTrue(owner, check_id)
+            self.assertIn(check_id, PROVOKE, f"{check_id} has no deliberate-failure case in this test")
+        self.assertEqual(set(PROVOKE), set(pc.ALL_CHECK_IDS))
+
+    def test_ids_are_upper_case_words(self):
+        for check_id in pc.ALL_CHECK_IDS:
+            self.assertRegex(check_id, r"^[A-Z0-9_]+$")
+
+    def test_the_internal_error_id_is_not_a_check(self):
+        self.assertNotIn(pc.INTERNAL_ERROR_ID, pc.ALL_CHECK_IDS)
+
+    def test_the_four_features_are_named_as_owners(self):
+        owners = {owner for _, owner in pc.CHECKS}
+        for word in ("L1", "L2", "O1"):
+            self.assertTrue(any(o.startswith(word) for o in owners), word)
+
+
+class ProvokeEachCheckTests(unittest.TestCase):
+    def test_a_good_configuration_passes_every_check(self):
+        self.assertEqual(pc.check_presolve(**good()), [])
+
+    def test_every_check_is_provoked_once_and_reported_first_with_its_own_id(self):
+        for check_id, changes in PROVOKE.items():
+            with self.subTest(check_id):
+                with contextlib.ExitStack() as stack:
+                    if check_id == "GRAVITY_MATERIAL_DENSITY":
+                        stack.enter_context(mock.patch.object(
+                            pc.material_loader, "load_material", return_value=without_density("ss304")))
+                    failed = pc.check_presolve(**good(**changes))
+                self.assertTrue(failed, f"{check_id}: nothing failed")
+                self.assertEqual(failed[0].id, check_id)
+                self.assertEqual(failed[0].owner_feature, dict(pc.CHECKS)[check_id])
+                self.assertTrue(failed[0].message)
+
+    def test_each_failed_check_is_a_FailedCheck_with_three_fields(self):
+        failed = pc.check_presolve(**good(symmetry_plane="ab"))
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(set(vars(failed[0])), {"id", "message", "owner_feature"})
+
+
+class MessageIsTheLegacyTextTests(unittest.TestCase):
+    """The literal texts run.py raised before O3.1 (copied from the pre-change tree's output)."""
+
+    def message(self, **changes):
+        return pc.check_presolve(**good(**changes))[0].message
+
+    def test_short_legacy_texts_byte_for_byte(self):
+        self.assertEqual(self.message(constraints=[], loads=[]),
+                         "The run configuration defines neither constraints nor loads.")
+        self.assertEqual(self.message(analysis_spec=3), "ANALYSIS in run_config.py must be a dictionary.")
+        self.assertEqual(self.message(analysis_spec={"nlgeom": "y"}), "ANALYSIS 'nlgeom' must be True or False.")
+        self.assertEqual(self.message(analysis_spec={"max_increments": 0}),
+                         "ANALYSIS 'max_increments' must be a whole number from 1 to 10000.")
+        self.assertEqual(self.message(gravity_spec={"direction": [0, 0, 0]}),
+                         "GRAVITY 'direction' is the zero vector; it needs a direction.")
+        self.assertEqual(self.message(material_name=None),
+                         "run_config.py defines no MATERIAL (or MATERIAL is not a non-empty "
+                         "string) - add a line such as MATERIAL = \"ss304\".")
+        self.assertEqual(self.message(symmetry_plane="ab"),
+                         "SYMMETRY_PLANE 'ab' in run_config.py is not valid. It must be exactly one of "
+                         "XY, XZ, YZ (upper case). Nothing was meshed or solved.")
+
+    def test_pairing_and_bar_texts_keep_the_run_py_suffix(self):
+        pairing = self.message(loads=[], validation_spec={"case": "hanging_bar_self_weight"})
+        self.assertTrue(pairing.startswith("Validation case 'hanging_bar_self_weight' compares the run"))
+        self.assertTrue(pairing.endswith("choose a different validation case. Nothing was meshed or solved."))
+        bar = self.message(constraints=[PLAIN, DRIVEN], loads=[], validation_spec={**BAR, "delta": 0})
+        self.assertEqual(bar, "Validation case 'bar_prescribed_displacement': \"delta\" must not be 0 "
+                              "(a zero displacement drives no reaction). Nothing was meshed or solved.")
+
+    def test_a_check_message_equals_what_the_rule_function_raises(self):
+        # the text of the rule functions that setup, copy-a-run and build_model still call directly
+        from solving import analysis_options, displacement_options, gravity_options
+        cases = [
+            (dict(gravity_spec={"g": 1}), lambda: gravity_options.parse_gravity({"g": 1})),
+            (dict(analysis_spec={"x": 1}), lambda: analysis_options.parse_analysis({"x": 1})),
+            (dict(constraints=[PLAIN, DRIVEN], loads=[], analysis_spec={"nlgeom": True}),
+             lambda: analysis_options.refuse_unsupported(
+                 analysis_options.AnalysisOptions(nlgeom=True), [], None, None, [PLAIN, DRIVEN])),
+            (dict(loads=[PRESSURE], analysis_spec={"nlgeom": True}),
+             lambda: analysis_options.refuse_unsupported(
+                 analysis_options.AnalysisOptions(nlgeom=True), [PRESSURE], None, None, [PLAIN])),
+        ]
+        for changes, legacy in cases:
+            with self.assertRaises(PipelineError) as ctx:
+                legacy()
+            self.assertEqual(self.message(**changes), str(ctx.exception))
+        self.assertEqual(
+            self.message(constraints=[PLAIN, DRIVEN], loads=[], validation_spec={**BAR, "length": -1}),
+            displacement_options.bar_validation_refusal(
+                {**BAR, "length": -1}, [PLAIN, DRIVEN]) + " Nothing was meshed or solved.")
+
+    def test_the_displacement_combination_stays_one_joined_message(self):
+        failed = pc.check_presolve(**good(constraints=[PLAIN, DRIVEN], loads=[FORCE], gravity_spec=GRAV,
+                                          symmetry_plane="XY", analysis_spec={"nlgeom": True}))
+        combo = [f for f in failed if f.id == "DISPLACEMENT_COMBINATION"]
+        self.assertEqual(len(combo), 1)
+        for part in ("large deflection", "GRAVITY", "a load", "a symmetry plane"):
+            self.assertIn(part, combo[0].message)
+
+
+class MultiFaultOrderTests(unittest.TestCase):
+    def test_all_failed_checks_come_back_in_legacy_order(self):
+        failed = ids(gravity_spec=[1], symmetry_plane="ab", constraints=[], loads=[], material_name=None,
+                     analysis_spec=3)
+        self.assertEqual(failed, ["GRAVITY_NOT_DICT", "SYMMETRY_PLANE_INVALID", "NO_CONSTRAINTS_OR_LOADS",
+                                  "MATERIAL_NOT_NAMED", "ANALYSIS_NOT_DICT"])
+
+    def test_symmetry_comes_before_no_loads(self):
+        self.assertEqual(ids(symmetry_plane="ab", constraints=[], loads=[])[:2],
+                         ["SYMMETRY_PLANE_INVALID", "NO_CONSTRAINTS_OR_LOADS"])
+
+    def test_pairing_comes_before_a_bad_analysis(self):
+        failed = ids(loads=[], validation_spec={"case": "hanging_bar_self_weight"}, analysis_spec=3)
+        self.assertEqual(failed[:2], ["GRAVITY_CASE_NEEDS_GRAVITY", "ANALYSIS_NOT_DICT"])
+
+    def test_unknown_material_comes_before_a_bad_analysis_and_hides_the_checks_that_need_it(self):
+        failed = ids(material_name="no_such_material", analysis_spec={"nlgeom": "y"})
+        self.assertEqual(failed, ["MATERIAL_UNUSABLE", "ANALYSIS_NLGEOM_NOT_BOOL"])
+
+    def test_material_plasticity_comes_before_the_unsupported_combination(self):
+        failed = ids(material_name="benchmark_plastic", constraints=[PLAIN, DRIVEN], loads=[],
+                     analysis_spec={"nlgeom": True})
+        self.assertEqual(failed, ["MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "DISPLACEMENT_COMBINATION"])
+
+    def test_the_unsupported_checks_keep_their_order(self):
+        failed = ids(loads=[PRESSURE], gravity_spec=GRAV, analysis_spec={"nlgeom": True})
+        self.assertEqual(failed, ["GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",
+                                  "NLGEOM_UNSUPPORTED_FEATURES"])
+
+    def test_a_failed_gravity_parse_does_not_invent_a_missing_gravity_fault(self):
+        failed = ids(loads=[], gravity_spec=[1], validation_spec={"case": "hanging_bar_self_weight"})
+        self.assertEqual(failed, ["GRAVITY_NOT_DICT"])
+
+    def test_the_large_deflection_case_is_last(self):
+        failed = ids(material_name="benchmark_plastic", loads=[PRESSURE],
+                     analysis_spec={"plasticity": True, "nlgeom": True}, validation_spec=LD)
+        self.assertEqual(failed[-1], "LD_VALIDATION_CONFIG")
+
+    def test_a_crash_after_a_first_failure_never_replaces_the_first_message(self):
+        from tagging import config_patch
+        with mock.patch.object(config_patch, "check_validation_matches_loads", side_effect=ValueError("boom")):
+            failed = pc.check_presolve(**good(symmetry_plane="ab"))
+        self.assertEqual([f.id for f in failed], ["SYMMETRY_PLANE_INVALID", pc.INTERNAL_ERROR_ID])
+        with mock.patch.object(config_patch, "check_validation_matches_loads", side_effect=ValueError("boom")):
+            with self.assertRaises(ValueError):          # nothing failed before it: the crash stays loud
+                pc.check_presolve(**good())
+
+
+class RequirePresolveTests(unittest.TestCase):
+    def test_a_good_configuration_returns_the_parsed_pieces(self):
+        parsed = pc.require_presolve(**good(gravity_spec=GRAV, loads=[], analysis_spec={"max_increments": 7}))
+        self.assertEqual(parsed.gravity.g, 9810.0)
+        self.assertEqual(parsed.analysis.max_increments, 7)
+        self.assertEqual(parsed.material["name"], "ss304")
+
+    def test_the_first_failed_check_is_raised_with_the_id_and_the_whole_list(self):
+        with self.assertRaises(pc.PresolveRefusal) as ctx:
+            pc.require_presolve(**good(symmetry_plane="ab", constraints=[], loads=[]))
+        exc = ctx.exception
+        self.assertIsInstance(exc, PipelineError)
+        self.assertEqual(exc.check_id, "SYMMETRY_PLANE_INVALID")
+        self.assertEqual([f.id for f in exc.failed_checks], ["SYMMETRY_PLANE_INVALID", "NO_CONSTRAINTS_OR_LOADS"])
+        self.assertEqual(str(exc), exc.failed_checks[0].message)
+        self.assertNotIn("SYMMETRY_PLANE_INVALID", str(exc))      # the id never enters the text
+
+    def test_the_gravity_is_reported_to_the_caller_before_a_later_refusal(self):
+        seen = []
+        with self.assertRaises(pc.PresolveRefusal):
+            pc.require_presolve(**good(gravity_spec=GRAV, loads=[PRESSURE], analysis_spec=None),
+                                on_gravity=seen.append)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].g, 9810.0)
+        seen.clear()
+        with self.assertRaises(pc.PresolveRefusal):
+            pc.require_presolve(**good(gravity_spec=[1]), on_gravity=seen.append)
+        self.assertEqual(seen, [])                                  # a gravity that failed to parse is not recorded
+
+
+class RunPyWiringTests(unittest.TestCase):
+    LEGACY_NAMES = ("parse_gravity", "refuse_unsupported", "gravity_validation_refusal",
+                    "bar_validation_refusal", "check_validation_matches_loads", "parse_analysis",
+                    "check_material_matches_analysis", "require_density", "refuse_bad_configuration",
+                    "neither constraints nor loads", "is not valid. It must be")
+
+    def test_the_legacy_inline_checks_are_gone_from_run_py(self):
+        source = inspect.getsource(run_module._run_core)
+        for name in self.LEGACY_NAMES:
+            self.assertNotIn(name, source, f"{name} still appears in _run_core: a second source of truth")
+        self.assertIn("presolve_checks.require_presolve(", source)
+
+    def _run_process(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = beam.make_project(Path(tmp))
+            beam.write_run_text(project, "r1", text)
+            return subprocess.run([sys.executable, "run.py", str(project), "r1"], cwd=REPO,
+                                  capture_output=True, text=True)
+
+    def test_the_main_handler_prints_the_legacy_block_then_one_check_id_line(self):
+        result = self._run_process('MATERIAL = "ss304"\nCONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3]}]\n'
+                                   'LOADS = []\nSYMMETRY_PLANE = "ab"\n')
+        self.assertEqual(result.returncode, 1)
+        legacy = ("\n" + "=" * 70 + "\nPIPELINE ERROR\n" + "=" * 70 + "\n"
+                  "SYMMETRY_PLANE 'ab' in run_config.py is not valid. It must be exactly one of XY, XZ, YZ "
+                  "(upper case). Nothing was meshed or solved.\n\n")
+        self.assertEqual(result.stderr, legacy + "Check id: SYMMETRY_PLANE_INVALID\n")
+
+    def test_a_pipeline_error_that_is_not_a_presolve_check_gets_no_id_line(self):
+        result = self._run_process('MATERIAL = "ss304"\nCONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3]}]\n'
+                                   'LOADS = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -5.0, 0.0]}]\n')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No mesh has been built", result.stderr)
+        self.assertNotIn("Check id:", result.stderr)
+
+    def test_a_refused_run_still_writes_its_summary_with_the_legacy_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = beam.make_project(Path(tmp))
+            beam.write_run_text(project, "r1", 'MATERIAL = "ss304"\nCONSTRAINTS = []\nLOADS = []\n')
+            subprocess.run([sys.executable, "run.py", str(project), "r1"], cwd=REPO, capture_output=True, text=True)
+            summary = (project / "runs" / "r1" / "run_summary.txt").read_text()
+        self.assertIn("The run configuration defines neither constraints nor loads.", summary)
+        self.assertNotIn("NO_CONSTRAINTS_OR_LOADS", summary)
+
+
+class NoSolverNeededTests(unittest.TestCase):
+    def test_importing_and_running_every_path_needs_neither_calculix_nor_gmsh(self):
+        code = (
+            "import sys\n"
+            "from solving import presolve_checks as pc\n"
+            "good = dict(constraints=[{'target': 'A', 'dof': [1]}], loads=[{'target': 'B', 'type': 'force',"
+            " 'vector': [0, -1, 0]}], material_name='ss304')\n"
+            "pc.check_presolve(**good, symmetry_plane='ab', validation_spec={'case': "
+            "'cantilever_plastic_large_deflection', 'role': 'zzz'}, analysis_spec={'plasticity': True})\n"
+            "bad = [m for m in ('gmsh', 'pygccx') if m in sys.modules]\n"
+            "assert not bad, bad\n"
+            "print('ok')\n")
+        result = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(result.stdout.strip(), "ok", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
