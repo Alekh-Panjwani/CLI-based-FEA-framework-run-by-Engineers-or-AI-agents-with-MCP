@@ -50,6 +50,7 @@ from solving.analysis_options import (  # noqa: E402
     parse_analysis,
     refuse_unsupported,
 )
+from solving import displacement_options  # noqa: E402
 from solving.gravity_options import GRAVITY_VALIDATION_CASES, gravity_validation_refusal, parse_gravity  # noqa: E402
 
 log = get_logger("run")
@@ -318,6 +319,11 @@ def _run_core(
     pairing_refusal = gravity_validation_refusal(validation_spec, gravity, loads)
     if pairing_refusal:
         raise PipelineError(pairing_refusal + " Nothing was meshed or solved.")
+    # The prescribed-displacement bar case states its own closed form in VALIDATION and needs exactly
+    # one driven entry (D1). Decided before meshing, like the pairing above.
+    bar_refusal = displacement_options.bar_validation_refusal(validation_spec, constraints)
+    if bar_refusal:
+        raise PipelineError(bar_refusal + " Nothing was meshed or solved.")
     if validation_spec and validation_spec.get("target"):
         required_tags.add(str(validation_spec["target"]).upper())
 
@@ -436,7 +442,8 @@ def _run_core(
     rec.update(resource_check=preflight.summary(), nodes=f"{preflight.nodes:,}")
 
     # ---------------------------------------------------------------- solving
-    from postprocessing import clean_peeq, clean_stress, equilibrium, frd_parser, plastic_ld_validation, symmetry, validation
+    from postprocessing import (clean_peeq, clean_stress, displacement_validation, equilibrium, frd_parser,
+                                plastic_ld_validation, symmetry, validation)
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage ---")
@@ -639,6 +646,8 @@ def _run_core(
                 plastic_ld_validation.validate_cantilever_plastic_large_deflection,
             "hanging_bar_self_weight": validation.validate_hanging_bar_self_weight,
             "cantilever_self_weight": validation.validate_cantilever_self_weight,
+            "bar_prescribed_displacement":
+                displacement_validation.validate_bar_prescribed_displacement,
         }
         if case not in validators:
             raise PipelineError(
@@ -742,6 +751,13 @@ def _run_core(
             # pre-mesh refusal above guarantees gravity is set and LOADS is empty.
             spec = {"case": case, "target": spec.get("target"),
                     "gravity": build_metadata["gravity"],
+                    "constraints": constraints, "loads": loads}
+        if case == displacement_options.BAR_VALIDATION_CASE:
+            # The closed form comes from the VALIDATION block's own numbers (delta, length, width,
+            # height, youngs_modulus), never from CONSTRAINTS "value": the equilibrium check cannot see
+            # a wrong value, and a validator that read it from there could not either. CONSTRAINTS
+            # (only to find which node-DOFs are driven and held) and the empty LOADS come from the run.
+            spec = {"case": case, **{k: spec[k] for k in displacement_options.BAR_VALIDATION_KEYS},
                     "constraints": constraints, "loads": loads}
         result = validators[case](
             parsed=parsed,

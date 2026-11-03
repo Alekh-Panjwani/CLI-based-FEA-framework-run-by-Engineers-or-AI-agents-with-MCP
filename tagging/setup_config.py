@@ -84,6 +84,7 @@ VALIDATION_CASES = (
     "bar_bilinear_plastic", "cantilever_plastic_increment", "bar_plastic_finite_strain",
     "cantilever_plastic_large_deflection",
     "hanging_bar_self_weight", "cantilever_self_weight",
+    "bar_prescribed_displacement",
 )
 """The cases run.py can validate (kept in step with run.py's validators table;
 a test asserts it)."""
@@ -102,8 +103,11 @@ def available_cases_text() -> str:
     unset = any(getattr(pipeline_config, name) is None for name in PLASTIC_LD_TOLERANCE_CONSTANTS)
     mark = " (PENDING: menu path; tolerances " + ("unset" if unset else "PROVISIONAL") + ")"
     gravity_mark = " (needs GRAVITY and no loads)"
+    displacement_mark = " (needs one prescribed displacement, states its own delta, no loads)"
     return ", ".join(case + (mark if case == "cantilever_plastic_large_deflection"
-                             else gravity_mark if case in GRAVITY_VALIDATION_CASES else "")
+                             else gravity_mark if case in GRAVITY_VALIDATION_CASES
+                             else displacement_mark if case == displacement_options.BAR_VALIDATION_CASE
+                             else "")
                      for case in VALIDATION_CASES)
 
 CONSTRAINT_KEYS = {"target", "dof", "value"}   # "value": prescribed displacement in mm (L2.2)
@@ -465,8 +469,12 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
                 # GRAVITY and VALIDATION pair as in run.py (one shared rule, solving.gravity_options)
                 pairing = gravity_validation_refusal(
                     validation, gravity, loads_list if loads_ok else [], gravity_key_present="gravity" in config)
+                bar_refusal = displacement_options.bar_validation_refusal(
+                    validation, config.get("constraints"))
                 if pairing:
                     problems.append(pairing)
+                elif bar_refusal:
+                    problems.append(bar_refusal)
                 elif loads_ok:
                     mismatch = config_patch.check_validation_matches_loads(loads_list, validation)
                     if mismatch:

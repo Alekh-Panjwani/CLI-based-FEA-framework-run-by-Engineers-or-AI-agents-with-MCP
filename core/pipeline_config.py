@@ -523,3 +523,16 @@ axis, or the validator refuses (the closed forms need an axis-aligned load)."""
 VALIDATION_SELF_WEIGHT_END_FRACTION = 0.01
 """PROVISIONAL. The nodes held along the long axis (and the cantilever tip tag) must sit
 within this fraction of the length from an end of the part, or the validator refuses."""
+
+
+# --------------------------------------------------------------------------- #
+# Prescribed-displacement validation case "bar_prescribed_displacement" (D1)
+# --------------------------------------------------------------------------- #
+
+VALIDATION_PRESCRIBED_REACTION_REL_TOL = 0.03
+"""PROVISIONAL. Relative tolerance of each gated reaction (driven entry, plain supports) against
+E A delta / L, as a fraction of E A delta / L. Chosen by the Builder before any solve of this case
+(round 1, 2026-11-03): 3 % is a guess at the Saint-Venant end effect of an all-dof clamp on a slender
+bar plus mesh error, large enough not to fail a correct run on a coarse mesh and small enough to catch a
+value x0.9 (10 %). The Tester measures the end effect and pre-registers its own tolerance independently;
+this number is not tuned to any result. Coarse results are DIRECTION ONLY."""
