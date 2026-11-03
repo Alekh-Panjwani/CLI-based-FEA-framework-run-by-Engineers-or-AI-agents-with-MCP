@@ -1045,8 +1045,15 @@ def _geometry_for(project: str):
 def copy_run_menu(project: str) -> None:
     """"Copy a run" (see _copy_run_menu). Every prompt of it offers /g: the geometry opens, then the
     same prompt is shown again."""
+    from tagging.setup_run import InputClosed
+
     with prompts.geometry_offered(_geometry_for(project)):
-        _copy_run_menu(project)
+        try:
+            _copy_run_menu(project)
+        except InputClosed as exc:
+            # Input ended inside a question (a closed pipe or Ctrl-C). The action is over and nothing
+            # was written; say so and return to the menu (D3, N12: this used to be a traceback).
+            print(f"\n  {exc}\n")
 
 
 def _copy_run_menu(project: str) -> None:

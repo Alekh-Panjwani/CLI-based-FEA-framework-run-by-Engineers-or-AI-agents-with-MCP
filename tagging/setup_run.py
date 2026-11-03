@@ -174,12 +174,18 @@ def _reader(prompt: str) -> str:
     return _input(prompt)
 
 
+class InputClosed(PipelineError):
+    """Standard input ended (or Ctrl-C) inside a question. A PipelineError, so every existing handler
+    is unchanged; a distinct class so a menu that runs in the menu's own process (Copy a run) can
+    end the action cleanly instead of letting a traceback out (D3, N12)."""
+
+
 def _input(prompt: str) -> str:
     try:
         return input(prompt)
     except (EOFError, KeyboardInterrupt):
         print()
-        raise PipelineError("Cancelled. Nothing was written.") from None
+        raise InputClosed("Cancelled. Nothing was written.") from None
 
 
 OFFSET_WARNING_MULTIPLIER = 2.0
@@ -1370,14 +1376,14 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             )
         # The shared predicate (solving.gravity_options.has_any_load): gravity counts.
         if not has_any_load(loads, current_gravity_options(), constraints):
+            # "Nothing was written." only here, at the guided site: NO_LOADS_TEXT itself is also raised at
+            # run time (pygccx_builder, setup_config), where a run folder may exist, and tests assert it.
             raise PipelineError(
                 f"{NO_LOADS_TEXT} No loads were set. With nothing pushing on it, every "
                 f"displacement would be zero. Nothing was written."
             )
         return prompts.SKIP
 
-            # "Nothing was written." only here, at the guided site: NO_LOADS_TEXT itself is also raised at
-            # run time (pygccx_builder, setup_config), where a run folder may exist, and tests assert it.
     # --------------------------------------------------------------- material
     def material_step(_state: dict):
         default = 1
