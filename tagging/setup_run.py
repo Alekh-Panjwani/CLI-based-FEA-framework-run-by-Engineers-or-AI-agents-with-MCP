@@ -1372,10 +1372,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         if not has_any_load(loads, current_gravity_options(), constraints):
             raise PipelineError(
                 f"{NO_LOADS_TEXT} No loads were set. With nothing pushing on it, every "
-                f"displacement would be zero."
+                f"displacement would be zero. Nothing was written."
             )
         return prompts.SKIP
 
+            # "Nothing was written." only here, at the guided site: NO_LOADS_TEXT itself is also raised at
+            # run time (pygccx_builder, setup_config), where a run folder may exist, and tests assert it.
     # --------------------------------------------------------------- material
     def material_step(_state: dict):
         default = 1
