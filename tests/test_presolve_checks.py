@@ -569,6 +569,142 @@ class LaterBranchCrashDoesNotReplaceTheFoundProblemTests(unittest.TestCase):
         self.assertIn("UNEXPECTED ERROR", result.stderr)
 
 
+class NonDictLoadEntryDoesNotReplaceTheGravityRefusalTests(unittest.TestCase):
+    """Round 4 (F14, F15): GRAVITY with nlgeom or plasticity and a load list holding a non-dict entry.
+    The legacy code raised the GRAVITY refusal BEFORE it looked at the loads; the first version of the
+    gravity branch lost that entry when its pressure scan crashed. Also pins the gravity guard in
+    unsupported_problems (four mutants of it survived round 3)."""
+
+    NON_DICT = ("x", None, 5)
+    GRAVITY_TEXT = {"nlgeom": "GRAVITY is not supported together with large deflection (nlgeom)",
+                    "plasticity": "GRAVITY is not supported together with plasticity"}
+    DISPLACEMENT = 'A prescribed displacement (constraint "value" on LOAD_FACE) is not supported together with '
+
+    def _loads(self):
+        for bad in self.NON_DICT:
+            yield [bad]
+            yield [FORCE, bad]
+
+    def _options(self, key):
+        from solving.analysis_options import parse_analysis
+        return parse_analysis({key: True})
+
+    def _gravity(self):
+        from solving.gravity_options import parse_gravity
+        return parse_gravity(GRAV)
+
+    def test_unsupported_problems_keeps_the_gravity_entry(self):
+        from solving.analysis_options import unsupported_problems
+        for key, text in self.GRAVITY_TEXT.items():
+            for loads in self._loads():
+                with self.subTest(analysis=key, loads=loads):
+                    found = unsupported_problems(self._options(key), loads, None, self._gravity(), [PLAIN])
+                    self.assertEqual(len(found), 1)
+                    self.assertEqual(found[0][0], "gravity_with_nlgeom_or_plasticity")
+                    self.assertTrue(found[0][1].startswith(text), found[0][1])
+
+    def test_refuse_unsupported_raises_the_gravity_pipeline_error(self):
+        from solving.analysis_options import refuse_unsupported
+        for key, text in self.GRAVITY_TEXT.items():
+            for loads in self._loads():
+                with self.subTest(analysis=key, loads=loads):
+                    with self.assertRaises(PipelineError) as caught:
+                        refuse_unsupported(self._options(key), loads, None, self._gravity(), [PLAIN])
+                    self.assertTrue(str(caught.exception).startswith(text))
+
+    def test_build_model_raises_the_gravity_pipeline_error(self):
+        from solving import pygccx_builder
+        material = {"name": "unit_plain", "unit_system": "mm-N-MPa-t", "youngs_modulus": 210000.0,
+                    "poissons_ratio": 0.3, "density": 7.9e-9}
+        for key, text in self.GRAVITY_TEXT.items():
+            for loads in self._loads():
+                with self.subTest(analysis=key, loads=loads):
+                    mat = dict(material)
+                    if key == "plasticity":
+                        mat["plasticity"] = {"model": "von_mises_isotropic", "stress_measure": "true",
+                                             "strain_measure": "equivalent_plastic_logarithmic",
+                                             "hardening_curve": [{"plastic_strain": 0.0, "true_stress": 24.0}]}
+                    with mock.patch.object(pygccx_builder, "mk"), mock.patch.object(pygccx_builder, "sk"):
+                        with self.assertRaises(PipelineError) as caught:
+                            pygccx_builder.build_model(
+                                mock.MagicMock(), mat, [PLAIN], loads,
+                                face_centroids={"LOAD_FACE": [0.0, 0.0, 0.0]},
+                                analysis=self._options(key), gravity=self._gravity())
+                    self.assertTrue(str(caught.exception).startswith(text))
+
+    def test_copy_run_validate_new_analysis_returns_the_gravity_refusal(self):
+        from tagging import copy_run
+        for key, text in self.GRAVITY_TEXT.items():
+            for loads in self._loads():
+                with self.subTest(analysis=key, loads=loads):
+                    result = copy_run.validate_new_analysis(loads, None, {key: True}, GRAV, [PLAIN])
+                    self.assertIsNotNone(result)
+                    self.assertTrue(result.startswith(text), result)
+
+    def test_headless_validate_config_and_run_py_are_unchanged_by_the_fix(self):
+        # Not affected by F14 (TEST_3): the config check reports the non-dict load itself, run.py stops
+        # earlier on it. Pinned so the fix cannot change either.
+        from tagging import setup_config
+        for loads in ([FORCE, "x"],):
+            with tempfile.TemporaryDirectory() as tmp:
+                project = beam.make_project(Path(tmp), previous_run="base")
+                cfg = {"material": "ss304", "constraints": [PLAIN], "loads": loads,
+                       "analysis": {"nlgeom": True}, "gravity": GRAV}
+                try:
+                    problems = setup_config.validate_config(project, "r1", cfg)
+                except Exception as err:  # the old tree: whatever it did, it must not be a new crash type
+                    self.fail(f"validate_config crashed: {err!r}")
+                self.assertIn("loads[1] must be an object.", problems)
+        with tempfile.TemporaryDirectory() as tmp:
+            project = beam.make_project(Path(tmp))
+            beam.write_run_text(project, "r1", "MATERIAL = 'ss304'\nCONSTRAINTS = [%r]\nLOADS = ['x']\n"
+                                "ANALYSIS = {'nlgeom': True}\nGRAVITY = %r\n" % (PLAIN, GRAV))
+            result = subprocess.run([sys.executable, "run.py", str(project), "r1"], cwd=REPO,
+                                    capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("UNEXPECTED ERROR", result.stderr)
+
+    # ---- the gravity guard itself (F15): each of the four mutants must make one of these fail
+    def test_valued_constraint_displacement_refusal_survives_a_gravity_branch_crash(self):
+        # Valued constraint + GRAVITY, linear (no nlgeom): the displacement entry is found first, then the
+        # gravity branch crashes on the non-dict load with nothing found INSIDE it, so only the guard in
+        # unsupported_problems keeps the entry. Kills "guard removed" (AttributeError escapes), "always
+        # re-raises" and "returns []" (empty list).
+        from solving.analysis_options import refuse_unsupported, unsupported_problems
+        for bad in self.NON_DICT:
+            with self.subTest(load=bad):
+                args = (self._plain_options(), [bad], None, self._gravity(), [PLAIN, DRIVEN])
+                found = unsupported_problems(*args)
+                self.assertEqual([b for b, _ in found], ["displacement_combination"])
+                self.assertTrue(found[0][1].startswith(self.DISPLACEMENT))
+                with self.assertRaises(PipelineError) as caught:
+                    refuse_unsupported(*args)
+                self.assertTrue(str(caught.exception).startswith(self.DISPLACEMENT))
+
+    def test_valued_constraint_with_gravity_and_nlgeom_keeps_both_entries_in_order(self):
+        from solving.analysis_options import unsupported_problems
+        for bad in self.NON_DICT:
+            with self.subTest(load=bad):
+                found = unsupported_problems(self._options("nlgeom"), [bad], None, self._gravity(),
+                                             [PLAIN, DRIVEN])
+                self.assertEqual([b for b, _ in found],
+                                 ["displacement_combination", "gravity_with_nlgeom_or_plasticity"])
+
+    def test_a_gravity_branch_crash_with_nothing_found_still_crashes(self):
+        # kills "swallows with nothing found": GRAVITY alone, a non-dict load, nothing refused first.
+        from solving.analysis_options import refuse_unsupported, unsupported_problems
+        for bad in self.NON_DICT:
+            with self.subTest(load=bad):
+                for call in (unsupported_problems, refuse_unsupported):
+                    with self.assertRaises(AttributeError):
+                        call(self._plain_options(), [bad], None,
+                             self._gravity(), [PLAIN])
+
+    def _plain_options(self):
+        from solving.analysis_options import parse_analysis
+        return parse_analysis(None)
+
+
 class NoSolverNeededTests(unittest.TestCase):
     def test_importing_and_running_every_path_needs_neither_calculix_nor_gmsh(self):
         code = (
