@@ -368,6 +368,62 @@ class RunPyWiringTests(unittest.TestCase):
         self.assertNotIn("NO_CONSTRAINTS_OR_LOADS", summary)
 
 
+class NonDictValidationAfterAnEarlierFaultTests(unittest.TestCase):
+    """Round 2 (F1): a truthy non-dict VALIDATION must never replace the legacy message of an EARLIER
+    fault by a crash, and the run summary keeps its Gravity line where the old code wrote it."""
+
+    SYMMETRY = ("SYMMETRY_PLANE 'XQ' in run_config.py is not valid. It must be exactly one of XY, XZ, YZ "
+                "(upper case). Nothing was meshed or solved.")
+    NO_TAGS = "The run configuration defines neither constraints nor loads."
+    FAULTS = {
+        "symmetry": ('CONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3]}]\n'
+                     'LOADS = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -5.0, 0.0]}]\n'
+                     'SYMMETRY_PLANE = "XQ"\n', SYMMETRY, "SYMMETRY_PLANE_INVALID"),
+        "no constraints or loads": ("CONSTRAINTS = []\nLOADS = []\n", NO_TAGS, "NO_CONSTRAINTS_OR_LOADS"),
+    }
+    VALIDATIONS = {"str": "'abc'", "list": "[1]", "int": "5"}
+
+    def _process(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = beam.make_project(Path(tmp))
+            beam.write_run_text(project, "r1", text)
+            result = subprocess.run([sys.executable, "run.py", str(project), "r1"], cwd=REPO,
+                                    capture_output=True, text=True)
+            summary = (project / "runs" / "r1" / "run_summary.txt").read_text()
+        return result, summary
+
+    def test_the_legacy_message_survives_every_type_and_fault_with_and_without_gravity(self):
+        for vname, vtext in self.VALIDATIONS.items():
+            for fname, (fault, message, check_id) in self.FAULTS.items():
+                for gravity in (False, True):
+                    with self.subTest(validation=vname, fault=fname, gravity=gravity):
+                        text = ('MATERIAL = "ss304"\n' + fault + f"VALIDATION = {vtext}\n"
+                                + ('GRAVITY = {"direction": [0, 0, -1]}\n' if gravity else ""))
+                        result, summary = self._process(text)
+                        legacy = ("\n" + "=" * 70 + "\nPIPELINE ERROR\n" + "=" * 70 + "\n"
+                                  + message + "\n\n")
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(result.stderr, legacy + f"Check id: {check_id}\n")
+                        self.assertNotIn("UNEXPECTED ERROR", result.stderr)
+                        self.assertIn(message, summary)
+                        self.assertEqual("Gravity" in summary, gravity, summary)
+
+    def test_in_process_the_first_failure_stays_first_and_the_gravity_is_reported_before_the_raise(self):
+        for validation in ("abc", [1], 5):
+            seen = []
+            with self.subTest(validation=validation):
+                with self.assertRaises(pc.PresolveRefusal) as caught:
+                    pc.require_presolve(**good(symmetry_plane="XQ", validation_spec=validation,
+                                               gravity_spec=GRAV), on_gravity=seen.append)
+                self.assertEqual(caught.exception.check_id, "SYMMETRY_PLANE_INVALID")
+                self.assertEqual(len(seen), 1)
+
+    def test_a_pipeline_error_from_a_later_unnamed_check_does_not_replace_the_first_message(self):
+        with mock.patch.object(pc, "gravity_validation_branch", side_effect=PipelineError("late")):
+            failed = pc.check_presolve(**good(symmetry_plane="XQ"))
+        self.assertEqual([f.id for f in failed], ["SYMMETRY_PLANE_INVALID", pc.INTERNAL_ERROR_ID])
+
+
 class NoSolverNeededTests(unittest.TestCase):
     def test_importing_and_running_every_path_needs_neither_calculix_nor_gmsh(self):
         code = (
