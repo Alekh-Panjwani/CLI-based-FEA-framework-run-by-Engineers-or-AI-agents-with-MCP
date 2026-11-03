@@ -603,8 +603,16 @@ def _run_core(
     # same predicates as the banners, so banner and exit code cannot disagree.
     untrusted: list[str] = []
     if equilibrium.equilibrium_failed(equilibrium_report):
-        untrusted.append("the equilibrium check failed (the applied load is not "
-                         "reacted at the constraints)")
+        # The words must fit the run: a displacement run has no applied load. Same text test as the
+        # banner (equilibrium.is_displacement_report), so run.py takes no new input. This string is
+        # also stored in rec["untrusted"], which run_summary.txt prints as its "Not trusted :" line
+        # (no JSON file carries it: READ), so that line changes for a displacement run only.
+        if equilibrium.is_displacement_report(equilibrium_report):
+            untrusted.append("the equilibrium check failed (the reactions at the held DOFs do not "
+                             "add up to zero)")
+        else:
+            untrusted.append("the equilibrium check failed (the applied load is not "
+                             "reacted at the constraints)")
     if symmetry.symmetry_failed(symmetry_report_text):
         untrusted.append("the declared symmetry was not respected by the result")
     if frd_parser.yield_exceeded(parsed, material, clean_result):

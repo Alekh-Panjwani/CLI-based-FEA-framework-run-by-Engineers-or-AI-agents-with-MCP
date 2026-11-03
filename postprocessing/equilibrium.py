@@ -907,12 +907,19 @@ def equilibrium_failed(report: str) -> bool:
     return "DOES NOT BALANCE" in report
 
 
+def is_displacement_report(report: str) -> bool:
+    """True when the equilibrium text is that of a prescribed-displacement run (L2.2): its residual is
+    judged "of the reaction scale". The ONE text test the banner and run.py's untrusted reason share, so
+    the two can never name different causes."""
+    return "of the reaction scale" in report
+
+
 def equilibrium_banner(report: str) -> str:
     """A short final banner, printed only when the model does not balance."""
     if "DOES NOT BALANCE" not in report:
         return ""
     rule = "=" * 70
-    if "of the reaction scale" in report:
+    if is_displacement_report(report):
         # a prescribed-displacement run (L2.2): there is no applied load to speak of
         return (
             f"{rule}\n"
