@@ -131,7 +131,16 @@ def _gravity_combination_problems(options: AnalysisOptions,
             f"so the run is refused rather than risk a wrong answer. Remove "
             f"GRAVITY, or turn {which} off."
         ))
-    if any(str(e.get("type", "force")).lower() == "pressure" for e in loads):
+    try:
+        has_pressure = any(str(e.get("type", "force")).lower() == "pressure" for e in loads)
+    except Exception:
+        # O3.1 round 4, F14: the legacy code raised the nlgeom/plasticity refusal BEFORE it looked at
+        # the loads, so a malformed load entry must not replace a refusal already found here.
+        # Nothing found yet: the crash propagates exactly as in the legacy code.
+        if not found:
+            raise
+        return found
+    if has_pressure:
         found.append((
             "gravity_with_pressure_load",
             "GRAVITY together with a pressure load is not supported yet: the "
