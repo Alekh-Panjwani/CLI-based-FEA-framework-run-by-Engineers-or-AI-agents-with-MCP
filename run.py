@@ -45,13 +45,8 @@ from core.config_loader import load_config_module  # noqa: E402,F401  (the one l
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop  # noqa: E402
 from core.materials import material_loader  # noqa: E402
-from solving.analysis_options import (  # noqa: E402
-    check_material_matches_analysis,
-    parse_analysis,
-    refuse_unsupported,
-)
-from solving import displacement_options  # noqa: E402
-from solving.gravity_options import GRAVITY_VALIDATION_CASES, gravity_validation_refusal, parse_gravity  # noqa: E402
+from solving import displacement_options, presolve_checks  # noqa: E402
+from solving.gravity_options import GRAVITY_VALIDATION_CASES  # noqa: E402
 
 log = get_logger("run")
 
@@ -286,92 +281,44 @@ def _run_core(
     loads = list(getattr(run_config, "LOADS", []))
     symmetry_plane = getattr(run_config, "SYMMETRY_PLANE", None)
     rec.update(loads=loads, constraints=constraints, symmetry_plane=symmetry_plane)
-    # GRAVITY (L1.2): an optional body load, parsed loudly here, before meshing or
-    # solving. Absent = None = unchanged behaviour. Like ANALYSIS it deliberately does
-    # not feed the mesh fingerprint (compute_fingerprint takes no load or gravity input).
-    gravity = parse_gravity(getattr(run_config, "GRAVITY", None))
-    if gravity is not None:
+    # Every refusal that can be made before meshing or solving is made here, by ONE call
+    # (solving/presolve_checks.py, O3.1): GRAVITY (L1.2, optional, parsed loudly, absent = None =
+    # unchanged behaviour; like ANALYSIS it does not feed the mesh fingerprint), SYMMETRY_PLANE (a
+    # misspelled plane used to fail only AFTER the solve), no constraints and no loads, the GRAVITY
+    # and VALIDATION pairing (a gravity validation case needs GRAVITY and no LOADS; any other case
+    # is refused on a gravity run), the prescribed-displacement bar case (D1), VALIDATION against
+    # LOADS (the load lives in LOADS and again in VALIDATION; nothing else checks the two agree, so
+    # a hand-edit of one gives a confident but meaningless PASS or FAIL: refused, no override),
+    # MATERIAL, and ANALYSIS with its v1 scope limits (nlgeom with an offset load, a pressure load
+    # or a symmetry plane; plasticity against the material; density for gravity; a displacement
+    # with another load) - refusing early costs no solver time. ANALYSIS deliberately does not feed
+    # compute_fingerprint() (see meshing/mesh_state.py): switching nlgeom on or off never changes
+    # the mesh and must never trigger a remesh. The plasticity + large-deflection cantilever case
+    # is refused HERE too when its role, ANALYSIS, clamp target or load do not fit.
+    # The first failed check is raised as PresolveRefusal (a PipelineError whose text is the
+    # message the old inline raise carried; .check_id names the check). The order is the order of
+    # the old inline checks, so a config with several faults shows the same message as before.
+    validation_spec = getattr(run_config, "VALIDATION", None)
+
+    def _record_gravity(gravity) -> None:
         # recorded for the run summary (only when set, so other runs' records are unchanged)
         rec.update(gravity={"direction": list(gravity.unit_direction), "g": gravity.g})
-    # A misspelled plane used to fail only AFTER the solve (a KeyError in the
-    # symmetry check, losing the equilibrium and validation output). Refuse it now.
-    if symmetry_plane:
-        from postprocessing import symmetry as _symmetry
-        if not isinstance(symmetry_plane, str) or symmetry_plane not in _symmetry.PLANES:
-            raise PipelineError(
-                f"SYMMETRY_PLANE {symmetry_plane!r} in run_config.py is not valid. It must be "
-                f"exactly one of {', '.join(sorted(_symmetry.PLANES))} (upper case). Nothing was "
-                f"meshed or solved."
-            )
-    required_tags = {str(e["target"]).upper() for e in constraints + loads}
-    if not required_tags:
-        raise PipelineError("The run configuration defines neither constraints nor loads.")
 
+    parsed = presolve_checks.require_presolve(
+        constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
+        gravity_spec=getattr(run_config, "GRAVITY", None), validation_spec=validation_spec,
+        material_name=getattr(run_config, "MATERIAL", None),
+        analysis_spec=getattr(run_config, "ANALYSIS", None), on_gravity=_record_gravity)
+    gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
+    material_name = getattr(run_config, "MATERIAL", None)
+
+    required_tags = {str(e["target"]).upper() for e in constraints + loads}
     # The validation block measures displacement over a named entity, which is
     # often not the entity carrying a load or constraint - a UDL case is loaded
     # on the upper face but measured at the free end. It still needs a physical
     # group, or there is no node set to read.
-    validation_spec = getattr(run_config, "VALIDATION", None)
-    # GRAVITY and VALIDATION pair only as the self-weight cases allow (L1.2 Session B,
-    # replacing the Session A temporary stop): a gravity validation case needs GRAVITY and no
-    # LOADS; any other case is refused on a gravity run (its closed form knows nothing of
-    # self-weight). All of this is decided before meshing.
-    pairing_refusal = gravity_validation_refusal(validation_spec, gravity, loads)
-    if pairing_refusal:
-        raise PipelineError(pairing_refusal + " Nothing was meshed or solved.")
-    # The prescribed-displacement bar case states its own closed form in VALIDATION and needs exactly
-    # one driven entry (D1). Decided before meshing, like the pairing above.
-    bar_refusal = displacement_options.bar_validation_refusal(validation_spec, constraints)
-    if bar_refusal:
-        raise PipelineError(bar_refusal + " Nothing was meshed or solved.")
     if validation_spec and validation_spec.get("target"):
         required_tags.add(str(validation_spec["target"]).upper())
-
-    # The load lives in LOADS and, for a case that checks force or pressure,
-    # again in VALIDATION - nothing outside the copy-a-run menu's own soft
-    # warning checks the two agree, so a hand-edit of one without the other
-    # gives a confident but meaningless PASS or FAIL. Refused, never silently
-    # trusted; no override. Load/material/ANALYSIS edits are unaffected - this
-    # only compares LOADS against VALIDATION's own "force"/"direction" or
-    # "pressure" keys.
-    from tagging import config_patch
-
-    validation_mismatch = config_patch.check_validation_matches_loads(loads, validation_spec)
-    if validation_mismatch:
-        raise PipelineError(validation_mismatch)
-
-    material_name = getattr(run_config, "MATERIAL", None)
-    if not isinstance(material_name, str) or not material_name:
-        raise PipelineError(
-            "run_config.py defines no MATERIAL (or MATERIAL is not a non-empty "
-            "string) - add a line such as MATERIAL = \"ss304\"."
-        )
-    material = material_loader.load_material(material_name)
-
-    # ANALYSIS is parsed and its v1 scope limits enforced before meshing or
-    # solving - refusing an unsupported combination (nlgeom with an offset
-    # load, a pressure load, or a symmetry plane) is cheap to do early, and
-    # failing before any solver time is spent is strictly better than
-    # failing after. ANALYSIS deliberately does not feed compute_fingerprint()
-    # (see meshing/mesh_state.py) - switching nlgeom on or off, or changing
-    # max_increments, never changes the mesh and must never trigger a remesh.
-    analysis_options = parse_analysis(getattr(run_config, "ANALYSIS", None))
-    # A material with a plasticity curve must never be solved as if elastic,
-    # and plasticity must never be switched on without a curve to apply.
-    check_material_matches_analysis(
-        analysis_options, material_name, material_loader.has_plasticity(material)
-    )
-    if gravity is not None:
-        # Density is required for gravity runs only (material_loader.require_density).
-        material_loader.require_density(material)
-    refuse_unsupported(analysis_options, loads, symmetry_plane, gravity, constraints)
-    # The plasticity + large-deflection cantilever case is refused HERE, before meshing and solving,
-    # when its role, ANALYSIS, clamp target or load do not fit (no solver time is spent on a run
-    # whose validation could not be read). Only the new case name reaches this branch.
-    if validation_spec and str(validation_spec.get("case", "")).lower() == "cantilever_plastic_large_deflection":
-        from postprocessing import plastic_ld_validation as _ld_validation
-        _ld_validation.refuse_bad_configuration(
-            validation_spec, constraints, loads, analysis_options.nlgeom, analysis_options.plasticity)
     _kinds = [name for name, on in (("large deflection (nlgeom)", analysis_options.nlgeom),
                                     ("plasticity", analysis_options.plasticity)) if on]
     rec["analysis"] = ((" + ".join(_kinds) + f", max_increments {analysis_options.max_increments}")
@@ -860,6 +807,9 @@ if __name__ == "__main__":
         sys.exit(EXIT_CODE_RESOURCE_STOP)
     except PipelineError as exc:
         print(f"\n{'=' * 70}\nPIPELINE ERROR\n{'=' * 70}\n{exc}\n", file=sys.stderr)
+        # A named pre-solve check (O3.1): the message above is unchanged; the id is one extra line.
+        if getattr(exc, "check_id", None):
+            print(f"Check id: {exc.check_id}", file=sys.stderr)
         sys.exit(1)
     except Exception:  # noqa: BLE001
         # The full traceback always goes to the log file (if one was opened

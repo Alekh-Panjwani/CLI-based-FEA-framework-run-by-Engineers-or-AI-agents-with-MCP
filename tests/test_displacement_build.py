@@ -371,9 +371,14 @@ class RunPyWiringTests(unittest.TestCase):
         self.assertIn(SYMMETRY, self.refused(VALUED, extra='SYMMETRY_PLANE = "XY"\n'))
 
     def test_the_call_site_passes_the_constraints_by_source(self):
-        source = inspect.getsource(run_module._run_core)
-        self.assertIn("refuse_unsupported(analysis_options, loads, symmetry_plane, gravity, constraints)",
-                      source)
+        # O3.1: run.py no longer calls refuse_unsupported itself; it hands the constraints to the named
+        # pre-solve check list, which passes them on to the same rule (unsupported_problems).
+        from solving import presolve_checks
+        source = " ".join(inspect.getsource(run_module._run_core).split())
+        self.assertIn("presolve_checks.require_presolve( constraints=constraints,", source)
+        rule = " ".join(inspect.getsource(presolve_checks._evaluate).split())
+        self.assertIn("unsupported_problems(analysis, loads, symmetry_plane, parsed.gravity, constraints)",
+                      rule)
 
     def test_the_temporary_stop_is_gone_a_valued_run_goes_on_to_the_mesh_stage(self):
         # no refusal for a valid valued run: it reaches the mesh-state check (no mesh was built in this
