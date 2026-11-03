@@ -277,11 +277,13 @@ CONSTRAINTS "value": the equilibrium check cannot see a wrong value, and a valid
 from CONSTRAINTS could not either."""
 
 
-def bar_validation_refusal(validation: Any, constraints: Any) -> str | None:
+def bar_validation_branch(validation: Any, constraints: Any) -> tuple[str, str] | None:
     """
-    The pre-mesh rules of the case "bar_prescribed_displacement" (one place; run.py, headless setup and
+    The rules of bar_validation_refusal in (branch, message) form: the branch is a stable short name (the
+    presolve check list builds its ids from it), the message is the refusal text. The pre-mesh rules of the case "bar_prescribed_displacement"
+    (one place; run.py, headless setup and
     the validator itself use it). None when the VALIDATION block and the CONSTRAINTS fit the case,
-    else one refusal message. Returns None for any other case or a non-dict.
+    else one refusal. Returns None for any other case or a non-dict.
 
     The other combinations the case cannot run with (nlgeom, plasticity, a symmetry plane, GRAVITY, any
     load) are already refused for every run that carries a "value" (combination_problems), and a
@@ -292,20 +294,20 @@ def bar_validation_refusal(validation: Any, constraints: Any) -> str | None:
     head = f"Validation case '{BAR_VALIDATION_CASE}'"
     valued = valued_entries(constraints)
     if len(valued) != 1:
-        return (f"{head} needs exactly one CONSTRAINTS entry with a \"value\" (the driven end); this "
+        return ("valued_entry_count", f"{head} needs exactly one CONSTRAINTS entry with a \"value\" (the driven end); this "
                 f"run has {len(valued)}. Add or remove the prescribed displacement, or choose a "
                 f"different validation case.")
     if len(valued[0].get("dof", [])) != 1:
-        return (f"{head} needs the driven entry to name exactly one dof (the bar axis); "
+        return ("dof_count", f"{head} needs the driven entry to name exactly one dof (the bar axis); "
                 f"got {valued[0].get('dof')!r}.")
     allowed = {"case", *BAR_VALIDATION_KEYS}
     unknown = sorted(set(validation) - allowed)
     if unknown:
-        return (f"{head} takes only the keys 'case', {', '.join(map(repr, BAR_VALIDATION_KEYS))}, "
+        return ("unknown_keys", f"{head} takes only the keys 'case', {', '.join(map(repr, BAR_VALIDATION_KEYS))}, "
                 f"not {', '.join(map(str, unknown))}.")
     missing = [k for k in BAR_VALIDATION_KEYS if k not in validation]
     if missing:
-        return (f"{head} states the closed form itself and needs {', '.join(missing)} in the "
+        return ("missing_keys", f"{head} states the closed form itself and needs {', '.join(missing)} in the "
                 f"VALIDATION block: delta (mm, signed, the displacement you expect to be prescribed), "
                 f"length, width, height (mm) and youngs_modulus (MPa). It never reads delta from "
                 f"CONSTRAINTS (the equilibrium check cannot see a wrong value, so neither could "
@@ -313,10 +315,21 @@ def bar_validation_refusal(validation: Any, constraints: Any) -> str | None:
     for key in BAR_VALIDATION_KEYS:
         number = validation[key]
         if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
-            return f"{head}: \"{key}\" must be a finite number, got {number!r}."
+            return ("not_finite", f"{head}: \"{key}\" must be a finite number, got {number!r}.")
         if key == "delta":
             if number == 0:
-                return f"{head}: \"delta\" must not be 0 (a zero displacement drives no reaction)."
+                return ("delta_zero", f"{head}: \"delta\" must not be 0 (a zero displacement drives no reaction).")
         elif number <= 0:
-            return f"{head}: \"{key}\" must be positive, got {number!r}."
+            return ("not_positive", f"{head}: \"{key}\" must be positive, got {number!r}.")
     return None
+
+
+def bar_validation_refusal(validation: Any, constraints: Any) -> str | None:
+    """
+    The pre-mesh rules of the case "bar_prescribed_displacement" (one place; run.py, headless setup and
+    the validator itself use it; the rules and their text are in bar_validation_branch). None when the
+    VALIDATION block and the CONSTRAINTS fit the case, else one refusal message. Returns None for any
+    other case or a non-dict.
+    """
+    found = bar_validation_branch(validation, constraints)
+    return None if found is None else found[1]

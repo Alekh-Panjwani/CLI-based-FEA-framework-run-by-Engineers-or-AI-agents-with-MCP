@@ -57,6 +57,46 @@ def _is_finite_number(value: Any) -> bool:
             and math.isfinite(value))
 
 
+def gravity_problem(spec: Any) -> tuple[str, str] | None:
+    """
+    The one place the GRAVITY block rules live. Returns None when `spec` (the raw value of
+    run_config.GRAVITY, not None) is acceptable, else (branch, message): the branch is a stable
+    short name (the presolve check list builds its ids from it, solving/presolve_checks.py) and the
+    message is the refusal text, byte for byte what parse_gravity has always raised.
+    """
+    if not isinstance(spec, dict):
+        return ("not_dict",
+                'GRAVITY in run_config.py must be a dictionary such as '
+                '{"direction": [0, 0, -1], "g": 9810.0} (g in mm/s^2).')
+    unknown = sorted(set(spec) - ALLOWED_KEYS)
+    if unknown:
+        return ("unknown_key",
+                f"GRAVITY has unrecognised key(s): {', '.join(map(str, unknown))}. "
+                f"Allowed keys: {', '.join(sorted(ALLOWED_KEYS))}.")
+    if "direction" not in spec:
+        return ("direction_missing",
+                "GRAVITY needs a 'direction' [dx, dy, dz]; it is never defaulted "
+                "(a guessed direction would give a confident wrong result).")
+    direction = spec["direction"]
+    if (not isinstance(direction, (list, tuple)) or len(direction) != 3
+            or not all(_is_finite_number(c) for c in direction)):
+        return ("direction_invalid",
+                "GRAVITY 'direction' must be a list of three finite numbers "
+                f"[dx, dy, dz], got {direction!r}.")
+    if all(float(c) == 0.0 for c in direction):
+        return ("direction_zero", "GRAVITY 'direction' is the zero vector; it needs a direction.")
+    vector = (float(direction[0]), float(direction[1]), float(direction[2]))
+    if not math.isfinite(math.sqrt(sum(c * c for c in vector))):
+        return ("direction_too_large", "GRAVITY 'direction' is too large to normalise.")
+    g = spec.get("g", STANDARD_GRAVITY_MM_S2)
+    if not _is_finite_number(g) or not g > 0:
+        return ("g_invalid",
+                f"GRAVITY 'g' must be a finite number greater than zero, in {UNIT} "
+                f"(standard gravity is {STANDARD_GRAVITY_MM_S2:g} {UNIT}, not 9.81), "
+                f"got {g!r}.")
+    return None
+
+
 def parse_gravity(spec: Any) -> GravityOptions | None:
     """
     Parse and validate a run configuration's optional GRAVITY block.
@@ -69,45 +109,16 @@ def parse_gravity(spec: Any) -> GravityOptions | None:
         GravityOptions.
 
     Raises:
-        PipelineError: If spec is present but malformed.
+        PipelineError: If spec is present but malformed (the text of gravity_problem).
     """
     if spec is None:
         return None
-    if not isinstance(spec, dict):
-        raise PipelineError(
-            'GRAVITY in run_config.py must be a dictionary such as '
-            '{"direction": [0, 0, -1], "g": 9810.0} (g in mm/s^2).'
-        )
-    unknown = sorted(set(spec) - ALLOWED_KEYS)
-    if unknown:
-        raise PipelineError(
-            f"GRAVITY has unrecognised key(s): {', '.join(map(str, unknown))}. "
-            f"Allowed keys: {', '.join(sorted(ALLOWED_KEYS))}."
-        )
-    if "direction" not in spec:
-        raise PipelineError(
-            "GRAVITY needs a 'direction' [dx, dy, dz]; it is never defaulted "
-            "(a guessed direction would give a confident wrong result)."
-        )
+    problem = gravity_problem(spec)
+    if problem is not None:
+        raise PipelineError(problem[1])
     direction = spec["direction"]
-    if (not isinstance(direction, (list, tuple)) or len(direction) != 3
-            or not all(_is_finite_number(c) for c in direction)):
-        raise PipelineError(
-            "GRAVITY 'direction' must be a list of three finite numbers "
-            f"[dx, dy, dz], got {direction!r}."
-        )
-    if all(float(c) == 0.0 for c in direction):
-        raise PipelineError("GRAVITY 'direction' is the zero vector; it needs a direction.")
     vector = (float(direction[0]), float(direction[1]), float(direction[2]))
-    if not math.isfinite(math.sqrt(sum(c * c for c in vector))):
-        raise PipelineError("GRAVITY 'direction' is too large to normalise.")
     g = spec.get("g", STANDARD_GRAVITY_MM_S2)
-    if not _is_finite_number(g) or not g > 0:
-        raise PipelineError(
-            f"GRAVITY 'g' must be a finite number greater than zero, in {UNIT} "
-            f"(standard gravity is {STANDARD_GRAVITY_MM_S2:g} {UNIT}, not 9.81), "
-            f"got {g!r}."
-        )
     return GravityOptions(direction=vector, g=float(g))
 
 
@@ -145,12 +156,13 @@ refused on a gravity run (its closed form knows nothing of self-weight)."""
 _GRAVITY_VALIDATION_KEYS = {"case", "target"}
 
 
-def gravity_validation_refusal(validation: Any, gravity: Any, loads: Any,
-                               gravity_key_present: bool | None = None) -> str | None:
+def gravity_validation_branch(validation: Any, gravity: Any, loads: Any,
+                              gravity_key_present: bool | None = None) -> tuple[str, str] | None:
     """
-    The pre-mesh pairing rules between GRAVITY and the VALIDATION block (one
-    place, used by run.py and by headless setup). Returns a refusal message, or
-    None when the pairing is allowed.
+    The rules of gravity_validation_refusal in (branch, message) form: the branch is a stable short
+    name (the presolve check list builds its ids from it), the message is the refusal text. None when
+    the pairing is allowed. The pre-mesh pairing rules between GRAVITY and the VALIDATION block (one
+    place, used by run.py and by headless setup):
 
       - a gravity validation case on a run without GRAVITY: refused;
       - a gravity validation case with any LOADS entry (face load or pressure):
@@ -173,30 +185,45 @@ def gravity_validation_refusal(validation: Any, gravity: Any, loads: Any,
         gravity_key_present = gravity is not None
     if case in GRAVITY_VALIDATION_CASES:
         if not gravity_key_present:
-            return (f"Validation case '{case}' compares the run against a self-weight closed "
+            return ("needs_gravity", f"Validation case '{case}' compares the run against a self-weight closed "
                     f"form, so the run needs a GRAVITY block. Add GRAVITY, or choose a "
                     f"different validation case.")
         if loads:
-            return (f"Validation case '{case}' needs a run whose only load is gravity: LOADS "
+            return ("with_loads", f"Validation case '{case}' needs a run whose only load is gravity: LOADS "
                     f"must be empty (a face load or pressure would be compared against a "
                     f"closed form that does not contain it). Remove the LOADS entries, or "
                     f"choose a different validation case.")
         unknown = sorted(set(validation) - _GRAVITY_VALIDATION_KEYS)
         if unknown:
-            return (f"Validation case '{case}' takes only the keys 'case' and 'target', not "
+            return ("extra_keys", f"Validation case '{case}' takes only the keys 'case' and 'target', not "
                     f"{', '.join(map(str, unknown))}: everything else (gravity, material, "
                     f"geometry) is read from the run itself.")
         if case == "cantilever_self_weight" and not (
                 isinstance(validation.get("target"), str) and validation["target"]):
-            return ("Validation case 'cantilever_self_weight' needs \"target\": the name of the "
+            return ("target_missing", "Validation case 'cantilever_self_weight' needs \"target\": the name of the "
                     "tag on the free end (the tip), where the deflection is measured.")
         if "target" in validation and not (isinstance(validation["target"], str)
                                            and validation["target"]):
-            return f"Validation case '{case}': \"target\" must be a non-empty tag name."
+            return ("target_empty", f"Validation case '{case}': \"target\" must be a non-empty tag name.")
         return None
     if gravity is not None:
-        return (f"Validation case '{case}' cannot be used on a run with GRAVITY: its closed "
+        return ("non_gravity_case", f"Validation case '{case}' cannot be used on a run with GRAVITY: its closed "
                 f"form knows nothing of self-weight, so the verdict would be meaningless. "
                 f"Remove GRAVITY, or use one of the gravity validation cases "
                 f"({', '.join(GRAVITY_VALIDATION_CASES)}).")
     return None
+
+
+def gravity_validation_refusal(validation: Any, gravity: Any, loads: Any,
+                               gravity_key_present: bool | None = None) -> str | None:
+    """
+    The pre-mesh pairing rules between GRAVITY and the VALIDATION block (one place, used by run.py
+    and by headless setup; the rules and their text are in gravity_validation_branch). Returns a
+    refusal message, or None when the pairing is allowed.
+
+    gravity_key_present: pass False when GRAVITY is absent from a config that is being checked, True
+    when present but possibly refused already (then the "no GRAVITY" message is not repeated).
+    Default: derived from `gravity`.
+    """
+    found = gravity_validation_branch(validation, gravity, loads, gravity_key_present)
+    return None if found is None else found[1]

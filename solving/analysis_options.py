@@ -36,6 +36,40 @@ class AnalysisOptions:
     the .inp of every run that does not ask for it stays byte-identical."""
 
 
+def analysis_problem(spec: Any) -> tuple[str, str] | None:
+    """
+    The one place the ANALYSIS block rules live. Returns None when `spec` (the raw value of
+    run_config.ANALYSIS, not None) is acceptable, else (branch, message): the branch is a stable short
+    name (the presolve check list builds its ids from it) and the message is the refusal text, byte for
+    byte what parse_analysis has always raised.
+    """
+    if not isinstance(spec, dict):
+        return ("not_dict", "ANALYSIS in run_config.py must be a dictionary.")
+    unknown = sorted(set(spec) - ALLOWED_KEYS)
+    if unknown:
+        return ("unknown_key",
+                f"ANALYSIS has unrecognised key(s): {', '.join(map(str, unknown))}. "
+                f"Allowed keys: {', '.join(sorted(ALLOWED_KEYS))}.")
+    if not isinstance(spec.get("nlgeom", False), bool):
+        return ("nlgeom_not_bool", "ANALYSIS 'nlgeom' must be True or False.")
+    if not isinstance(spec.get("plasticity", False), bool):
+        return ("plasticity_not_bool", "ANALYSIS 'plasticity' must be True or False.")
+    if not isinstance(spec.get("strain", False), bool):
+        return ("strain_not_bool", "ANALYSIS 'strain' must be True or False.")
+    if spec.get("strain", False) and spec.get("plasticity", False):
+        return ("strain_with_plasticity",
+                "ANALYSIS 'strain' is not supported together with plasticity in this slice: the "
+                "strain output (O1.1) has only been checked on elastic runs, so the run is refused "
+                "rather than risk a wrong answer. Turn 'strain' off, or turn plasticity off.")
+    inc = spec.get("max_increments", DEFAULT_MAX_INCREMENTS)
+    if isinstance(inc, bool) or not isinstance(inc, int) \
+            or not 1 <= inc <= MAX_INCREMENTS_LIMIT:
+        return ("max_increments_invalid",
+                f"ANALYSIS 'max_increments' must be a whole number from 1 to "
+                f"{MAX_INCREMENTS_LIMIT}.")
+    return None
+
+
 def parse_analysis(spec: Any) -> AnalysisOptions:
     """
     Parse and validate a run configuration's optional ANALYSIS block.
@@ -49,42 +83,17 @@ def parse_analysis(spec: Any) -> AnalysisOptions:
         behaviour.
 
     Raises:
-        PipelineError: If spec is present but malformed.
+        PipelineError: If spec is present but malformed (the text of analysis_problem).
     """
     if spec is None:
         return AnalysisOptions()
-    if not isinstance(spec, dict):
-        raise PipelineError("ANALYSIS in run_config.py must be a dictionary.")
-    unknown = sorted(set(spec) - ALLOWED_KEYS)
-    if unknown:
-        raise PipelineError(
-            f"ANALYSIS has unrecognised key(s): {', '.join(map(str, unknown))}. "
-            f"Allowed keys: {', '.join(sorted(ALLOWED_KEYS))}."
-        )
-    nlgeom = spec.get("nlgeom", False)
-    if not isinstance(nlgeom, bool):
-        raise PipelineError("ANALYSIS 'nlgeom' must be True or False.")
-    plasticity = spec.get("plasticity", False)
-    if not isinstance(plasticity, bool):
-        raise PipelineError("ANALYSIS 'plasticity' must be True or False.")
-    strain = spec.get("strain", False)
-    if not isinstance(strain, bool):
-        raise PipelineError("ANALYSIS 'strain' must be True or False.")
-    if strain and plasticity:
-        raise PipelineError(
-            "ANALYSIS 'strain' is not supported together with plasticity in this slice: the "
-            "strain output (O1.1) has only been checked on elastic runs, so the run is refused "
-            "rather than risk a wrong answer. Turn 'strain' off, or turn plasticity off."
-        )
-    inc = spec.get("max_increments", DEFAULT_MAX_INCREMENTS)
-    if isinstance(inc, bool) or not isinstance(inc, int) \
-            or not 1 <= inc <= MAX_INCREMENTS_LIMIT:
-        raise PipelineError(
-            f"ANALYSIS 'max_increments' must be a whole number from 1 to "
-            f"{MAX_INCREMENTS_LIMIT}."
-        )
-    return AnalysisOptions(nlgeom=nlgeom, max_increments=inc, plasticity=plasticity,
-                           strain=strain)
+    problem = analysis_problem(spec)
+    if problem is not None:
+        raise PipelineError(problem[1])
+    return AnalysisOptions(nlgeom=spec.get("nlgeom", False),
+                           max_increments=spec.get("max_increments", DEFAULT_MAX_INCREMENTS),
+                           plasticity=spec.get("plasticity", False),
+                           strain=spec.get("strain", False))
 
 
 def _unsupported_combinations(loads: list[dict[str, Any]],
@@ -106,28 +115,80 @@ def _unsupported_combinations(loads: list[dict[str, Any]],
     return problems
 
 
-def _refuse_gravity_combinations(options: AnalysisOptions,
-                                 loads: list[dict[str, Any]]) -> None:
+def _gravity_combination_problems(options: AnalysisOptions,
+                                  loads: list[dict[str, Any]]) -> list[tuple[str, str]]:
     """L1.2: GRAVITY (a body load) is validated for linear-static, elastic
-    runs with force loads only. Refused loudly, never silently wrong."""
+    runs with force loads only. (branch, message) for each combination that is not."""
+    found: list[tuple[str, str]] = []
     if options.nlgeom or options.plasticity:
         which = " and ".join(
             name for name, on in (("large deflection (nlgeom)", options.nlgeom),
                                   ("plasticity", options.plasticity)) if on)
-        raise PipelineError(
+        found.append((
+            "gravity_with_nlgeom_or_plasticity",
             f"GRAVITY is not supported together with {which}: the self-weight "
             f"load has only been validated for linear-static elastic analysis, "
             f"so the run is refused rather than risk a wrong answer. Remove "
             f"GRAVITY, or turn {which} off."
-        )
+        ))
     if any(str(e.get("type", "force")).lower() == "pressure" for e in loads):
-        raise PipelineError(
+        found.append((
+            "gravity_with_pressure_load",
             "GRAVITY together with a pressure load is not supported yet: the "
             "equilibrium check can compare a pressure load by magnitude only "
             "(its direction comes from the CAD face normal and is not "
             "reliable), so it cannot be combined with a signed body force. "
             "Use a force load instead of the pressure, or remove GRAVITY."
-        )
+        ))
+    return found
+
+
+def _refuse_gravity_combinations(options: AnalysisOptions,
+                                 loads: list[dict[str, Any]]) -> None:
+    """L1.2: GRAVITY (a body load) is validated for linear-static, elastic
+    runs with force loads only. Refused loudly, never silently wrong."""
+    found = _gravity_combination_problems(options, loads)
+    if found:
+        raise PipelineError(found[0][1])
+
+
+def unsupported_problems(options: AnalysisOptions, loads: list[dict[str, Any]],
+                         symmetry_plane: str | None, gravity: Any = None,
+                         constraints: Any = None) -> list[tuple[str, str]]:
+    """The rules of refuse_unsupported in (branch, message) form, ALL that apply, in the order the
+    legacy code raised them (the first entry is the one refuse_unsupported raises). The displacement
+    combination sentences stay ONE entry, joined with " " as before (one legacy message)."""
+    found: list[tuple[str, str]] = []
+    displacement_problems = displacement_options.combination_problems(
+        constraints, options, loads, symmetry_plane, gravity)
+    if displacement_problems:
+        found.append(("displacement_combination", " ".join(displacement_problems)))
+    if gravity is not None:
+        found.extend(_gravity_combination_problems(options, loads))
+    if not (options.nlgeom or options.plasticity):
+        return found
+    problems = _unsupported_combinations(loads, symmetry_plane)
+    if not problems:
+        return found
+    if options.nlgeom:
+        found.append((
+            "nlgeom_unsupported_features",
+            "Large-deflection analysis does not yet support: "
+            + "; ".join(problems)
+            + ". These have not been validated for geometric nonlinearity, so "
+            "the run is refused rather than risk a wrong answer. Remove them, "
+            "or turn large deflection off."
+        ))
+    else:
+        found.append((
+            "plasticity_unsupported_features",
+            "Plasticity analysis does not yet support: "
+            + "; ".join(problems)
+            + ". These have not been validated for plasticity, so the run is "
+            "refused rather than risk a wrong answer. Remove them, or choose a "
+            "material without a plasticity curve."
+        ))
+    return found
 
 
 def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
@@ -155,33 +216,12 @@ def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
     unchanged). When an entry carries a "value" (a prescribed displacement, L2.2) the run
     is refused with nlgeom, plasticity, GRAVITY, any load or a symmetry plane, each with
     its own message.
+
+    The rules and their text are in unsupported_problems; this raises the first one.
     """
-    displacement_problems = displacement_options.combination_problems(
-        constraints, options, loads, symmetry_plane, gravity)
-    if displacement_problems:
-        raise PipelineError(" ".join(displacement_problems))
-    if gravity is not None:
-        _refuse_gravity_combinations(options, loads)
-    if not (options.nlgeom or options.plasticity):
-        return
-    problems = _unsupported_combinations(loads, symmetry_plane)
-    if not problems:
-        return
-    if options.nlgeom:
-        raise PipelineError(
-            "Large-deflection analysis does not yet support: "
-            + "; ".join(problems)
-            + ". These have not been validated for geometric nonlinearity, so "
-            "the run is refused rather than risk a wrong answer. Remove them, "
-            "or turn large deflection off."
-        )
-    raise PipelineError(
-        "Plasticity analysis does not yet support: "
-        + "; ".join(problems)
-        + ". These have not been validated for plasticity, so the run is "
-        "refused rather than risk a wrong answer. Remove them, or choose a "
-        "material without a plasticity curve."
-    )
+    found = unsupported_problems(options, loads, symmetry_plane, gravity, constraints)
+    if found:
+        raise PipelineError(found[0][1])
 
 
 def check_material_matches_analysis(options: AnalysisOptions, material_name: str,
