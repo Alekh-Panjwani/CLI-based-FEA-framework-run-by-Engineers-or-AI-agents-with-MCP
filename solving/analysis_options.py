@@ -163,11 +163,25 @@ def unsupported_problems(options: AnalysisOptions, loads: list[dict[str, Any]],
         constraints, options, loads, symmetry_plane, gravity)
     if displacement_problems:
         found.append(("displacement_combination", " ".join(displacement_problems)))
+    # Each later branch runs behind its own guard (O3.1 round 3, F9/F9b): the legacy code raised
+    # the FIRST problem and never evaluated the branches after it, so malformed input that only a
+    # later branch trips over (for example a non-numeric load "offset") must not replace a problem
+    # already found. A crash with nothing found yet propagates exactly as in the legacy code.
     if gravity is not None:
-        found.extend(_gravity_combination_problems(options, loads))
+        try:
+            found.extend(_gravity_combination_problems(options, loads))
+        except Exception:
+            if not found:
+                raise
+            return found
     if not (options.nlgeom or options.plasticity):
         return found
-    problems = _unsupported_combinations(loads, symmetry_plane)
+    try:
+        problems = _unsupported_combinations(loads, symmetry_plane)
+    except Exception:
+        if not found:
+            raise
+        return found
     if not problems:
         return found
     if options.nlgeom:
