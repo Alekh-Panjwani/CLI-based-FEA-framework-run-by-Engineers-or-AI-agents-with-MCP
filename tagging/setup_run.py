@@ -1689,10 +1689,103 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             raise PipelineError("Cancelled. Nothing was written.")
 
     def confirm_step(_state: dict):
-        confirm = ask_choice("Write this configuration?",
+        options = [("yes", "Yes"), ("no", "No, cancel")]
+        if not edit:
+            # The trigger of the known-answer step (C2a). It is a THIRD option on this existing
+            # question, so an old answer sequence (1, 2, Enter, "yes", "no", "n", ...) is read
+            # exactly as before and no input line is added. The label must not start with "y" or
+            # "n": the question also accepts a typed label prefix, and "yes" must stay unambiguous.
+            options.append(("known_answer",
+                            "Add a known-answer check (VALIDATION case) first, then write"))
+        confirm = ask_choice("Write this configuration?", options, default=1)
+        state["confirm"] = confirm
+        if confirm == "no":
+            raise PipelineError("Cancelled. Nothing was written.")
+
+    # ------------------------------------------------------- known-answer check
+    # C2a/C2b: an optional VALIDATION block for a FRESH run, reached only through the third option
+    # of the question above. The menu only asks for the keys of the case and hands them to the
+    # headless checker (setup_config.validate_config) and the headless text writer
+    # (setup_config.validation_block_source); it has no rule of its own, and every refusal is the
+    # headless one, unchanged.
+    known_answer_cases = [
+        ("hanging_bar_self_weight",
+         "hanging_bar_self_weight  -  a bar hanging under its own weight (needs gravity, no loads)"),
+        ("cantilever_self_weight",
+         "cantilever_self_weight  -  a cantilever bending under its own weight (needs gravity, no loads)"),
+    ]
+
+    def _tag_choice(question: str, optional: bool):
+        """A tag of this run, picked by number (so the name is exactly the manifest's)."""
+        names = sorted(entries)
+        options = [(name, name) for name in names]
+        if optional:
+            options.append(("", "None - leave it out"))
+        return ask_choice(question, options, default=len(options) if optional else None)
+
+    def known_answer_step(_state: dict):
+        state.pop("validation_block", None)
+        if state.get("confirm") != "known_answer":
+            return prompts.SKIP
+        print()
+        print("      A known-answer check compares the result with a closed-form answer and")
+        print("      stops the run when they disagree. It does not make a result correct on")
+        print("      its own; the numbers asked here are written into run_config.py as typed.")
+        case = ask_choice("Which known-answer check?", known_answer_cases, default=None)
+        block: dict[str, Any] = {"case": case}
+        if case == "hanging_bar_self_weight":
+            target = _tag_choice("Tag at the free end of the bar (optional)?", optional=True)
+            if target:
+                block["target"] = target
+        elif case == "cantilever_self_weight":
+            block["target"] = _tag_choice("Which tag is the free tip of the cantilever?",
+                                          optional=False)
+        _check_known_answer(block)
+        state["validation_block"] = block
+
+    def _check_known_answer(block: dict) -> None:
+        """Hand the block to the headless checker. The run's context (tags, run name) gives the same
+        problems with and without the block, so only the problems the block adds are reported."""
+        from tagging import setup_config
+        constraints, loads = collect()
+        config: dict[str, Any] = {"material": state["material"], "constraints": constraints,
+                                  "loads": loads}
+        if current_gravity() is not None:
+            config["gravity"] = current_gravity()
+        if current_symmetry_plane():
+            config["symmetry_plane"] = current_symmetry_plane()
+        if state["analysis"]:
+            config["analysis"] = state["analysis"]
+        name = current_run_name()
+        without = setup_config.validate_config(project_dir, name, config)
+        with_block = setup_config.validate_config(project_dir, name, {**config, "validation": block})
+        added = [p for p in with_block if p not in without]
+        if added:
+            body = "\n".join(f"  {i}. {p}" for i, p in enumerate(added, 1))
+            raise PipelineError(
+                f"The known-answer check was REFUSED ({len(added)} problem"
+                f"{'s' if len(added) != 1 else ''}):\n{body}\nNothing was written.")
+
+    def known_answer_confirm_step(_state: dict):
+        block = state.get("validation_block")
+        if block is None:
+            return prompts.SKIP
+        from tagging import setup_config
+        print()
+        print("  This block will be written into run_config.py:")
+        for line in setup_config.validation_block_source(block).splitlines():
+            print(f"      {line}")
+        confirm = ask_choice("Write this configuration with this known-answer check?",
                              [("yes", "Yes"), ("no", "No, cancel")], default=1)
         if confirm == "no":
             raise PipelineError("Cancelled. Nothing was written.")
+
+    def _known_answer_source() -> str | None:
+        block = state.get("validation_block") if state.get("confirm") == "known_answer" else None
+        if block is None:
+            return None
+        from tagging import setup_config
+        return setup_config.validation_block_source(block)
 
     steps: list = []
     for name, entry in sorted(entries.items()):
@@ -1700,7 +1793,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines)
     steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
               check_roles_step, material_step, gravity_material_step,
-              symmetry_step, nlgeom_step, strain_step, summary_step, overwrite_step, confirm_step]
+              symmetry_step, nlgeom_step, strain_step, summary_step, overwrite_step, confirm_step,
+              known_answer_step, known_answer_confirm_step]
     prompts.run_chain(steps, state)
 
     constraints, loads = collect()
@@ -1733,7 +1827,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         rendered = render_config(
             material, constraints, loads, project, run_name,
             symmetry_plane=symmetry_plane, analysis=analysis,
-            validation_source=carried[0] if carried else None,
+            validation_source=(carried[0] if carried else _known_answer_source()),
             gravity=current_gravity(),
         )
 
