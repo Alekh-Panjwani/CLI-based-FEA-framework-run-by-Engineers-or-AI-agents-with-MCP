@@ -18,11 +18,13 @@ menu prints as it goes, so the two are always learnable from each other:
     fea open-report <project> [run]
     fea copy-run <project> <source_run> <new_name> [edit options]
     fea edit-run <project> <run> [edit options] [--allow-stale-results]
+    fea delete-run <project> <run> [--yes]
 
 Project and run names may be given bare - `beam_cantilever` rather than
 `projects/beam_cantilever` - since projects always live in the same place.
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -682,7 +684,6 @@ def _write_config_atomically(path: Path, data: bytes) -> None:
     """Replace `path` with `data` through a temporary file in the SAME folder and os.replace, so
     a failure at any step leaves the original file untouched (bytes and modification time) and
     no temporary file behind. OSError propagates after the cleanup."""
-    import os
     import tempfile
 
     handle, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".run_config.",
@@ -792,6 +793,165 @@ def edit_run_command(project: str, args: list[str]) -> int:
     if stale:
         print(f"\n  Note: {STALE_RESULTS_NOTE}.")
     print("\n  run_config.py updated (mesh, manifest and record untouched).\n")
+    return 0
+
+
+DELETE_RUN_USAGE = "Usage:  fea delete-run <project> <run> [--yes]"
+
+DELETE_RUN_NOTE = ("Note: the next new run may reuse this run's sequence number (the first free "
+                   "run_NN name), and the default tag source of the next new run (the previous "
+                   "run's tags) may change.")
+
+
+class _DeleteRunRefused(Exception):
+    """A check that refuses the delete (exit 1, nothing deleted)."""
+
+
+def _parse_delete_run_args(args: list[str]) -> tuple[str, str, bool]:
+    """The words after `fea delete-run` -> (project, run, yes). Exactly two positionals; the only
+    option is the flag --yes, before or after them, once. Anything else that starts with "-"
+    ("-y", "--yes=1", "--force", a second --yes) is a usage error (_CopyRunUsage, exit 2)."""
+    positional: list[str] = []
+    yes = False
+    for word in args:
+        if word == "--yes":
+            if yes:
+                raise _CopyRunUsage("--yes was given twice.")
+            yes = True
+        elif word.startswith("-"):
+            raise _CopyRunUsage(f"Unknown option '{word}'; the only option is --yes.")
+        else:
+            positional.append(word)
+    if len(positional) != 2:
+        raise _CopyRunUsage("fea delete-run needs exactly <project> and <run>.")
+    return positional[0], positional[1], yes
+
+
+def _check_delete_run_name(run: str) -> None:
+    """Refuse a run name that is not one plain folder name, BEFORE any path is built (D4)."""
+    from pathlib import PureWindowsPath
+
+    problem = None
+    if not run.strip():
+        problem = "the run name is empty"
+    elif run in (".", ".."):
+        problem = f"'{run}' is not a run name"
+    elif "/" in run or "\\" in run:
+        problem = ("it contains a path separator (a convergence-study child like 'run/10mm' is "
+                   "not a run; remove a study with the menu, Delete study)")
+    elif os.path.isabs(run) or PureWindowsPath(run).is_absolute() or PureWindowsPath(run).drive:
+        problem = "it is an absolute path"
+    elif run.startswith("~"):
+        problem = "it starts with '~'"
+    elif "\x00" in run:
+        problem = "it contains a NUL character"
+    if problem:
+        raise _DeleteRunRefused(f"'{run}' is not a valid run name: {problem}.")
+
+
+def _delete_run_counts(run_dir: Path) -> tuple[int, int, int, int]:
+    """(files, links, folders, bytes) of a run folder. os.walk never follows links and every
+    size comes from lstat, so a link counts as itself and its target is never visited (D6)."""
+    import stat as stat_module
+
+    files = links = folders = size = 0
+    for root, dirnames, filenames in os.walk(run_dir, followlinks=False):
+        for name in dirnames:
+            if os.path.islink(os.path.join(root, name)):
+                links += 1  # a link to a folder: listed in dirnames, never descended
+            else:
+                folders += 1
+        for name in filenames:
+            try:
+                mode = os.lstat(os.path.join(root, name))
+            except OSError:
+                files += 1
+                continue
+            if stat_module.S_ISLNK(mode.st_mode):
+                links += 1
+            else:
+                files += 1
+                size += mode.st_size
+    return files, links, folders, size
+
+
+def delete_run_command(args: list[str]) -> int:
+    """fea delete-run <project> <run> [--yes]: delete ONE run folder (the menu's Delete a run).
+    Dry run unless --yes; both run the same refusal checks. Refuses a run with convergence
+    children and a runs/ folder that is a symbolic link, both stricter than the menu. Deletes
+    through core.fs_safety.remove_tree with allowed_root = the project's runs folder, exactly as
+    the menu. Exit 0 = deleted, or a dry run of a deletable run; 1 = refused / not found / delete
+    failed; 2 = usage."""
+    try:
+        project_word, run, yes = _parse_delete_run_args(args)
+    except _CopyRunUsage as error:
+        print(f"\n  {error}\n{DELETE_RUN_USAGE}")
+        return 2
+
+    try:
+        _check_delete_run_name(run)
+        if not project_word.strip():
+            raise _DeleteRunRefused("the project name is empty.")
+        project = resolve_project(project_word)
+        project_dir = PROJECTS_DIR / project
+        runs_folder = run_layout.runs_dir(project_dir)
+        if runs_folder.is_symlink():
+            raise _DeleteRunRefused(
+                f"The runs folder of '{project}' is a symbolic link ({runs_folder}); the command "
+                f"never deletes through it.")
+        try:
+            run_layout.require_existing_run(project_dir, run)
+        except PipelineError as error:
+            raise _DeleteRunRefused(str(error)) from None
+        if run not in run_layout.list_runs(project_dir):
+            raise _DeleteRunRefused(
+                f"No run is named exactly '{run}' in '{project}' (the name must match its folder "
+                f"letter for letter). Runs: {', '.join(run_layout.list_runs(project_dir))}.")
+        run_dir = run_layout.run_root(project_dir, run)
+        if run_dir.is_symlink() or not run_dir.is_dir():
+            raise _DeleteRunRefused(f"'{run_dir}' is a symbolic link or not a folder.")
+        if run_dir.resolve().parent != runs_folder.resolve():
+            raise _DeleteRunRefused(
+                f"'{run_dir}' is not a direct child of the runs folder '{runs_folder}'.")
+        children = run_layout.study_sizes(run_dir)
+        if children:
+            raise _DeleteRunRefused(
+                f"Run '{run}' has convergence-study children ({', '.join(children)}). Remove the "
+                f"study with the menu (Delete study) first; no terminal command for that exists "
+                f"yet.")
+    except _DeleteRunRefused as error:
+        print(f"\n  REFUSED: {error}\n  Nothing was deleted.\n")
+        return 1
+
+    files, links, folders, size = _delete_run_counts(run_dir)
+    print(f"\n  Project '{project}', run '{run}': {run_dir}")
+    print(f"  Would remove: {files} file(s), {links} link(s) (not followed), {folders} "
+          f"folder(s) inside it, {size} bytes." if not yes else
+          f"  Removing: {files} file(s), {links} link(s) (not followed), {folders} "
+          f"folder(s) inside it, {size} bytes.")
+    print(f"  {DELETE_RUN_NOTE}")
+    if not yes:
+        print(f"\n  DRY RUN - nothing was deleted. To delete this run:\n"
+              f"    fea delete-run {project} {run} --yes\n")
+        return 0
+
+    print("  " + open_files_warning())
+    try:
+        remove_tree(run_dir, allowed_root=runs_folder)
+        if run_dir.exists():
+            raise PipelineError(f"'{run_dir}' is still there after the delete.")
+    except (PipelineError, OSError) as error:
+        print(f"\n  {error}")
+        if run_dir.is_dir() and not run_dir.is_symlink():
+            try:
+                left = sorted(entry.name for entry in os.scandir(run_dir))
+            except OSError:
+                left = []
+            print(f"  What remains in {run_dir} (top level): {', '.join(left) or 'nothing listed'}.")
+        print(f"  FAILED: run '{run}' was NOT fully deleted. Remove what is left of "
+              f"{run_dir} by hand if needed.\n")
+        return 1
+    print(f"\n  Deleted run '{run}' of project '{project}': {run_dir}\n")
     return 0
 
 
@@ -2796,6 +2956,13 @@ fea - FEA pipeline
                                OLD values), a run with convergence children is refused; atomic
                                write, a no-op writes nothing; exit 0 = edited / no change,
                                1 = refused / not found, 2 = usage
+  fea delete-run <project> <run> [--yes]
+                               DELETE one run folder (the menu's Delete a run). Without --yes
+                               it is a dry run: prints the path, file count and size, deletes
+                               nothing; with --yes it deletes. A run with convergence children
+                               is refused (use the menu's Delete study first), so is a runs/
+                               folder that is a symbolic link. exit 0 = deleted / dry run of a
+                               deletable run, 1 = refused / not found / failed, 2 = usage
   fea reaction <project> <run> <TAG> [--about x,y,z] [--json]
                                force and moment of a tag's reaction in a SOLVED run
                                (a tag that holds DOFs; RF = the force the support exerts on
@@ -2849,10 +3016,14 @@ def main(argv: list[str]) -> int:
 
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",
-                       "summary", "open-report", "copy-run", "edit-run"):
+                       "summary", "open-report", "copy-run", "edit-run",
+                       "delete-run"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
+
+    if command == "delete-run":
+        return delete_run_command(rest)
 
     if not rest:
         print(f"Which project? Try:  fea list\n{USAGE}")
