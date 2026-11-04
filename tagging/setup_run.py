@@ -1713,6 +1713,18 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
          "hanging_bar_self_weight  -  a bar hanging under its own weight (needs gravity, no loads)"),
         ("cantilever_self_weight",
          "cantilever_self_weight  -  a cantilever bending under its own weight (needs gravity, no loads)"),
+        ("bar_prescribed_displacement",
+         "bar_prescribed_displacement  -  a bar pulled or pushed a stated distance (needs one "
+         "prescribed displacement, no loads)"),
+    ]
+    # (C2b) the five numbers of the bar case, in the order the headless block lists them, with the
+    # unit shown. The menu asks for them and writes them as typed; the headless checker judges them.
+    bar_numbers = [
+        ("delta", "The driven end moves by (delta, mm; negative = the other way)", True),
+        ("length", "Bar length along the pull (mm)", False),
+        ("width", "Bar width (mm)", False),
+        ("height", "Bar height (mm)", False),
+        ("youngs_modulus", "Young's modulus of the material (MPa)", False),
     ]
 
     def _tag_choice(question: str, optional: bool):
@@ -1740,6 +1752,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         elif case == "cantilever_self_weight":
             block["target"] = _tag_choice("Which tag is the free tip of the cantilever?",
                                           optional=False)
+        elif case == "bar_prescribed_displacement":
+            print()
+            print("      This check states its own numbers; they are not read from the run, so")
+            print("      type the same delta as the prescribed displacement and the real bar size.")
+            for key, question, signed in bar_numbers:
+                block[key] = ask_number(question, allow_negative=signed)
         _check_known_answer(block)
         state["validation_block"] = block
 

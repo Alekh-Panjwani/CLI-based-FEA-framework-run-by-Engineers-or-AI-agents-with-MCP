@@ -188,5 +188,87 @@ class SelfWeightCases(GuidedKnownAnswerFixture):
         self.assertNotIn("validated", text.lower())
 
 
+class BarPrescribedDisplacement(GuidedKnownAnswerFixture):
+    DISP = "6"                  # the "Prescribed displacement" role of a face
+    BLOCK = {"case": "bar_prescribed_displacement", "delta": 0.1, "length": 400.0,
+             "width": 20.0, "height": 20.0, "youngs_modulus": 193000.0}
+
+    def answers(self, numbers=("0.1", "400", "20", "20", "193000"), *, final="1"):
+        # FIXED_END fully fixed, LOAD_FACE driven +x by 0.1 mm, no gravity, ss304,
+        # symmetry none, large deflection no, strain no, then the third write option
+        return (PRELUDE + FIXED_END + [self.DISP, "1", "0.1"] + GRAVITY_NO + [SS304]
+                + ["1", "1", "1", WRITE_WITH_CHECK] + ["3", *numbers, final])
+
+    def headless_config(self, block):
+        return {"material": "ss304",
+                "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]},
+                                {"target": "LOAD_FACE", "dof": [1], "value": 0.1}],
+                "loads": [], "validation": block}
+
+    def test_equals_the_headless_file_byte_for_byte(self):
+        path, text = self.run_setup(self.answers())
+        self.assertEqual(path.read_bytes(), self.headless_bytes(self.headless_config(self.BLOCK)))
+        module = _load(path)
+        self.assertEqual(module.VALIDATION, self.BLOCK)
+        self.assertEqual(list(module.VALIDATION), list(self.BLOCK))      # key order is the headless one
+        # (the strain question printed before this step says "not validated" of itself: not ours)
+        self.assertNotIn("validated", text.lower().split("which known-answer check?", 1)[1])
+
+    def test_the_numbers_are_written_as_typed_as_floats(self):
+        # the menu returns floats, so "400" is written 400.0; a headless file that says 400 differs
+        # in text only, which is why the byte comparison above uses the float form
+        path, _ = self.run_setup(self.answers(("0.1", "400", "20", "20", "193000")))
+        self.assertIn("'length': 400.0", path.read_text(encoding="utf-8"))
+
+    def test_a_zero_delta_gives_the_headless_refusal(self):
+        message, _, project = self.refused(self.answers(("0", "400", "20", "20", "193000")))
+        headless = self.headless_problems(self.headless_config({**self.BLOCK, "delta": 0.0}))
+        self.assertTrue(headless)
+        for problem in headless:
+            self.assertIn(problem, message)
+        self.assertIn("Nothing was written.", message)
+        self.assert_nothing_written(project)
+
+    def test_a_not_a_number_width_gives_the_headless_refusal(self):
+        message, _, project = self.refused(self.answers(("0.1", "400", "nan", "20", "193000")))
+        headless = self.headless_problems(self.headless_config({**self.BLOCK, "width": float("nan")}))
+        self.assertTrue(headless)
+        for problem in headless:
+            self.assertIn(problem, message)
+        self.assert_nothing_written(project)
+
+    def test_a_zero_modulus_is_asked_again_by_the_existing_number_prompt(self):
+        path, text = self.run_setup(self.answers(("0.1", "400", "20", "20", "0", "193000")))
+        self.assertEqual(_load(path).VALIDATION, self.BLOCK)
+        self.assertIn("Must be greater than zero.", text)
+
+    def test_the_case_without_a_prescribed_displacement_gives_the_headless_refusal(self):
+        answers = (PRELUDE + FIXED_END + FORCE_Y + GRAVITY_NO + [SS304]
+                   + ["1", "1", "1", WRITE_WITH_CHECK] + ["3", "0.1", "400", "20", "20", "193000"])
+        message, _, project = self.refused(answers)
+        config = {"material": "ss304", "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]}],
+                  "loads": [{"target": "LOAD_FACE", "type": "force", "vector": [0, -300, 0]}],
+                  "validation": self.BLOCK}
+        headless = self.headless_problems(config)
+        self.assertTrue(headless)
+        for problem in headless:
+            self.assertIn(problem, message)
+        self.assert_nothing_written(project)
+
+    def test_back_during_the_numbers_returns_to_the_write_question_and_the_final_no_cancels(self):
+        # the numbers are ONE chain step: /b during them returns to "Write this configuration?"
+        answers = self.answers(("0.1", "/b"))[:-1]            # drop the final answer, then go on
+        answers += [WRITE_WITH_CHECK, "3", "0.1", "400", "20", "20", "193000", "1"]
+        path, text = self.run_setup(answers)
+        self.assertEqual(_load(path).VALIDATION, self.BLOCK)
+        self.assertEqual(text.count("Write this configuration?\n"), 2)
+        message, _, project = self.refused(self.answers(final="2"))
+        self.assertIn("Cancelled. Nothing was written.", message)
+        self.assert_nothing_written(project)
+
+    def test_the_bar_case_is_a_case_the_headless_route_lists(self):
+        self.assertIn("bar_prescribed_displacement", setup_config.VALIDATION_CASES)
+
+
 if __name__ == "__main__":
     unittest.main()
