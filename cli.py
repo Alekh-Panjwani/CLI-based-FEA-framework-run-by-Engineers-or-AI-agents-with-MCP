@@ -14,6 +14,8 @@ menu prints as it goes, so the two are always learnable from each other:
     fea view <project> [run]
     fea tag <project>
     fea check <project> [run]
+    fea summary <project> [run]
+    fea open-report <project> [run]
 
 Project and run names may be given bare - `beam_cantilever` rather than
 `projects/beam_cantilever` - since projects always live in the same place.
@@ -250,6 +252,59 @@ def open_saved_report(project: str, run: str, opener=None) -> Path | None:
     opener(path.resolve().as_uri())
     print(f"\n  Opened {path}\n")
     return path
+
+
+class _OpenFailed(Exception):
+    """The system opener reported that it could not open the report."""
+
+
+def _read_only_run(command: str, project: str, run: str | None, extra: list[str]) -> str | int:
+    """The run for `fea summary` / `fea open-report`, or an exit code (already explained on
+    screen): 2 = extra arguments (usage), 1 = ambiguous or unknown run."""
+    if extra:
+        print(f"Usage:  fea {command} <project> [run]")
+        return 2
+    if run is None:
+        runs = list_runs(project)
+        if len(runs) != 1:
+            print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
+            return 1
+        return runs[0]
+    try:
+        run_layout.require_existing_run(PROJECTS_DIR / project, run)
+    except PipelineError as error:
+        print(f"\n  {error}\n")
+        return 1
+    return run
+
+
+def summary_command(project: str, run: str | None, extra: list[str]) -> int:
+    """fea summary <project> [run]: the menu's Run Summary, exit 0 shown / 1 nothing to show."""
+    chosen = _read_only_run("summary", project, run, extra)
+    if isinstance(chosen, int):
+        return chosen
+    return 0 if show_run_summary(project, chosen) else 1
+
+
+def open_report_command(project: str, run: str | None, extra: list[str]) -> int:
+    """fea open-report <project> [run]: the menu's Open a saved report, exit 0 opened / 1 not.
+    When the system opener returns False nothing is claimed as opened: the path is printed and
+    the exit is 1 (open_saved_report itself is unchanged; the opener is wrapped here)."""
+    chosen = _read_only_run("open-report", project, run, extra)
+    if isinstance(chosen, int):
+        return chosen
+    import webbrowser
+
+    def opener(uri: str) -> None:
+        if not webbrowser.open(uri):
+            raise _OpenFailed(uri)
+
+    try:
+        return 0 if open_saved_report(project, chosen, opener=opener) else 1
+    except _OpenFailed:
+        path = run_layout.report_file(run_dir_of(project, chosen), chosen)
+        print(f"\n  Could not open the browser. The saved report is at:\n  {path}\n")
+        return 1
 
 
 def choose_run_from(project: str, runs: list[str]) -> str | None:
@@ -2231,6 +2286,13 @@ fea - FEA pipeline
                                default); prints one line; exit 3 = ask the user
   fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
   fea check <project> [run]    solver determinism self-test
+  fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
+                               Summary shows); exit 0 = shown, 1 = none / unknown
+                               run / run not named, 2 = usage
+  fea open-report <project> [run]
+                               open the run's saved HTML report in the browser without
+                               regenerating it; exit 0 = opened, 1 = none / unknown run /
+                               browser did not open (path printed), 2 = usage
   fea reaction <project> <run> <TAG> [--about x,y,z] [--json]
                                force and moment of a tag's reaction in a SOLVED run
                                (a tag that holds DOFs; RF = the force the support exerts on
@@ -2283,7 +2345,8 @@ def main(argv: list[str]) -> int:
         return 0
 
     if command not in ("run", "view", "tag", "untag", "setup",
-                       "converge", "check", "mesh", "reaction"):
+                       "converge", "check", "mesh", "reaction",
+                       "summary", "open-report"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -2322,6 +2385,12 @@ def main(argv: list[str]) -> int:
     if remainder and not remainder[0].startswith("-"):
         run = remainder[0]
         remainder = remainder[1:]
+
+    if command == "summary":
+        return summary_command(project, run, remainder)
+
+    if command == "open-report":
+        return open_report_command(project, run, remainder)
 
     if command == "run":
         if run is None:
