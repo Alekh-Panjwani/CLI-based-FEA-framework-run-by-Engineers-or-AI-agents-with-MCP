@@ -504,6 +504,13 @@ def _normalised(config: dict[str, Any]) -> dict[str, Any]:
     return {"constraints": constraints, "loads": loads}
 
 
+def validation_block_source(validation: dict[str, Any]) -> str:
+    """The VALIDATION assignment as run_config.py source text. The ONE place this text is made: the
+    headless writer (render_from_config) and the guided setup's known-answer step both call it, so
+    the two routes write the same bytes for the same block."""
+    return "VALIDATION = " + pprint.pformat(validation, sort_dicts=False) + "\n"
+
+
 def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any]) -> str:
     """The run_config.py text for a VALID configuration (call validate_config first)."""
     from tagging.setup_run import render_config
@@ -511,7 +518,7 @@ def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any])
     norm = _normalised(config)
     validation_source = None
     if config.get("validation"):
-        validation_source = "VALIDATION = " + pprint.pformat(config["validation"], sort_dicts=False) + "\n"
+        validation_source = validation_block_source(config["validation"])
     symmetry = config.get("symmetry_plane")
     return render_config(
         material=config["material"], constraints=norm["constraints"], loads=norm["loads"],
