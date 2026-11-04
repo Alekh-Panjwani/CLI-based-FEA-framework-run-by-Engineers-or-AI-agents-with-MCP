@@ -40,6 +40,7 @@ CAPABILITIES = {
     "Check tagged faces": ("setup", "tags"),
     "Remove a tag": ("setup", "untag"),
     "Edit this run's values": ("setup", "edit_run"),
+    "Pre-solve check of this run's values": ("setup", "presolve_check"),
     "Mesh (Create/Edit)": ("run", "mesh_state"),
     "View the mesh": ("run", "mesh"),
     "Run an analysis": ("run", "run"),
@@ -54,7 +55,7 @@ CAPABILITIES = {
 }
 PROJECT_ORDER = ["run:run1", "run:run2", "setup", "geometry", "copy_run", "delete_run",
                  "delete_project"]
-SETUP_ORDER = ["tag", "taglist", "tags", "untag", "edit_run"]
+SETUP_ORDER = ["tag", "taglist", "tags", "untag", "edit_run", "presolve_check"]
 RUN_ORDER = ["edit_setup", "mesh_state", "mesh", "run",
              "summary", "results", "report", "open_report", "paraview", "reaction", "converge", "check"]
 
@@ -290,6 +291,8 @@ class CapabilityMapTests(_Screens):
             "untag": [("untag_menu", ("proj", "run1"))],
             "edit_run": [("execute_module", "tagging.setup_run",
                           ["projects/proj", "run1", "--edit"])],
+            "presolve_check": [("execute_module", "tools.presolve_check",
+                                ["projects/proj", "run1"])],
         }
         self.assertEqual(list(expected), SETUP_ORDER)
         for key, calls in expected.items():

@@ -29,6 +29,8 @@ SETUP_LABELS = {
     "tags": "Check tagged faces - confirm the BCs are right",
     "untag": "Remove a tag",
     "edit_run": "Edit this run's values",
+    "presolve_check": ("Pre-solve check of this run's values  -  "
+                       "does NOT check mesh, tags, element types or solver"),
 }
 RUN_SCREEN_STATUS = "proj / run1  -  mesh state:"
 SETUP_SCREEN_STATUS = "proj / run1  -  edit setup"

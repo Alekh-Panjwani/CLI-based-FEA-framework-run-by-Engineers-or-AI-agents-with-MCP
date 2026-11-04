@@ -1120,6 +1120,9 @@ def setup_menu(project: str, run: str) -> None:
             + ([("tags", "Check tagged faces - confirm the BCs are right"),
                 ("untag", "Remove a tag")] if tagged else [])
             + [("edit_run", "Edit this run's values")]
+            # Added last so no other entry moves. Wraps `fea presolve-check <project> <run>`.
+            + [("presolve_check", "Pre-solve check of this run's values  -  "
+                                  "does NOT check mesh, tags, element types or solver")]
         )
         print(f"\n  {project} / {run}  -  edit setup")
         action = choose("What would you like to do?", options)
@@ -1148,6 +1151,9 @@ def _run_action(project: str, run: str, action: str) -> None:
         untag_menu(project, run)
     elif action == "edit_run":
         execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
+    elif action == "presolve_check":
+        # exactly what `fea presolve-check <project> <run>` runs; its text and exit code are the command's
+        execute_module("tools.presolve_check", [f"projects/{project}", run])
     elif action == "mesh_state":
         # Reuses meshing.mesh_run_state's persistent per-run state model and
         # tools.mesh_menu's build/edit logic, unchanged.
