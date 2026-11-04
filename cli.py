@@ -17,6 +17,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea summary <project> [run]
     fea open-report <project> [run]
     fea copy-run <project> <source_run> <new_name> [edit options]
+    fea edit-run <project> <run> [edit options] [--allow-stale-results]
 
 Project and run names may be given bare - `beam_cantilever` rather than
 `projects/beam_cantilever` - since projects always live in the same place.
@@ -323,17 +324,21 @@ class _CopyRunRefused(Exception):
     """An edit or a check refused by the same rules as the menu (exit 1, nothing written)."""
 
 
-def _parse_copy_run_args(args: list[str]) -> dict:
+def _parse_copy_run_args(args: list[str], command: str = "copy-run") -> dict:
     """The words after the project name -> {"source", "new_name", "mesh", "force", "axis",
     "material", "nlgeom", "validation_force"}; _CopyRunUsage on an unknown option, a missing
     value, a missing or extra positional, or any option given twice (same TAG twice in --force
     or --axis included). The value after an option is taken verbatim, so "--validation-force
-    -250" works; "--opt=value" works too."""
+    -250" works; "--opt=value" works too. command="edit-run" (slice 3): exactly one positional (the
+    run, stored as "source"), no mesh options, and the one extra flag --allow-stale-results."""
+    editing = command == "edit-run"
     single = {"--material": "material", "--nlgeom": "nlgeom",
               "--validation-force": "validation_force"}
     tagged = {"--force": "force", "--axis": "axis"}
     options: dict = {"mesh": None, "force": {}, "axis": {}, "material": None, "nlgeom": None,
                      "validation_force": None}
+    if editing:
+        options["allow_stale"] = False
     positionals: list[str] = []
     seen_flags: set[str] = set()
     index = 0
@@ -344,7 +349,14 @@ def _parse_copy_run_args(args: list[str]) -> dict:
             positionals.append(word)
             continue
         name, equals, inline = word.partition("=")
-        if name in ("--keep-mesh", "--new-mesh"):
+        if editing and name == "--allow-stale-results":
+            if equals:
+                raise _CopyRunUsage(f"{name} takes no value.")
+            if options["allow_stale"]:
+                raise _CopyRunUsage(f"{name} was given twice.")
+            options["allow_stale"] = True
+            continue
+        if not editing and name in ("--keep-mesh", "--new-mesh"):
             if equals:
                 raise _CopyRunUsage(f"{name} takes no value.")
             if name in seen_flags:
@@ -375,11 +387,16 @@ def _parse_copy_run_args(args: list[str]) -> dict:
             if tag in options[tagged[name]]:
                 raise _CopyRunUsage(f"{name} was given twice for tag '{tag}'.")
             options[tagged[name]][tag] = rest
-    if len(positionals) < 2:
-        raise _CopyRunUsage("fea copy-run needs <source_run> and <new_name>.")
-    if len(positionals) > 2:
-        raise _CopyRunUsage(f"Unexpected extra argument '{positionals[2]}'.")
-    options["source"], options["new_name"] = positionals
+    wanted = 1 if editing else 2
+    if len(positionals) < wanted:
+        raise _CopyRunUsage("fea edit-run needs <run>." if editing
+                            else "fea copy-run needs <source_run> and <new_name>.")
+    if len(positionals) > wanted:
+        raise _CopyRunUsage(f"Unexpected extra argument '{positionals[wanted]}'.")
+    if editing:
+        options["source"] = positionals[0]
+    else:
+        options["source"], options["new_name"] = positionals
     return options
 
 
@@ -420,12 +437,15 @@ def _sync_validation_without_asking(current_text: str, new_axis: int, new_value:
     return current_text
 
 
-def _copy_run_edits(options: dict, text: str) -> tuple[str, list[str]]:
+def _copy_run_edits(options: dict, text: str,
+                    sync_validation: bool = True) -> tuple[str, list[str]]:
     """Apply the edits of `fea copy-run` to the source config text, in this fixed order: force
     values, axes, material, large deflection, validation force. The same sequencing and per-edit
     rules as the nested edit_step of _copy_run_menu (which is not touched), with a refusal
     (_CopyRunRefused) where the menu prints a message and goes back to its list. Returns
-    (new_text, "old -> new" change lines); nothing is written here."""
+    (new_text, "old -> new" change lines); nothing is written here. sync_validation=False (used
+    by `fea edit-run`, slice 3 D3) leaves the VALIDATION block alone after a force or axis edit;
+    the default keeps `fea copy-run` exactly as it was."""
     from core.materials import material_loader
     from tagging import config_patch, copy_run
 
@@ -456,7 +476,8 @@ def _copy_run_edits(options: dict, text: str) -> tuple[str, list[str]]:
         text = patched(config_patch.patch_load_force(text, tag, new_value, axis))
         changes.append(f"Load '{tag}' {copy_run.AXIS_NAMES[axis]} value: "
                        f"{old_value:g} -> {new_value:g}")
-        text = _sync_validation_without_asking(text, axis, new_value, changes)
+        if sync_validation:
+            text = _sync_validation_without_asking(text, axis, new_value, changes)
         snapshot = copy_run.read_snapshot_from_text(text)
 
     for tag, raw in options["axis"].items():
@@ -470,7 +491,8 @@ def _copy_run_edits(options: dict, text: str) -> tuple[str, list[str]]:
         text = patched(config_patch.patch_load_force(text, tag, value, new_axis))
         changes.append(f"Load '{tag}' axis: {copy_run.AXIS_NAMES[old_axis]} -> "
                        f"{copy_run.AXIS_NAMES[new_axis]} (value {value:g} carried over)")
-        text = _sync_validation_without_asking(text, new_axis, value, changes)
+        if sync_validation:
+            text = _sync_validation_without_asking(text, new_axis, value, changes)
         snapshot = copy_run.read_snapshot_from_text(text)
 
     if options["material"] is not None:
@@ -642,6 +664,134 @@ def copy_run_command(project: str, args: list[str]) -> int:
     print("  mesh: copied - ready to run an analysis." if keep_mesh
           else "  mesh: none (build one via Mesh)")
     print()
+    return 0
+
+
+EDIT_RUN_USAGE = (
+    "Usage:  fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z]\n"
+    "            [--material NAME] [--nlgeom on|off] [--validation-force VALUE]\n"
+    "            [--allow-stale-results]"
+)
+
+STALE_RESULTS_NOTE = ("results/ belong to the OLD values: report, reaction probe and viewers "
+                      "read the new config next to the old results; re-solve before trusting "
+                      "them")
+
+
+def _write_config_atomically(path: Path, data: bytes) -> None:
+    """Replace `path` with `data` through a temporary file in the SAME folder and os.replace, so
+    a failure at any step leaves the original file untouched (bytes and modification time) and
+    no temporary file behind. OSError propagates after the cleanup."""
+    import os
+    import tempfile
+
+    handle, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".run_config.",
+                                        suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        shutil.copymode(path, tmp)
+        # WINDOWS-UNTESTED [W-042]: replacing run_config.py with os.replace() from a temporary
+        # file in the same folder is assumed to overwrite atomically as on macOS (MoveFileExW
+        # with MOVEFILE_REPLACE_EXISTING); on Windows it fails with PermissionError if an
+        # editor or antivirus scanner holds run_config.py open, in which case the command
+        # reports the error and the original stays | RISK: LOW | VERIFY: on a real Windows
+        # machine run `fea edit-run` on a run twice, then once with run_config.py open in an
+        # editor that locks it, and confirm the edit lands, the lock gives a clear error with
+        # the original intact, and no .run_config.*.tmp file remains
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def edit_run_command(project: str, args: list[str]) -> int:
+    """fea edit-run <project> <run> [options]: edit the values of an EXISTING run in place, with
+    the same per-edit rules as `fea copy-run` but with VALIDATION left alone (D3). A run with
+    results/ is refused unless --allow-stale-results; a run with convergence children, or a
+    "/" run name, is always refused. All-or-nothing, atomic write, no-op writes nothing. Exit 0
+    edited / no change, 1 refused / not found / write failed, 2 usage."""
+    from tagging import config_patch, copy_run
+
+    try:
+        options = _parse_copy_run_args(args, command="edit-run")
+        if options["nlgeom"] not in (None, "on", "off"):
+            raise _CopyRunUsage(f"--nlgeom takes on or off, got '{options['nlgeom']}'.")
+    except _CopyRunUsage as error:
+        print(f"\n  {error}\n{EDIT_RUN_USAGE}")
+        return 2
+
+    run = options["source"]
+    project_dir = PROJECTS_DIR / project
+    try:
+        if "/" in run:
+            raise _CopyRunRefused(
+                f"'{run}' is a convergence-study child, not a run; it is never edited in place.")
+        try:
+            run_layout.require_existing_run(project_dir, run)
+        except PipelineError as error:
+            raise _CopyRunRefused(str(error)) from None
+        run_root = run_layout.run_root(project_dir, run)
+        if run_layout.is_old_layout(run_root):
+            raise _CopyRunRefused(run_layout.old_layout_message(run_root))
+        config_path = run_layout.config_file(run_root)
+        if not config_path.is_file():
+            raise _CopyRunRefused(f"Run '{run}' has no run_config.py.")
+        children = run_layout.study_sizes(run_root)
+        if children:
+            raise _CopyRunRefused(
+                f"Run '{run}' has convergence-study children ({', '.join(children)}); they hold "
+                f"copies of its old config, so it is never edited in place. Copy the run "
+                f"instead (fea copy-run).")
+        # "has results" = any file under results/ (a fresh run has the empty folder already, so
+        # the folder alone says nothing); stricter than the menu's .frd test on purpose (D4).
+        results_folder = run_layout.results_dir(run_root)
+        stale = results_folder.is_dir() and any(p.is_file() for p in results_folder.rglob("*"))
+        if stale and not options["allow_stale"]:
+            raise _CopyRunRefused(
+                f"Run '{run}' has results/. Editing its config would leave them describing "
+                f"other values. Copy the run instead (fea copy-run), or pass "
+                f"--allow-stale-results to edit anyway.")
+
+        original = config_path.read_bytes()
+        source_text = original.decode("utf-8")
+        new_text, changes = _copy_run_edits(options, source_text, sync_validation=False)
+        kept_problem = (copy_run.gravity_kept(source_text, new_text)
+                        or copy_run.constraints_kept(source_text, new_text))
+        if kept_problem:
+            raise _CopyRunRefused(kept_problem)
+        snapshot = copy_run.read_snapshot_from_text(new_text)
+    except _CopyRunUsage as error:
+        print(f"\n  {error}\n{EDIT_RUN_USAGE}")
+        return 2
+    except (_CopyRunRefused, PipelineError, UnicodeDecodeError, OSError) as error:
+        print(f"\n  {error}\n  Nothing was written.\n")
+        return 1
+
+    print(f"\n  Project '{project}', run '{run}': {config_path}")
+    if new_text == source_text:
+        print("  no change - run_config.py was not touched.\n")
+        return 0
+
+    print("  Changes:")
+    for line in changes:
+        print(f"    - {line}")
+    warning = config_patch.check_validation_consistency(snapshot.loads, snapshot.validation)
+    if warning:
+        print(f"\n  Warning: {warning}")
+    try:
+        _write_config_atomically(config_path, new_text.encode("utf-8"))
+    except OSError as error:
+        print(f"\n  Could not write run_config.py: {error}\n"
+              f"  The original run_config.py is unchanged.\n")
+        return 1
+    if stale:
+        print(f"\n  Note: {STALE_RESULTS_NOTE}.")
+    print("\n  run_config.py updated (mesh, manifest and record untouched).\n")
     return 0
 
 
@@ -2638,6 +2788,14 @@ fea - FEA pipeline
                                the mesh is kept when the source has one (--new-mesh: none, build
                                it via Mesh); a refused edit writes nothing. exit 0 = created,
                                1 = refused / not found, 2 = usage
+  fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]
+               [--nlgeom on|off] [--validation-force VALUE] [--allow-stale-results]
+                               edit a run's values IN PLACE (the menu's Edit run values, same
+                               option grammar as copy-run); VALIDATION is not synced; a run with
+                               results/ needs --allow-stale-results (results then belong to the
+                               OLD values), a run with convergence children is refused; atomic
+                               write, a no-op writes nothing; exit 0 = edited / no change,
+                               1 = refused / not found, 2 = usage
   fea reaction <project> <run> <TAG> [--about x,y,z] [--json]
                                force and moment of a tag's reaction in a SOLVED run
                                (a tag that holds DOFs; RF = the force the support exerts on
@@ -2691,7 +2849,7 @@ def main(argv: list[str]) -> int:
 
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",
-                       "summary", "open-report", "copy-run"):
+                       "summary", "open-report", "copy-run", "edit-run"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -2719,6 +2877,9 @@ def main(argv: list[str]) -> int:
 
     if command == "copy-run":
         return copy_run_command(project, remainder)
+
+    if command == "edit-run":
+        return edit_run_command(project, remainder)
 
     if command == "tag":
         # The coordinate route (--list, --tag, ...) goes to the table tool; anything else
