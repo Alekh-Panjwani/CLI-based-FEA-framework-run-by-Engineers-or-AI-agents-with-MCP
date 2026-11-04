@@ -153,7 +153,7 @@ def execute_module(module: str, arguments: list[str]) -> int:
     printable = " ".join(["python", "-m", module, *arguments])
     # `fea reaction ... --json` promises PURE JSON on stdout (it is piped into a parser), so this one
     # command prints no banner when --json is given. Every other command keeps its banner as before.
-    if not (module == "tools.reaction_probe" and "--json" in arguments):
+    if not (module in ("tools.reaction_probe", "tools.presolve_check") and "--json" in arguments):
         print(f"\n  $ {printable}\n")
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
@@ -2968,6 +2968,12 @@ fea - FEA pipeline
                                (a tag that holds DOFs; RF = the force the support exerts on
                                the body; the moment is about the tag's bounding-box centre
                                unless --about is given; exit 0 = ok, 1 = refused, 2 = usage)
+  fea presolve-check <project> <run> [--json]
+                               the pre-solve checks (O3.1) of one run, every failed check with
+                               its id; solves nothing, writes nothing; a pass says only that
+                               mesh, tags, element types and solver were NOT checked (this is
+                               not `fea check`). exit 0 = checks passed, 1 = checks failed,
+                               2 = usage, 3 = config could not be loaded, 4 = internal error
 
 Anything after the project and run is passed straight through, so the
 underlying options still work:
@@ -3016,7 +3022,7 @@ def main(argv: list[str]) -> int:
 
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",
-                       "summary", "open-report", "copy-run", "edit-run",
+                       "presolve-check", "summary", "open-report", "copy-run", "edit-run",
                        "delete-run"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
@@ -3116,6 +3122,14 @@ def main(argv: list[str]) -> int:
             return 2
         return execute_module("tools.reaction_probe",
                               [f"projects/{project}", run, *remainder])
+
+    if command == "presolve-check":
+        # fea presolve-check <project> <run> [--json]: the run is needed, nothing is guessed
+        # (a run left out or any other option is a usage error, exit 2).
+        if run is None or any(word != "--json" for word in remainder):
+            print("Usage:  fea presolve-check <project> <run> [--json]")
+            return 2
+        return execute_module("tools.presolve_check", [f"projects/{project}", run, *remainder])
 
     if command == "check":
         if run is None:
