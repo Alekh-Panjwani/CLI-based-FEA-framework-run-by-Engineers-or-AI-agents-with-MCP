@@ -1716,6 +1716,25 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         ("bar_prescribed_displacement",
          "bar_prescribed_displacement  -  a bar pulled or pushed a stated distance (needs one "
          "prescribed displacement, no loads)"),
+        # (C2 of the plastic LD batch) always the LAST entry, so the numbers 1 to 3 of the older
+        # sequences keep their meaning.
+        ("cantilever_plastic_large_deflection",
+         "cantilever_plastic_large_deflection  -  a plastic cantilever with large deflection "
+         "(PROVISIONAL, tetrahedral meshes only; needs a control run and a linear twin run)"),
+    ]
+    # The two roles of the plastic large-deflection case (the linear twin run carries no block).
+    plastic_ld_roles = [
+        ("plastic_nlgeom", "plastic_nlgeom  -  the large-deflection plastic run (names its control and twin runs)"),
+        ("control", "control  -  the plasticity-only control run"),
+    ]
+    # The numbers of the plastic case, in the order they are asked. "force" is signed (it must
+    # match this run's own load; the headless check judges that). The values are written as typed.
+    plastic_ld_numbers = [
+        ("force", "Force on the load tag (N, signed; the same number as this run's load)", True),
+        ("length", "Cantilever length (mm)", False),
+        ("width", "Cantilever width (mm)", False),
+        ("height", "Cantilever height (mm)", False),
+        ("slab_half_width", "slab_half_width (mm)", False),
     ]
     # (C2b) the five numbers of the bar case, in the order the headless block lists them, with the
     # unit shown. The menu asks for them and writes them as typed; the headless checker judges them.
@@ -1758,8 +1777,48 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             print("      type the same delta as the prescribed displacement and the real bar size.")
             for key, question, signed in bar_numbers:
                 block[key] = ask_number(question, allow_negative=signed)
+        elif case == "cantilever_plastic_large_deflection":
+            block = _plastic_ld_block()
         _check_known_answer(block)
         state["validation_block"] = block
+
+    def _plastic_ld_block() -> dict:
+        """The block of cantilever_plastic_large_deflection, keys in the order of the headless
+        generator (tools/make_plastic_ld_benchmark.py _validation). The menu has no rule here and
+        refuses nothing early: setup_config.validate_config (next) judges what it judges, the
+        presolve check (LD_VALIDATION_CONFIG) and the solve judge the rest, as for a headless file."""
+        print()
+        print("      PROVISIONAL: tetrahedral meshes only; the tolerances are provisional and a")
+        print("      coarse run is a direction only. Three runs make this check: a control run")
+        print("      (plasticity only), a linear twin run (plasticity, no large deflection) and")
+        print("      the large-deflection run. The runs are set up one by one (each by its own")
+        print("      guided setup); this step writes only the block of THIS run. The twin needs")
+        print("      no block. The names of the other runs are typed here and are NOT looked up")
+        print("      now: a typo shows up only as INCONCLUSIVE after the solve.")
+        role = ask_choice("Which role does this run have?", plastic_ld_roles, default=None)
+        target = _tag_choice("Which tag carries the load (the free end)?", optional=False)
+        clamp_target = _tag_choice("Which tag is the clamped end?", optional=False)
+        numbers: dict[str, float] = {}
+        for key, question, signed in plastic_ld_numbers:
+            if key == "slab_half_width":
+                print()
+                print("      slab_half_width must equal the mesh element size you will use for")
+                print("      this run (the Mesh step comes later; a different size is found only")
+                print("      after the solve).")
+            numbers[key] = ask_number(question, allow_negative=signed)
+        block: dict[str, Any] = {
+            "case": "cantilever_plastic_large_deflection", "role": role, "target": target,
+            "clamp_target": clamp_target,
+            "direction": 1,                                  # the int 1, never asked, never a float
+            "force": numbers["force"], "length": numbers["length"], "width": numbers["width"],
+            "height": numbers["height"],
+            "station": cfg.VALIDATION_PLASTIC_LD_STATION_MM,  # the one public constant, not asked
+            "slab_half_width": numbers["slab_half_width"],
+        }
+        if role == "plastic_nlgeom":
+            block["control_run"] = ask_text("Name of the control run (typed, not checked now)")
+            block["twin_run"] = ask_text("Name of the linear twin run (typed, not checked now)")
+        return block
 
     def _check_known_answer(block: dict) -> None:
         """Hand the block to the headless checker. The run's context (tags, run name) gives the same
