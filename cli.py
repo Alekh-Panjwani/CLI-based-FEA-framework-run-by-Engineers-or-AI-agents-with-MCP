@@ -16,6 +16,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea check <project> [run]
     fea summary <project> [run]
     fea open-report <project> [run]
+    fea copy-run <project> <source_run> <new_name> [edit options]
 
 Project and run names may be given bare - `beam_cantilever` rather than
 `projects/beam_cantilever` - since projects always live in the same place.
@@ -305,6 +306,343 @@ def open_report_command(project: str, run: str | None, extra: list[str]) -> int:
         path = run_layout.report_file(run_dir_of(project, chosen), chosen)
         print(f"\n  Could not open the browser. The saved report is at:\n  {path}\n")
         return 1
+
+
+COPY_RUN_USAGE = (
+    "Usage:  fea copy-run <project> <source_run> <new_name> [--keep-mesh | --new-mesh]\n"
+    "            [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]\n"
+    "            [--nlgeom on|off] [--validation-force VALUE]"
+)
+
+
+class _CopyRunUsage(Exception):
+    """A command-line mistake in `fea copy-run` (exit 2)."""
+
+
+class _CopyRunRefused(Exception):
+    """An edit or a check refused by the same rules as the menu (exit 1, nothing written)."""
+
+
+def _parse_copy_run_args(args: list[str]) -> dict:
+    """The words after the project name -> {"source", "new_name", "mesh", "force", "axis",
+    "material", "nlgeom", "validation_force"}; _CopyRunUsage on an unknown option, a missing
+    value, a missing or extra positional, or any option given twice (same TAG twice in --force
+    or --axis included). The value after an option is taken verbatim, so "--validation-force
+    -250" works; "--opt=value" works too."""
+    single = {"--material": "material", "--nlgeom": "nlgeom",
+              "--validation-force": "validation_force"}
+    tagged = {"--force": "force", "--axis": "axis"}
+    options: dict = {"mesh": None, "force": {}, "axis": {}, "material": None, "nlgeom": None,
+                     "validation_force": None}
+    positionals: list[str] = []
+    seen_flags: set[str] = set()
+    index = 0
+    while index < len(args):
+        word = args[index]
+        index += 1
+        if not word.startswith("-"):
+            positionals.append(word)
+            continue
+        name, equals, inline = word.partition("=")
+        if name in ("--keep-mesh", "--new-mesh"):
+            if equals:
+                raise _CopyRunUsage(f"{name} takes no value.")
+            if name in seen_flags:
+                raise _CopyRunUsage(f"{name} was given twice.")
+            if seen_flags:
+                raise _CopyRunUsage("--keep-mesh and --new-mesh cannot be combined.")
+            seen_flags.add(name)
+            options["mesh"] = "keep" if name == "--keep-mesh" else "new"
+            continue
+        if name not in single and name not in tagged:
+            raise _CopyRunUsage(f"Unknown option '{name}'.")
+        if equals:
+            value = inline
+        elif index < len(args):
+            value = args[index]
+            index += 1
+        else:
+            raise _CopyRunUsage(f"{name} needs a value.")
+        if name in single:
+            key = single[name]
+            if options[key] is not None:
+                raise _CopyRunUsage(f"{name} was given twice.")
+            options[key] = value
+        else:
+            tag, split, rest = value.partition("=")
+            if not split or not tag or rest == "":
+                raise _CopyRunUsage(f"{name} needs TAG=VALUE, got '{value}'.")
+            if tag in options[tagged[name]]:
+                raise _CopyRunUsage(f"{name} was given twice for tag '{tag}'.")
+            options[tagged[name]][tag] = rest
+    if len(positionals) < 2:
+        raise _CopyRunUsage("fea copy-run needs <source_run> and <new_name>.")
+    if len(positionals) > 2:
+        raise _CopyRunUsage(f"Unexpected extra argument '{positionals[2]}'.")
+    options["source"], options["new_name"] = positionals
+    return options
+
+
+def _finite(raw: str, what: str) -> float:
+    """float(raw), refused unless a finite number (D6: nan, inf and 1e999 are not numbers here)."""
+    import math
+    try:
+        value = float(raw)
+    except ValueError:
+        raise _CopyRunRefused(f"'{raw}' is not a number ({what}).") from None
+    if not math.isfinite(value):
+        raise _CopyRunRefused(f"'{raw}' is not a finite number ({what}).")
+    return value
+
+
+def _sync_validation_without_asking(current_text: str, new_axis: int, new_value: float,
+                                    changes: list[str]) -> str:
+    """_maybe_sync_validation with the menu's default answer (Yes) and no prompt: after a
+    force value or axis edit, VALIDATION "force" / "direction" keys are patched to match, with
+    the same change lines. Kept in step with _maybe_sync_validation by the parity test."""
+    from tagging import config_patch, copy_run
+
+    validation = copy_run.read_snapshot_from_text(current_text).validation
+    if not validation or ("force" not in validation and "direction" not in validation):
+        return current_text
+    old_force = validation.get("force")
+    old_direction = validation.get("direction")
+    if "force" in validation and old_force != new_value:
+        result = config_patch.patch_validation_literal(current_text, "force", new_value)
+        if result.ok:
+            current_text = result.new_text
+            changes.append(f"Validation force: {old_force} -> {new_value:g}")
+    if "direction" in validation and old_direction != new_axis:
+        result = config_patch.patch_validation_literal(current_text, "direction", new_axis)
+        if result.ok:
+            current_text = result.new_text
+            changes.append(f"Validation direction: {old_direction} -> {new_axis}")
+    return current_text
+
+
+def _copy_run_edits(options: dict, text: str) -> tuple[str, list[str]]:
+    """Apply the edits of `fea copy-run` to the source config text, in this fixed order: force
+    values, axes, material, large deflection, validation force. The same sequencing and per-edit
+    rules as the nested edit_step of _copy_run_menu (which is not touched), with a refusal
+    (_CopyRunRefused) where the menu prints a message and goes back to its list. Returns
+    (new_text, "old -> new" change lines); nothing is written here."""
+    from core.materials import material_loader
+    from tagging import config_patch, copy_run
+
+    snapshot = copy_run.read_snapshot_from_text(text)
+    changes: list[str] = []
+
+    def patched(result):
+        if not result.ok:
+            raise _CopyRunRefused(result.reason)
+        return result.new_text
+
+    def force_target(tag: str) -> tuple[int, float]:
+        targets = copy_run.editable_force_targets(snapshot)
+        if not targets:
+            raise _CopyRunRefused(
+                "No editable force loads in this run. Pressure loads, offsets, gravity, "
+                "constraints, tags and the symmetry plane are not editable here - use "
+                "'Set up a new run' for those.")
+        if tag not in targets:
+            raise _CopyRunRefused(
+                f"'{tag}' is not an editable force load of this run (editable: "
+                f"{', '.join(targets)}).")
+        return copy_run.force_axis_and_value(snapshot, tag)
+
+    for tag, raw in options["force"].items():
+        axis, old_value = force_target(tag)
+        new_value = _finite(raw, f"--force {tag}")
+        text = patched(config_patch.patch_load_force(text, tag, new_value, axis))
+        changes.append(f"Load '{tag}' {copy_run.AXIS_NAMES[axis]} value: "
+                       f"{old_value:g} -> {new_value:g}")
+        text = _sync_validation_without_asking(text, axis, new_value, changes)
+        snapshot = copy_run.read_snapshot_from_text(text)
+
+    for tag, raw in options["axis"].items():
+        old_axis, value = force_target(tag)
+        names = {name: number for number, name in copy_run.AXIS_NAMES.items()}
+        if raw.lower() not in names:
+            raise _CopyRunRefused(f"'{raw}' is not an axis for --axis {tag} (use x, y or z).")
+        new_axis = names[raw.lower()]
+        if new_axis == old_axis:
+            continue
+        text = patched(config_patch.patch_load_force(text, tag, value, new_axis))
+        changes.append(f"Load '{tag}' axis: {copy_run.AXIS_NAMES[old_axis]} -> "
+                       f"{copy_run.AXIS_NAMES[new_axis]} (value {value:g} carried over)")
+        text = _sync_validation_without_asking(text, new_axis, value, changes)
+        snapshot = copy_run.read_snapshot_from_text(text)
+
+    if options["material"] is not None:
+        choice = options["material"]
+        if choice not in material_loader.available_materials():
+            raise _CopyRunRefused(
+                f"Unknown material '{choice}' (available: "
+                f"{', '.join(material_loader.available_materials())}).")
+        if choice != snapshot.material:
+            problem = copy_run.validate_new_material(choice, snapshot.gravity)
+            if problem:
+                raise _CopyRunRefused(problem)
+            pair_problem = copy_run.validate_material_analysis(choice, snapshot.analysis)
+            if pair_problem:
+                raise _CopyRunRefused(
+                    f"{pair_problem} Changing between a plastic and a non-plastic material "
+                    f"needs a new run: use 'Set up a new run'.")
+            text = patched(config_patch.patch_material(text, choice))
+            changes.append(f"Material: {snapshot.material} -> {choice}")
+            snapshot = copy_run.read_snapshot_from_text(text)
+
+    if options["nlgeom"] is not None:
+        if snapshot.analysis and snapshot.analysis.get("plasticity"):
+            raise _CopyRunRefused(
+                "This run is a plastic analysis. Large deflection is not supported together "
+                "with plasticity yet, and a plastic run's analysis settings are not edited "
+                "here - use 'Set up a new run'.")
+        currently_on = bool(snapshot.analysis and snapshot.analysis.get("nlgeom"))
+        turn_on = options["nlgeom"] == "on"
+        if not turn_on and snapshot.validation and \
+                snapshot.validation.get("case") == "cantilever_large_deflection":
+            raise _CopyRunRefused(
+                "This run's VALIDATION case is 'cantilever_large_deflection', which requires "
+                "large deflection to be on - refusing to turn it off. Remove or change the "
+                "VALIDATION block by hand first if you really want a linear run here.")
+        strain_kept = bool(snapshot.analysis and snapshot.analysis.get("strain") is True)
+        new_analysis = {"strain": True} if strain_kept else None
+        if turn_on:
+            max_increments = snapshot.analysis.get("max_increments", 100) if snapshot.analysis else 100
+            new_analysis = {"nlgeom": True, "max_increments": max_increments}
+            if strain_kept:
+                new_analysis["strain"] = True
+        problem = copy_run.validate_new_analysis(
+            snapshot.loads, snapshot.symmetry_plane, new_analysis,
+            snapshot.gravity, snapshot.constraints)
+        if not problem:
+            problem = copy_run.validate_material_analysis(snapshot.material, new_analysis)
+        if problem:
+            raise _CopyRunRefused(problem)
+        old_increments = (snapshot.analysis or {}).get("max_increments", 100)
+        new_increments = new_analysis["max_increments"] if turn_on else None
+        if not (turn_on == currently_on and old_increments == new_increments):
+            text = patched(config_patch.patch_analysis(text, new_analysis))
+            old_desc = f"on (max_increments={old_increments})" if currently_on else "off"
+            new_desc = f"on (max_increments={new_increments})" if turn_on else "off"
+            changes.append(f"Large deflection: {old_desc} -> {new_desc}")
+            snapshot = copy_run.read_snapshot_from_text(text)
+
+    if options["validation_force"] is not None:
+        if not (snapshot.validation and "force" in snapshot.validation):
+            raise _CopyRunRefused("This run has no VALIDATION force to change.")
+        old_force = snapshot.validation.get("force")
+        raw = options["validation_force"]
+        if "." in raw or "e" in raw.lower():
+            new_force = _finite(raw, "--validation-force")
+        else:
+            try:
+                new_force = int(raw)
+            except ValueError:
+                raise _CopyRunRefused(f"'{raw}' is not a number (--validation-force).") from None
+        if new_force != old_force:
+            text = patched(config_patch.patch_validation_literal(text, "force", new_force))
+            changes.append(f"Validation force: {old_force} -> {new_force}")
+            snapshot = copy_run.read_snapshot_from_text(text)
+
+    return text, changes
+
+
+def _write_new_run_config(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+
+
+def copy_run_command(project: str, args: list[str]) -> int:
+    """fea copy-run <project> <source_run> <new_name> [options]: the menu's "Copy a run" with
+    the edits given as options (see COPY_RUN_USAGE). All-or-nothing: every option is checked
+    before the run folder is created, and if writing the edited config then fails the new
+    folder is removed. Exit 0 created, 1 refused / not found, 2 usage."""
+    from tagging import copy_run
+
+    try:
+        options = _parse_copy_run_args(args)
+        if options["nlgeom"] not in (None, "on", "off"):
+            raise _CopyRunUsage(f"--nlgeom takes on or off, got '{options['nlgeom']}'.")
+    except _CopyRunUsage as error:
+        print(f"\n  {error}\n{COPY_RUN_USAGE}")
+        return 2
+
+    source, new_name = options["source"], options["new_name"]
+    project_dir = PROJECTS_DIR / project
+    try:
+        if "/" in source:
+            raise _CopyRunRefused(
+                f"'{source}' is a convergence-study child, not a run; copy the run itself.")
+        try:
+            run_layout.require_existing_run(project_dir, source)
+        except PipelineError as error:
+            raise _CopyRunRefused(str(error)) from None
+        source_root = run_layout.run_root(project_dir, source)
+        if run_layout.is_old_layout(source_root):
+            raise _CopyRunRefused(run_layout.old_layout_message(source_root))
+        source_config_path = run_layout.config_file(source_root)
+        if not source_config_path.is_file():
+            raise _CopyRunRefused(f"Source run '{source}' has no run_config.py.")
+        reason = check_directory_name(new_name, existing=list_runs(project))
+        if reason:
+            raise _CopyRunRefused(f"'{new_name}' cannot be used as a run name: {reason}.")
+
+        has_mesh = copy_run.has_built_mesh(project_dir, source)
+        if options["mesh"] == "keep" and not has_mesh:
+            raise _CopyRunRefused(f"'{source}' has no built mesh, so --keep-mesh is not available.")
+        keep_mesh = has_mesh and options["mesh"] != "new"
+
+        source_text = source_config_path.read_text(encoding="utf-8")
+        new_text, changes = _copy_run_edits(options, source_text)
+
+        snapshot = copy_run.read_snapshot_from_text(new_text)
+        kept_problem = (copy_run.gravity_kept(source_text, new_text)
+                        or copy_run.constraints_kept(source_text, new_text))
+        if kept_problem:
+            raise _CopyRunRefused(kept_problem)
+    except _CopyRunUsage as error:
+        print(f"\n  {error}\n{COPY_RUN_USAGE}")
+        return 2
+    except (_CopyRunRefused, PipelineError) as error:
+        print(f"\n  {error}\n  Nothing was written.\n")
+        return 1
+
+    if not has_mesh and options["mesh"] != "new":
+        print(f"\n  '{source}' has no built mesh, so 'keep the same mesh' is not available - "
+              f"the new run will need a mesh built via 'Mesh (Create/Edit)'.")
+
+    if changes:
+        print(f"\n  Changes from the source run '{source}':")
+        for line in changes:
+            print(f"    - {line}")
+    else:
+        print("\n  No changes made.")
+
+    from tagging import config_patch
+    warning = config_patch.check_validation_consistency(snapshot.loads, snapshot.validation)
+    if warning:
+        print(f"\n  Warning: {warning}")
+
+    result = copy_run.copy_run_files(project_dir, source, new_name, keep_mesh=keep_mesh)
+    if not result.ok:
+        print(f"\n  {result.reason}\n  Nothing was written.\n")
+        return 1
+    try:
+        _write_new_run_config(run_layout.config_file(result.new_run_dir), new_text)
+    except OSError as error:
+        # Only the folder this command just created is removed (nothing else is touched).
+        remove_tree(result.new_run_dir, allowed_root=run_layout.runs_dir(project_dir),
+                    best_effort=True)
+        print(f"\n  Could not write the edited run_config.py: {error}\n"
+              f"  The new run folder was removed; nothing was kept.\n")
+        return 1
+
+    print(f"\n  Created run '{new_name}' in project '{project}': {result.new_run_dir}")
+    print("  mesh: copied - ready to run an analysis." if keep_mesh
+          else "  mesh: none (build one via Mesh)")
+    print()
+    return 0
 
 
 def choose_run_from(project: str, runs: list[str]) -> str | None:
@@ -2293,6 +2631,13 @@ fea - FEA pipeline
                                open the run's saved HTML report in the browser without
                                regenerating it; exit 0 = opened, 1 = none / unknown run /
                                browser did not open (path printed), 2 = usage
+  fea copy-run <project> <source_run> <new_name> [--keep-mesh | --new-mesh]
+               [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]
+               [--nlgeom on|off] [--validation-force VALUE]
+                               copy a run under a new name with the menu's edits as options;
+                               the mesh is kept when the source has one (--new-mesh: none, build
+                               it via Mesh); a refused edit writes nothing. exit 0 = created,
+                               1 = refused / not found, 2 = usage
   fea reaction <project> <run> <TAG> [--about x,y,z] [--json]
                                force and moment of a tag's reaction in a SOLVED run
                                (a tag that holds DOFs; RF = the force the support exerts on
@@ -2346,7 +2691,7 @@ def main(argv: list[str]) -> int:
 
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",
-                       "summary", "open-report"):
+                       "summary", "open-report", "copy-run"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -2371,6 +2716,9 @@ def main(argv: list[str]) -> int:
 
     if command == "setup":
         return execute_module("tagging.setup_run", [f"projects/{project}", *remainder])
+
+    if command == "copy-run":
+        return copy_run_command(project, remainder)
 
     if command == "tag":
         # The coordinate route (--list, --tag, ...) goes to the table tool; anything else
