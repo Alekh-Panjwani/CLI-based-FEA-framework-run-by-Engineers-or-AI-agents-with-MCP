@@ -762,7 +762,8 @@ def _verify_rendered(text: str, expected: dict[str, Any], validation_value: Any)
             f"names {sorted(names)} differ from the expected "
             f"{sorted(set(expected) | {'VALIDATION'})}. Nothing was written."
         )
-    with tempfile.TemporaryDirectory() as tmp:
+    # WINDOWS-UNTESTED [W-052]: on Windows the cleanup of a TemporaryDirectory under %TEMP% can raise PermissionError (a virus scanner or an unclosed handle on the imported run_config.py copy), and %TEMP% can hold a non-ASCII user name or an 8.3 short name; this folder is a validation throwaway, so ignore_cleanup_errors=True (Python 3.10+, the project is 3.12) lets a failed cleanup leave a stray temp folder silently instead of raising after the validation already passed (macOS and Linux differ only when a cleanup would have raised) | RISK: LOW | VERIFY: on a real Windows machine with antivirus active create, copy and edit a run and confirm no cleanup error appears and the validation result is unchanged; note any stray tmp folders left under %TEMP%
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         candidate = run_layout.config_file(Path(tmp))
         candidate.write_text(text, encoding="utf-8")
         module = config_patch._load_config_module(candidate, "_edit_verify")

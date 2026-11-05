@@ -567,7 +567,8 @@ def _verify_and_wrap(original_source: str, new_source: str,
         return PatchResult(False, reason=f"Internal error: patch produced invalid Python ({exc}).")
 
     import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
+    # WINDOWS-UNTESTED [W-052]: on Windows the cleanup of a TemporaryDirectory under %TEMP% can raise PermissionError (a virus scanner or an unclosed handle on the imported run_config.py copy), and %TEMP% can hold a non-ASCII user name or an 8.3 short name; this folder is a validation throwaway, so ignore_cleanup_errors=True (Python 3.10+, the project is 3.12) lets a failed cleanup leave a stray temp folder silently instead of raising after the validation already passed (macOS and Linux differ only when a cleanup would have raised) | RISK: LOW | VERIFY: on a real Windows machine with antivirus active create, copy and edit a run and confirm no cleanup error appears and the validation result is unchanged; note any stray tmp folders left under %TEMP%
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         old_path = Path(tmp) / "_old.py"
         new_path = Path(tmp) / "_new.py"
         old_path.write_text(original_source, encoding="utf-8")
@@ -720,7 +721,8 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
     from tagging import setup_run
 
     def load(text: str, name: str) -> ModuleType:
-        with tempfile.TemporaryDirectory() as tmp:
+        # WINDOWS-UNTESTED [W-052]: on Windows the cleanup of a TemporaryDirectory under %TEMP% can raise PermissionError (a virus scanner or an unclosed handle on the imported run_config.py copy), and %TEMP% can hold a non-ASCII user name or an 8.3 short name; this folder is a validation throwaway, so ignore_cleanup_errors=True (Python 3.10+, the project is 3.12) lets a failed cleanup leave a stray temp folder silently instead of raising after the validation already passed (macOS and Linux differ only when a cleanup would have raised) | RISK: LOW | VERIFY: on a real Windows machine with antivirus active create, copy and edit a run and confirm no cleanup error appears and the validation result is unchanged; note any stray tmp folders left under %TEMP%
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = run_layout.config_file(Path(tmp))
             path.write_text(text, encoding="utf-8")
             return _load_config_module(path, name)
