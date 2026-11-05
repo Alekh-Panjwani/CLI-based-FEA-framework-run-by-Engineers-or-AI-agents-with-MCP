@@ -1571,6 +1571,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         question defaults to yes there), with a warning for those combinations."""
         analysis = state["analysis"]
         if analysis and analysis.get("plasticity"):
+            print()
+            print("  The strain output is not offered for a run with a plastic material: it is not "
+                  "supported together with plasticity, so it is refused rather than risk a wrong answer.")
             return prompts.SKIP
         _constraints, loads = collect()
         reasons = _strain_unsupported_reasons(loads, current_symmetry_plane(), current_gravity_options())

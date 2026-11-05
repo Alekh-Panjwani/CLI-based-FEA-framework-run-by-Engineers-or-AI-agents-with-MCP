@@ -133,9 +133,15 @@ class StrainQuestionTests(SetupFixture):
         plastic = str(material_loader.available_materials().index("benchmark_plastic") + 1)
         path, text = self.run_setup(answers(material=plastic, strain=()))
         self.assertNotIn(QUESTION, text)
+        # N5: the skip says why, in the same style as the other refusals
+        self.assertIn(NOT_OFFERED + " a plastic material", text)
         analysis = analysis_of(path.read_text(encoding="utf-8"))
         self.assertTrue(analysis["plasticity"])
         self.assertNotIn("strain", analysis)
+
+    def test_an_elastic_material_prints_no_plastic_reason(self):
+        _, text = self.run_setup(answers(strain=("",)))
+        self.assertNotIn("plastic material", text)
 
     def test_the_allowed_twin_of_each_refusal_is_asked(self):
         for typed_answers in (answers(), answers(symmetry="1"), answers(load_answers=FORCE_Y)):
