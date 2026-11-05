@@ -420,7 +420,7 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     from tagging import setup_run
     new_block = setup_run.analysis_block_lines(analysis)
     new_source = _splice(source, block_start, block_end, new_block)
-    new_source = _ensure_analysis_trailer_comment(new_source)
+    new_source = _ensure_analysis_trailer_comment(new_source, analysis)
     return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
 
 
@@ -463,11 +463,14 @@ def _remove_analysis_trailer_comment(source: str) -> str:
     the preamble comment - this function only ever needs to delete three
     specific comment lines, nothing more).
     """
-    marker = "# ANALYSIS (above) switches on large deflection for this run. Absent,"
+    markers = (
+        "# ANALYSIS (above) switches on large deflection for this run. Absent,",
+        "# ANALYSIS (above) switches on the strain output for this run. Absent,",
+    )
     lines = source.splitlines(keepends=True)
     for i, line in enumerate(lines):
         # WINDOWS-UNTESTED [W-044]: the marker line is compared without a trailing "\r\n" so a run_config.py that holds CRLF (written in text mode on Windows, inferred not run) still has its trailer removed; for LF files this is identical | RISK: LOW | VERIFY: on a real Windows machine create a run from a config and copy a run (terminal and menu), then check run_config.py has no "\r" byte, and that `fea edit-run` on it removes the ANALYSIS trailer and leaves LF endings
-        if line.rstrip("\r\n") == marker:
+        if line.rstrip("\r\n") in markers:
             del lines[i:i + 3]
             # If this left a double blank line behind (the trailer's own
             # routine is the only thing that used to separate two blank
@@ -483,7 +486,7 @@ def _remove_analysis_trailer_comment(source: str) -> str:
     return "".join(lines)
 
 
-def _ensure_analysis_trailer_comment(source: str) -> str:
+def _ensure_analysis_trailer_comment(source: str, analysis: dict | None = None) -> str:
     """
     Insert the fixed 3-line "# ANALYSIS (above) switches on..." trailer
     comment, with a blank line on each side, immediately after the
@@ -494,15 +497,20 @@ def _ensure_analysis_trailer_comment(source: str) -> str:
     preamble_last_line = (
         "# so it is absent here - see the bundled example projects for how it is used.\n"
     )
-    trailer = [
-        "# ANALYSIS (above) switches on large deflection for this run. Absent,\n",
-        "# it means the standard, geometrically linear analysis - see\n",
-        "# solving/analysis_options.py.\n",
-    ]
+    from tagging import setup_run
+    trailer = [t + "\n" for t in setup_run.analysis_trailer_lines(analysis or {"nlgeom": True})]
+    other = [t + "\n" for t in setup_run.analysis_trailer_lines(
+        {} if (analysis or {"nlgeom": True}).get("nlgeom") else {"nlgeom": True})]
     lines = source.splitlines(keepends=True)
     for i, line in enumerate(lines):
         if line == preamble_last_line:
             insert_at = i + 1
+            # The other variant is already there (large deflection switched on or off by an edit):
+            # replace its three lines in place instead of adding a second trailer.
+            probe_other = insert_at + 1 if (insert_at < len(lines) and lines[insert_at].strip() == "") else insert_at
+            if "".join(lines[probe_other:probe_other + len(other)]) == "".join(other):
+                lines[probe_other:probe_other + len(other)] = trailer
+                return "".join(lines)
             # Already present immediately here (possibly after one blank
             # line) - nothing to do.
             probe = insert_at + 1 if (insert_at < len(lines) and lines[insert_at].strip() == "") else insert_at
@@ -539,7 +547,7 @@ def _insert_analysis_block(source: str, tree: ast.Module, analysis: dict) -> Pat
     new_lines = [line + "\n" for line in block]
     lines[insert_at:insert_at] = new_lines
     new_source = "".join(lines)
-    new_source = _ensure_analysis_trailer_comment(new_source)
+    new_source = _ensure_analysis_trailer_comment(new_source, analysis)
     return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
 
 

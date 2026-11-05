@@ -822,6 +822,24 @@ def analysis_block_lines(analysis: dict) -> list[str]:
     ]
 
 
+def analysis_trailer_lines(analysis: dict) -> list[str]:
+    """The fixed 3-line trailer comment that follows the VALIDATION preamble when an ANALYSIS
+    block was written. With large deflection on the lines are EXACTLY the original text (byte
+    identical to before); a strain-only ANALYSIS gets wording that names the strain output, since
+    large deflection is off there."""
+    if analysis.get("nlgeom"):
+        return [
+            "# ANALYSIS (above) switches on large deflection for this run. Absent,",
+            "# it means the standard, geometrically linear analysis - see",
+            "# solving/analysis_options.py.",
+        ]
+    return [
+        "# ANALYSIS (above) switches on the strain output for this run. Absent,",
+        "# it means the standard output without strain - see",
+        "# solving/analysis_options.py.",
+    ]
+
+
 def _constraint_lines(constraints: list[dict]) -> list[str]:
     """The per-entry lines of the CONSTRAINTS list, as render_config() writes them."""
     lines: list[str] = []
@@ -1024,12 +1042,7 @@ def render_config(material: str,
         # Mentioned only on a run that actually wrote an ANALYSIS block above -
         # a run with none gets a config byte-identical to before this feature
         # existed, including this trailing comment text.
-        lines += [
-            "# ANALYSIS (above) switches on large deflection for this run. Absent,",
-            "# it means the standard, geometrically linear analysis - see",
-            "# solving/analysis_options.py.",
-            "",
-        ]
+        lines += [*analysis_trailer_lines(analysis), ""]
     return "\n".join(lines)
 
 
