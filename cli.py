@@ -19,6 +19,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea copy-run <project> <source_run> <new_name> [edit options]
     fea edit-run <project> <run> [edit options] [--allow-stale-results]
     fea delete-run <project> <run> [--yes]
+    fea delete-study <project> <run> [--yes]
 
 Project and run names may be given bare - `beam_cantilever` rather than
 `projects/beam_cantilever` - since projects always live in the same place.
@@ -943,8 +944,8 @@ def delete_run_command(args: list[str]) -> int:
         if children:
             raise _DeleteRunRefused(
                 f"Run '{run}' has convergence-study children ({', '.join(children)}). Remove the "
-                f"study with the menu (Delete study) first; no terminal command for that exists "
-                f"yet.")
+                f"study with the menu (Delete study) first; in a terminal use: "
+                f"fea delete-study {project} {run}.")
     except _DeleteRunRefused as error:
         print(f"\n  REFUSED: {error}\n  Nothing was deleted.\n")
         return 1
@@ -978,6 +979,161 @@ def delete_run_command(args: list[str]) -> int:
               f"{run_dir} by hand if needed.\n")
         return 1
     print(f"\n  Deleted run '{run}' of project '{project}': {run_dir}\n")
+    return 0
+
+
+DELETE_STUDY_USAGE = "Usage:  fea delete-study <project> <run> [--yes]"
+
+DELETE_STUDY_NOTE = ("Note: the base run itself is NOT deleted. An already written report in the run "
+                     "keeps its old convergence section, whose plot links will point at deleted "
+                     "files until the report is written again; a new study starts fresh; "
+                     "`fea delete-run` is allowed for the run afterwards.")
+
+_STUDY_SIZE_TOKEN = None  # compiled on first use (re is imported lazily like the other helpers)
+
+
+def _parse_delete_study_args(args: list[str]) -> tuple[str, str, bool]:
+    """Same grammar as fea delete-run (two positionals, --yes only); only the words differ."""
+    try:
+        return _parse_delete_run_args(args)
+    except _CopyRunUsage as error:
+        raise _CopyRunUsage(str(error).replace("fea delete-run", "fea delete-study")) from None
+
+
+def _validate_study_manifest(manifest, run: str, project_dir: Path, study_resolved: Path) -> list[str]:
+    """The run_name of every manifest size entry, each checked to be exactly '<run>/<size>mm' and
+    to resolve to a DIRECT child of the study folder. Raises _DeleteRunRefused for the first bad
+    entry (the menu's function trusts these names blindly; this command does not, D3)."""
+    import re
+
+    global _STUDY_SIZE_TOKEN
+    if _STUDY_SIZE_TOKEN is None:
+        _STUDY_SIZE_TOKEN = re.compile(r"^[0-9]+(\.[0-9]+)?(e[-+]?[0-9]+)?mm$")
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("sizes", []), list):
+        raise _DeleteRunRefused("the study manifest is not in the expected form (no 'sizes' list).")
+    names = []
+    for entry in manifest.get("sizes", []):
+        name = entry.get("run_name") if isinstance(entry, dict) else None
+        if not isinstance(name, str):
+            raise _DeleteRunRefused(f"a manifest entry has no run_name text: {entry!r}.")
+        parts = name.split("/")
+        if len(parts) != 2 or parts[0] != run or not _STUDY_SIZE_TOKEN.match(parts[1]):
+            raise _DeleteRunRefused(
+                f"the manifest names '{name}', which is not '{run}/<size>mm'; the study "
+                f"is not deleted (it could point at another run).")
+        child = run_layout.run_root(project_dir, name)
+        if child.resolve().parent != study_resolved:
+            raise _DeleteRunRefused(
+                f"the manifest entry '{name}' does not resolve to a folder directly inside the "
+                f"study folder '{study_resolved}'.")
+        names.append(name)
+    return names
+
+
+def delete_study_command(args: list[str]) -> int:
+    """fea delete-study <project> <run> [--yes]: delete the convergence study of ONE run (the
+    menu's Delete study). A study has no name; it is addressed by its base run, which is not
+    deleted. Dry run unless --yes; both run the same refusal checks, all before any deletion.
+    Re-implements the deletion with allowed_root (the menu's function takes none and trusts the
+    manifest names) and checks the end state itself. Exit 0 = deleted, or a dry run of a
+    deletable study; 1 = refused / not found / delete failed; 2 = usage."""
+    import json
+
+    try:
+        project_word, run, yes = _parse_delete_study_args(args)
+    except _CopyRunUsage as error:
+        print(f"\n  {error}\n{DELETE_STUDY_USAGE}")
+        return 2
+
+    try:
+        _check_delete_run_name(run)
+        if not project_word.strip():
+            raise _DeleteRunRefused("the project name is empty.")
+        project = resolve_project(project_word)
+        project_dir = PROJECTS_DIR / project
+        runs_folder = run_layout.runs_dir(project_dir)
+        if _is_link_or_junction(runs_folder):
+            raise _DeleteRunRefused(
+                f"The runs folder of '{project}' is a symbolic link ({runs_folder}); the command "
+                f"never deletes through it.")
+        try:
+            run_layout.require_existing_run(project_dir, run)
+        except PipelineError as error:
+            raise _DeleteRunRefused(str(error)) from None
+        if run not in run_layout.list_runs(project_dir):
+            raise _DeleteRunRefused(
+                f"No run is named exactly '{run}' in '{project}' (the name must match its folder "
+                f"letter for letter). Runs: {', '.join(run_layout.list_runs(project_dir))}.")
+        run_dir = run_layout.run_root(project_dir, run)
+        if _is_link_or_junction(run_dir) or not run_dir.is_dir():
+            raise _DeleteRunRefused(f"'{run_dir}' is a symbolic link or not a folder.")
+        if run_dir.resolve().parent != runs_folder.resolve():
+            raise _DeleteRunRefused(
+                f"'{run_dir}' is not a direct child of the runs folder '{runs_folder}'.")
+        studies_folder = run_layout.studies_dir(run_dir)
+        study_folder = run_layout.study_dir(run_dir)
+        for label, folder in (("studies folder", studies_folder), ("study folder", study_folder)):
+            if _is_link_or_junction(folder):
+                raise _DeleteRunRefused(
+                    f"The {label} '{folder}' is a symbolic link; the command never deletes "
+                    f"through it.")
+        manifest_path = run_layout.study_manifest_file(run_dir)
+        if (not study_folder.is_dir() or _is_link_or_junction(manifest_path)
+                or not manifest_path.is_file()):
+            raise _DeleteRunRefused(
+                f"No convergence study exists for '{run}' - nothing to delete. (A study folder "
+                f"without its convergence_study.json is not offered by the menu either; no "
+                f"command removes it.)")
+        if study_folder.resolve() != run_layout.study_dir(runs_folder.resolve() / run):
+            raise _DeleteRunRefused(
+                f"'{study_folder}' does not resolve to the study folder of run '{run}'.")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise _DeleteRunRefused(f"the study manifest cannot be read: {error}") from None
+        sizes = _validate_study_manifest(manifest, run, project_dir, study_folder.resolve())
+    except _DeleteRunRefused as error:
+        print(f"\n  REFUSED: {error}\n  Nothing was deleted.\n")
+        return 1
+
+    files, links, folders, size = _delete_run_counts(study_folder)
+    others = sorted(entry.name for entry in os.scandir(studies_folder)
+                    if entry.name != study_folder.name)
+    print(f"\n  Project '{project}', convergence study of run '{run}': {study_folder}")
+    print(f"  Size runs in the manifest: {', '.join(sizes) or 'none'}.")
+    print((f"  Removing: " if yes else "  Would remove: ")
+          + f"{files} file(s), {links} link(s) (not followed), {folders} folder(s) inside it, "
+          f"{size} bytes (the whole study folder, also a size folder the manifest does not list).")
+    print(f"  The studies folder is removed too only if it is then empty"
+          + (f" (it also holds: {', '.join(others)}, so it stays)." if others else "."))
+    print(f"  {DELETE_STUDY_NOTE}")
+    if not yes:
+        print(f"\n  DRY RUN - nothing was deleted. To delete this study:\n"
+              f"    fea delete-study {project} {run} --yes\n")
+        return 0
+
+    print("  " + open_files_warning())
+    try:
+        remove_tree(study_folder, allowed_root=studies_folder)
+    except (PipelineError, OSError) as error:
+        print(f"\n  {error}")
+    if os.path.lexists(study_folder):
+        try:
+            left = sorted(entry.name for entry in os.scandir(study_folder))
+        except OSError:
+            left = []
+        print(f"  What remains in {study_folder} (top level): {', '.join(left) or 'nothing listed'}.")
+        print(f"  FAILED: the study of run '{run}' was NOT fully deleted. The menu no longer "
+              f"offers it if its manifest is gone; remove what is left of {study_folder} by hand.\n")
+        return 1
+    try:
+        if (studies_folder.is_dir() and not _is_link_or_junction(studies_folder)
+                and not any(studies_folder.iterdir())):
+            studies_folder.rmdir()
+    except OSError as error:
+        print(f"\n  Note: the empty studies folder '{studies_folder}' could not be removed: {error}")
+    print(f"\n  Deleted the convergence study of run '{run}' of project '{project}': "
+          f"{study_folder}\n  The run '{run}' itself was not deleted.\n")
     return 0
 
 
@@ -2996,6 +3152,17 @@ fea - FEA pipeline
                                is refused (use the menu's Delete study first), so is a runs/
                                folder that is a symbolic link. exit 0 = deleted / dry run of a
                                deletable run, 1 = refused / not found / failed, 2 = usage
+  fea delete-study <project> <run> [--yes]
+                               DELETE the convergence study of a run (the menu's Delete study).
+                               A study has no name of its own: it is addressed by its BASE RUN,
+                               and the base run itself is NOT deleted. Without --yes it is a dry
+                               run: prints the folder, file count and size, deletes nothing; with
+                               --yes it deletes the whole studies/convergence folder (manifest,
+                               plots and every size folder, also a failed size kept on disk).
+                               Refused: no manifest (as the menu), a manifest that names anything
+                               but <run>/<size>mm inside the study, a link as the run, studies/ or
+                               studies/convergence, a runs/ folder that is a link. exit 0 =
+                               deleted / dry run, 1 = refused / not found / failed, 2 = usage
   fea reaction <project> <run> <TAG> [--about x,y,z] [--json]
                                force and moment of a tag's reaction in a SOLVED run
                                (a tag that holds DOFs; RF = the force the support exerts on
@@ -3057,13 +3224,16 @@ def main(argv: list[str]) -> int:
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",
                        "presolve-check", "summary", "open-report", "copy-run", "edit-run",
-                       "delete-run"):
+                       "delete-run", "delete-study"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
 
     if command == "delete-run":
         return delete_run_command(rest)
+
+    if command == "delete-study":
+        return delete_study_command(rest)
 
     if command == "presolve-check":
         # Only this command reports a project that cannot be resolved (unknown, ambiguous, left out) as
