@@ -330,6 +330,33 @@ class ProjectResolutionTests(unittest.TestCase):
         self.assertIn("status: CONFIG_LOAD_ERROR", done.stdout)
         self.assertIn("No project named 'zz_no_such_project_zz'", done.stdout)
 
+    def test_unknown_project_text_has_no_banner_and_one_status_line(self):
+        done = self.run_cli("presolve-check", "zz_no_such_project_zz", "run_01")
+        self.assertEqual(done.returncode, 3)
+        self.assertNotIn("$ python", done.stdout)
+        self.assertEqual(done.stdout.count("status: CONFIG_LOAD_ERROR"), 1)
+        self.assertEqual(done.stdout.count("No project named"), 1)
+
+    def test_omitted_project_text_has_no_banner_and_the_reason_once(self):
+        done = self.run_cli("presolve-check")
+        self.assertEqual(done.returncode, 3)
+        self.assertNotIn("$ python", done.stdout)
+        self.assertEqual(done.stdout.count("no project was given"), 1)
+
+    def test_banner_absent_with_project_error_in_text_and_json_present_otherwise(self):
+        def banner(module, args):
+            out = io.StringIO()
+            with mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=3)), \
+                    contextlib.redirect_stdout(out):
+                cli.execute_module(module, args)
+            return out.getvalue()
+        err = ["zz", "r1", "--project-error", "No project named 'zz'.\nAvailable: a"]
+        self.assertEqual(banner("tools.presolve_check", err), "")
+        self.assertEqual(banner("tools.presolve_check", [*err, "--json"]), "")
+        self.assertIn("$ python -m tools.presolve_check projects/p r1", banner("tools.presolve_check", ["projects/p", "r1"]))
+        # scoped to this tool: another module keeps its banner
+        self.assertIn("$ python", banner("tools.other", ["x", "--project-error", "y"]))
+
     def dispatch(self, argv, projects=("proj_a", "proj_b")):
         out = io.StringIO()
         with mock.patch.object(cli, "list_projects", return_value=list(projects)), \

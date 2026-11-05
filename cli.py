@@ -153,7 +153,12 @@ def execute_module(module: str, arguments: list[str]) -> int:
     printable = " ".join(["python", "-m", module, *arguments])
     # `fea reaction ... --json` promises PURE JSON on stdout (it is piped into a parser), so this one
     # command prints no banner when --json is given. Every other command keeps its banner as before.
-    if not (module in ("tools.reaction_probe", "tools.presolve_check") and "--json" in arguments):
+    # `fea presolve-check <unknown project> <run>` hands the resolver's message to the tool with the internal
+    # --project-error flag; the tool prints that error itself (status line and note), so the banner, which
+    # would echo the flag and the same multi-line text, is left out. Scoped to this one tool.
+    quiet = (module in ("tools.reaction_probe", "tools.presolve_check") and "--json" in arguments) or \
+            (module == "tools.presolve_check" and "--project-error" in arguments)
+    if not quiet:
         print(f"\n  $ {printable}\n")
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
