@@ -257,6 +257,7 @@ def open_saved_report(project: str, run: str, opener=None) -> Path | None:
         return None
     if opener is None:
         import webbrowser
+        # WINDOWS-UNTESTED [W-046]: webbrowser.open(path.resolve().as_uri()) hands a file:///C:/... URI to the default Windows handler (os.startfile), percent-encoding spaces and non-ASCII letters, and returns False when there is no handler (open-report turns that into an error; the report auto-open ignores it) | RISK: LOW | VERIFY: on a real Windows machine run `fea open-report` and the report auto-open on a project path with a space and with a non-ASCII letter and confirm the HTML report opens in the default browser
         opener = webbrowser.open
     opener(path.resolve().as_uri())
     print(f"\n  Opened {path}\n")
@@ -305,6 +306,7 @@ def open_report_command(project: str, run: str | None, extra: list[str]) -> int:
     import webbrowser
 
     def opener(uri: str) -> None:
+        # WINDOWS-UNTESTED [W-046]: webbrowser.open(path.resolve().as_uri()) hands a file:///C:/... URI to the default Windows handler (os.startfile), percent-encoding spaces and non-ASCII letters, and returns False when there is no handler (open-report turns that into an error; the report auto-open ignores it) | RISK: LOW | VERIFY: on a real Windows machine run `fea open-report` and the report auto-open on a project path with a space and with a non-ASCII letter and confirm the HTML report opens in the default browser
         if not webbrowser.open(uri):
             raise _OpenFailed(uri)
 

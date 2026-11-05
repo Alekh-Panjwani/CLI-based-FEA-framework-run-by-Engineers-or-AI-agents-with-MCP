@@ -282,6 +282,7 @@ def render_whole_file(run_folder, ref: str | None = None) -> Path:
 def link_from_report(run_folder, path) -> str:
     """The text the report (an HTML file in the report folder) uses to link to a file inside the
     run folder: the path relative to the report folder, with forward slashes."""
+    # WINDOWS-UNTESTED [W-051]: os.path.relpath raises ValueError when the two paths are on different drives on Windows; report links point to files inside the run folder, so the drive is the same, and no link target on another drive is created by this code | RISK: LOW | VERIFY: on a real Windows machine generate a report and confirm every link in the HTML resolves; if a link target outside the run is ever added, handle the different-drive ValueError
     return Path(os.path.relpath(path, report_dir(run_folder))).as_posix()
 
 

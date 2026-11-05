@@ -1419,6 +1419,7 @@ def write_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
 
     if auto_open:
         try:
+            # WINDOWS-UNTESTED [W-046]: webbrowser.open(path.resolve().as_uri()) hands a file:///C:/... URI to the default Windows handler (os.startfile), percent-encoding spaces and non-ASCII letters, and returns False when there is no handler (open-report turns that into an error; the report auto-open ignores it) | RISK: LOW | VERIFY: on a real Windows machine run `fea open-report` and the report auto-open on a project path with a space and with a non-ASCII letter and confirm the HTML report opens in the default browser
             webbrowser.open(html_path.resolve().as_uri())
         except Exception as exc:  # noqa: BLE001 - opening a browser is never load-bearing
             log.info("Could not auto-open the report in a browser: %s", exc)
