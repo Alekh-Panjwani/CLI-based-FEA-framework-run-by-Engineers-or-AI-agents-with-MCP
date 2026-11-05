@@ -406,10 +406,15 @@ def launch_background(executable: Path, geo_path: Path) -> subprocess.Popen:
 
     log.info("Opening %s in %s (background)", Path(geo_path).name, Path(executable).name)
 
+    popen_kwargs: dict = {}
+    if sys.platform == "win32":
+        # WINDOWS-UNTESTED [W-047]: CREATE_NEW_PROCESS_GROUP (0x200, spelled out because subprocess.CREATE_NEW_PROCESS_GROUP exists only on Windows) keeps a Ctrl+C typed in the menu console from also reaching the Gmsh window, as for ParaView (W-041); the kwarg is passed on win32 only because a nonzero creationflags raises ValueError on POSIX | RISK: LOW | VERIFY: on a real Windows machine open the Gmsh viewer from the guided run setup, press Ctrl+C in the console while it is open and confirm Gmsh stays open and the menu reacts as before
+        popen_kwargs["creationflags"] = 0x00000200
     process = subprocess.Popen(
         [str(executable), str(geo_path)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        **popen_kwargs,
     )
 
     # Give the application a moment to register as a running process before
@@ -465,6 +470,7 @@ def close_launched(process: subprocess.Popen | None, timeout: float = 5.0) -> bo
     if process is None or process.poll() is not None:
         return False
     try:
+        # WINDOWS-UNTESTED [W-047]: on Windows Popen.terminate() is TerminateProcess, a hard kill with no clean shutdown (unlike SIGTERM), so the Gmsh window is killed outright and the timeout/kill step below is never needed there; the docstring's "portable" is true of the call, not of the effect | RISK: LOW | VERIFY: on a real Windows machine finish the guided run setup with the Gmsh window open and confirm the window closes, close_launched returns True and no gmsh.exe process remains
         process.terminate()
         try:
             process.wait(timeout=timeout)
