@@ -29,6 +29,7 @@ from core import run_layout
 from core.logging_setup import PipelineError
 from meshing import mesh_run_state, mesh_state
 from tagging import interactive, pick, resolve, run_record, setup_config, setup_run
+from tests import _windows_skips
 from tests import _project_builder as builder
 from tests._scripted import typed
 
@@ -504,6 +505,7 @@ class LeftoverRuleTests(_Tmp):
                 self.assertNotIn("Removed the leftover", text)
                 self.assertEqual(tree(project), before)
 
+    @_windows_skips.skip_without_symlinks
     def test_interactive_a_symbolic_link_is_never_removed(self):
         project = self.project()
         elsewhere = self.root / "elsewhere"
@@ -577,6 +579,7 @@ class LeftoverRuleTests(_Tmp):
                 self.assertIn("already exists", str(ctx.exception))
                 self.assertEqual(tree(project), before)
 
+    @_windows_skips.skip_without_symlinks
     def test_headless_a_symbolic_link_is_never_removed(self):
         project = self.project()
         elsewhere = self.root / "elsewhere"

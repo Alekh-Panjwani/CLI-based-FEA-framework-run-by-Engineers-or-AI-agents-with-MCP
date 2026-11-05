@@ -21,6 +21,7 @@ import cli
 from core import run_layout
 from tagging import config_patch
 
+from tests import _windows_skips
 from tests import _project_builder as beam
 
 SOURCE = "r_ld"
@@ -221,6 +222,7 @@ class EditTests(_Base):
         self.assertEqual(self.config().read_bytes(), expected.encode("utf-8"))
         self.assertIn(b"\r\n", self.config().read_bytes())
 
+    @_windows_skips.skip_without_posix_modes
     def test_file_mode_is_kept(self):
         self.add_run()
         os.chmod(self.config(), 0o640)

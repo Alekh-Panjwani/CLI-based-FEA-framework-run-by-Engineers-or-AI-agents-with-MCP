@@ -18,6 +18,7 @@ from unittest import mock
 from core import project_files, run_layout
 from core.logging_setup import PipelineError
 from tagging import run_record, setup_config, setup_run
+from tests import _windows_skips
 from tests import _project_builder as builder
 from tests._scripted import typed
 
@@ -52,6 +53,7 @@ class WarningTests(_Base):
             self.assertEqual(run_record.previous_run(project, warn=lines.append), "good", label)
             self.assertEqual(lines, [WARNING], label)
 
+    @_windows_skips.skip_without_posix_modes
     def test_an_unreadable_file_is_reported(self):
         project = self.project_with_bad_record("{}")
         record = run_layout.record_file(run_layout.run_root(project, "bad"))

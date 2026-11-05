@@ -19,6 +19,7 @@ from unittest import mock
 import cli
 from core import fs_safety, run_layout
 
+from tests import _windows_skips
 from tests import _project_builder as beam
 
 PROJECT = "beamdel"
@@ -229,6 +230,7 @@ class RefusalTests(_Base):
         self.assertIn("Delete study", out)
         self.assertRefused(PROJECT, "run_a")
 
+    @_windows_skips.skip_without_symlinks
     def test_run_folder_symlink_refused(self):
         link = self.project / "runs" / "run_l"
         link.symlink_to(self.outside, target_is_directory=True)
@@ -236,6 +238,7 @@ class RefusalTests(_Base):
         self.assertRefused(PROJECT, "run_l", "--yes")
         self.assertEqual((self.outside / "keep.txt").read_text(), "sentinel")
 
+    @_windows_skips.skip_without_symlinks
     def test_symlinks_inside_run_not_followed(self):
         run = self.project / "runs" / "run_a"
         (run / "linkdir").symlink_to(self.outside, target_is_directory=True)
@@ -249,6 +252,7 @@ class RefusalTests(_Base):
         self.assertFalse(run.exists())
         self.assertEqual(listing(self.outside), outside_before)
 
+    @_windows_skips.skip_without_symlinks
     def test_runs_folder_symlink_refused(self):
         real = self.base / "real_runs"
         (self.project / "runs").rename(real)
