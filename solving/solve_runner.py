@@ -352,9 +352,14 @@ def _run_with_elapsed_indicator(
     time's reference. Every existing check downstream of this call still
     reads only .returncode/.stdout/.stderr and needs no changes.
     """
+    pipe_kwargs: dict = {}
+    if sys.platform == "win32":
+        # WINDOWS-UNTESTED [W-048]: on Windows text=True decodes the ccx pipes with the locale code page (cp1252 on an English machine), and CalculiX echoes file and folder names, so a byte that code page cannot decode (0x81, 0x8D, 0x8F, 0x90, 0x9D) would raise UnicodeDecodeError in the reader; errors="replace" (win32 only) turns it into U+FFFD, which cannot hide or fake an ASCII gate keyword in the text that the solver log (below) and the gate scan (combined stdout and stderr) read; on every other platform the Popen call is unchanged and an undecodable byte still raises loudly | RISK: LOW | VERIFY: on a real Windows machine solve a run in a project folder with a non-ASCII letter in its name and confirm the solve completes, the solver log is written and the gate result is the same as for an ASCII folder name
+        pipe_kwargs["errors"] = "replace"
     process = subprocess.Popen(
         command, cwd=cwd, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        **pipe_kwargs,
     )
 
     stop_ticking = threading.Event()
