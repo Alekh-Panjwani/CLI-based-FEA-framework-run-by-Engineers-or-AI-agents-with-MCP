@@ -857,16 +857,34 @@ def _check_delete_run_name(run: str) -> None:
         raise _DeleteRunRefused(f"'{run}' is not a valid run name: {problem}.")
 
 
+def _is_junction(path) -> bool:
+    """True for an NTFS directory junction. os.path.isjunction exists from Python 3.12 and is
+    always False off Windows; where it is missing the answer is False."""
+    # WINDOWS-UNTESTED [W-049]: on Windows an NTFS directory junction is not a symbolic link for os.path.islink, Path.is_symlink, os.lstat or os.walk, so without this test a junction inside a run folder is counted as a plain folder and walked into, and a junction runs/ or run folder passes the symbolic-link refusals; os.path.isjunction (Python 3.12) is assumed to report it; it is always False on macOS and Linux, so nothing changes there | RISK: LOW | VERIFY: on a real Windows machine make a junction (mklink /J) inside a scratch run folder pointing at a folder with files, run `fea delete-run <project> <run>` as a dry run and confirm the junction is counted as one link and its target files are not counted, then make runs/ a junction and confirm the command refuses
+    check = getattr(os.path, "isjunction", None)
+    return bool(check(path)) if check is not None else False
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    return path.is_symlink() or _is_junction(path)
+
+
 def _delete_run_counts(run_dir: Path) -> tuple[int, int, int, int]:
     """(files, links, folders, bytes) of a run folder. os.walk never follows links and every
-    size comes from lstat, so a link counts as itself and its target is never visited (D6)."""
+    size comes from lstat, so a link counts as itself and its target is never visited (D6).
+    A directory junction (Windows) is treated as a link too and is taken out of dirnames so
+    that os.walk does not descend into it."""
     import stat as stat_module
 
     files = links = folders = size = 0
     for root, dirnames, filenames in os.walk(run_dir, followlinks=False):
-        for name in dirnames:
-            if os.path.islink(os.path.join(root, name)):
+        for name in list(dirnames):
+            full = os.path.join(root, name)
+            if os.path.islink(full):
                 links += 1  # a link to a folder: listed in dirnames, never descended
+            elif _is_junction(full):
+                links += 1
+                dirnames.remove(name)  # os.walk would descend into a junction's target
             else:
                 folders += 1
         for name in filenames:
@@ -903,7 +921,7 @@ def delete_run_command(args: list[str]) -> int:
         project = resolve_project(project_word)
         project_dir = PROJECTS_DIR / project
         runs_folder = run_layout.runs_dir(project_dir)
-        if runs_folder.is_symlink():
+        if _is_link_or_junction(runs_folder):
             raise _DeleteRunRefused(
                 f"The runs folder of '{project}' is a symbolic link ({runs_folder}); the command "
                 f"never deletes through it.")
@@ -916,7 +934,7 @@ def delete_run_command(args: list[str]) -> int:
                 f"No run is named exactly '{run}' in '{project}' (the name must match its folder "
                 f"letter for letter). Runs: {', '.join(run_layout.list_runs(project_dir))}.")
         run_dir = run_layout.run_root(project_dir, run)
-        if run_dir.is_symlink() or not run_dir.is_dir():
+        if _is_link_or_junction(run_dir) or not run_dir.is_dir():
             raise _DeleteRunRefused(f"'{run_dir}' is a symbolic link or not a folder.")
         if run_dir.resolve().parent != runs_folder.resolve():
             raise _DeleteRunRefused(
