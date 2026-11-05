@@ -1733,12 +1733,19 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         ("bar_prescribed_displacement",
          "bar_prescribed_displacement  -  a bar pulled or pushed a stated distance (needs one "
          "prescribed displacement, no loads)"),
-        # (C2 of the plastic LD batch) always the LAST entry, so the numbers 1 to 3 of the older
-        # sequences keep their meaning.
+        # Entry 4 (C2 of the plastic LD batch). Entries are only ever APPENDED, so the numbers of
+        # the older sequences keep their meaning: 1 to 4 are fixed, 5 and 6 came with M-2 slice A.
         ("cantilever_plastic_large_deflection",
          "cantilever_plastic_large_deflection  -  a plastic cantilever with large deflection "
          "(PROVISIONAL, tetrahedral meshes only; needs a control run and a linear twin run)"),
+        ("cantilever_end_load",
+         "cantilever_end_load  -  a cantilever with a force on its free end (one force load)"),
+        ("cantilever_udl",
+         "cantilever_udl  -  a cantilever with a pressure on one face (one pressure load)"),
     ]
+    # (M-2 slice A) the axis of the two beam cases: the int 0/1/2 the validators read, never a float.
+    beam_axes = [("0", "x  (axis 0)"), ("1", "y  (axis 1)"), ("2", "z  (axis 2)")]
+    beam_signs = [("1", "+  (the tip moves along +axis)"), ("-1", "-  (the tip moves along -axis)")]
     # The two roles of the plastic large-deflection case (the linear twin run carries no block).
     plastic_ld_roles = [
         ("plastic_nlgeom", "plastic_nlgeom  -  the large-deflection plastic run (names its control and twin runs)"),
@@ -1796,8 +1803,45 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 block[key] = ask_number(question, allow_negative=signed)
         elif case == "cantilever_plastic_large_deflection":
             block = _plastic_ld_block()
+        elif case in ("cantilever_end_load", "cantilever_udl"):
+            block = _beam_block(case)
         _check_known_answer(block)
         state["validation_block"] = block
+
+    def _beam_block(case: str) -> dict:
+        """The block of cantilever_end_load / cantilever_udl (M-2 slice A). The menu asks, writes the
+        typed numbers and has no rule of its own: setup_config.validate_config (next) judges force or
+        pressure against the run's loads exactly as for a headless file, and the solve judges the
+        rest. Key order: case, target, direction, force|pressure, length, width, height, then
+        expected_sign (udl only). tolerance is not asked (the validator's default applies)."""
+        udl = case == "cantilever_udl"
+        print()
+        print("      This check states its own numbers; they are not read from the run, so")
+        print("      type the same " + ("pressure" if udl else "force") + " as this run's load and the real beam size.")
+        if udl:
+            print("      width is the face width the pressure acts on. CalculiX pressure is")
+            print("      positive INTO the face. A force load does not match this check; the")
+            print("      setup check does not refuse that, so use a pressure load here.")
+        target = _tag_choice("Which tag is the free tip of the cantilever?", optional=False)
+        axis = ask_choice("Along which axis is the tip deflection measured?", beam_axes,
+                          default=None)
+        block: dict[str, Any] = {"case": case, "target": target,
+                                 "direction": int(axis)}        # an int, never a float
+        if udl:
+            block["pressure"] = ask_number("Pressure (MPa; the same as this run's pressure load)",
+                                           allow_negative=True)
+        else:
+            block["force"] = ask_number("Force on the tip tag (N, signed; the same number as "
+                                        "this run's load)", allow_negative=True)
+        block["length"] = ask_number("Cantilever length (mm)", allow_negative=False)
+        block["width"] = ask_number("Cantilever width (mm)" + (", the face the pressure acts on" if udl else ""),
+                                    allow_negative=False)
+        block["height"] = ask_number("Cantilever height (mm)", allow_negative=False)
+        if udl:
+            sign = ask_choice("Which way must the tip deflect (checks the pressure acts the right way)?",
+                              beam_signs, default=None)
+            block["expected_sign"] = int(sign)
+        return block
 
     def _plastic_ld_block() -> dict:
         """The block of cantilever_plastic_large_deflection, keys in the order of the headless

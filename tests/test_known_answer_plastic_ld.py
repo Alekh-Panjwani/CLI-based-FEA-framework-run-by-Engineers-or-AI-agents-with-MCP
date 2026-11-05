@@ -1,6 +1,6 @@
 """
 Menu batch "plastic LD" (chunk C2): the guided known-answer step gains cantilever_plastic_large_deflection
-as its 4th and LAST entry (roles plastic_nlgeom and control). PROVISIONAL, tetrahedral meshes only.
+as its 4th entry (the beam cases appended later as 5 and 6) (roles plastic_nlgeom and control). PROVISIONAL, tetrahedral meshes only.
 
 The block is written through setup_config.validation_block_source after setup_config.validate_config,
 exactly like the headless route, so the guided run_config.py must equal the headless one byte for byte.
@@ -66,11 +66,13 @@ class PlasticLd(GuidedKnownAnswerFixture):
 
 
 class Entry(PlasticLd):
-    def test_it_is_the_fourth_and_last_entry_and_the_old_numbers_keep_their_meaning(self):
+    def test_it_is_the_fourth_entry_and_the_old_numbers_keep_their_meaning(self):
+        # CHANGED ON PURPOSE (M-2 slice A, D17): the plastic LD entry is no longer the last one; entries
+        # 1-4 are the same four cases in the same order, 5 and 6 are the two new beam cases.
         keys = [key for key, _ in self.known_answer_cases()]
-        self.assertEqual(keys[:3], ["hanging_bar_self_weight", "cantilever_self_weight",
-                                    "bar_prescribed_displacement"])
-        self.assertEqual(keys[3:], [CASE])
+        self.assertEqual(keys[:4], ["hanging_bar_self_weight", "cantilever_self_weight",
+                                    "bar_prescribed_displacement", CASE])
+        self.assertEqual(keys[4:], ["cantilever_end_load", "cantilever_udl"])
         self.assertIn(CASE, setup_config.VALIDATION_CASES)
 
     def known_answer_cases(self):
