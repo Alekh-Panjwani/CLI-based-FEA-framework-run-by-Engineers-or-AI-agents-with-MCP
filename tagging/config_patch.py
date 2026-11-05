@@ -466,7 +466,8 @@ def _remove_analysis_trailer_comment(source: str) -> str:
     marker = "# ANALYSIS (above) switches on large deflection for this run. Absent,"
     lines = source.splitlines(keepends=True)
     for i, line in enumerate(lines):
-        if line.rstrip("\n") == marker:
+        # WINDOWS-UNTESTED [W-044]: the marker line is compared without a trailing "\r\n" so a run_config.py that holds CRLF (written in text mode on Windows, inferred not run) still has its trailer removed; for LF files this is identical | RISK: LOW | VERIFY: on a real Windows machine create a run from a config and copy a run (terminal and menu), then check run_config.py has no "\r" byte, and that `fea edit-run` on it removes the ANALYSIS trailer and leaves LF endings
+        if line.rstrip("\r\n") == marker:
             del lines[i:i + 3]
             # If this left a double blank line behind (the trailer's own
             # routine is the only thing that used to separate two blank

@@ -574,7 +574,8 @@ def _copy_run_edits(options: dict, text: str,
 
 
 def _write_new_run_config(path: Path, text: str) -> None:
-    path.write_text(text, encoding="utf-8")
+    # WINDOWS-UNTESTED [W-044]: writing the bytes of text.encode("utf-8") keeps every "\n" as "\n", where write_text() would translate it to "\r\n" on Windows (inferred from the documented text-mode behaviour, not run) | RISK: LOW | VERIFY: on a real Windows machine create a run from a config and copy a run (terminal and menu), then check run_config.py has no "\r" byte, and that `fea edit-run` on it removes the ANALYSIS trailer and leaves LF endings
+    path.write_bytes(text.encode("utf-8"))
 
 
 def copy_run_command(project: str, args: list[str]) -> int:
@@ -2069,7 +2070,8 @@ def _copy_run_menu(project: str) -> None:
         print(f"\n  {result.reason}\n")
         return
 
-    run_layout.config_file(result.new_run_dir).write_text(current_text, encoding="utf-8")
+    # WINDOWS-UNTESTED [W-044]: writing the bytes of current_text.encode("utf-8") keeps every "\n" as "\n", where write_text() would translate it to "\r\n" on Windows (inferred from the documented text-mode behaviour, not run) | RISK: LOW | VERIFY: on a real Windows machine create a run from a config and copy a run (terminal and menu), then check run_config.py has no "\r" byte, and that `fea edit-run` on it removes the ANALYSIS trailer and leaves LF endings
+    run_layout.config_file(result.new_run_dir).write_bytes(current_text.encode("utf-8"))
 
     print(f"\n  Created '{new_name}'.")
     if keep_mesh:

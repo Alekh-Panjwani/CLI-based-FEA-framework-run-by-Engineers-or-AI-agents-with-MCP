@@ -623,7 +623,8 @@ def _create_run(project_dir: Path, run_name: str, text: str, previous: str | Non
             source = run_record.TAGS_NEW
         run_record.write_record(staging, run_record.KIND_NORMAL, tags_source=source,
                                 runs_dir=runs_dir)
-        run_layout.config_file(staging).write_text(text, encoding="utf-8")
+        # WINDOWS-UNTESTED [W-044]: writing the bytes of text.encode("utf-8") keeps every "\n" as "\n" (as setup_run.py does), where write_text() would translate it to "\r\n" on Windows (inferred from the documented text-mode behaviour, not run) | RISK: LOW | VERIFY: on a real Windows machine create a run from a config and copy a run (terminal and menu), then check run_config.py has no "\r" byte, and that `fea edit-run` on it removes the ANALYSIS trailer and leaves LF endings
+        run_layout.config_file(staging).write_bytes(text.encode("utf-8"))
         run_record.remove_leftover_run_folder(project_dir, run_name)
         run_dir = run_layout.run_root(project_dir, run_name)
         if run_dir.exists() or run_dir.is_symlink():
