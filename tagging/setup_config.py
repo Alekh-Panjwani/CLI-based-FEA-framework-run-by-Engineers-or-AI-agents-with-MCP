@@ -56,6 +56,7 @@ import json
 import math
 import pprint
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -568,6 +569,34 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
     return _create_run(project_dir, run_name, text, previous, entries, geometry_file)
 
 
+_RENAME_ATTEMPTS = 5            # Windows only: one try plus four retries
+_RENAME_PAUSE_SECONDS = 0.25    # Windows only: pause between tries
+
+
+def _rename_into_place(staging: Path, run_dir: Path, sleep=None) -> None:
+    """
+    staging.rename(run_dir). Everywhere but Windows this is exactly one call, with any error
+    unchanged. On Windows only a PermissionError is retried a few times with a short pause;
+    when it still fails the original error text is kept and a plain hint line is added.
+    """
+    # WINDOWS-UNTESTED [W-043]: on Windows an antivirus scanner or the search indexer may hold a handle on the freshly written staging folder for a moment, making Path.rename raise PermissionError [WinError 5] that clears within a second or so (inferred, not run); a short retry is assumed to ride this out | RISK: MEDIUM | VERIFY: on a real Windows machine with antivirus active, create a run (new tags and replicated tags) and copy a run, and confirm the run folder appears, no .creating_* folder is left, and a run folder held open by another program gives the plain hint line after the retries
+    if sys.platform != "win32":
+        staging.rename(run_dir)
+        return
+    pause = sleep or time.sleep
+    for attempt in range(1, _RENAME_ATTEMPTS + 1):
+        try:
+            staging.rename(run_dir)
+            return
+        except PermissionError as error:
+            if attempt == _RENAME_ATTEMPTS:
+                raise PermissionError(
+                    f"{error}\n  Another program may hold the new folder {run_dir} "
+                    f"(antivirus, indexer, a file window); close it and try again."
+                ) from error
+            pause(_RENAME_PAUSE_SECONDS)
+
+
 def _create_run(project_dir: Path, run_name: str, text: str, previous: str | None,
                 entries: dict | None, geometry_file: str | None) -> Path:
     """Create a validated run in one step. The run is built complete (manifest, record,
@@ -599,7 +628,8 @@ def _create_run(project_dir: Path, run_name: str, text: str, previous: str | Non
         run_dir = run_layout.run_root(project_dir, run_name)
         if run_dir.exists() or run_dir.is_symlink():
             raise PipelineError(f"Run {run_name!r} already exists; a run is never overwritten.")
-        staging.rename(run_dir)
+        # WINDOWS-UNTESTED [W-043]: on Windows an antivirus scanner or the search indexer may hold a handle on the freshly written staging folder for a moment, making Path.rename raise PermissionError [WinError 5] that clears within a second or so (inferred, not run); a short retry is assumed to ride this out | RISK: MEDIUM | VERIFY: on a real Windows machine with antivirus active, create a run (new tags and replicated tags) and copy a run, and confirm the run folder appears, no .creating_* folder is left, and a run folder held open by another program gives the plain hint line after the retries
+        _rename_into_place(staging, run_dir)
     except BaseException:
         remove_tree(staging, allowed_root=project_dir, best_effort=True)
         raise
