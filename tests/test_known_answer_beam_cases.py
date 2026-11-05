@@ -196,14 +196,19 @@ class Udl(Beam):
         self.assertTrue(any(p in message for p in headless), (message, headless))
         self.assert_nothing_written(project)
 
-    def test_no_menu_rule_for_a_force_load(self):
-        # D16: menu = headless. A udl block on a run with a FORCE load is not refused by the menu because the
-        # headless check does not refuse it either (known gap, reported to the owner).
+    def test_a_force_load_with_the_udl_block_is_refused_like_headless(self):
+        # D16 closed in part (loop 2026-11-05_headless-udl-refusal, D2): menu = headless. A udl block on a run
+        # with a FORCE load and no pressure load is refused, with the headless text (absent load, not a
+        # magnitude disagreement); the menu inherits it from setup_config.validate_config.
         headless = self.headless_problems(self.headless_config(udl_block()))
-        path, _ = self.run_setup(self.udl_answers(load=FORCE_Y, tail=TAIL))
-        if headless:
-            self.fail(f"headless now refuses udl with a force load; revisit this test: {headless}")
-        self.assertEqual(path.read_bytes(), self.headless_bytes(self.headless_config(udl_block())))
+        self.assertTrue(headless)
+        message, _, project = self.refused(self.udl_answers(load=FORCE_Y, tail=TAIL))
+        self.assertTrue(any(p in message for p in headless), (message, headless))
+        self.assertIn("has no pressure load to check against", message)
+        self.assertIn("load type(s) present: force", message)
+        self.assertIn("0.1 MPa", message)
+        self.assertNotIn("disagrees with the load actually applied", message)
+        self.assert_nothing_written(project)
 
     def test_gravity_with_the_block_gets_the_headless_text(self):
         answers = self.udl_answers(load=NO_LOAD, gravity=GRAVITY_MINUS_Y, tail=["1", "1"])

@@ -904,9 +904,15 @@ def check_validation_matches_loads(loads: list[dict], validation: dict | None) -
     the force rule, not an oversight.
 
     Returns a plain, failure-ready message (naming both numbers and where each
-    is defined) if they disagree, or None if there is nothing to check (no
-    VALIDATION, VALIDATION has neither "force"+"direction" nor "pressure" - for
-    example nafems_le10 - or VALIDATION has "force" without "direction").
+    is defined) if they disagree. Also returns a message when VALIDATION has
+    "pressure" and LOADS holds no pressure-type entry at all (the load is
+    absent; the message names the VALIDATION value and the load types present).
+    Returns None if there is nothing to check (no VALIDATION, VALIDATION has
+    neither "force"+"direction" nor "pressure" - for example nafems_le10 - or
+    VALIDATION has "force" without "direction"), or if the numbers agree.
+    Not covered (known, D4 of the 2026-11-05 loop): extra force loads beside a
+    matching pressure load, a pressure load on another tag than "target", and
+    several pressure loads of which one matches.
     """
     if not validation:
         return None
@@ -938,7 +944,19 @@ def check_validation_matches_loads(loads: list[dict], validation: dict | None) -
         validation_pressure = abs(float(validation["pressure"]))
         pressure_loads = [e for e in loads if e.get("type") == "pressure"]
         if not pressure_loads:
-            return None
+            # The pressure load is ABSENT (not a magnitude disagreement): without this refusal a
+            # udl VALIDATION block on a run with, say, a force load passed setup and the solve
+            # compared the beam against the udl closed form (a false PASS, measured 2026-11-05).
+            present = sorted({str(e.get("type")) for e in loads})
+            present_text = ", ".join(present) if present else "none (LOADS is empty)"
+            return (
+                f"VALIDATION pressure ({validation_pressure:g} MPa magnitude, "
+                f"run_config.py's VALIDATION block) has no pressure load to "
+                f"check against: LOADS holds no pressure-type entry (load "
+                f"type(s) present: {present_text}). The pressure load is "
+                f"absent - this is not a magnitude mismatch. Add a pressure "
+                f"load, or remove the pressure validation."
+            )
         magnitudes = [abs(float(e["magnitude"])) for e in pressure_loads]
         tolerance = max(1e-3 * max(validation_pressure, max(magnitudes)), 1e-9)
         if not any(abs(validation_pressure - m) <= tolerance for m in magnitudes):

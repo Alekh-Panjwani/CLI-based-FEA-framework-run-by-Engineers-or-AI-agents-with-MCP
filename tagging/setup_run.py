@@ -1820,8 +1820,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print("      type the same " + ("pressure" if udl else "force") + " as this run's load and the real beam size.")
         if udl:
             print("      width is the face width the pressure acts on. CalculiX pressure is")
-            print("      positive INTO the face. A force load does not match this check; the")
-            print("      setup check does not refuse that, so use a pressure load here.")
+            print("      positive INTO the face. This check needs a pressure load; setup")
+            print("      refuses a force-only run, so use a pressure load here.")
         target = _tag_choice("Which tag is the free tip of the cantilever?", optional=False)
         axis = ask_choice("Along which axis is the tip deflection measured?", beam_axes,
                           default=None)

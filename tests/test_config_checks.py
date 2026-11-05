@@ -105,10 +105,98 @@ class PressureConsistencyTests(unittest.TestCase):
         validation = {"case": "cantilever_udl", "target": "END", "pressure": 0.5}
         self.assertIsNone(config_patch.check_validation_matches_loads(loads, validation))
 
-    def test_no_pressure_load_present_no_check(self):
+    def test_no_pressure_load_present_is_refused(self):
+        # Changed on purpose (loop 2026-11-05_headless-udl-refusal, D2): the rule now refuses an ABSENT
+        # pressure load instead of returning None (the measured false PASS of D16).
         loads = [{"target": "LOAD", "type": "force", "vector": [0, -250, 0]}]
         validation = {"case": "cantilever_udl", "target": "END", "pressure": 0.5}
-        self.assertIsNone(config_patch.check_validation_matches_loads(loads, validation))
+        msg = config_patch.check_validation_matches_loads(loads, validation)
+        self.assertIsNotNone(msg)
+        self.assertIn("has no pressure load to check against", msg)
+        self.assertIn("0.5 MPa", msg)
+        self.assertIn("load type(s) present: force", msg)
+        self.assertIn("absent", msg)
+        self.assertNotIn("disagrees with the load actually applied", msg)
+
+
+class AbsentPressureLoadTests(unittest.TestCase):
+    """The refusal of a VALIDATION "pressure" key with no pressure-type LOADS entry (D16, 2026-11-05)."""
+
+    UDL = {"case": "cantilever_udl", "target": "END", "direction": 1, "pressure": 0.1}
+
+    def refusal(self, loads, validation=None):
+        return config_patch.check_validation_matches_loads(loads, validation or self.UDL)
+
+    def test_force_minus_300_and_minus_500_are_both_refused(self):
+        for newton in (-300.0, -500.0):
+            msg = self.refusal([{"target": "END", "type": "force", "vector": [0, newton, 0]}])
+            self.assertIsNotNone(msg, newton)
+            self.assertIn("load type(s) present: force", msg)
+            self.assertIn("0.1 MPa", msg)
+
+    def test_empty_loads_is_refused_and_says_so(self):
+        msg = self.refusal([])
+        self.assertIsNotNone(msg)
+        self.assertIn("none (LOADS is empty)", msg)
+
+    def test_every_load_type_present_is_named(self):
+        loads = [{"target": "A", "type": "force", "vector": [0, 1, 0]},
+                 {"target": "B", "type": "moment"}, {"target": "C", "type": "force", "vector": [1, 0, 0]}]
+        self.assertIn("load type(s) present: force, moment", self.refusal(loads))
+
+    def test_the_validation_value_is_named_by_magnitude(self):
+        msg = self.refusal([], dict(self.UDL, pressure=-0.25))
+        self.assertIn("0.25 MPa", msg)
+
+    def test_matching_pressure_still_passes_whatever_the_sign_or_zero(self):
+        for load, wanted in ((0.1, 0.1), (-0.1, 0.1), (-0.1, -0.1), (0.0, 0.0)):
+            loads = [{"target": "END", "type": "pressure", "magnitude": load}]
+            self.assertIsNone(self.refusal(loads, dict(self.UDL, pressure=wanted)), (load, wanted))
+
+    def test_a_wrong_magnitude_keeps_its_own_wording(self):
+        msg = self.refusal([{"target": "END", "type": "pressure", "magnitude": 0.5}])
+        self.assertIn("disagrees with the load actually applied", msg)
+        self.assertNotIn("no pressure load to check against", msg)
+
+    def test_force_validation_without_a_force_load_is_still_the_old_force_rule(self):
+        msg = self.refusal([], {"case": "x", "target": "A", "direction": 1, "force": -300})
+        self.assertIn("disagrees with the load actually applied", msg)
+
+    def test_nafems_le10_style_block_is_not_checked(self):
+        self.assertIsNone(self.refusal([], {"case": "nafems_le10", "target": "A"}))
+
+    def test_through_validate_config(self):
+        from tagging import setup_config
+        from tests.test_known_answer_guided import GuidedKnownAnswerFixture
+
+        class _Fixture(GuidedKnownAnswerFixture):
+            def runTest(self):
+                pass
+        fixture = _Fixture()
+        fixture.setUp()
+        try:
+            for newton in (-300.0, -500.0):
+                config = {"material": "ss304", "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]}],
+                          "loads": [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, newton, 0.0]}],
+                          "validation": {"case": "cantilever_udl", "target": "LOAD_FACE", "direction": 1,
+                                         "pressure": 0.1, "length": 400.0, "width": 20.0, "height": 20.0,
+                                         "expected_sign": -1}}
+                problems = setup_config.validate_config(fixture.make_project(), "my_run", config)
+                self.assertTrue(any("has no pressure load to check against" in p for p in problems), problems)
+        finally:
+            fixture.tearDown()
+
+    def test_through_the_presolve_check_id(self):
+        from solving import presolve_checks as pc
+        found = pc.check_presolve(
+            constraints=[{"target": "FIXED_END", "dof": [1, 2, 3]}],
+            loads=[{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -300.0, 0.0]}],
+            symmetry_plane=None, gravity_spec=None, validation_spec=self.UDL,
+            material_name="ss304", analysis_spec=None)
+        mismatches = [f for f in found if f.id == "VALIDATION_LOAD_MISMATCH"]
+        self.assertEqual(len(mismatches), 1, [f.id for f in found])
+        self.assertIn("has no pressure load to check against", mismatches[0].message)
+        self.assertNotIn("disagrees with the load actually applied", mismatches[0].message)
 
 
 class NoCheckCasesTests(unittest.TestCase):
