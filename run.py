@@ -609,6 +609,11 @@ def _run_core(
                 f"Validation case '{case}' is not implemented. Available cases: "
                 f"{', '.join(sorted(validators))}."
             )
+        # DEAD DEFENCE (kept on purpose): the four "case is only meaningful with <setting>" raises
+        # below can no longer fire. The same rule is now made BEFORE any mesh or solver work by the
+        # pre-solve check VALIDATION_CASE_NEEDS_ANALYSIS (solving.analysis_options.case_analysis_problem,
+        # shared with headless setup), whose text also names the JSON form. These raises stay, byte for
+        # byte, as a second line of defence and because tests read their text in this file.
         if case == "cantilever_large_deflection" and not analysis_options.nlgeom:
             raise PipelineError(
                 "Validation case 'cantilever_large_deflection' is only meaningful "

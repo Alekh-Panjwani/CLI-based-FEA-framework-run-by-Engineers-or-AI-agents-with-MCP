@@ -6,7 +6,7 @@ check_presolve(...) takes the raw run inputs and returns EVERY failed check, eac
 FailedCheck(id, message, owner_feature), in the order run.py has always made them (the order of
 the pipeline's own refusals: GRAVITY parse, SYMMETRY_PLANE, no constraints/loads, gravity pairing,
 bar case, VALIDATION vs LOADS, MATERIAL, ANALYSIS parse, material vs ANALYSIS, density, unsupported
-combinations, large-deflection case). An empty list means every check passed.
+combinations, large-deflection case, validation case needs an ANALYSIS setting). An empty list means every check passed.
 
 require_presolve(...) is what run.py calls: it raises the FIRST failed check as PresolveRefusal
 (a PipelineError, so every handler that catches PipelineError is unchanged) and otherwise returns
@@ -17,12 +17,13 @@ the legacy raise carried, byte for byte; the id travels as .check_id and the who
 The message of a check is the text of the rule function that already existed (gravity_problem,
 analysis_problem, gravity_validation_branch, bar_validation_branch, unsupported_problems,
 material_analysis_problem, load_material, require_density, check_validation_matches_loads,
-refuse_bad_configuration); there is no second copy of any text here. The id table below is the only
+refuse_bad_configuration, case_analysis_problem); there is no second copy of any text here. The id table below is the only
 new contract. NO new refusal rule is made here.
 
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
-LD_VALIDATION_CONFIG) and for the joined displacement-combination message (DISPLACEMENT_COMBINATION:
+LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
+the case and the setting) and for the joined displacement-combination message (DISPLACEMENT_COMBINATION:
 the legacy raise joins up to five sentences into ONE message; splitting would change the text).
 
 When a parse fails (GRAVITY, material, ANALYSIS), the checks that need its result are not evaluated;
@@ -51,6 +52,7 @@ from solving import displacement_options
 from solving.analysis_options import (
     AnalysisOptions,
     analysis_problem,
+    case_analysis_problem,
     material_analysis_problem,
     parse_analysis,
     unsupported_problems,
@@ -137,6 +139,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("NLGEOM_UNSUPPORTED_FEATURES", EARLIER),
     ("PLASTICITY_UNSUPPORTED_FEATURES", EARLIER),
     ("LD_VALIDATION_CONFIG", EARLIER),
+    ("VALIDATION_CASE_NEEDS_ANALYSIS", EARLIER),
 )
 """Every check id the list can return, with its owner feature, in run order. PRESOLVE_INTERNAL_ERROR
 (below) is not a check: it records a crash of a check that came after a first failure."""
@@ -335,6 +338,20 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
             except PipelineError as exc:
                 c.add("LD_VALIDATION_CONFIG", str(exc))
         c.guard(_ld)
+
+    # 13. a VALIDATION case that is only meaningful with an ANALYSIS setting on (run.py used to find
+    # this only AFTER the solve). An absent ANALYSIS is AnalysisOptions() (settings off = missing); an
+    # ANALYSIS that failed to parse (analysis is None) skips the check so only the parse problem shows.
+    # Everything, the case lookup included, sits in the guard; a non-dict VALIDATION is skipped here
+    # (earlier checks and step 12 deal with it as before).
+    if analysis is not None:
+        def _case_needs_analysis():
+            if not isinstance(validation_spec, dict):
+                return
+            message = case_analysis_problem(validation_spec.get("case", ""), analysis)
+            if message is not None:
+                c.add("VALIDATION_CASE_NEEDS_ANALYSIS", message)
+        c.guard(_case_needs_analysis)
 
     return c.failed, parsed
 

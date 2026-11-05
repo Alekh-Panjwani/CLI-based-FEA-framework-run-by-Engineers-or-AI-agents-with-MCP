@@ -66,6 +66,7 @@ from core.materials import material_loader
 from tagging import run_record
 from solving.analysis_options import (
     AnalysisOptions,
+    case_analysis_problem,
     check_material_matches_analysis,
     parse_analysis,
     refuse_unsupported,
@@ -427,10 +428,12 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
 
     # analysis, with the pipeline's own pairing and scope rules
     options = None
+    analysis_unparsable = False
     if "analysis" in config and config["analysis"] is not None:
         try:
             options = parse_analysis(config["analysis"])
         except PipelineError as exc:
+            analysis_unparsable = True
             problems.append(f"analysis: {exc}")
     if options is not None and material is not None:
         try:
@@ -480,6 +483,16 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
                     mismatch = config_patch.check_validation_matches_loads(loads_list, validation)
                     if mismatch:
                         problems.append(mismatch)
+        # A case that is only meaningful with an ANALYSIS setting on: a separate rule, NOT part of the
+        # chain above (it must not be masked by, nor mask, a pairing, bar or load problem). An absent
+        # analysis is the default AnalysisOptions() (setting missing); an analysis that failed to
+        # parse is skipped so the user sees only the parse problem. The same rule and text as the
+        # pre-solve check VALIDATION_CASE_NEEDS_ANALYSIS (solving.analysis_options).
+        if isinstance(validation, dict) and not analysis_unparsable:
+            needs = case_analysis_problem(
+                validation.get("case", ""), options if options is not None else AnalysisOptions())
+            if needs:
+                problems.append(needs)
     return problems
 
 

@@ -108,6 +108,7 @@ PROVOKE = {
                                             analysis_spec={"plasticity": True}),
     "LD_VALIDATION_CONFIG": dict(material_name="benchmark_plastic", analysis_spec={"plasticity": True},
                                  validation_spec=LD),
+    "VALIDATION_CASE_NEEDS_ANALYSIS": dict(validation_spec={"case": "cantilever_large_deflection"}),
 }
 
 # The ids as they were first shipped. A change here is a change of contract: it must be deliberate.
@@ -126,6 +127,7 @@ PINNED_IDS = (
     "GRAVITY_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",
     "NLGEOM_UNSUPPORTED_FEATURES", "PLASTICITY_UNSUPPORTED_FEATURES", "LD_VALIDATION_CONFIG",
+    "VALIDATION_CASE_NEEDS_ANALYSIS",
 )
 
 

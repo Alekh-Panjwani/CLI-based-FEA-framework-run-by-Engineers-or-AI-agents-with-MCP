@@ -214,6 +214,47 @@ def unsupported_problems(options: AnalysisOptions, loads: list[dict[str, Any]],
     return found
 
 
+CASE_ANALYSIS_REQUIREMENTS: dict[str, tuple[str, ...]] = {
+    "cantilever_large_deflection": ("nlgeom",),
+    "bar_bilinear_plastic": ("plasticity",),
+    "bar_plastic_finite_strain": ("plasticity", "nlgeom"),
+    "cantilever_plastic_increment": ("plasticity",),
+}
+"""The VALIDATION cases that are only meaningful with an ANALYSIS setting on, and which settings.
+These are exactly the requirements run.py has always enforced, after the solve (its inline raises
+in the validation stage, now defence only). A case not listed here has no requirement: in particular
+bar_bilinear_plastic with nlgeom on is NOT refused here (its validator reports INCONCLUSIVE), and
+cantilever_large_deflection needs nlgeom only (plasticity on or off is accepted)."""
+
+_SETTING_WORDS = {
+    "nlgeom": "large deflection",
+    "plasticity": "plasticity",
+}
+
+
+def case_analysis_problem(case: Any, options: AnalysisOptions) -> str | None:
+    """The ONE rule and text of "this validation case needs <ANALYSIS setting>". Returns the refusal
+    message, or None when the case has no requirement or every required setting is on in `options`.
+    Used by solving.presolve_checks (id VALIDATION_CASE_NEEDS_ANALYSIS) and tagging.setup_config
+    (validate_config), so both entry points give the same text. `case` is lower-cased here; an
+    absent ANALYSIS is the caller's AnalysisOptions() (every setting off = missing)."""
+    name = str(case).lower()
+    needs = CASE_ANALYSIS_REQUIREMENTS.get(name)
+    if needs is None or all(getattr(options, key) for key in needs):
+        return None
+    words = " and ".join(_SETTING_WORDS[k] for k in needs)
+    switched = f"BOTH {words} switched on" if len(needs) > 1 else f"{words} switched on"
+    python_form = "{" + ", ".join(f'"{k}": True' for k in needs) + "}"
+    json_form = "{" + ", ".join(f'"{k}": true' for k in needs) + "}"
+    curve = ("with a material that has a plasticity curve, " if "plasticity" in needs else "")
+    return (
+        f"Validation case '{name}' is only meaningful with {switched}. Add ANALYSIS = "
+        f"{python_form} to this run's configuration (run_config.py), or \"analysis\": "
+        f"{json_form} to a headless JSON configuration, {curve}or choose a different "
+        f"validation case."
+    )
+
+
 def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
                        symmetry_plane: str | None, gravity: Any = None,
                        constraints: Any = None) -> None:
