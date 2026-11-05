@@ -2979,7 +2979,8 @@ fea - FEA pipeline
                                its id; solves nothing, writes nothing; a pass says only that
                                mesh, tags, element types and solver were NOT checked (this is
                                not `fea check`). exit 0 = checks passed, 1 = checks failed,
-                               2 = usage, 3 = config could not be loaded, 4 = internal error
+                               2 = usage, 3 = config could not be loaded or the project is
+                               unknown / ambiguous / left out, 4 = internal error
 
 Anything after the project and run is passed straight through, so the
 underlying options still work:
@@ -3036,6 +3037,25 @@ def main(argv: list[str]) -> int:
 
     if command == "delete-run":
         return delete_run_command(rest)
+
+    if command == "presolve-check":
+        # Only this command reports a project that cannot be resolved (unknown, ambiguous, left out) as
+        # its own CONFIG_LOAD_ERROR (exit 3, JSON when --json is given), so the tool prints the result.
+        # Every other command goes through the lines below unchanged.
+        typed = rest[0] if rest and not rest[0].startswith("-") else ""
+        reason = None
+        if not typed:
+            reason = "no project was given"
+        else:
+            try:
+                resolve_project(typed)
+            except SystemExit as exc:
+                reason = str(exc.code)
+        if reason is not None:
+            typed_run = rest[1] if len(rest) > 1 and not rest[1].startswith("-") else ""
+            return execute_module("tools.presolve_check",
+                                  [Path(typed).name, typed_run, "--project-error", reason,
+                                   *(["--json"] if "--json" in rest else [])])
 
     if not rest:
         print(f"Which project? Try:  fea list\n{USAGE}")

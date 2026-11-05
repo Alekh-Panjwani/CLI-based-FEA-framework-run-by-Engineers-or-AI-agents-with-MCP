@@ -306,5 +306,89 @@ class CliDispatchTests(unittest.TestCase):
         self.assertEqual(sub.call_args[0][0][1:], ["-m", "tools.check_solver_determinism", "projects/proj", "r1"])
 
 
+class ProjectResolutionTests(unittest.TestCase):
+    """PK-N1: an unknown, ambiguous or left-out project is CONFIG_LOAD_ERROR, exit 3."""
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, str(Path(cli.__file__)), *args], cwd=str(Path(cli.__file__).parent),
+                              capture_output=True, text=True)
+
+    def test_unknown_project_json(self):
+        done = self.run_cli("presolve-check", "zz_no_such_project_zz", "r1", "--json")
+        self.assertEqual(done.returncode, 3)
+        result = json.loads(done.stdout)  # one object, no banner
+        self.assertEqual(sorted(result), sorted(["command", "project", "run", "status", "exit_code",
+                                                 "failed_checks", "note"]))
+        self.assertEqual((result["command"], result["project"], result["run"], result["status"],
+                          result["exit_code"], result["failed_checks"]),
+                         ("presolve-check", "zz_no_such_project_zz", "r1", "CONFIG_LOAD_ERROR", 3, []))
+        self.assertIn("No project named 'zz_no_such_project_zz'", result["note"])
+
+    def test_unknown_project_text(self):
+        done = self.run_cli("presolve-check", "zz_no_such_project_zz", "r1")
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("status: CONFIG_LOAD_ERROR", done.stdout)
+        self.assertIn("No project named 'zz_no_such_project_zz'", done.stdout)
+
+    def dispatch(self, argv, projects=("proj_a", "proj_b")):
+        out = io.StringIO()
+        with mock.patch.object(cli, "list_projects", return_value=list(projects)), \
+                mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=3)) as sub, \
+                contextlib.redirect_stdout(out):
+            code = cli.main(argv)
+        return code, out.getvalue(), sub
+
+    def test_ambiguous_project_goes_to_the_tool_as_config_error(self):
+        code, out, sub = self.dispatch(["presolve-check", "proj", "r1", "--json"])
+        self.assertEqual((code, out), (3, ""))  # --json: no banner
+        args = sub.call_args[0][0][1:]
+        self.assertEqual(args[:5], ["-m", "tools.presolve_check", "proj", "r1", "--project-error"])
+        self.assertIn("matches several projects: proj_a, proj_b", args[5])
+        self.assertEqual(args[6:], ["--json"])
+
+    def test_ambiguous_project_end_to_end(self):
+        with mock.patch.object(cli, "list_projects", return_value=["proj_a", "proj_b"]):
+            reason = None
+            try:
+                cli.resolve_project("proj")
+            except SystemExit as exc:
+                reason = str(exc.code)
+        done = subprocess.run([sys.executable, "-m", "tools.presolve_check", "proj", "r1", "--json",
+                               "--project-error", reason], cwd=str(Path(cli.__file__).parent),
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 3)
+        self.assertEqual(json.loads(done.stdout)["status"], "CONFIG_LOAD_ERROR")
+        self.assertIn("matches several projects", json.loads(done.stdout)["note"])
+
+    def test_omitted_project(self):
+        for argv in (["presolve-check"], ["presolve-check", "--json"]):
+            with self.subTest(argv):
+                code, out, sub = self.dispatch(argv)
+                self.assertEqual(code, 3)
+                args = sub.call_args[0][0][1:]
+                self.assertIn("--project-error", args)
+                self.assertEqual("--json" in args, "--json" in argv)
+        done = self.run_cli("presolve-check", "--json")
+        self.assertEqual(done.returncode, 3)
+        self.assertEqual(json.loads(done.stdout)["status"], "CONFIG_LOAD_ERROR")
+
+    def test_run_left_out_is_still_usage_exit_2(self):
+        code, out, sub = self.dispatch(["presolve-check", "proj_a"])
+        self.assertEqual(code, 2)
+        self.assertIn("Usage:  fea presolve-check <project> <run> [--json]", out)
+        sub.assert_not_called()
+
+    def test_a_resolved_project_is_passed_unchanged(self):
+        code, out, sub = self.dispatch(["presolve-check", "proj_a", "r1", "--json"])
+        self.assertEqual(sub.call_args[0][0][1:], ["-m", "tools.presolve_check", "projects/proj_a", "r1", "--json"])
+        self.assertNotIn("--project-error", sub.call_args[0][0])
+
+    def test_other_commands_keep_the_resolver_exit(self):
+        with mock.patch.object(cli, "list_projects", return_value=["proj_a"]):
+            with self.assertRaises(SystemExit) as caught:
+                cli.main(["run", "nope", "r1"])
+        self.assertIn("No project named 'nope'", str(caught.exception.code))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,11 @@ STATUS and EXIT CODE (four distinct outcomes; 2 is argparse's usage exit, as in 
   PRESOLVE_CHECKS_FAILED  1  one or more checks failed; one line per check with its id.
   CONFIG_LOAD_ERROR       3  the run or its run_config.py could not be found, loaded or executed (missing
                              run or file, SyntaxError, NameError, old folder layout, a config value that
-                             cannot be read as a list).
+                             cannot be read as a list). Also, through `fea presolve-check`, a project that
+                             is unknown, ambiguous or left out (the note carries the resolver's message;
+                             cli.py passes it with the internal option --project-error, which makes this
+                             tool print that result without loading anything). A run left out stays a
+                             usage error, exit 2.
   INTERNAL_ERROR          4  an unexpected exception in this command or in a check. It is never reported
                              as a failed check. check_presolve records a crash that comes AFTER a first
                              failure as the id PRESOLVE_INTERNAL_ERROR; that entry is not listed among the
@@ -133,12 +137,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("project_dir", type=Path, help="projects/<project>")
     parser.add_argument("run_name")
     parser.add_argument("--json", action="store_true", help="print the result as JSON only")
+    parser.add_argument("--project-error", metavar="MESSAGE", default=None,
+                        help="internal (used by `fea presolve-check`): report this project-resolution "
+                             "failure as CONFIG_LOAD_ERROR instead of checking a run")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)  # exit code 2 on bad usage (argparse)
-    result = check_run(args.project_dir, args.run_name)
+    if args.project_error is not None:
+        result = _result(args.project_dir, args.run_name, CONFIG_LOAD_ERROR, [],
+                         f"project could not be resolved: {args.project_error}")
+    else:
+        result = check_run(args.project_dir, args.run_name)
     print(json.dumps(result, indent=2) if args.json else format_text(result))
     return result["exit_code"]
 
