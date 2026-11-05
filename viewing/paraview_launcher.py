@@ -7,7 +7,8 @@ FINDING PARAVIEW, in this order
        inside a .app bundle, that bundle is used (a normal macOS install puts a symlink on PATH
        that points into the bundle).
     3. macOS: the newest /Applications/ParaView*.app or ~/Applications/ParaView*.app.
-       Windows: the newest C:\\Program Files\\ParaView*\\bin\\paraview.exe.
+       Windows: the newest ParaView*\\bin\\paraview.exe under C:\\Program Files, %ProgramFiles%
+       and %LOCALAPPDATA%\\Programs.
        Linux: "paraview" on PATH (step 2 already covers it).
 
 LAUNCHING
@@ -23,6 +24,7 @@ The code can see only whether the launch command reported success, never whether
 appeared, so the success line says "Sent to ParaView", not "opened".
 """
 
+import ntpath
 import os
 import re
 import shutil
@@ -64,6 +66,29 @@ def _enclosing_bundle(path: Path) -> Path | None:
 def _newest(candidates) -> Path | None:
     found = sorted((Path(c) for c in candidates), key=_version_key)
     return found[-1] if found else None
+
+
+def _windows_roots(environ) -> list[str]:
+    """
+    The folders searched for ParaView*\\bin\\paraview.exe on Windows, in order, no repeats:
+    C:\\Program Files, %ProgramFiles%, %LOCALAPPDATA%\\Programs. A variable that is not set
+    or is empty is skipped.
+    """
+    roots = [r"C:\Program Files"]
+    program_files = environ.get("ProgramFiles")
+    if program_files:
+        roots.append(program_files)
+    local = environ.get("LOCALAPPDATA")
+    if local:
+        roots.append(ntpath.join(local, "Programs"))
+    seen: set[str] = set()
+    unique = []
+    for root in roots:
+        key = ntpath.normcase(ntpath.normpath(root))
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return unique
 
 
 def find_paraview(platform: str | None = None, environ=None, which=shutil.which,
@@ -110,10 +135,13 @@ def find_paraview(platform: str | None = None, environ=None, which=shutil.which,
         if newest is not None:
             return newest, "bundle"
     elif platform == "win32":
+        # WINDOWS-UNTESTED [W-045]: ParaView is looked for under C:\Program Files, %ProgramFiles% and %LOCALAPPDATA%\Programs, read from the environment passed in; a missing variable skips that root (inferred, not run) | RISK: LOW | VERIFY: on a real Windows machine with ParaView installed for all users and again for one user only (no FEA_PARAVIEW_PATH, not on PATH), confirm "open in ParaView" finds it, and with none installed that the "Looked at" list names the folders searched
+        roots = _windows_roots(environ)
         if glob_windows is None:
             def glob_windows():
-                return list(Path(r"C:\Program Files").glob(r"ParaView*\bin\paraview.exe"))
-        looked.append(r"C:\Program Files\ParaView*\bin\paraview.exe")
+                return [found for root in roots
+                        for found in Path(root).glob(r"ParaView*\bin\paraview.exe")]
+        looked.append("; ".join(ntpath.join(root, r"ParaView*\bin\paraview.exe") for root in roots))
         newest = _newest(glob_windows())
         if newest is not None:
             return newest, "exe"
