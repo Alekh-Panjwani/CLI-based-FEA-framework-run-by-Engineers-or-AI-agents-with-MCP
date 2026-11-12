@@ -20,6 +20,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea edit-run <project> <run> [edit options] [--allow-stale-results]
     fea delete-run <project> <run> [--yes]
     fea delete-study <project> <run> [--yes]
+    fea delete-project <project> [--yes] [--confirm-name NAME]
 
 Project and run names may be given bare - `beam_cantilever` rather than
 `projects/beam_cantilever` - since projects always live in the same place.
@@ -1134,6 +1135,215 @@ def delete_study_command(args: list[str]) -> int:
         print(f"\n  Note: the empty studies folder '{studies_folder}' could not be removed: {error}")
     print(f"\n  Deleted the convergence study of run '{run}' of project '{project}': "
           f"{study_folder}\n  The run '{run}' itself was not deleted.\n")
+    return 0
+
+
+DELETE_PROJECT_USAGE = "Usage:  fea delete-project <project> [--yes] [--confirm-name NAME]"
+
+DELETE_PROJECT_NOTE = (
+    "Note: a run that is in progress cannot be detected (no lock or marker exists); do not delete "
+    "a project while a solve is running in it (accepted limit). A project folder is recognised by "
+    "its project_config.py; a folder without one is not a project and is not deletable here.")
+
+
+def _parse_delete_project_args(args: list[str]) -> tuple[str, bool, str | None]:
+    """The words after `fea delete-project` -> (project word, yes, confirm_name). Exactly one
+    positional; options are the flag --yes (once) and --confirm-name NAME (once, the name is the
+    next word, whatever it looks like). Any other word that starts with "-" ("-y", "--yes=1",
+    "--confirm-name=x", "--force") is a usage error (_CopyRunUsage, exit 2)."""
+    positional: list[str] = []
+    yes = False
+    confirm: str | None = None
+    words = list(args)
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "--yes":
+            if yes:
+                raise _CopyRunUsage("--yes was given twice.")
+            yes = True
+        elif word == "--confirm-name":
+            if confirm is not None:
+                raise _CopyRunUsage("--confirm-name was given twice.")
+            if index + 1 >= len(words):
+                raise _CopyRunUsage("--confirm-name needs the project name after it.")
+            index += 1
+            confirm = words[index]
+        elif word.startswith("-"):
+            raise _CopyRunUsage(
+                f"Unknown option '{word}'; the options are --yes and --confirm-name NAME.")
+        else:
+            positional.append(word)
+        index += 1
+    if len(positional) != 1:
+        raise _CopyRunUsage("fea delete-project needs exactly one <project>.")
+    return positional[0], yes, confirm
+
+
+def _check_delete_project_name(word: str) -> None:
+    """Refuse a project word that is not one plain folder name, BEFORE any path is built."""
+    from pathlib import PureWindowsPath
+
+    problem = None
+    if not word.strip():
+        problem = "the project name is empty"
+    elif word in (".", ".."):
+        problem = f"'{word}' is not a project name"
+    elif "/" in word or "\\" in word:
+        problem = "it contains a path separator (give the project's folder name only)"
+    elif os.path.isabs(word) or PureWindowsPath(word).is_absolute() or PureWindowsPath(word).drive:
+        problem = "it is an absolute path"
+    elif word.startswith("~"):
+        problem = "it starts with '~'"
+    elif "\x00" in word:
+        problem = "it contains a NUL character"
+    if problem:
+        raise _DeleteRunRefused(f"'{word}' is not a valid project name: {problem}.")
+
+
+def _delete_project_study_children(project_dir: Path) -> tuple[int, int]:
+    """(runs holding convergence-study children, number of those children), read without
+    following a link: a runs/ folder or a run folder that is a link is skipped."""
+    runs_folder = run_layout.runs_dir(project_dir)
+    if _is_link_or_junction(runs_folder) or not runs_folder.is_dir():
+        return 0, 0
+    runs_with = children = 0
+    try:
+        names = run_layout.list_runs(project_dir)
+    except OSError:
+        return 0, 0
+    for name in names:
+        run_dir = run_layout.run_root(project_dir, name)
+        if _is_link_or_junction(run_dir):
+            continue
+        try:
+            sizes = run_layout.study_sizes(run_dir)
+        except (OSError, ValueError):
+            continue
+        if sizes:
+            runs_with += 1
+            children += len(sizes)
+    return runs_with, children
+
+
+def delete_project_command(args: list[str]) -> int:
+    """fea delete-project <project> [--yes] [--confirm-name NAME]: delete a WHOLE project folder
+    (the menu's Delete this project). Dry run by default: prints what would be removed, deletes
+    nothing. Deleting needs --yes AND --confirm-name equal to the exact full project name (the
+    menu's typed-name bar). The project word must be the folder name exactly (no prefix or
+    substring matching), one plain name, a DIRECT child of the projects folder; the projects
+    folder and the project folder must not be links. Deletes through
+    core.fs_safety.remove_tree with allowed_root = the projects folder, as the menu, and prints
+    "Deleted" only after checking the end state (project gone, siblings intact). Exit 0 = deleted,
+    or a dry run of a deletable project; 1 = refused / not found / delete failed; 2 = usage.
+    No --json (INCOMPLETE, like delete-run and delete-study)."""
+    try:
+        project_word, yes, confirm = _parse_delete_project_args(args)
+    except _CopyRunUsage as error:
+        print(f"\n  {error}\n{DELETE_PROJECT_USAGE}")
+        return 2
+
+    try:
+        _check_delete_project_name(project_word)
+        projects_root = PROJECTS_DIR  # read at call time (tests patch it)
+        if _is_link_or_junction(projects_root):
+            raise _DeleteRunRefused(
+                f"The projects folder ({projects_root}) is a symbolic link; the command never "
+                f"deletes through it.")
+        if not projects_root.is_dir():
+            raise _DeleteRunRefused(f"The projects folder ({projects_root}) does not exist.")
+        projects = list_projects()
+        project_dir = projects_root / project_word
+        if project_word not in projects:
+            if os.path.lexists(project_dir) and project_word not in os.listdir(projects_root):
+                detail = (" (a folder differing only in letter case exists; the name must match "
+                          "its folder letter for letter)")
+            elif os.path.lexists(project_dir):
+                detail = (" ('" + project_word + "' has no project_config.py, so it is not a "
+                          "project and is not deletable here)")
+            else:
+                detail = ""
+            raise _DeleteRunRefused(
+                f"No project is named exactly '{project_word}'{detail}. Projects: "
+                f"{', '.join(projects) or 'none'}.")
+        project = project_word
+        if _is_link_or_junction(project_dir) or not project_dir.is_dir():
+            raise _DeleteRunRefused(
+                f"The project folder '{project_dir}' is a symbolic link or not a folder; the "
+                f"command never deletes through it.")
+        if project_dir.resolve().parent != projects_root.resolve():
+            raise _DeleteRunRefused(
+                f"'{project_dir}' is not a direct child of the projects folder '{projects_root}'.")
+    except _DeleteRunRefused as error:
+        print(f"\n  REFUSED: {error}\n  Nothing was deleted.\n")
+        return 1
+
+    files, links, folders, size = _delete_run_counts(project_dir)
+    try:
+        run_count = len(run_layout.list_runs(project_dir)) if not _is_link_or_junction(
+            run_layout.runs_dir(project_dir)) else 0
+    except OSError:
+        run_count = 0
+    runs_with, children = _delete_project_study_children(project_dir)
+    print(f"\n  Project '{project}': {project_dir}")
+    print((f"  Removing: " if yes else "  Would remove: ")
+          + f"{files} file(s), {links} link(s) (not followed), {folders} folder(s) inside it, "
+          f"{size} bytes.")
+    print(f"  It holds {run_count} run(s); {children} convergence-study size run(s) in "
+          f"{runs_with} run(s) are removed with it (they sit inside the runs).")
+    print(f"  This deletes geometry, tags and every run, with no undo; meshes and results are "
+          f"not kept in git.")
+    print(f"  {DELETE_PROJECT_NOTE}")
+    print("  " + open_files_warning())
+
+    if not yes:
+        if confirm is not None and confirm != project:
+            print(f"  Note: --confirm-name '{confirm}' does not match '{project}' exactly; "
+                  f"a delete would be refused.")
+        print(f"\n  DRY RUN - nothing was deleted. To delete this project, repeat the command "
+              f"with both options:\n"
+              f"    fea delete-project {project} --yes --confirm-name {project}\n")
+        return 0
+
+    if confirm is None:
+        print(f"\n  REFUSED: deleting a whole project needs --confirm-name {project} as well as "
+              f"--yes (the menu makes you type the full name).\n  Nothing was deleted.\n")
+        return 1
+    if confirm != project:
+        print(f"\n  REFUSED: --confirm-name '{confirm}' is not exactly the project name "
+              f"'{project}' (case and every letter must match).\n  Nothing was deleted.\n")
+        return 1
+
+    siblings = sorted(name for name in os.listdir(projects_root) if name != project)
+    problem = None
+    try:
+        remove_tree(project_dir, allowed_root=projects_root)
+    except (PipelineError, OSError) as error:
+        print(f"\n  {error}")
+        problem = "the delete reported an error"
+    if problem is None and os.path.lexists(project_dir):
+        problem = f"'{project_dir}' is still there after the delete"
+    if problem is None:
+        try:
+            after = sorted(os.listdir(projects_root))
+        except OSError:
+            after = []
+        if after != siblings:
+            problem = (f"the other entries of '{projects_root}' are not as before "
+                       f"(before: {', '.join(siblings) or 'none'}; after: "
+                       f"{', '.join(after) or 'none'})")
+    if problem is not None:
+        print(f"\n  {problem[0].upper() + problem[1:]}.")
+        if project_dir.is_dir() and not project_dir.is_symlink():
+            try:
+                left = sorted(entry.name for entry in os.scandir(project_dir))
+            except OSError:
+                left = []
+            print(f"  What remains in {project_dir} (top level): {', '.join(left) or 'nothing listed'}.")
+        print(f"  FAILED: project '{project}' was NOT fully deleted. Check the folders above and "
+              f"remove what is left of {project_dir} by hand if needed.\n")
+        return 1
+    print(f"\n  Deleted project '{project}': {project_dir}\n")
     return 0
 
 
@@ -3163,6 +3373,19 @@ fea - FEA pipeline
                                but <run>/<size>mm inside the study, a link as the run, studies/ or
                                studies/convergence, a runs/ folder that is a link. exit 0 =
                                deleted / dry run, 1 = refused / not found / failed, 2 = usage
+  fea delete-project <project> [--yes] [--confirm-name NAME]
+                               DELETE a WHOLE project folder (the menu's Delete this project;
+                               geometry, tags and every run, no undo). Dry run by default: prints
+                               the path, file / link / folder counts, size, the runs and the
+                               convergence-study size runs inside, deletes nothing. Deleting needs
+                               --yes AND --confirm-name equal to the exact full project name
+                               (the menu's typed-name bar). The name must match the folder
+                               exactly (no prefix or substring), be one plain name that is a
+                               direct child of projects/; a link as projects/ or as the project
+                               folder, and a folder without project_config.py, are refused. A run
+                               in progress cannot be detected (accepted limit). No --json yet
+                               (INCOMPLETE). exit 0 = deleted / dry run, 1 = refused / not found /
+                               failed, 2 = usage
   fea reaction <project> <run> <TAG> [--about x,y,z] [--json]
                                force and moment of a tag's reaction in a SOLVED run
                                (a tag that holds DOFs; RF = the force the support exerts on
@@ -3224,7 +3447,7 @@ def main(argv: list[str]) -> int:
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",
                        "presolve-check", "summary", "open-report", "copy-run", "edit-run",
-                       "delete-run", "delete-study"):
+                       "delete-run", "delete-study", "delete-project"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
@@ -3234,6 +3457,9 @@ def main(argv: list[str]) -> int:
 
     if command == "delete-study":
         return delete_study_command(rest)
+
+    if command == "delete-project":
+        return delete_project_command(rest)
 
     if command == "presolve-check":
         # Only this command reports a project that cannot be resolved (unknown, ambiguous, left out) as
