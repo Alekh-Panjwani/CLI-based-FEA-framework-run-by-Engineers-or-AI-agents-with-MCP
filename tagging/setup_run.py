@@ -1891,11 +1891,18 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             print("      Needs large deflection switched on (setup refuses a run without it).")
             print("      The closed form is the elastica; the check compares the tip deflection and")
             print("      the shortening along the beam's own axis. Use one force load on the tip tag.")
+            print("      Note (measured in one coarse Smoke test, steel beam, direction only): the")
+            print("      validator said PASS, but the run itself ended NOT TRUSTED (exit 2) on the")
+            print("      separate yield gate, because a metal beam bent this far is far past yield.")
         else:
             print("      Needs a material with a plasticity curve and plasticity switched on"
                   + ("" if small_strain else ", AND large deflection") + " (setup refuses a run")
             print("      without them). One force load on the loaded end face; length is the bar")
             print("      length along the pull; width and height are its cross-section.")
+            print("      Note (measured in coarse Smoke tests, direction only): with the guided tag")
+            print("      constraint, a fully clamped end, the bar is not a uniform specimen, and the")
+            print("      validator FAILED a correct block for that reason (the cause is inferred, not")
+            print("      proven). Do not read such a FAIL as a wrong setup by itself.")
         if small_strain:
             print("      WARNING: this check is NOT refused when large deflection is also on, but its")
             print("      small-strain closed form is then not a fair comparison and the result ends")
@@ -1946,6 +1953,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print("      fixtures/make_le10_plate.py, and a point that is not on a mesh node is found")
         print("      only at the solve, where it fails loudly. The mesh size and the tolerance are")
         print("      not asked (the check's own default tolerance applies).")
+        print("      Note: a point up to 1 mm from a node is accepted silently as that node (a")
+        print("      0.4 mm offset passed in a Smoke test; the 1 mm limit is read from the")
+        print("      validator). The loud failure comes only for a point farther than 1 mm.")
         point = [ask_number("Point x (mm)", allow_negative=True),
                  ask_number("Point y (mm)", allow_negative=True),
                  ask_number("Point z (mm)", allow_negative=True)]
@@ -1972,6 +1982,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print("      tip deflection BEYOND the station with beam theory, not the whole tip value")
         print("      (the clamp's boundary layer would spoil that); length, width and height are")
         print("      the real cantilever size and are not read from the run.")
+        print("      Note (measured on one mesh pair, direction only): the result depends on the")
+        print("      mesh. A coarse mesh can FAIL this provisional check: 4 mm passed (+1.6% against")
+        print("      the provisional 5%), 6 mm failed (-11.1%).")
         print("      If large deflection is also on, setup does NOT refuse it: the check then ends")
         print("      INCONCLUSIVE, never PASS.")
         analysis = state.get("analysis") or {}
