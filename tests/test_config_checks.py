@@ -309,5 +309,87 @@ class MaterialErrorTests(unittest.TestCase):
             self.assertIn("MATERIAL", str(ctx.exception))
 
 
+class ExtraForceBesidePressureTests(unittest.TestCase):
+    """A cantilever_udl block with a pressure load AND a force load is refused (2026-11-13, D2)."""
+
+    UDL = {"case": "cantilever_udl", "target": "END", "direction": 1, "pressure": 0.1}
+    PRESSURE = {"target": "TOP", "type": "pressure", "magnitude": 0.1}
+    FORCE = {"target": "END", "type": "force", "vector": [0.0, -50.0, 0.0]}
+
+    def refusal(self, loads, validation=None):
+        return config_patch.check_validation_matches_loads(loads, validation or self.UDL)
+
+    def test_pressure_plus_force_is_refused_with_what_to_remove(self):
+        msg = self.refusal([self.PRESSURE, self.FORCE])
+        self.assertIsNotNone(msg)
+        self.assertIn("also holds 1 force load(s)", msg)
+        self.assertIn("(on: END)", msg)
+        self.assertIn("Remove the force load(s) from LOADS", msg)
+        self.assertIn("0.1 MPa", msg)
+        self.assertNotIn("no pressure load to check against", msg)
+        self.assertNotIn("disagrees with the load actually applied", msg)
+
+    def test_order_of_loads_does_not_matter(self):
+        self.assertIsNotNone(self.refusal([self.FORCE, self.PRESSURE]))
+
+    def test_pressure_alone_still_passes(self):
+        self.assertIsNone(self.refusal([self.PRESSURE]))
+
+    def test_wrong_magnitude_keeps_its_own_wording_with_a_force_too(self):
+        msg = self.refusal([dict(self.PRESSURE, magnitude=0.5), self.FORCE])
+        self.assertIn("disagrees with the load actually applied", msg)
+
+    def test_force_only_udl_keeps_the_absent_pressure_refusal(self):
+        msg = self.refusal([self.FORCE])
+        self.assertIn("has no pressure load to check against", msg)
+        self.assertNotIn("also holds", msg)
+
+    def test_force_validation_with_pressure_load_unchanged(self):
+        # a force block ("force"+"direction") never reaches the pressure branch
+        validation = {"case": "cantilever_end_load", "target": "END", "direction": 1, "force": -50.0}
+        self.assertIsNone(self.refusal([self.FORCE, self.PRESSURE], validation))
+
+    def test_nafems_le10_style_block_with_pressure_and_force_is_not_checked(self):
+        self.assertIsNone(self.refusal([self.PRESSURE, self.FORCE], {"case": "nafems_le10", "target": "A"}))
+
+    def test_through_validate_config(self):
+        from tagging import setup_config
+        from tests.test_known_answer_guided import GuidedKnownAnswerFixture
+
+        class _Fixture(GuidedKnownAnswerFixture):
+            def runTest(self):
+                pass
+        fixture = _Fixture()
+        fixture.setUp()
+        try:
+            config = {"material": "ss304", "constraints": [{"target": "FIXED_END", "dof": [1, 2, 3]}],
+                      "loads": [{"target": "TOP", "type": "pressure", "magnitude": 0.1},
+                                {"target": "LOAD_FACE", "type": "force", "vector": [0.0, -50.0, 0.0]}],
+                      "validation": {"case": "cantilever_udl", "target": "LOAD_FACE", "direction": 1,
+                                     "pressure": 0.1, "length": 400.0, "width": 20.0, "height": 20.0,
+                                     "expected_sign": -1}}
+            problems = setup_config.validate_config(fixture.make_project(), "my_run", config)
+            self.assertTrue(any("Remove the force load(s) from LOADS" in p for p in problems), problems)
+            config["loads"] = config["loads"][:1]
+            problems = setup_config.validate_config(fixture.make_project(), "my_run", config)
+            self.assertFalse(any("force load(s)" in p for p in problems), problems)
+        finally:
+            fixture.tearDown()
+
+    def test_through_the_presolve_check_id(self):
+        from solving import presolve_checks as pc
+
+        def mismatches(loads):
+            found = pc.check_presolve(
+                constraints=[{"target": "FIXED_END", "dof": [1, 2, 3]}], loads=loads,
+                symmetry_plane=None, gravity_spec=None, validation_spec=self.UDL,
+                material_name="ss304", analysis_spec=None)
+            return [f for f in found if f.id == "VALIDATION_LOAD_MISMATCH"]
+        found = mismatches([self.PRESSURE, self.FORCE])
+        self.assertEqual(len(found), 1)
+        self.assertIn("Remove the force load(s) from LOADS", found[0].message)
+        self.assertEqual(mismatches([self.PRESSURE]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

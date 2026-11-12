@@ -910,9 +910,11 @@ def check_validation_matches_loads(loads: list[dict], validation: dict | None) -
     Returns None if there is nothing to check (no VALIDATION, VALIDATION has
     neither "force"+"direction" nor "pressure" - for example nafems_le10 - or
     VALIDATION has "force" without "direction"), or if the numbers agree.
-    Not covered (known, D4 of the 2026-11-05 loop): extra force loads beside a
-    matching pressure load, a pressure load on another tag than "target", and
-    several pressure loads of which one matches.
+    Also refuses a pressure VALIDATION when LOADS holds any force-type entry beside the
+    pressure load (2026-11-13, D2: the udl closed form knows only the pressure).
+    Not covered (known, still open): a pressure load on another tag than the one
+    intended (no input names it), several pressure loads of which one matches, and a block
+    carrying both "force"+"direction" and "pressure" (returns early above).
     """
     if not validation:
         return None
@@ -967,6 +969,21 @@ def check_validation_matches_loads(loads: list[dict], validation: dict | None) -
                 f"actually applied ({applied} MPa magnitude, LOADS' pressure "
                 f"entry/entries) - the validation would compare against a "
                 f"different load than the one applied."
+            )
+        # An extra FORCE load beside the pressure load: the udl closed form knows only the pressure,
+        # so the solve would compare a beam under pressure AND force against it (measured 2026-11-05,
+        # TEST_1 item 9: a false PASS). Refused, same as the absent-pressure case above.
+        force_loads = [e for e in loads if e.get("type") == "force"]
+        if force_loads:
+            targets = ", ".join(sorted({str(e.get("target")) for e in force_loads}))
+            return (
+                f"VALIDATION pressure ({validation_pressure:g} MPa magnitude, "
+                f"run_config.py's VALIDATION block) is checked against the pressure "
+                f"load alone, but LOADS also holds {len(force_loads)} force load(s) "
+                f"(on: {targets}). The extra force would change the beam's deflection "
+                f"and the check would compare a different load case against the closed "
+                f"form. Remove the force load(s) from LOADS, or remove the pressure "
+                f"validation."
             )
         return None
 
