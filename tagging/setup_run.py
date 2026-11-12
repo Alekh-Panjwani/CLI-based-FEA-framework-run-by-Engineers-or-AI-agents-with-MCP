@@ -1901,8 +1901,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             print("      length along the pull; width and height are its cross-section.")
             print("      Note (measured in coarse Smoke tests, direction only): with the guided tag")
             print("      constraint, a fully clamped end, the bar is not a uniform specimen, and the")
-            print("      validator FAILED a correct block for that reason (the cause is inferred, not")
-            print("      proven). Do not read such a FAIL as a wrong setup by itself.")
+            print("      validator FAILED a correct block (the cause is inferred, not proven).")
         if small_strain:
             print("      WARNING: this check is NOT refused when large deflection is also on, but its")
             print("      small-strain closed form is then not a fair comparison and the result ends")
