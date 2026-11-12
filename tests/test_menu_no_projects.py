@@ -23,7 +23,11 @@ class NoProjectsMenuTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.projects = Path(tmp.name) / "projects"
+        # The menu's create step is guarded like `fea new` (chunk 7a). These tests exercise the creation
+        # path as a human at a terminal would see it, so the guard is mocked to "a terminal, no flag";
+        # the refusal itself is tested in tests/test_menu_entry_notes.py.
         for patcher in (mock.patch.object(cli, "PROJECTS_DIR", self.projects),
+                        mock.patch.object(cli, "step_picker_refusal", lambda: None),
                         mock.patch.object(cli, "_ask_for_step_file", lambda: None)):
             patcher.start()
             self.addCleanup(patcher.stop)

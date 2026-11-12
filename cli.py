@@ -1655,6 +1655,13 @@ def interactive() -> int:
         if project == "__new__":
             def _create() -> None:
                 print()
+                refusal = step_picker_refusal()
+                if refusal is not None:
+                    # Same rule and message as `fea new`: creating a project ends
+                    # by opening the native picker, so refuse before anything is
+                    # created and go back to the project list.
+                    print(f"\n  {refusal}\n")
+                    return
                 name = prompts.ask_text("Name for the new project")
                 if name:
                     new_project(name)
