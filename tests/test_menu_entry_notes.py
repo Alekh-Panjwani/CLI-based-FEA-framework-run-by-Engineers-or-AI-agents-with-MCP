@@ -108,11 +108,41 @@ class MenuCreateGuard(unittest.TestCase):
         self.picker.assert_called_once()
 
 
-NOTE_LD = "ended NOT TRUSTED"
-NOTE_BAR = "fully clamped end"
-NOTE_LE10 = "0.4 mm offset passed"
-NOTE_INC = "6 mm failed"
+# Chunk 8b: each note is pinned WHOLE (every line, every figure), written out here by hand from the
+# measured facts of TEST_3 / TEST_4 / TEST_7, not built from the code's strings. A changed figure,
+# word or line break inside a note turns the entry's test red. The first line of each note is its marker
+# (it must appear in its own entry only).
+def _note(*lines):
+    return "".join("      " + line + "\n" for line in lines)
+
+
+NOTE_LD = _note(
+    "Note (measured in one coarse Smoke test, ss304 beam, 8000 N, direction only):",
+    "the validator said PASS, but the run itself ended with exit 2 on the separate",
+    "yield gate, which applies to an elastic material: the elastic peak stress",
+    "there (2426 MPa) was above the yield (215 MPa). The words 'Result NOT TRUSTED'",
+    "are read from run.py; the test did not capture them.")
+NOTE_BAR = _note(
+    "Note (measured in coarse Smoke tests, 10 mm tet mesh, one bar, direction only):",
+    "with the guided tag constraint, a fully clamped end, the validator FAILED a",
+    "block that was judged correct (bilinear: -0.595% against the provisional 0.10%;",
+    "finite strain: uniformity identity 0.67 against 1e-5). The cause is believed",
+    "to be the clamp (inferred, not proven); a finer mesh was not tried.")
+NOTE_LE10 = _note(
+    "Note, qualifying 'fails loudly' above: it fails loudly only for a point farther",
+    "than 1 mm from a node (the 1 mm limit is read from validation.py, not measured);",
+    "a point within 1 mm is accepted silently as the nearest node. Measured in one",
+    "Smoke test on a stand-in beam run (a corner node; not the LE10 plate, which was",
+    "not run): a point 0.4 mm off the node passed. Exactly 1 mm was not tried.")
+NOTE_INC = _note(
+    "Note (measured on one mesh pair, direction only): the result depends on the",
+    "mesh. A coarse mesh can FAIL this provisional check: 4 mm passed (+1.6% against",
+    "the provisional 5%), 6 mm failed (-11.1%).")
 ALL_NOTES = (NOTE_LD, NOTE_BAR, NOTE_LE10, NOTE_INC)
+
+
+def _marker(note):
+    return note.splitlines()[0]
 
 
 class NotesOnForceEntries(Force):
@@ -123,7 +153,7 @@ class NotesOnForceEntries(Force):
             if note in own:
                 self.assertEqual(after.count(note), 1, note)
             else:
-                self.assertNotIn(note, text, note)
+                self.assertNotIn(_marker(note), text, note)
         return path
 
     def test_entry_7_carries_the_yield_gate_note_only(self):
@@ -150,7 +180,7 @@ class NotesOnSliceCEntries(Slice):
             if note in own:
                 self.assertEqual(text.count(note), 1, note)
             else:
-                self.assertNotIn(note, text, note)
+                self.assertNotIn(_marker(note), text, note)
         return path
 
     def test_entry_10_carries_the_one_millimetre_note_only(self):
@@ -164,12 +194,42 @@ class NotesOnSliceCEntries(Slice):
         self.assertEqual(path.read_bytes(), self.headless_bytes(config))
 
 
+HEAD_2F4BC58_BYTES = {
+    # SHA-256 of the menu-written run_config.py for the scripted answers below, measured at commit
+    # 2f4bc58 (the state before chunk 8) in a git archive. Chunk 8a changes note text only.
+    "entry 7": "119f0fd8131fe5a110abccc0615474a4f5ff58dc7d94b8c11e692b2c3e666428",
+    "entry 8": "63d2b48a7c26afd9620b71ff74b77b36d6af1cccaa6dc30827ee4d24d7411aa1",
+    "entry 9": "aa09453e0671e34251505eeafac49aadb82687180a3c8c91c141186dd79c0aab",
+    "entry 10": "46526b9a4a4afc364bdbde6ce61c1eff7d31209e0ad336b4c0177a170aa4d41d",
+    "entry 11 control": "9f25e7ae25749eae1dae08c6b3798cb185f3432cbed9eb4e9e94692968a819fb",
+    "entry 11 plastic": "e243e7bfdd2c897c89c0644d93fd059c5d403e15ab3deae440f0eee96edc97bb",
+}
+
+
+class BytesWrittenUnchangedSince2f4bc58(Force, Slice):
+    def test_menu_written_run_config_bytes_equal_the_ones_measured_at_2f4bc58(self):
+        import hashlib
+        cases = {
+            "entry 7": self.ld_answers(),
+            "entry 8": self.bar_answers("x", selection="plastic bar, small"),
+            "entry 9": self.bar_answers("x", nlgeom="2", selection="plastic bar, finite"),
+            "entry 10": self.le10_answers(),
+            "entry 11 control": self.inc_answers(),
+            "entry 11 plastic": self.inc_answers(role="2"),
+        }
+        self.assertEqual(set(cases), set(HEAD_2F4BC58_BYTES))
+        for name, answers in cases.items():
+            with self.subTest(entry=name):
+                path, _ = self.run_setup(answers)
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), HEAD_2F4BC58_BYTES[name])
+
+
 class NoNoteOnOlderEntries(Force):
     def test_entries_1_to_6_show_none_of_the_new_notes(self):
         from tests.test_known_answer_guided import BarPrescribedDisplacement
         _, text = self.run_setup(BarPrescribedDisplacement().answers())
         for note in ALL_NOTES:
-            self.assertNotIn(note, text)
+            self.assertNotIn(_marker(note), text)
 
 
 if __name__ == "__main__":

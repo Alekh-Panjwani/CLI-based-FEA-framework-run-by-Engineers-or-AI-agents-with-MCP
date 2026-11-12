@@ -1891,17 +1891,21 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             print("      Needs large deflection switched on (setup refuses a run without it).")
             print("      The closed form is the elastica; the check compares the tip deflection and")
             print("      the shortening along the beam's own axis. Use one force load on the tip tag.")
-            print("      Note (measured in one coarse Smoke test, steel beam, direction only): the")
-            print("      validator said PASS, but the run itself ended NOT TRUSTED (exit 2) on the")
-            print("      separate yield gate, because a metal beam bent this far is far past yield.")
+            print("      Note (measured in one coarse Smoke test, ss304 beam, 8000 N, direction only):")
+            print("      the validator said PASS, but the run itself ended with exit 2 on the separate")
+            print("      yield gate, which applies to an elastic material: the elastic peak stress")
+            print("      there (2426 MPa) was above the yield (215 MPa). The words 'Result NOT TRUSTED'")
+            print("      are read from run.py; the test did not capture them.")
         else:
             print("      Needs a material with a plasticity curve and plasticity switched on"
                   + ("" if small_strain else ", AND large deflection") + " (setup refuses a run")
             print("      without them). One force load on the loaded end face; length is the bar")
             print("      length along the pull; width and height are its cross-section.")
-            print("      Note (measured in coarse Smoke tests, direction only): with the guided tag")
-            print("      constraint, a fully clamped end, the bar is not a uniform specimen, and the")
-            print("      validator FAILED a correct block (the cause is inferred, not proven).")
+            print("      Note (measured in coarse Smoke tests, 10 mm tet mesh, one bar, direction only):")
+            print("      with the guided tag constraint, a fully clamped end, the validator FAILED a")
+            print("      block that was judged correct (bilinear: -0.595% against the provisional 0.10%;")
+            print("      finite strain: uniformity identity 0.67 against 1e-5). The cause is believed")
+            print("      to be the clamp (inferred, not proven); a finer mesh was not tried.")
         if small_strain:
             print("      WARNING: this check is NOT refused when large deflection is also on, but its")
             print("      small-strain closed form is then not a fair comparison and the result ends")
@@ -1952,9 +1956,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print("      fixtures/make_le10_plate.py, and a point that is not on a mesh node is found")
         print("      only at the solve, where it fails loudly. The mesh size and the tolerance are")
         print("      not asked (the check's own default tolerance applies).")
-        print("      Note: a point up to 1 mm from a node is accepted silently as that node (a")
-        print("      0.4 mm offset passed in a Smoke test; the 1 mm limit is read from the")
-        print("      validator). The loud failure comes only for a point farther than 1 mm.")
+        print("      Note, qualifying 'fails loudly' above: it fails loudly only for a point farther")
+        print("      than 1 mm from a node (the 1 mm limit is read from validation.py, not measured);")
+        print("      a point within 1 mm is accepted silently as the nearest node. Measured in one")
+        print("      Smoke test on a stand-in beam run (a corner node; not the LE10 plate, which was")
+        print("      not run): a point 0.4 mm off the node passed. Exactly 1 mm was not tried.")
         point = [ask_number("Point x (mm)", allow_negative=True),
                  ask_number("Point y (mm)", allow_negative=True),
                  ask_number("Point z (mm)", allow_negative=True)]
