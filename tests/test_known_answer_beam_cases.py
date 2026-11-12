@@ -65,32 +65,52 @@ class Beam(GuidedKnownAnswerFixture):
     PRESSURE = {"target": "LOAD_FACE", "type": "pressure", "magnitude": 0.1}
 
 
+def listed_entries(text):
+    """(label, case key) of every line of the printed "Which known-answer check?" list. The label is what
+    a typed prefix is matched against (ask_choice); the key is the VALIDATION case the line stands for:
+    the label itself for entries 1-7, the case name inside the label for the two bar entries (M-2 slice B)."""
+    listing = text.split("Which known-answer check?", 1)[1].split("Which tag", 1)[0]
+    found = []
+    for line in listing.splitlines():
+        if ". " not in line or "  -  " not in line:
+            continue
+        label = line.split(". ", 1)[1].replace(" (default)", "").strip()
+        key = next(case for case in sorted(setup_config.VALIDATION_CASES, key=len, reverse=True)
+                   if case in label)
+        found.append((label, key))
+    return found
+
+
 class Entries(Beam):
     def cases(self):
         _, text = self.run_setup(self.end_answers())
-        listing = text.split("Which known-answer check?", 1)[1].split("Which tag", 1)[0]
-        return [line.split(". ", 1)[1].split("  -  ")[0].replace(" (default)", "").strip()
-                for line in listing.splitlines() if ". " in line and "  -  " in line]
+        return [key for _, key in listed_entries(text)]
 
     def test_entries_1_to_4_are_the_same_and_5_6_are_the_new_ones(self):
-        self.assertEqual(self.cases(), [
+        # CHANGED ON PURPOSE (M-2 slice B): the list now has nine entries; entries 1-6 are asserted
+        # exactly as before (same cases, same order), 7-9 are the slice B cases appended after them.
+        self.assertEqual(self.cases()[:6], [
             "hanging_bar_self_weight", "cantilever_self_weight", "bar_prescribed_displacement",
             "cantilever_plastic_large_deflection", "cantilever_end_load", "cantilever_udl"])
-        for case in ("cantilever_end_load", "cantilever_udl"):
+        self.assertEqual(self.cases()[6:], [
+            "cantilever_large_deflection", "bar_bilinear_plastic", "bar_plastic_finite_strain"])
+        for case in self.cases():
             self.assertIn(case, setup_config.VALIDATION_CASES)
 
     def test_typed_prefixes_of_the_older_cases_still_resolve(self):
-        # the unambiguous prefixes people type for the old entries (N2); "cantilever_" alone is ambiguous
-        # (it was already, between cantilever_self_weight and cantilever_plastic_large_deflection)
-        keys = {k for k, _ in setup_run_cases(self)}
-        self.assertEqual(len(keys), 6)
+        # CHANGED ON PURPOSE (M-2 slice B): the same six prefixes and expected cases as before, but now
+        # matched the way ask_choice does (against the printed LABEL, over all nine entries). "bar_"
+        # still picks bar_prescribed_displacement only because the labels of the two new bar entries
+        # do not start with "bar_". "cantilever_" alone was ambiguous before and stays so.
+        entries = listed_entries(setup_run_text(self))
+        self.assertEqual(len(entries), 9)
         for prefix, expected in (("hanging", "hanging_bar_self_weight"),
                                  ("cantilever_self", "cantilever_self_weight"),
                                  ("bar_", "bar_prescribed_displacement"),
                                  ("cantilever_plastic", "cantilever_plastic_large_deflection"),
                                  ("cantilever_e", "cantilever_end_load"),
                                  ("cantilever_u", "cantilever_udl")):
-            matches = [k for k in keys if k.startswith(prefix)]
+            matches = [key for label, key in entries if label.lower().startswith(prefix)]
             self.assertEqual(matches, [expected], prefix)
 
     def test_typed_case_names_pick_the_new_entries(self):
@@ -100,11 +120,9 @@ class Entries(Beam):
         self.assertEqual(_load(path).VALIDATION["case"], "cantilever_udl")
 
 
-def setup_run_cases(test):
+def setup_run_text(test):
     _, text = test.run_setup(test.end_answers())
-    listing = text.split("Which known-answer check?", 1)[1].split("Which tag", 1)[0]
-    return [(line.split(". ", 1)[1].split("  -  ")[0].replace(" (default)", "").strip(), None)
-            for line in listing.splitlines() if ". " in line and "  -  " in line]
+    return text
 
 
 class EndLoad(Beam):

@@ -1742,6 +1742,19 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
          "cantilever_end_load  -  a cantilever with a force on its free end (one force load)"),
         ("cantilever_udl",
          "cantilever_udl  -  a cantilever with a pressure on one face (one pressure load)"),
+        # Entries 7 to 9 (M-2 slice B), appended again. The labels of 8 and 9 do NOT start with the
+        # case name on purpose: a typed prefix is matched against the label, and "b", "bar", "bar_"
+        # and "bar_p" resolve to bar_prescribed_displacement today; a label starting "bar_..." would
+        # make them ambiguous. The case name stays in the label text (after the dash).
+        ("cantilever_large_deflection",
+         "cantilever_large_deflection  -  a cantilever with a force on its free end and large "
+         "deflection (needs large deflection switched on; one force load)"),
+        ("bar_bilinear_plastic",
+         "plastic bar, small strain  -  bar_bilinear_plastic: a bar pulled by a force past yield "
+         "(needs plasticity; one force load)"),
+        ("bar_plastic_finite_strain",
+         "plastic bar, finite strain  -  bar_plastic_finite_strain: a bar pulled by a force with "
+         "plasticity and large deflection (needs both; one force load)"),
     ]
     # (M-2 slice A) the axis of the two beam cases: the int 0/1/2 the validators read, never a float.
     beam_axes = [("0", "x  (axis 0)"), ("1", "y  (axis 1)"), ("2", "z  (axis 2)")]
@@ -1805,6 +1818,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             block = _plastic_ld_block()
         elif case in ("cantilever_end_load", "cantilever_udl"):
             block = _beam_block(case)
+        elif case in ("cantilever_large_deflection", "bar_bilinear_plastic",
+                      "bar_plastic_finite_strain"):
+            block = _force_case_block(case)
         _check_known_answer(block)
         state["validation_block"] = block
 
@@ -1842,6 +1858,63 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             sign = ask_choice("Which way must the tip deflect (checks the pressure acts the right way)?",
                               beam_signs, default=None)
             block["expected_sign"] = int(sign)
+        return block
+
+    def _force_case_block(case: str) -> dict:
+        """The block of cantilever_large_deflection, bar_bilinear_plastic and bar_plastic_finite_strain
+        (M-2 slice B). The menu asks, writes the typed numbers and has no rule of its own:
+        setup_config.validate_config (next) judges the force against the run's loads and the ANALYSIS
+        requirement (large deflection / plasticity) with the headless text, and the solve judges the
+        rest. Key order: case, target, direction, force, length, width, height, then axis
+        (cantilever_large_deflection only). tolerance and body_target are not asked (left out; the
+        validator defaults apply)."""
+        large = case == "cantilever_large_deflection"
+        small_strain = case == "bar_bilinear_plastic"
+        print()
+        print("      This check states its own numbers; they are not read from the run, so")
+        print("      type the same force as this run's load and the real " + ("beam" if large else "bar") + " size.")
+        if large:
+            print("      Needs large deflection switched on (setup refuses a run without it).")
+            print("      The closed form is the elastica; the check compares the tip deflection and")
+            print("      the shortening along the beam's own axis. Use one force load on the tip tag.")
+        else:
+            print("      Needs a material with a plasticity curve and plasticity switched on"
+                  + ("" if small_strain else ", AND large deflection") + " (setup refuses a run")
+            print("      without them). One force load on the loaded end face; length is the bar")
+            print("      length along the pull; width and height are its cross-section.")
+        if small_strain:
+            print("      WARNING: this check is NOT refused when large deflection is also on, but its")
+            print("      small-strain closed form is then not a fair comparison and the result ends")
+            print("      INCONCLUSIVE, never PASS. For a plastic run with large deflection use")
+            print("      bar_plastic_finite_strain instead.")
+            analysis = state.get("analysis") or {}
+            if analysis.get("nlgeom"):
+                print("      Large deflection IS on for this run: the check will end INCONCLUSIVE.")
+        if case == "bar_plastic_finite_strain":
+            print("      body_target (the tag of the whole bar body, default BODY) is not asked and")
+            print("      not written. The check reads the stresses over the node set called BODY when")
+            print("      the run has a load or constraint tag of that name; otherwise it uses every")
+            print("      node of the results, which for a uniform bar is the body.")
+        if not large:
+            print("      Control or comparison runs (for example an elastic control run) are separate")
+            print("      runs, each set up by its own guided setup; this step writes only the block of")
+            print("      THIS run. No sibling run is named in the block.")
+        target = _tag_choice("Which tag is the loaded " + ("free tip of the cantilever?" if large else "end face of the bar?"),
+                             optional=False)
+        axis = ask_choice("Along which axis does the force act (the deflection or pull axis)?",
+                          beam_axes, default=None)
+        block: dict[str, Any] = {"case": case, "target": target,
+                                 "direction": int(axis)}        # an int, never a float
+        block["force"] = ask_number("Force on the tag (N, signed; the same number as this run's load)",
+                                    allow_negative=True)
+        block["length"] = ask_number(("Cantilever" if large else "Bar") + " length (mm)"
+                                     + ("" if large else ", along the pull"), allow_negative=False)
+        block["width"] = ask_number(("Cantilever" if large else "Bar") + " width (mm)", allow_negative=False)
+        block["height"] = ask_number(("Cantilever" if large else "Bar") + " height (mm)", allow_negative=False)
+        if large:
+            length_axis = ask_choice("Along which axis does the cantilever's own length lie "
+                                     "(the shortening is measured along it)?", beam_axes, default=None)
+            block["axis"] = int(length_axis)
         return block
 
     def _plastic_ld_block() -> dict:

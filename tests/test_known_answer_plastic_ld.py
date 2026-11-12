@@ -72,16 +72,22 @@ class Entry(PlasticLd):
         keys = [key for key, _ in self.known_answer_cases()]
         self.assertEqual(keys[:4], ["hanging_bar_self_weight", "cantilever_self_weight",
                                     "bar_prescribed_displacement", CASE])
-        self.assertEqual(keys[4:], ["cantilever_end_load", "cantilever_udl"])
+        # CHANGED ON PURPOSE (M-2 slice B): 5 and 6 as before, then the three slice B cases appended
+        self.assertEqual(keys[4:6], ["cantilever_end_load", "cantilever_udl"])
+        self.assertEqual(keys[6:], ["cantilever_large_deflection", "bar_bilinear_plastic",
+                                    "bar_plastic_finite_strain"])
         self.assertIn(CASE, setup_config.VALIDATION_CASES)
 
     def known_answer_cases(self):
         # read the case list from the printed question (the menu itself is the source)
         _, text = self.run_setup(self.answers())
         listing = text.split("Which known-answer check?", 1)[1].split("Which role", 1)[0]
-        names = [line.split(". ", 1)[1].split("  -  ")[0].replace(" (default)", "").strip()
+        names = [line.split(". ", 1)[1].replace(" (default)", "").strip()
                  for line in listing.splitlines() if ". " in line and "  -  " in line]
-        return [(name, None) for name in names]
+        # the case key of a line: its own label, or (the two bar entries) the case name inside the label
+        keys = [next(case for case in sorted(setup_config.VALIDATION_CASES, key=len, reverse=True)
+                     if case in name) for name in names]
+        return [(key, None) for key in keys]
 
     def test_the_wording_says_provisional_and_tet_only_and_never_validated(self):
         _, text = self.run_setup(self.answers())
