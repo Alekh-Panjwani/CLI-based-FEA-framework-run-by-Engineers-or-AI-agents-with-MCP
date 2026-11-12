@@ -3103,6 +3103,40 @@ def delete_project_menu(project: str) -> bool:
     return True
 
 
+NO_GUI_ENV = "FEA_NO_GUI"
+
+
+def step_picker_refusal() -> str | None:
+    """
+    The one rule for every native STEP-file picker: it opens only when a
+    human is at a terminal. Returns the refusal text when the picker must NOT
+    be launched, or None when it may be.
+
+    The picker is refused when the environment variable FEA_NO_GUI is set to
+    any non-empty value, or when standard input is not a terminal (an agent,
+    a script, a pipe, a test). Why: an osascript or tkinter dialog opens on
+    whoever's screen the machine has, and nothing in a non-interactive run can
+    answer it - it stalls the run and interrupts the person at the desk.
+    """
+    if os.environ.get(NO_GUI_ENV):
+        reason = f"{NO_GUI_ENV} is set"
+    else:
+        isatty = getattr(sys.stdin, "isatty", None)
+        try:
+            is_terminal = bool(isatty()) if isatty is not None else False
+        except Exception:  # noqa: BLE001
+            is_terminal = False
+        if is_terminal:
+            return None
+        reason = "standard input is not a terminal"
+    return (
+        "A file picker is needed to choose the STEP file, and it was NOT opened "
+        f"({reason}). Run it from a terminal, or copy the STEP file into the "
+        "project's geometry folder yourself (projects/<project>/geometry/) "
+        "- this is the non-GUI way."
+    )
+
+
 def _ask_for_step_file_macos() -> str | None:
     """
     Ask macOS for a STEP file via its native file-choosing dialog, and
@@ -3178,7 +3212,14 @@ def _ask_for_step_file() -> str | None:
     Branches by platform: macOS uses its native osascript dialog, Windows
     uses tkinter.filedialog. Both branches return the same shape (str or
     None) so callers never need to know which OS they are on.
+
+    The single choke point for every native picker: step_picker_refusal()
+    is checked first, so neither branch can open a dialog unless a human is
+    at a terminal and FEA_NO_GUI is unset.
     """
+    refusal = step_picker_refusal()
+    if refusal is not None:
+        raise PipelineError(refusal)
     if sys.platform == "darwin":
         return _ask_for_step_file_macos()
     # WINDOWS-UNTESTED [W-002]: the Windows STEP picker uses tkinter.filedialog.askopenfilename (filetypes, title); tkinter is installed with the Windows Python and returns a usable path: the logic around the dialog was checked headless on Windows Server 2025 and 2022 (T19, run 11: Cancel copies nothing, a file that is not .step or .stp is skipped with an explanation, a STEP file is copied into the geometry folder, a second STEP file is refused) and a hidden Tk root could be created, updated and destroyed in the CI session (recorded); the native dialog itself opening, accepting a file and cancelling has not been seen | RISK: MEDIUM | VERIFY: on a real Windows desktop, new-project STEP pick opens a native dialog, returns a path, cancel returns None, and the file is copied into the geometry folder (checklist item D4)
@@ -3423,6 +3464,12 @@ def main(argv: list[str]) -> int:
         if not rest:
             print("What should the project be called?  fea new <n>")
             return 1
+        refusal = step_picker_refusal()
+        if refusal is not None:
+            # Refused before anything is created: `fea new` ends by opening
+            # the native picker, so a run that cannot answer it makes no project.
+            print(f"\n  {refusal}\n")
+            return 2
         return new_project(rest[0])
 
     if command == "list":
