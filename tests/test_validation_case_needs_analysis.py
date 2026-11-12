@@ -37,6 +37,17 @@ NEEDS = {
 }
 
 
+# A complete block for each case. cantilever_plastic_increment now also needs its own keys
+# (VALIDATION_BLOCK_INVALID, chunk 2 of the night session), so these tests, which are about the ANALYSIS
+# rule alone, give it a valid block instead of {"case": case}; every other case keeps {"case": case}.
+PLASTIC_INCREMENT_BLOCK = {"role": "control", "target": "LOAD_FACE", "length": 400.0, "width": 20.0,
+                           "height": 20.0, "station": 20.0, "slab_half_width": 3.5}
+
+
+def block(case):
+    return {"case": case, **(PLASTIC_INCREMENT_BLOCK if case == "cantilever_plastic_increment" else {})}
+
+
 def material_for(analysis):
     return "benchmark_plastic" if analysis and analysis.get("plasticity") else "ss304"
 
@@ -44,14 +55,14 @@ def material_for(analysis):
 def presolve(case, analysis, **extra):
     """check_presolve ids for a config with this case and ANALYSIS (None = absent)."""
     material = extra.pop("material_name", None) or material_for(analysis)
-    return pc.check_presolve(constraints=[PLAIN], loads=[FORCE], validation_spec={"case": case},
+    return pc.check_presolve(constraints=[PLAIN], loads=[FORCE], validation_spec=block(case),
                              material_name=material, analysis_spec=analysis, **extra)
 
 
 def headless(case, analysis="absent", **changes):
     config = {"material": changes.pop("material", None) or material_for(
                   None if analysis == "absent" else analysis),
-              "constraints": [PLAIN], "loads": [FORCE], "validation": {"case": case}}
+              "constraints": [PLAIN], "loads": [FORCE], "validation": block(case)}
     if analysis != "absent":
         config["analysis"] = analysis
     config.update(changes)
@@ -147,8 +158,10 @@ class PresolveCheckTests(unittest.TestCase):
                 self.assertEqual([f.id for f in failed], [expected])
 
     def test_it_is_the_last_id_and_comes_after_the_other_checks(self):
-        self.assertEqual(pc.ALL_CHECK_IDS[-1], NEW_ID)
-        self.assertEqual(pc.ALL_CHECK_IDS[-2], "LD_VALIDATION_CONFIG")
+        # CHANGED ON PURPOSE (chunk 2): VALIDATION_BLOCK_INVALID is now the last id, this one the one before.
+        self.assertEqual(pc.ALL_CHECK_IDS[-1], "VALIDATION_BLOCK_INVALID")
+        self.assertEqual(pc.ALL_CHECK_IDS[-2], NEW_ID)
+        self.assertEqual(pc.ALL_CHECK_IDS[-3], "LD_VALIDATION_CONFIG")
         failed = pc.check_presolve(constraints=[PLAIN], loads=[FORCE], symmetry_plane="ab",
                                    validation_spec={"case": "cantilever_large_deflection"},
                                    material_name="ss304")

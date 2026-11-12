@@ -64,6 +64,7 @@ from core import names, pipeline_config, run_layout
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from tagging import run_record
+from solving.validation_block_options import validation_block_problem
 from solving.analysis_options import (
     AnalysisOptions,
     case_analysis_problem,
@@ -493,6 +494,12 @@ def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
                 validation.get("case", ""), options if options is not None else AnalysisOptions())
             if needs:
                 problems.append(needs)
+        # The keys and values of a nafems_le10 / cantilever_plastic_increment block (solving.
+        # validation_block_options, the same rule and text as the pre-solve check
+        # VALIDATION_BLOCK_INVALID). Separate again: independent of the loads, analysis and pairing.
+        block = validation_block_problem(validation)
+        if block:
+            problems.append(block)
     return problems
 
 
