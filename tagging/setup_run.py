@@ -1755,6 +1755,16 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         ("bar_plastic_finite_strain",
          "plastic bar, finite strain  -  bar_plastic_finite_strain: a bar pulled by a force with "
          "plasticity and large deflection (needs both; one force load)"),
+        # Entries 10 and 11 (M-2 slice C), appended again. Entry 11 does NOT start with the case
+        # name on purpose: "cantilever_plastic" is today a unique typed prefix of entry 4
+        # (cantilever_plastic_large_deflection) and a label starting "cantilever_plastic_inc..."
+        # would make it ambiguous. Entry 10 starts "nafems_le10": no old label starts with "n".
+        ("nafems_le10",
+         "nafems_le10  -  the NAFEMS LE10 thick elliptic plate: one stress at a point compared "
+         "with the published value (the plate comes from fixtures/make_le10_plate.py)"),
+        ("cantilever_plastic_increment",
+         "plastic cantilever, load increment  -  cantilever_plastic_increment: the plastic increment "
+         "of the tip deflection beyond a station (needs plasticity; a control run and a plastic run)"),
     ]
     # (M-2 slice A) the axis of the two beam cases: the int 0/1/2 the validators read, never a float.
     beam_axes = [("0", "x  (axis 0)"), ("1", "y  (axis 1)"), ("2", "z  (axis 2)")]
@@ -1821,6 +1831,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         elif case in ("cantilever_large_deflection", "bar_bilinear_plastic",
                       "bar_plastic_finite_strain"):
             block = _force_case_block(case)
+        elif case == "nafems_le10":
+            block = _le10_block()
+        elif case == "cantilever_plastic_increment":
+            block = _plastic_increment_block()
         _check_known_answer(block)
         state["validation_block"] = block
 
@@ -1915,6 +1929,79 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             length_axis = ask_choice("Along which axis does the cantilever's own length lie "
                                      "(the shortening is measured along it)?", beam_axes, default=None)
             block["axis"] = int(length_axis)
+        return block
+
+    def _le10_block() -> dict:
+        """The block of nafems_le10 (M-2 slice C). Key order: case, point, component, reference (the
+        validator's docstring order; no headless generator exists). The menu asks for exactly the keys
+        the shared rule (solving.validation_block_options) and the validator read, writes the typed
+        numbers (floats; point is a list of three) and has no rule of its own: setup_config.
+        validate_config (next) gives the headless text. tolerance is not asked (the validator's
+        default applies)."""
+        print()
+        print("      This check states its own numbers; they are not read from the run: type the")
+        print("      coordinate (mm) of the node where the stress is read, the stress component and")
+        print("      the published value (MPa; not zero, the error is divided by it).")
+        print("      No geometry check exists at setup: the plate comes from")
+        print("      fixtures/make_le10_plate.py, and a point that is not on a mesh node is found")
+        print("      only at the solve, where it fails loudly. The mesh size and the tolerance are")
+        print("      not asked (the check's own default tolerance applies).")
+        point = [ask_number("Point x (mm)", allow_negative=True),
+                 ask_number("Point y (mm)", allow_negative=True),
+                 ask_number("Point z (mm)", allow_negative=True)]
+        component = ask_choice("Which stress component is compared?",
+                               [(c, c) for c in ("xx", "yy", "zz", "xy", "yz", "zx")], default=None)
+        reference = ask_number("Published value of that stress (MPa, signed)", allow_negative=True)
+        return {"case": "nafems_le10", "point": point, "component": component,
+                "reference": reference}
+
+    plastic_increment_roles = [
+        ("control", "control  -  the elastic control run (writes no control_run)"),
+        ("plastic", "plastic  -  the plastic run (names its control run)"),
+    ]
+
+    def _plastic_increment_block() -> dict:
+        """The block of cantilever_plastic_increment (M-2 slice C). Key order as in the saved runs of
+        projects/plasticity_cantilever: case, role, target, length, width, height, station,
+        slab_half_width, then control_run (role plastic only). The force is not a key: run.py takes it
+        from this run's own load. The menu has no rule of its own; setup_config.validate_config (next)
+        gives the headless text (key rule, plasticity requirement). tolerance is not asked."""
+        print()
+        print("      Needs a material with a plasticity curve and plasticity switched on (setup")
+        print("      refuses a run without them). The check compares the plastic increment of the")
+        print("      tip deflection BEYOND the station with beam theory, not the whole tip value")
+        print("      (the clamp's boundary layer would spoil that); length, width and height are")
+        print("      the real cantilever size and are not read from the run.")
+        print("      If large deflection is also on, setup does NOT refuse it: the check then ends")
+        print("      INCONCLUSIVE, never PASS.")
+        analysis = state.get("analysis") or {}
+        if analysis.get("nlgeom"):
+            print("      Large deflection IS on for this run: the check will end INCONCLUSIVE.")
+        print("      Two runs make this check: a control run (role control) and a plastic run (role")
+        print("      plastic). The control run is a SEPARATE guided run, set up by its own guided")
+        print("      setup; this step writes only the block of THIS run. For role plastic the name")
+        print("      of the control run is typed and is NOT looked up now, and the results of the")
+        print("      control run and of any sibling run are not checked at setup: a typo or an")
+        print("      unsolved control run shows up only as INCONCLUSIVE after the solve.")
+        role = ask_choice("Which role does this run have?", plastic_increment_roles, default=None)
+        target = _tag_choice("Which tag is the tip face the force acts on?", optional=False)
+        numbers: dict[str, float] = {}
+        for key, question, signed in (
+                ("length", "Cantilever length (mm)", False),
+                ("width", "Cantilever width (mm)", False),
+                ("height", "Cantilever height (mm)", False),
+                ("station", "Station x1 (mm from the fixed end; 0 or more, less than the length)", True),
+                ("slab_half_width", "slab_half_width (mm)", False)):
+            if key == "slab_half_width":
+                print()
+                print("      slab_half_width must equal the mesh element size you will use for")
+                print("      this run. That can be checked only after the Mesh step (it comes later);")
+                print("      a different size is found only after the solve.")
+            numbers[key] = ask_number(question, allow_negative=signed)
+        block: dict[str, Any] = {"case": "cantilever_plastic_increment", "role": role, "target": target,
+                                 **numbers}
+        if role == "plastic":
+            block["control_run"] = ask_text("Name of the control run (typed, not checked now)")
         return block
 
     def _plastic_ld_block() -> dict:

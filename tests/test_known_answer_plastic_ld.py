@@ -74,8 +74,10 @@ class Entry(PlasticLd):
                                     "bar_prescribed_displacement", CASE])
         # CHANGED ON PURPOSE (M-2 slice B): 5 and 6 as before, then the three slice B cases appended
         self.assertEqual(keys[4:6], ["cantilever_end_load", "cantilever_udl"])
-        self.assertEqual(keys[6:], ["cantilever_large_deflection", "bar_bilinear_plastic",
-                                    "bar_plastic_finite_strain"])
+        self.assertEqual(keys[6:9], ["cantilever_large_deflection", "bar_bilinear_plastic",
+                                     "bar_plastic_finite_strain"])
+        # CHANGED ON PURPOSE (M-2 slice C): entries 10 and 11 follow
+        self.assertEqual(keys[9:], ["nafems_le10", "cantilever_plastic_increment"])
         self.assertIn(CASE, setup_config.VALIDATION_CASES)
 
     def known_answer_cases(self):

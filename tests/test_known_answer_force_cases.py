@@ -85,8 +85,11 @@ class Entries(Force):
     def test_the_three_entries_are_appended_in_this_order_after_the_six(self):
         _, text = self.run_setup(self.ld_answers())
         keys = [key for _, key in listed_entries(text)]
-        self.assertEqual(keys[6:], ["cantilever_large_deflection", "bar_bilinear_plastic",
-                                    "bar_plastic_finite_strain"])
+        # CHANGED ON PURPOSE (M-2 slice C): entries 7-9 asserted as before, but as keys[6:9]; 10 and 11
+        # (asserted in tests/test_known_answer_validation_block_cases.py) follow them.
+        self.assertEqual(keys[6:9], ["cantilever_large_deflection", "bar_bilinear_plastic",
+                                     "bar_plastic_finite_strain"])
+        self.assertEqual(len(keys), 11)
         for case in keys[6:]:
             self.assertIn(case, setup_config.VALIDATION_CASES)
 
@@ -96,7 +99,7 @@ class Entries(Force):
         # same one among the nine; one that was already ambiguous (for example "c") stays ambiguous.
         _, text = self.run_setup(self.ld_answers())
         labels = [label.lower() for label, _ in listed_entries(text)]
-        self.assertEqual(len(labels), 9)
+        self.assertEqual(len(labels), 11)   # CHANGED ON PURPOSE (M-2 slice C): nine became eleven
         old = labels[:6]
         checked = 0
         for label in old:

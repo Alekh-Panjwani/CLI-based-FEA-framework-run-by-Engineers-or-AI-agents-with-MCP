@@ -92,8 +92,10 @@ class Entries(Beam):
         self.assertEqual(self.cases()[:6], [
             "hanging_bar_self_weight", "cantilever_self_weight", "bar_prescribed_displacement",
             "cantilever_plastic_large_deflection", "cantilever_end_load", "cantilever_udl"])
-        self.assertEqual(self.cases()[6:], [
+        self.assertEqual(self.cases()[6:9], [
             "cantilever_large_deflection", "bar_bilinear_plastic", "bar_plastic_finite_strain"])
+        # CHANGED ON PURPOSE (M-2 slice C): entries 10 and 11 are appended after the nine.
+        self.assertEqual(self.cases()[9:], ["nafems_le10", "cantilever_plastic_increment"])
         for case in self.cases():
             self.assertIn(case, setup_config.VALIDATION_CASES)
 
@@ -103,7 +105,7 @@ class Entries(Beam):
         # still picks bar_prescribed_displacement only because the labels of the two new bar entries
         # do not start with "bar_". "cantilever_" alone was ambiguous before and stays so.
         entries = listed_entries(setup_run_text(self))
-        self.assertEqual(len(entries), 9)
+        self.assertEqual(len(entries), 11)   # CHANGED ON PURPOSE (M-2 slice C): nine became eleven
         for prefix, expected in (("hanging", "hanging_bar_self_weight"),
                                  ("cantilever_self", "cantilever_self_weight"),
                                  ("bar_", "bar_prescribed_displacement"),
