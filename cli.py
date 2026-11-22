@@ -1471,23 +1471,23 @@ def run_menu(project: str, run: str) -> None:
               f"{mesh_run_state.mesh_label(mesh_status(project, run))}")
         options, headings = _flatten_groups([
             ("SETUP",
-             [("edit_setup", "Edit setup  -  tags and values of this run")]),
+             [("edit_setup", "Edit setup")]),
             ("MESH",
-             [("mesh_state", "Mesh (Create/Edit)")]
+             [("mesh_state", "Mesh")]
              + ([("mesh", "View the mesh")] if has_mesh(project, run) else [])),
             ("SOLVE",
              [("run", "Run an analysis")] if has_built_mesh(project, run) else []),
             ("RESULTS",
-             ([("summary", "Run Summary  -  what a run did and found")]
+             ([("summary", "Run Summary")]
               if has_summary(project, run) else [])
              + ([("results", "View results"), ("report", "Generate report")]
                 if has_results(project, run) else [])
              + ([("open_report", "Open a saved report")] if has_report(project, run) else [])
              + ([("paraview", "Open results in ParaView")] if has_results(project, run) else [])
-             + ([("reaction", "Reaction at a tagged face  -  force and moment a support carries")]
+             + ([("reaction", "Reaction at a tagged face")]
                 if has_results(project, run) else [])),
             ("CHECKS AND STUDIES",
-             [("converge", "Check mesh convergence  -  is the mesh fine enough?"),
+             [("converge", "Check mesh convergence"),
               ("check", "Check solver determinism")] if has_results(project, run) else []),
         ])
         action = choose("What would you like to do?", options, headings=headings)

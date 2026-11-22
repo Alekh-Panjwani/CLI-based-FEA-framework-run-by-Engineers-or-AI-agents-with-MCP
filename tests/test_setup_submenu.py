@@ -61,13 +61,13 @@ class RunScreenTests(_Drive):
         self.assertEqual(headings, ["SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES"])
         entries = [m.groups() for line in lines if (m := re.match(r"\s+(\d+)\. (.*)", line))]
         self.assertEqual([int(n) for n, _ in entries], list(range(1, len(RUN_ORDER) + 1)))
-        self.assertEqual(entries[0], ("1", "Edit setup  -  tags and values of this run"))
-        self.assertEqual(entries[1][1], "Mesh (Create/Edit)")
+        self.assertEqual(entries[0], ("1", "Edit setup"))
+        self.assertEqual(entries[1][1], "Mesh")
         self.assertEqual(entries[2][1], "View the mesh")
         self.assertEqual(entries[3][1], "Run an analysis")
         # SETUP is the only group with one entry and directly followed by MESH
         setup_at = lines.index("  SETUP")
-        self.assertEqual(lines[setup_at + 1].strip(), "1. Edit setup  -  tags and values of this run")
+        self.assertEqual(lines[setup_at + 1].strip(), "1. Edit setup")
         self.assertEqual(lines[setup_at + 2], "")
         self.assertEqual(lines[setup_at + 3].strip(), "MESH")
 
@@ -79,12 +79,12 @@ class RunScreenTests(_Drive):
     def test_the_results_and_checks_entries_are_what_they_were(self):
         _, options, headings, _ = self.screen(cli.run_menu, "proj", "run1")
         labels = dict(options)
-        self.assertEqual(labels["summary"], "Run Summary  -  what a run did and found")
+        self.assertEqual(labels["summary"], "Run Summary")
         self.assertEqual(labels["results"], "View results")
         self.assertEqual(labels["report"], "Generate report")
         self.assertEqual(labels["open_report"], "Open a saved report")
         self.assertEqual(labels["paraview"], "Open results in ParaView")
-        self.assertEqual(labels["converge"], "Check mesh convergence  -  is the mesh fine enough?")
+        self.assertEqual(labels["converge"], "Check mesh convergence")
         self.assertEqual(labels["check"], "Check solver determinism")
         self.assertEqual(headings["summary"], "RESULTS")
         self.assertEqual(headings["converge"], "CHECKS AND STUDIES")

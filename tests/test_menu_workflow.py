@@ -41,7 +41,7 @@ CAPABILITIES = {
     "Remove a tag": ("setup", "untag"),
     "Edit this run's values": ("setup", "edit_run"),
     "Pre-solve check of this run's values": ("setup", "presolve_check"),
-    "Mesh (Create/Edit)": ("run", "mesh_state"),
+    "Mesh": ("run", "mesh_state"),
     "View the mesh": ("run", "mesh"),
     "Run an analysis": ("run", "run"),
     "Run Summary": ("run", "summary"),
