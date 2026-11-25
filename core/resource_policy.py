@@ -50,9 +50,11 @@ NODE_CEILING_LINEAR = 100_000
 """PROVISIONAL. Hard node ceiling for a linear run (measured: 100,636 nodes took
 2.5 GB and 37 s on the calibration beam)."""
 
-NODE_CEILING_NONLINEAR = 50_000
+NODE_CEILING_NONLINEAR = 300_000
 """PROVISIONAL. Hard node ceiling for a nonlinear (large deflection) or plastic
-run. Only 11,000-node nonlinear solves were measured in the calibration."""
+run. The owner raised it from 50,000 to 300,000 on 2026-11-25. Still provisional:
+only 11,000-48,000-node nonlinear solves have been measured. The memory budget
+(check_nodes) still applies on top of this ceiling."""
 
 TARGET_NODES_LINEAR = 20_000
 """PROVISIONAL. Target node count of the 'easy' density, linear runs."""

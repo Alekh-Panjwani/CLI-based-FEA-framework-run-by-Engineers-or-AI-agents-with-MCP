@@ -37,7 +37,7 @@ GIB = 1024 ** 3
 class ConstantsTests(unittest.TestCase):
     def test_provisional_values_as_decided(self):
         self.assertEqual(policy.NODE_CEILING_LINEAR, 100_000)
-        self.assertEqual(policy.NODE_CEILING_NONLINEAR, 50_000)
+        self.assertEqual(policy.NODE_CEILING_NONLINEAR, 300_000)
         self.assertEqual(policy.TARGET_NODES_LINEAR, 20_000)
         self.assertEqual(policy.TARGET_NODES_NONLINEAR, 10_000)
         self.assertEqual(policy.TIME_LIMIT_LINEAR_S, 300)
@@ -68,7 +68,7 @@ class ConstantsTests(unittest.TestCase):
         self.assertEqual(policy.analysis_kind(AnalysisOptions()), "linear")
         self.assertEqual(policy.analysis_kind(AnalysisOptions(nlgeom=True)), "nonlinear")
         self.assertEqual(policy.analysis_kind(AnalysisOptions(plasticity=True)), "nonlinear")
-        self.assertEqual(policy.node_ceiling("nonlinear"), 50_000)
+        self.assertEqual(policy.node_ceiling("nonlinear"), 300_000)
         self.assertEqual(policy.time_limit_seconds("linear"), 300)
 
 
@@ -126,9 +126,16 @@ class CheckNodesTests(unittest.TestCase):
         self.assertIn("NOT solved", str(ctx.exception))
 
     def test_nonlinear_ceiling_is_lower(self):
-        policy.check_nodes(50_000, "tet", "nonlinear", 16 * GIB)
-        with self.assertRaises(policy.ResourceStop):
-            policy.check_nodes(50_001, "tet", "nonlinear", 16 * GIB)
+        # 64 GiB RAM so the memory budget does not mask the ceiling
+        policy.check_nodes(300_000, "tet", "nonlinear", 64 * GIB)
+        with self.assertRaises(policy.ResourceStop) as ctx:
+            policy.check_nodes(300_001, "tet", "nonlinear", 64 * GIB)
+        self.assertEqual(ctx.exception.reason, "node_ceiling")
+
+    def test_300k_nonlinear_is_refused_by_memory_on_8_gib(self):
+        with self.assertRaises(policy.ResourceStop) as ctx:
+            policy.check_nodes(300_000, "tet", "nonlinear", 8 * GIB)
+        self.assertEqual(ctx.exception.reason, "memory_budget")
 
     def test_memory_estimate_above_budget_refuses(self):
         # 90,000 hex nodes: 0.25 GiB + 90,000 x 50 KiB = 4.6 GiB > 4 GiB budget (8 GiB RAM)
