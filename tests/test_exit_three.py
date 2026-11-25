@@ -56,7 +56,7 @@ class MessageFormatTests(unittest.TestCase):
 
     def test_memory_budget(self):
         with self.assertRaises(policy.ResourceStop) as ctx:
-            policy.check_nodes(100_000, "hex", "linear", 8 * GIB)     # 4.9 GiB estimate > 4 GiB
+            policy.check_nodes(300_000, "hex", "nonlinear", 8 * GIB)  # 14.6 GiB estimate > 5.6 GiB
         self.assertEqual(ctx.exception.reason, "memory_budget")
         assert_stop_format(self, str(ctx.exception))
 

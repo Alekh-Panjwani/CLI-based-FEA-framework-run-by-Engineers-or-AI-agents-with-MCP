@@ -69,9 +69,13 @@ TIME_LIMIT_NONLINEAR_S = 30 * 60
 """PROVISIONAL, pending a larger nonlinear measurement. Per-solve time limit,
 nonlinear or plastic runs (30 minutes)."""
 
-BUDGET_FRACTION = 0.5
-"""PROVISIONAL. The solver memory budget is this fraction of installed RAM
-(4 GiB on an 8 GiB machine)."""
+BUDGET_FRACTION = 0.7
+"""PROVISIONAL, owner raised 2026-11-25 from 0.5 to 0.7. The solver memory budget
+is this fraction of installed RAM (5.6 GiB on an 8 GiB machine; it applies to
+every machine, it is a fraction and not a local value). RISK: on 8 GiB machines
+the 2026-10 measurements showed a 2.0 mm tet solve needing 4.0 GB resident plus
+8.2 GB swap, so a 70 percent budget leaves little for the operating system. The
+swap watchdog and the time limits still apply and are not affected."""
 
 MINIMUM_RAM_BYTES = 8 * GIB
 """PROVISIONAL. Registered minimum installed RAM. Below it nothing is run."""
@@ -345,7 +349,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"MEMORY BUDGET EXCEEDED. {what} is NOT solved, so that the machine "
                 f"never swaps.",
                 f"{nodes:,} nodes ({mesher}); estimated {estimate / GIB:.2f} GiB",
-                f"{budget / GIB:.2f} GiB solver budget (50 percent of "
+                f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",
                 ["raise the budget (a machine with more RAM, or a larger fraction of it)",
                  "accept a coarser mesh knowingly"]),

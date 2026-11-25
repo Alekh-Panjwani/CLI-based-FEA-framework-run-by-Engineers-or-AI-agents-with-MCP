@@ -42,7 +42,7 @@ class ConstantsTests(unittest.TestCase):
         self.assertEqual(policy.TARGET_NODES_NONLINEAR, 10_000)
         self.assertEqual(policy.TIME_LIMIT_LINEAR_S, 300)
         self.assertEqual(policy.TIME_LIMIT_NONLINEAR_S, 1800)
-        self.assertEqual(policy.BUDGET_FRACTION, 0.5)
+        self.assertEqual(policy.BUDGET_FRACTION, 0.7)     # owner raised 2026-11-25 (was 0.5)
         self.assertEqual(policy.MINIMUM_RAM_BYTES, 8 * GIB)
         self.assertEqual(policy.SIZING_C, 2.08)
         self.assertEqual(policy.ACCEPT_WINDOW, 0.30)
@@ -73,10 +73,11 @@ class ConstantsTests(unittest.TestCase):
 
 
 class BudgetTests(unittest.TestCase):
-    def test_budget_is_half_of_ram(self):
-        self.assertEqual(policy.solver_budget_bytes(8 * GIB), 4 * GIB)
-        self.assertEqual(policy.solver_budget_bytes(16 * GIB), 8 * GIB)
-        self.assertEqual(policy.solver_budget_bytes(64 * GIB), 32 * GIB)
+    def test_budget_is_seventy_percent_of_ram(self):
+        # owner raised 50 -> 70 percent on 2026-11-25 (5.6 GiB on an 8 GiB Mac)
+        self.assertEqual(policy.solver_budget_bytes(8 * GIB), int(8 * GIB * 0.7))
+        self.assertEqual(policy.solver_budget_bytes(16 * GIB), int(16 * GIB * 0.7))
+        self.assertEqual(policy.solver_budget_bytes(64 * GIB), int(64 * GIB * 0.7))
 
     def test_below_the_minimum_is_a_resource_stop(self):
         with self.assertRaises(policy.ResourceStop) as ctx:
@@ -86,7 +87,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_slightly_below_eight_gib_is_tolerated(self):
         # Windows reports about 7.8 GiB for an 8 GB machine.
-        self.assertEqual(policy.solver_budget_bytes(int(7.8 * GIB)), int(7.8 * GIB * 0.5))
+        self.assertEqual(policy.solver_budget_bytes(int(7.8 * GIB)), int(int(7.8 * GIB) * 0.7))
 
     def test_memory_estimate(self):
         self.assertEqual(policy.memory_estimate_bytes(0, "tet"), int(0.25 * GIB))
@@ -138,18 +139,22 @@ class CheckNodesTests(unittest.TestCase):
         self.assertEqual(ctx.exception.reason, "memory_budget")
 
     def test_memory_estimate_above_budget_refuses(self):
-        # 90,000 hex nodes: 0.25 GiB + 90,000 x 50 KiB = 4.6 GiB > 4 GiB budget (8 GiB RAM)
+        # 100,000 hex nodes: 0.25 GiB + 100,000 x 50 KiB = 5.13 GiB, over the 70 percent
+        # budget of a 6 GiB-budget case: use 8 GiB RAM -> 5.6 GiB budget is NOT exceeded, so
+        # use the 100,000-node hex mesh on 7.2 GiB-equivalent: 8 GiB * 0.7 = 5.6 > 5.13 passes.
+        policy.check_nodes(100_000, "hex", "linear", 8 * GIB)
+        # 300,000 tet nodes nonlinear: 8.8 GiB estimate > 5.6 GiB budget is refused
         with self.assertRaises(policy.ResourceStop) as ctx:
-            policy.check_nodes(90_000, "hex", "linear", 8 * GIB)
+            policy.check_nodes(200_000, "hex", "nonlinear", 8 * GIB)
         self.assertEqual(ctx.exception.reason, "memory_budget")
         # the same mesh passes on a 16 GiB machine
-        policy.check_nodes(90_000, "hex", "linear", 16 * GIB)
+        policy.check_nodes(200_000, "hex", "nonlinear", 16 * GIB)
 
     def test_preflight_summary_names_the_numbers(self):
         result = policy.check_nodes(20_000, "tet", "linear", 8 * GIB)
         text = result.summary()
         self.assertIn("20,000 nodes", text)
-        self.assertIn("4.0 GiB budget", text)
+        self.assertIn("5.6 GiB budget", text)
         self.assertEqual(result.time_limit_s, 300)
 
 
