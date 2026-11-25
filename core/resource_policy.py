@@ -77,6 +77,13 @@ the 2026-10 measurements showed a 2.0 mm tet solve needing 4.0 GB resident plus
 8.2 GB swap, so a 70 percent budget leaves little for the operating system. The
 swap watchdog and the time limits still apply and are not affected."""
 
+OVERRIDABLE_REASONS = ("memory_budget", "node_ceiling")
+"""The only stops the user may knowingly accept for ONE run (run.py
+--accept-resource-risk REASON). NEVER overridable: ram_minimum (checked before
+any other limit, in solver_budget_bytes), the per-solve time limit and the
+resident-memory watchdog (both in solving/solve_runner.py, which has no access
+to this override)."""
+
 MINIMUM_RAM_BYTES = 8 * GIB
 """PROVISIONAL. Registered minimum installed RAM. Below it nothing is run."""
 
@@ -148,9 +155,12 @@ class ResourceStop(PipelineError):
             "thickness", "target_unreachable".
     """
 
-    def __init__(self, message: str, reason: str = "resource_policy"):
+    def __init__(self, message: str, reason: str = "resource_policy", detail: dict | None = None):
         super().__init__(message)
         self.reason = reason
+        self.detail = detail or {}
+        """Machine-readable numbers of the stop (nodes, estimate_bytes, budget_bytes,
+        ram_bytes, ceiling, mesher, kind), used by the menu's question."""
 
 
 # --------------------------------------------------------------------------- #
@@ -303,6 +313,8 @@ class Preflight:
     budget_bytes: int
     estimate_bytes: int
     time_limit_s: int
+    overrides: tuple = ()
+    """Human-readable lines for each limit the user knowingly accepted."""
 
     def summary(self) -> str:
         return (
@@ -310,11 +322,12 @@ class Preflight:
             f"ceiling {self.ceiling:,}; memory estimate {self.estimate_bytes / GIB:.2f} GiB "
             f"of a {self.budget_bytes / GIB:.1f} GiB budget (installed "
             f"{self.ram_bytes / GIB:.1f} GiB); time limit {self.time_limit_s // 60} min."
+            + "".join(f"\n  {line}" for line in self.overrides)
         )
 
 
 def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None,
-                what: str = "The mesh") -> Preflight:
+                what: str = "The mesh", accepted: tuple = ()) -> Preflight:
     """Refuse a node count above the ceiling or above the memory budget.
 
     Args:
@@ -323,6 +336,10 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
         kind: KIND_LINEAR or KIND_NONLINEAR.
         ram_bytes: installed RAM (read from the machine when None).
         what: the subject of the message ("The mesh", "A size of 2 mm" ...).
+        accepted: reasons (subset of OVERRIDABLE_REASONS) the user knowingly
+            accepted for this one run. Only those checks are skipped, and each
+            skip is recorded in Preflight.overrides. The RAM minimum is checked
+            first and can never be accepted.
 
     Raises:
         ResourceStop: above the registered RAM minimum check, the ceiling, or the
@@ -332,7 +349,21 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
     budget = solver_budget_bytes(ram)
     ceiling = node_ceiling(kind)
     estimate = memory_estimate_bytes(nodes, mesher)
-    if nodes > ceiling:
+    accepted = tuple(accepted)
+    unknown = [a for a in accepted if a not in OVERRIDABLE_REASONS]
+    if unknown:
+        raise PipelineError(f"These resource stops cannot be overridden: {', '.join(unknown)}. "
+                            f"Only {', '.join(OVERRIDABLE_REASONS)} can.")
+    detail = {"nodes": int(nodes), "mesher": mesher, "kind": kind, "ceiling": ceiling,
+              "ram_bytes": ram, "budget_bytes": budget, "estimate_bytes": estimate}
+    overrides = []
+    if nodes > ceiling and "node_ceiling" in accepted:
+        overrides.append(f"RESOURCE LIMIT OVERRIDDEN BY USER: node ceiling {nodes:,} nodes "
+                         f"vs {ceiling:,} allowed")
+    if estimate > budget and "memory_budget" in accepted:
+        overrides.append(f"RESOURCE LIMIT OVERRIDDEN BY USER: memory budget "
+                         f"{estimate / GIB:.2f} GiB estimated vs {budget / GIB:.2f} GiB budget")
+    if nodes > ceiling and "node_ceiling" not in accepted:
         raise ResourceStop(
             stop_message(
                 f"NODE CEILING EXCEEDED. {what} is NOT solved.",
@@ -340,10 +371,12 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{ceiling:,}-node ceiling (provisional)",
                 [f"raise the budget: approve a ceiling of at least {nodes:,} nodes "
                  f"(core/resource_policy.py)",
-                 "accept a coarser mesh or a smaller model knowingly"]),
-            reason="node_ceiling",
+                 "accept a coarser mesh or a smaller model knowingly",
+                 "solve anyway, this one run only (python run.py PROJECT RUN "
+                 "--accept-resource-risk node_ceiling); the override is recorded"]),
+            reason="node_ceiling", detail=detail,
         )
-    if estimate > budget:
+    if estimate > budget and "memory_budget" not in accepted:
         raise ResourceStop(
             stop_message(
                 f"MEMORY BUDGET EXCEEDED. {what} is NOT solved, so that the machine "
@@ -352,15 +385,19 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",
                 ["raise the budget (a machine with more RAM, or a larger fraction of it)",
-                 "accept a coarser mesh knowingly"]),
-            reason="memory_budget",
+                 "accept a coarser mesh knowingly",
+                 "solve anyway, this one run only, at the risk of swapping or a crash "
+                 "(python run.py PROJECT RUN --accept-resource-risk memory_budget); "
+                 "the override is recorded"]),
+            reason="memory_budget", detail=detail,
         )
     return Preflight(kind=kind, nodes=int(nodes), mesher=mesher, ceiling=ceiling,
                      ram_bytes=ram, budget_bytes=budget, estimate_bytes=estimate,
-                     time_limit_s=time_limit_seconds(kind))
+                     time_limit_s=time_limit_seconds(kind), overrides=tuple(overrides))
 
 
-def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = None) -> Preflight:
+def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = None,
+                      accepted: tuple = ()) -> Preflight:
     """The preflight run.py calls before solving: count the BUILT mesh's nodes and
     apply check_nodes with the run's mesher type and analysis kind."""
     from meshing import mesh_run_state
@@ -369,7 +406,8 @@ def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = N
     state = mesh_run_state.load_state(run_dir)
     mesher = state["mesher_type"] if state else "tet"
     nodes = count_mesh_nodes(run_layout.mesh_file(run_dir))
-    return check_nodes(nodes, mesher, analysis_kind(analysis_options), ram_bytes)
+    return check_nodes(nodes, mesher, analysis_kind(analysis_options), ram_bytes,
+                       accepted=accepted)
 
 
 def predicted_nodes_from_size(volume_mm3: float, size_mm: float, c: float = SIZING_C) -> float:

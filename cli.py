@@ -1568,7 +1568,7 @@ def _run_action(project: str, run: str, action: str) -> None:
         arguments = [f"projects/{project}", run]
         if verbosity == "verbose":
             arguments.append("--verbose")
-        execute("run.py", arguments)
+        run_with_resource_question(project, run, arguments)
     elif action == "summary":
         show_run_summary(project, run)
     elif action == "results":
@@ -1586,6 +1586,63 @@ def _run_action(project: str, run: str, action: str) -> None:
     elif action == "check":
         execute_module("tools.check_solver_determinism",
                        [f"projects/{project}", run, "--sweep"])
+
+
+def read_resource_stop(project: str, run: str) -> dict | None:
+    """The record run.py leaves for its last resource stop (reason and numbers), or None."""
+    import json
+    try:
+        path = run_dir_of(project, run) / "resource_stop.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def resource_risk_text(stop: dict) -> str:
+    """The question text of an overridable resource stop: measured vs limit, then the risk."""
+    from core import resource_policy as rp
+    d = stop.get("detail", {})
+    if stop["reason"] == "memory_budget":
+        head = (f"  MEMORY BUDGET EXCEEDED\n"
+                f"    Measured : {d['nodes']:,} nodes ({d['mesher']}); estimated "
+                f"{d['estimate_bytes'] / rp.GIB:.2f} GiB\n"
+                f"    Limit    : {d['budget_bytes'] / rp.GIB:.2f} GiB solver budget "
+                f"({rp.BUDGET_FRACTION * 100:.0f} percent of {d['ram_bytes'] / rp.GIB:.1f} GiB installed)")
+    else:
+        head = (f"  NODE CEILING EXCEEDED\n"
+                f"    Measured : {d['nodes']:,} nodes ({d['mesher']}, {d['kind']} run)\n"
+                f"    Limit    : {d['ceiling']:,}-node ceiling")
+    return (head + "\n  RISK: solving anyway may make this Mac swap to disk, become very slow, "
+            "or crash.\n  The override applies to this one run only and is recorded in "
+            "the run summary.\n  The RAM minimum, the time limit and the memory watchdog "
+            "still apply.")
+
+
+def run_with_resource_question(project: str, run: str, arguments: list[str]) -> int:
+    """Run run.py; on a resource stop that may be accepted (memory budget, node ceiling) ask
+    a real question. y re-runs with --accept-resource-risk REASON (this run only, never
+    remembered); n, Enter, /b or /q return to the menu without solving. Other stops, and
+    every stop in a non-interactive path, are left as they are (exit code 3)."""
+    from core import resource_policy as rp
+    accepted: list[str] = []
+    while True:
+        code = execute("run.py", arguments)
+        if code != rp.EXIT_CODE_RESOURCE_STOP or not prompts.stdin_is_terminal():
+            return code
+        stop = read_resource_stop(project, run)
+        if not stop or stop.get("reason") not in rp.OVERRIDABLE_REASONS \
+                or stop["reason"] in accepted:
+            return code
+        print("\n" + resource_risk_text(stop) + "\n")
+        try:
+            yes = prompts.ask_yes_no("Solve anyway?  [y] solve anyway / [n] back", default=False)
+        except (prompts.GoBack, prompts.ChainCancelled):
+            yes = False
+        if not yes:
+            print("  Not solved. Back to the menu.")
+            return code
+        accepted.append(stop["reason"])
+        arguments = [*arguments, "--accept-resource-risk", stop["reason"]]
 
 
 def reaction_probe_menu(project: str, run: str) -> None:

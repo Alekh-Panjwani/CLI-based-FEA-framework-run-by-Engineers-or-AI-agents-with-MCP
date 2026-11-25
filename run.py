@@ -43,12 +43,17 @@ if str(PROJECT_ROOT) not in sys.path:
 from core import pipeline_config as cfg, run_layout  # noqa: E402
 from core.config_loader import load_config_module  # noqa: E402,F401  (the one loader)
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
+from core import resource_policy  # noqa: E402
 from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop  # noqa: E402
 from core.materials import material_loader  # noqa: E402
 from solving import displacement_options, presolve_checks  # noqa: E402
 from solving.gravity_options import GRAVITY_VALIDATION_CASES  # noqa: E402
 
 log = get_logger("run")
+
+STOP_RECORD_NAME = "resource_stop.json"
+"""Machine-readable record of the last resource stop (reason and numbers), written
+into the run folder next to run_summary.txt so the menu can ask its question."""
 
 
 # --------------------------------------------------------------------------- #
@@ -140,12 +145,15 @@ def run(
     verbose: bool = False,
     quiet: bool = False,
     report: bool = False,
+    accept_resource_risk: tuple = (),
 ) -> int:
     """Run one analysis end to end and ALWAYS leave run_summary.txt in the run folder.
 
     The summary is written whatever happens: a pass (exit 0), an untrusted result
     (2), a resource stop (3) or an error (1). The exception, if any, is re-raised
-    after the file is written. With report=True the HTML report is then written by
+    after the file is written. accept_resource_risk: the resource stops the user
+    knowingly accepted for THIS run only (core.resource_policy.OVERRIDABLE_REASONS);
+    never persisted, recorded in the summary. With report=True the HTML report is then written by
     the same code the menu uses (view.py --report) WITHOUT opening a browser; a
     failure there is recorded in the summary and never changes the exit code.
     """
@@ -155,7 +163,10 @@ def run(
     run_layout.require_existing_run(project_dir, run_name)       # before anything is created
     run_dir = run_layout.run_root(project_dir, run_name)
     collector = _WarningCollector()
-    rec: dict = {"project": project_dir.name, "run": run_name, "_collector": collector}
+    rec: dict = {"project": project_dir.name, "run": run_name, "_collector": collector,
+                 "_accepted": tuple(accept_resource_risk)}
+    stop_file = run_dir / STOP_RECORD_NAME
+    stop_file.unlink(missing_ok=True)                       # a stale stop record must never be read
     logging.getLogger().addHandler(collector)
     try:
         try:
@@ -163,6 +174,11 @@ def run(
         except ResourceStop as exc:
             rec.update(exit_code=EXIT_CODE_RESOURCE_STOP, status=run_summary.STATUS_STOP,
                        reason=str(exc))
+            try:
+                stop_file.write_text(json.dumps({"reason": exc.reason, "detail": exc.detail},
+                                                indent=2) + "\n", encoding="utf-8")
+            except OSError:
+                pass
             raise
         except BaseException as exc:
             rec.update(exit_code=1, status=run_summary.STATUS_ERROR,
@@ -389,11 +405,16 @@ def _run_core(
     # solver budget, count the nodes of the BUILT mesh, and refuse to solve above
     # the node ceiling or the memory estimate. A refusal is a ResourceStop (exit
     # code 3: a clean stop that asks the user), never a crash and never a result.
-    from core import resource_policy
-    preflight = resource_policy.preflight_for_run(run_dir, analysis_options)
+    preflight = resource_policy.preflight_for_run(run_dir, analysis_options,
+                                                  accepted=rec.get("_accepted", ()))
     log.stage(preflight.summary())
     print(f"  {preflight.summary()}")
     rec.update(resource_check=preflight.summary(), nodes=f"{preflight.nodes:,}")
+    if preflight.overrides:
+        rec["resource_override"] = list(preflight.overrides)
+        for line in preflight.overrides:
+            log.warning(line)
+            print(f"  *** {line} ***")
 
     # ---------------------------------------------------------------- solving
     from postprocessing import (clean_peeq, clean_stress, displacement_validation, equilibrium, frd_parser,
@@ -797,6 +818,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="Do not write the HTML report after the run. By default "
                              "the report is written (the same one the menu's "
                              "'Generate report' makes) WITHOUT opening a browser.")
+    parser.add_argument("--accept-resource-risk", action="append", default=[],
+                        choices=list(resource_policy.OVERRIDABLE_REASONS), metavar="REASON",
+                        help="Solve anyway after a resource stop, for THIS run only: "
+                             "REASON is the stop you accept (memory_budget or node_ceiling). "
+                             "Risk: the Mac may swap, slow down or crash. The override is "
+                             "recorded in run_summary.txt and printed. The RAM minimum, the "
+                             "time limit and the memory watchdog still apply.")
     args = parser.parse_args(argv)
 
     return run(
@@ -805,6 +833,7 @@ def main(argv: list[str] | None = None) -> int:
         export_vtu=not args.no_vtu,
         verbose=args.verbose,
         report=not args.no_report,
+        accept_resource_risk=tuple(args.accept_resource_risk),
     )
 
 
