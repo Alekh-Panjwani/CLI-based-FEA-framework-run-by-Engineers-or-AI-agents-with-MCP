@@ -344,6 +344,13 @@ def _run_core(
         )
     element_size = float(mesh_state_record["element_size"])
     rec.update(mesher=mesh_state_record.get("mesher_type", "tet"), element_size=element_size)
+    mesh_stats = mesh_state_record.get("stats") or {}
+    if mesh_stats.get("mesh_rung"):
+        rec.update(mesh_rung=mesh_stats["mesh_rung"],
+                   mesh_fallback_used=bool(mesh_stats.get("fallback_used")),
+                   mesh_min_element_size=mesh_stats.get("min_element_size_mm"),
+                   mesh_min_scaled_jacobian=mesh_stats.get("min_scaled_jacobian"),
+                   mesh_effective_curvature=mesh_stats.get("effective_curvature_elements"))
 
     if not mesh_path.is_file():
         raise PipelineError(

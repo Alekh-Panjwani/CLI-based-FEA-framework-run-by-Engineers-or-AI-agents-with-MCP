@@ -3,15 +3,63 @@ Meshing stage orchestrator.
 
 Takes a project geometry and a run configuration, and produces a saved mesh file
 with named physical groups ready for the solving stage.
+
+Each Gmsh attempt runs in a subprocess (meshing/mesh_worker.py) because Gmsh's
+high-order optimiser can abort the whole process from C++ ("Failed to reach
+critical value ... ScaledJac"), which Python cannot catch. A failed attempt
+walks down FALLBACK_LADDER, loudly; whatever succeeds is re-checked from node
+coordinates alone (meshing/mesh_quality.py) and refused if any element is
+inverted or too distorted. The rung used is returned in the stats and so lands
+in the run's mesh_state.json.
 """
 
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
-from core.logging_setup import get_logger
-from meshing import gmsh_import, mesh_config, physical_groups, tag_resolution
+from core.logging_setup import PipelineError, get_logger
+from meshing import mesh_quality
 
 log = get_logger(__name__)
+
+_PIPELINE_ROOT = Path(__file__).resolve().parent.parent
+
+ATTEMPT_TIMEOUT_S = 1800
+"""A single attempt that runs longer than this is killed and counted as failed."""
+
+FALLBACK_LADDER = (
+    # (rung name, high_order_optimize, curvature multiplier on the requested value)
+    ("requested", 1, 1),
+    ("high_order_optimize_2", 2, 1),
+)
+"""Order of attempts, each measured on the failing parts (see the commit message).
+Rung 0 is exactly what the caller asked for; every later rung is a recorded
+deviation, never silent."""
+
+
+def _run_worker(job: dict) -> dict:
+    """Run one attempt in a subprocess. Always returns a dict with 'ok'."""
+    with tempfile.TemporaryDirectory(prefix="mesh_attempt_") as tmp:
+        job_path = Path(tmp) / "job.json"
+        result_path = Path(tmp) / "result.json"
+        job_path.write_text(json.dumps(job), encoding="utf-8")
+        cmd = [sys.executable, "-m", "meshing.mesh_worker", str(job_path), str(result_path)]
+        try:
+            proc = subprocess.run(cmd, cwd=_PIPELINE_ROOT, capture_output=True, text=True,
+                                  timeout=ATTEMPT_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "retryable": True,
+                    "message": f"the meshing process exceeded {ATTEMPT_TIMEOUT_S} s and was stopped"}
+        if result_path.is_file():
+            return json.loads(result_path.read_text(encoding="utf-8"))
+        tail = (proc.stderr or "").strip().splitlines()[-1:] or ["(no output)"]
+        return {"ok": False, "retryable": True,
+                "message": f"the meshing process died with return code {proc.returncode}: {tail[0]}"}
 
 
 def build_mesh(
@@ -23,6 +71,7 @@ def build_mesh(
     curvature_elements: int = 12,
     allow_ambiguous_tags: bool = False,
     verbose: bool = False,
+    ladder=None,
 ) -> dict[str, Any]:
     """
     Run the complete meshing stage.
@@ -36,27 +85,84 @@ def build_mesh(
         curvature_elements: Curvature-based refinement setting.
         allow_ambiguous_tags: Debugging flag for fingerprint resolution.
         verbose: Whether Gmsh writes progress to the terminal.
+        ladder: Attempt sequence (default FALLBACK_LADDER); for tests.
 
     Returns:
-        Dictionary of mesh statistics.
+        Dictionary of mesh statistics: nodes, tet10_elements, entity_tags, and
+        the record of the attempt that produced the mesh (mesh_rung,
+        requested_element_size, effective_curvature_elements, min_element_size_mm,
+        min_scaled_jacobian, fallback_used, attempts).
+
+    Raises:
+        PipelineError: every rung failed, or the mesh that was produced fails
+            the independent quality check.
     """
     log.info("--- Meshing stage ---")
-    gmsh = gmsh_import.import_step(step_path, verbose=verbose)
-    try:
-        entity_tags = tag_resolution.resolve_project_tags(
-            gmsh, run_dir, required_tags, allow_ambiguous=allow_ambiguous_tags
-        )
-        physical_groups.create_physical_groups(gmsh, entity_tags)
+    ladder = FALLBACK_LADDER if ladder is None else ladder
+    mesh_path = Path(mesh_path)
+    mesh_path.parent.mkdir(parents=True, exist_ok=True)
+    attempts: list[dict] = []
 
-        mesh_config.configure_mesh(
-            gmsh, element_size=element_size, curvature_elements=curvature_elements
-        )
-        stats = mesh_config.generate_mesh(gmsh)
+    for index, (rung, hoo, curv_mult) in enumerate(ladder):
+        curv = int(curvature_elements * curv_mult) if curvature_elements > 0 else 0
+        candidate = mesh_path.with_name(mesh_path.stem + ".attempt" + mesh_path.suffix)
+        job = {
+            "step_path": str(step_path), "run_dir": str(run_dir),
+            "required_tags": sorted(required_tags), "element_size": element_size,
+            "curvature_elements": curv, "high_order_optimize": hoo,
+            "mesh_path": str(candidate), "verbose": verbose,
+            "allow_ambiguous_tags": allow_ambiguous_tags,
+        }
+        started = time.time()
+        result = _run_worker(job)
+        elapsed = round(time.time() - started, 1)
 
-        Path(mesh_path).parent.mkdir(parents=True, exist_ok=True)
-        mesh_config.write_mesh(gmsh, mesh_path)
+        if not result["ok"]:
+            candidate.unlink(missing_ok=True)  # never keep a partial attempt file
+            attempts.append({"rung": rung, "ok": False, "message": result["message"],
+                             "seconds": elapsed})
+            if not result.get("retryable", False):
+                raise PipelineError(result["message"])
+            log.warning("MESH ATTEMPT FAILED (rung %d '%s', size %g mm, curvature %d, "
+                        "HighOrderOptimize %d): %s", index, rung, element_size, curv, hoo,
+                        result["message"])
+            continue
 
-        stats["entity_tags"] = entity_tags
+        stats = result["stats"]
+        quality = stats.pop("quality")
+        try:
+            mesh_quality.check_quality(quality)
+        except PipelineError as exc:
+            attempts.append({"rung": rung, "ok": False, "message": str(exc),
+                             "seconds": elapsed,
+                             "min_scaled_jacobian": quality["min_scaled_jacobian"]})
+            log.warning("MESH ATTEMPT REFUSED (rung %d '%s'): %s", index, rung, exc)
+            candidate.unlink(missing_ok=True)
+            continue
+
+        os.replace(candidate, mesh_path)
+        attempts.append({"rung": rung, "ok": True, "seconds": elapsed})
+        stats["entity_tags"] = {k: (v[0], list(v[1])) for k, v in stats["entity_tags"].items()}
+        stats.update({
+            "mesh_rung": rung,
+            "fallback_used": index > 0,
+            "requested_element_size": element_size,
+            "effective_curvature_elements": curv,
+            "high_order_optimize": hoo,
+            "min_element_size_mm": quality["min_edge_mm"],
+            "min_scaled_jacobian": quality["min_scaled_jacobian"],
+            "attempts": attempts,
+        })
+        if index > 0:
+            log.warning(
+                "MESH BUILT BY FALLBACK RUNG %d '%s' (requested size %g mm, curvature %d, "
+                "HighOrderOptimize 1 failed): %d nodes, smallest element %.3g mm, "
+                "min scaled Jacobian %.3f",
+                index, rung, element_size, curvature_elements, stats["nodes"],
+                quality["min_edge_mm"], quality["min_scaled_jacobian"])
         return stats
-    finally:
-        gmsh_import.finalize_gmsh()
+
+    summary = "; ".join(f"{a['rung']}: {a['message']}" for a in attempts)
+    raise PipelineError(
+        f"Meshing at {element_size:g} mm failed on every rung of the fallback ladder "
+        f"({summary}). No mesh was written. Use a smaller element size.")

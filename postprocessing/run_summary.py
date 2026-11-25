@@ -117,6 +117,13 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     mesh = [f"Mesh type     : {rec.get('mesher', 'not reached')}",
             f"Element size  : {rec.get('element_size', 'not reached')} mm",
             f"Node count    : {rec.get('nodes', 'not reached')}"]
+    if rec.get("mesh_rung"):
+        mesh.append(f"Mesh rung     : {rec['mesh_rung']}"
+                    + (" (FALLBACK: the requested settings failed, see mesh_state.json)"
+                       if rec.get("mesh_fallback_used") else " (requested settings)"))
+        mesh.append(f"Smallest elem : {rec.get('mesh_min_element_size')} mm; min scaled Jacobian "
+                    f"{rec.get('mesh_min_scaled_jacobian')}; curvature elements "
+                    f"{rec.get('mesh_effective_curvature')}")
     out += _lines_for("MESH", mesh)
 
     facts = _solver_facts(run_layout.results_dir(run_dir))
