@@ -222,11 +222,28 @@ class OutputAndMeshTests(_Base):
         src = self.add_run()
         code, out = self.cli(SOURCE, "new1")
         self.assertEqual(code, 0, out)
-        self.assertIn("No changes made.", out)
+        self.assertIn("No setting changes.", out)
         self.assertIn(f"Created run 'new1' in project '{PROJECT}'", out)
         self.assertIn(str(self.new_dir()), out)
         self.assertIn("mesh: none (build one via Mesh)", out)
         self.assertEqual(self.new_text(), run_layout.config_file(src).read_text(encoding="utf-8"))
+
+    def test_g2212_a_created_run_never_says_no_changes_made(self):
+        self.add_run(mesh=True)
+        for argv in ((SOURCE, "new1"), (SOURCE, "new2", "--new-mesh")):
+            code, out = self.cli(*argv)
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("No changes made", out)
+            self.assertIn("No setting changes.", out)
+            self.assertIn(f"Created run '{argv[1]}' in project '{PROJECT}'", out)
+
+    def test_g2212_setting_changes_are_still_listed(self):
+        self.add_run()
+        code, out = self.cli(SOURCE, "new1", "--force", "LOAD=-300")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("No changes made", out)
+        self.assertNotIn("No setting changes", out)
+        self.assertIn("Changes from the source run", out)
 
     def test_default_keeps_a_built_mesh(self):
         src = self.add_run(mesh=True)

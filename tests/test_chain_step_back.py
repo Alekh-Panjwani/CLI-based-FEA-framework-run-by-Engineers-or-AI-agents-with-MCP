@@ -74,9 +74,19 @@ class CopyRunStepBackTests(unittest.TestCase):
 
     def test_slash_b_inside_one_edit_changes_nothing(self):
         scripted, out = self.copy("my_copy", "1", "/b", "5", "1")
-        self.assertIn("No changes made", out)
+        self.assertIn("No setting changes", out)
         self.assertEqual(run_layout.config_file(run_layout.run_root(self.project_dir, "my_copy")).read_text(),
                          self.source.read_text())
+
+    def test_g2212_menu_yes_and_no_never_say_no_changes_made(self):
+        _, out = self.copy("my_copy", "5", "1")                 # Done, create: yes
+        self.assertNotIn("No changes made", out)
+        self.assertIn("No setting changes.", out)
+        self.assertIn("my_copy", self.folders())
+        _, out = self.copy("other_copy", "5", "2")              # Done, create: no
+        self.assertNotIn("No changes made", out)
+        self.assertIn("Cancelled. Nothing was written.", out)
+        self.assertNotIn("other_copy", self.folders())
 
     def test_edits_survive_stepping_back_out_of_the_edit_menu(self):
         self.copy("my_copy", "1", "-200", "/b", "", "5", "1")

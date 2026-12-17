@@ -677,7 +677,7 @@ def copy_run_command(project: str, args: list[str]) -> int:
         for line in changes:
             print(f"    - {line}")
     else:
-        print("\n  No changes made.")
+        print("\n  No setting changes.")
 
     from tagging import config_patch
     warning = config_patch.check_validation_consistency(snapshot.loads, snapshot.validation)
@@ -2515,7 +2515,7 @@ def _copy_run_menu(project: str) -> None:
 
     def create_step(_state: dict):
         if not changes:
-            print("\n  No changes made.")
+            print("\n  No setting changes.")
         else:
             print("\n  Changes from the source run:")
             for line in changes:
