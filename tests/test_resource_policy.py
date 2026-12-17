@@ -195,7 +195,14 @@ class SolverTerminationTests(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "win32", "ps-based sampling is POSIX only")
     def test_memory_limit_terminates_the_process_cleanly(self):
-        code = "x = bytearray(300 * 1024 * 1024)\nimport time; time.sleep(60)"
+        code = (
+            "x = bytearray(300 * 1024 * 1024)\n"
+            "import time\n"
+            "end = time.time() + 60\n"
+            "while time.time() < end:\n"
+            "    for i in range(0, len(x), 4096): x[i] = 1\n"
+            "    time.sleep(0.05)"
+        )
         result, elapsed = self._run(code, memory_limit_bytes=100 * 1024 * 1024)
         self.assertEqual(result.stopped_reason, "memory_exceeded")
         self.assertLess(elapsed, 20)
