@@ -211,6 +211,9 @@ class Prereg2OracleTests(unittest.TestCase):
                 "on out-of-sample cells; tolerances are PROVISIONAL; the case is still without a menu path "
                 "(INCOMPLETE, PENDING: menu path)")
         self.assertIn(note, ref.linear_twin_from_station.__doc__)
+        current = ("CURRENT (2026-12-17): the 'PENDING: menu path' above is dated; the case now has a menu path "
+                   "(guided setup, known-answer entry, tagging/setup_run.py). It stays tet-only with PROVISIONAL tolerances.")
+        self.assertIn(note + "\n    " + current, ref.linear_twin_from_station.__doc__)   # G2.8.3.a
         self.assertIn("REFERENCE-ONLY", ref.linear_twin_from_station.__doc__)
 
 

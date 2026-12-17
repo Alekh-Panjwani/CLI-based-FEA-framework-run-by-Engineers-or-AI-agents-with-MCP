@@ -271,12 +271,15 @@ class VerdictOrderTests(unittest.TestCase):
 
     def test_the_f1_status_note_is_at_the_case_constants_verbatim(self):
         """Amendment A10.1, checked by grep: the exact line, and the old 'filled in only from ... CALIBRATION_RESULT'."""
+        CURRENT = ("CURRENT (2026-12-17): the 'PENDING: menu path' above is dated; the case now has a menu path "
+                   "(guided setup, known-answer entry, tagging/setup_run.py). It stays tet-only with PROVISIONAL tolerances.")
         note = ("STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was "
                 "wrong (sin versus theta); round 2 fixed the observable (theta); verification passed V1, V2, V3 on "
                 "out-of-sample cells; tolerances are PROVISIONAL; the case is still without a menu path "
                 "(INCOMPLETE, PENDING: menu path)")
         source = (REPO / "core/pipeline_config.py").read_text(encoding="utf-8")
         self.assertIn("# " + note + "\n", source)
+        self.assertIn("# " + note + "\n# " + CURRENT + "\n", source)      # G2.8.3.a: current line right after
         self.assertNotIn("filled in only from the Tester's CALIBRATION_RESULT", source)
 
     def test_the_shipped_tolerances_are_the_prereg_2_section_4_values(self):

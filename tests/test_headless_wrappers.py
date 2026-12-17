@@ -184,23 +184,26 @@ class SetupConfigRefusesTests(unittest.TestCase):
         self.assertIn("disagrees with the load actually applied", str(self._refused(config)))
         self.assertIn("not implemented", str(self._refused(dict(GOOD, validation={"case": "magic"}))))
 
-    def test_the_available_cases_message_says_pending_menu_path_and_where_the_tolerances_stand(self):
-        """The plastic large-deflection case has no menu path (INCOMPLETE, PENDING) whatever its tolerances;
+    def test_the_available_cases_message_says_where_the_tolerances_stand(self):
+        """The plastic large-deflection case has a menu path (G2.8.3.a), so no PENDING / menu-path claim is made;
         the mark says 'PROVISIONAL' with all four constants set (as shipped, PREREG_2 section 4) and
         'unset' while any is None (amendment A10.2)."""
         from core import pipeline_config as cfg
         names_ = setup_config.PLASTIC_LD_TOLERANCE_CONSTANTS
         self.assertTrue(all(getattr(cfg, n) is not None for n in names_))   # as shipped: set, PROVISIONAL
         text = str(self._refused(dict(GOOD, validation={"case": "magic"})))
-        self.assertIn("cantilever_plastic_large_deflection (PENDING: menu path; tolerances PROVISIONAL)", text)
-        self.assertEqual(text.count("PENDING"), 1)                          # no other case is marked
+        self.assertIn("cantilever_plastic_large_deflection (tolerances PROVISIONAL)", text)
+        self.assertNotIn("PENDING", text)                                   # refusal message: no stale claim
+        self.assertNotIn("menu path", text)
         with mock.patch.multiple(cfg, **{n: None for n in names_}):
-            self.assertIn("cantilever_plastic_large_deflection (PENDING: menu path; tolerances unset)",
+            self.assertIn("cantilever_plastic_large_deflection (tolerances unset)",
                           setup_config.available_cases_text())
+            self.assertNotIn("PENDING", setup_config.available_cases_text())
+            self.assertNotIn("menu path", setup_config.available_cases_text())
         with mock.patch.multiple(cfg, **{n: 0.01 for n in names_[:3]}, **{names_[3]: None}):     # one still unset
             self.assertIn("tolerances unset)", setup_config.available_cases_text())
         with mock.patch.multiple(cfg, **{n: 0.01 for n in names_}):
-            self.assertIn("(PENDING: menu path; tolerances PROVISIONAL)", setup_config.available_cases_text())
+            self.assertIn("(tolerances PROVISIONAL)", setup_config.available_cases_text())
 
     def test_an_existing_run_is_never_overwritten(self):
         setup_config.write_run_from_config(self.project, "r1", GOOD)

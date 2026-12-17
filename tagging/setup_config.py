@@ -100,11 +100,10 @@ PLASTIC_LD_TOLERANCE_CONSTANTS = (
 
 def available_cases_text() -> str:
     """The 'available' list of the refusal message. cantilever_plastic_large_deflection is always
-    marked PENDING: it has no menu path yet (INCOMPLETE, rulebook 4.2). The mark also says where the
-    tolerances stand: PROVISIONAL once all four constants are set, 'unset' while any is None (then the
+    marked with where its tolerances stand (it is tet-only, INCOMPLETE, rulebook 4.2). The mark says PROVISIONAL once all four constants are set, 'unset' while any is None (then the
     case can give no verdict; PREREG_2 amendment A10.2)."""
     unset = any(getattr(pipeline_config, name) is None for name in PLASTIC_LD_TOLERANCE_CONSTANTS)
-    mark = " (PENDING: menu path; tolerances " + ("unset" if unset else "PROVISIONAL") + ")"
+    mark = " (tolerances " + ("unset" if unset else "PROVISIONAL") + ")"
     gravity_mark = " (needs GRAVITY and no loads)"
     displacement_mark = " (needs one prescribed displacement, states its own delta, no loads)"
     return ", ".join(case + (mark if case == "cantilever_plastic_large_deflection"

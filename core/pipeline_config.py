@@ -419,6 +419,7 @@ control skips identity (ii) (no table value exists below yield)."""
 # consistency with the reference, not accuracy. Each value must still not exceed the discrimination
 # ceiling the validator computes at run time (at 250 N it does, so the validator is INCONCLUSIVE there).
 # STATUS: round-1 calibration ended INCONCLUSIVE (stop rule S8): the linear-twin d(sin) observable was wrong (sin versus theta); round 2 fixed the observable (theta); verification passed V1, V2, V3 on out-of-sample cells; tolerances are PROVISIONAL; the case is still without a menu path (INCOMPLETE, PENDING: menu path)
+# CURRENT (2026-12-17): the 'PENDING: menu path' above is dated; the case now has a menu path (guided setup, known-answer entry, tagging/setup_run.py). It stays tet-only with PROVISIONAL tolerances.
 # PROVISIONAL. Do not change these values by hand; a change needs a new pre-registered calibration.
 # PROVISIONAL: one platform (macOS arm64, CalculiX 2.23), one geometry.
 
