@@ -24,7 +24,7 @@ GIB = 1024 ** 3
 
 
 def assert_stop_format(case, text):
-    for needed in ("Measured", "Limit", "Options for the user", "(a)", "(b)", "Exit code 3: NOT SOLVED", "decision is the user"):
+    for needed in ("Measured", "Limit", "Options for the user", "(a)", "(b)", "Exit code 3: mesh NOT accepted.", "decision is the user"):
         case.assertIn(needed, text)
 
 

@@ -236,7 +236,8 @@ def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p,
             [f"choose another node target (--target-nodes) or element size (--size) "
              f"within the allowed range",
              f"no setting or flag of `fea mesh` accepts the nearest achievable mesh "
-             f"({nearest_n:,} nodes); only option (a) changes the outcome"]),
+             f"({nearest_n:,} nodes); only option (a) changes the outcome"],
+            step=policy.STEP_MESH),
         reason="target_unreachable",
     )
 
@@ -337,7 +338,8 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
              f"{needed_nodes:,} nodes would be needed, which {fits} the "
              f"{ceiling:,}-node ceiling for a {kind} run",
              "no setting or flag of `fea mesh` accepts a mesh that fails this check "
-             "(every element size, including --size, is checked)"]),
+             "(every element size, including --size, is checked)"],
+            step=policy.STEP_MESH),
         reason="thickness",
     )
 
@@ -450,7 +452,8 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                         f"{ceiling:,}-node ceiling (provisional)",
                         ["the node ceiling is fixed in the pipeline (provisional); no setting or flag of "
                          "`fea mesh` raises it",
-                         "use a coarser element size (`fea mesh --size <larger>`)"]),
+                         "use a coarser element size (`fea mesh --size <larger>`)"],
+                        step=policy.STEP_MESH),
                     reason="node_ceiling",
                 )
             nodes = build(round(size, 6))
@@ -463,7 +466,8 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
             iterations = len(history)
 
         # Step 6 (and the memory estimate), then step 7.
-        policy.check_nodes(nodes, "tet", kind, ram_bytes, command="`fea mesh`")
+        policy.check_nodes(nodes, "tet", kind, ram_bytes, command="`fea mesh`",
+                           step=policy.STEP_MESH)
         thickness_stop(measure.volume, measure.thinnest, final_size, kind, "tet")
         # Only here, with every check complete and passed, is the pending stop removed. Any
         # exception before this line (ResourceStop of another reason, PipelineError,
@@ -553,7 +557,8 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                     f"{ceiling:,}-node ceiling (provisional)",
                     ["the node ceiling is fixed in the pipeline (provisional); no setting or flag of "
                      "`fea mesh` raises it",
-                     "use a coarser element size (`fea mesh --size <larger>`)"]),
+                     "use a coarser element size (`fea mesh --size <larger>`)"],
+                    step=policy.STEP_MESH),
                 reason="node_ceiling",
             )
         final_size, history, note = size, [(1, size, nodes_for(size))], "size given by the caller"
@@ -566,7 +571,8 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
     divisions = hex_divisions_for_size(final_size, axial, la, lb)
     predicted = hex_node_count(*divisions)
     # Guard BEFORE meshing: the count is exact for a structured mesh.
-    policy.check_nodes(predicted, "hex", kind, ram_bytes, command="`fea mesh`")
+    policy.check_nodes(predicted, "hex", kind, ram_bytes, command="`fea mesh`",
+                       step=policy.STEP_MESH)
     thickness_stop(measure.volume, thinnest, final_size, kind, "hex")
 
     stats = build_hex(divisions[0], divisions[1], divisions[2],

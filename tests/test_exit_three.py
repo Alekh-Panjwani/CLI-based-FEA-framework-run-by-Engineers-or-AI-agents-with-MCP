@@ -26,8 +26,8 @@ from tests import _project_builder as beam
 GIB = 1024 ** 3
 
 
-def assert_stop_format(case, text):
-    for needed in ("Measured", "Limit", "Options for the user", "(a)", "(b)", "Exit code 3: NOT SOLVED", "decision is the user"):
+def assert_stop_format(case, text, footer="Exit code 3: NOT SOLVED"):
+    for needed in ("Measured", "Limit", "Options for the user", "(a)", "(b)", footer, "decision is the user"):
         case.assertIn(needed, text)
 
 
@@ -103,7 +103,7 @@ class CommandExitTests(unittest.TestCase):
             with mock.patch.object(policy, "NODE_CEILING_LINEAR", 5_000):
                 code, err = mesh_cli_code([str(project), "r1"])         # target 20,000 nodes
             self.assertEqual(code, 3, err)
-            assert_stop_format(self, err)
+            assert_stop_format(self, err, "Exit code 3: mesh NOT accepted.")
 
     def test_memory_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,7 +120,7 @@ class CommandExitTests(unittest.TestCase):
             code, err = mesh_cli_code([str(project), "r1", "--size", "15"])
             self.assertEqual(code, 3, err)
             self.assertIn("THICKNESS CHECK", err)
-            assert_stop_format(self, err)
+            assert_stop_format(self, err, "Exit code 3: mesh NOT accepted.")
 
     def test_convergence_command_exits_three_for_a_resource_stop(self):
         from tools import convergence

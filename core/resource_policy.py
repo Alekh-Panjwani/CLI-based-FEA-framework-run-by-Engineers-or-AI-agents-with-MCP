@@ -160,17 +160,29 @@ def override_command(project_dir, run_name: str, reason: str) -> str | None:
     return f"./fea run {quoted(project_dir.name)} {quoted(run_name)} --accept-resource-risk {reason}"
 
 
-def stop_message(headline: str, measured: str, limit: str, options: list[str]) -> str:
+STEP_RUN = "run"    # default: the stop belongs to a solve ("NOT SOLVED")
+STEP_MESH = "mesh"  # the `fea mesh` command: nothing was solved, the mesh was not accepted
+
+
+def stop_message(headline: str, measured: str, limit: str, options: list[str],
+                 step: str = STEP_RUN) -> str:
     """The one format of every exit-3 message: the cause, the measured and the
     limiting value, the choices the user is asked to make, and the rule that
-    nothing continues or is retried until the user answers."""
+    nothing continues or is retried until the user answers.
+
+    step: STEP_RUN (default, text unchanged) or STEP_MESH, whose footer says the mesh was
+    not accepted. Both footers start with "\n  Exit code 3" (the stored mesh stop text is
+    cut at that prefix)."""
+    if step not in (STEP_RUN, STEP_MESH):
+        raise ValueError(f"unknown stop step {step!r}")
+    verdict = "mesh NOT accepted." if step == STEP_MESH else "NOT SOLVED."
     lettered = "\n".join(f"    ({chr(ord('a') + i)}) {text}" for i, text in enumerate(options))
     return (
         f"{headline}\n"
         f"  Measured : {measured}\n"
         f"  Limit    : {limit}\n"
         f"  Options for the user:\n{lettered}\n"
-        f"  Exit code 3: NOT SOLVED. The decision is the user's. An operator (human or AI) "
+        f"  Exit code 3: {verdict} The decision is the user's. An operator (human or AI) "
         f"must report this stop to the user and must not retry, change a limit or add an "
         f"override until the user has decided."
     )
@@ -360,7 +372,8 @@ class Preflight:
 def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None,
                 what: str = "The mesh", accepted: tuple = (),
                 project_dir=None, run_name: str | None = None,
-                offer_override: bool = False, command: str | None = None) -> Preflight:
+                offer_override: bool = False, command: str | None = None,
+                step: str = STEP_RUN) -> Preflight:
     """Refuse a node count above the ceiling or above the memory budget.
 
     Args:
@@ -373,6 +386,9 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
         command: the command of the caller when offer_override is False, as the user types it
             (for example `fea mesh`); the stop then says that no setting or flag OF THAT COMMAND
             changes the limit. None makes no claim about any command.
+        step: STEP_RUN (default) or STEP_MESH. STEP_MESH is passed only by `fea mesh`: the
+            headline says "NOT accepted for solving", the footer says the mesh was not accepted,
+            and for a hex mesh option (b) names a larger --size. Default texts are unchanged.
         mesher: 'tet' or 'hex'.
         kind: KIND_LINEAR or KIND_NONLINEAR.
         ram_bytes: installed RAM (read from the machine when None).
@@ -399,6 +415,10 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
               "ram_bytes": ram, "budget_bytes": budget, "estimate_bytes": estimate}
     # What option (a) may say about overrides when offer_override is False: only what is true of
     # the named command, and nothing when no command is named (hard rule 13).
+    mesh_step = step == STEP_MESH
+    verdict = "NOT accepted for solving" if mesh_step else "NOT solved"
+    coarser = ("use a coarser element size (`fea mesh --size <larger>`)"
+               if mesh_step and mesher == "hex" else "use a coarser mesh or a smaller model")
     scope = f" of {command}" if command else ""
     no_flag = f"; no setting or flag{scope} " if command else ""
 
@@ -419,23 +439,24 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
     if nodes > ceiling and "node_ceiling" not in accepted:
         raise ResourceStop(
             stop_message(
-                f"NODE CEILING EXCEEDED. {what} is NOT solved.",
+                f"NODE CEILING EXCEEDED. {what} is {verdict}.",
                 f"{nodes:,} nodes ({mesher}, {kind} run)",
                 f"{ceiling:,}-node ceiling (provisional)",
                 [("the node ceiling is fixed in the pipeline (provisional); no setting changes it"
                   if offer_override else
                   "the node ceiling is fixed in the pipeline (provisional)"
                   + (no_flag + "raises it" if command else "")),
-                 "use a coarser mesh or a smaller model"]
+                 coarser]
                 + option_c("node_ceiling",
                            "solve anyway, this one run only, at the risk of swapping to disk, "
-                           "running very slowly or crashing")),
+                           "running very slowly or crashing"),
+                step=step),
             reason="node_ceiling", detail=detail,
         )
     if estimate > budget and "memory_budget" not in accepted:
         raise ResourceStop(
             stop_message(
-                f"MEMORY BUDGET EXCEEDED. {what} is NOT solved, so that the machine "
+                f"MEMORY BUDGET EXCEEDED. {what} is {verdict}, so that the machine "
                 f"never swaps.",
                 f"{nodes:,} nodes ({mesher}); estimated {estimate / GIB:.2f} GiB",
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
@@ -443,9 +464,10 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 ["use a machine with more RAM (the budget fraction is fixed in the pipeline"
                  + ("; no setting changes it)" if offer_override else
                     (no_flag + "changes it)" if command else ")")),
-                 "use a coarser mesh or a smaller model"]
+                 coarser]
                 + option_c("memory_budget",
-                           "solve anyway, this one run only, at the risk of swapping or a crash")),
+                           "solve anyway, this one run only, at the risk of swapping or a crash"),
+                step=step),
             reason="memory_budget", detail=detail,
         )
     return Preflight(kind=kind, nodes=int(nodes), mesher=mesher, ceiling=ceiling,
