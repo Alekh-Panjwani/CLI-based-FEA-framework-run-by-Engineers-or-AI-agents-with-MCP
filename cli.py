@@ -596,6 +596,18 @@ def _copy_run_edits(options: dict, text: str,
     return text, changes
 
 
+def _copied_mesh_line(new_run_dir: Path) -> str:
+    """One truthful line about a copied mesh: a copied sizing stop still refuses the run."""
+    from meshing import mesh_run_state
+    status = mesh_run_state.mesh_status(new_run_dir)
+    if status.state == mesh_run_state.STOPPED:
+        return ("  mesh: copied, but STOPPED by a sizing check - `fea run` will refuse it "
+                "until a mesh that passes is built (fea mesh).")
+    if status.state == mesh_run_state.CANNOT_CHECK:
+        return "  mesh: copied, but its state cannot be checked - see `fea mesh`."
+    return "  mesh: copied - ready to run an analysis."
+
+
 def _write_new_run_config(path: Path, text: str) -> None:
     # WINDOWS-UNTESTED [W-044]: writing the bytes of text.encode("utf-8") keeps every "\n" as "\n", where write_text() would translate it to "\r\n" on Windows (inferred from the documented text-mode behaviour, not run) | RISK: LOW | VERIFY: on a real Windows machine create a run from a config and copy a run (terminal and menu), then check run_config.py has no "\r" byte, and that `fea edit-run` on it removes the ANALYSIS trailer and leaves LF endings
     path.write_bytes(text.encode("utf-8"))
@@ -687,7 +699,7 @@ def copy_run_command(project: str, args: list[str]) -> int:
         return 1
 
     print(f"\n  Created run '{new_name}' in project '{project}': {result.new_run_dir}")
-    print("  mesh: copied - ready to run an analysis." if keep_mesh
+    print(_copied_mesh_line(result.new_run_dir) if keep_mesh
           else "  mesh: none (build one via Mesh)")
     print()
     return 0
@@ -2547,7 +2559,7 @@ def _copy_run_menu(project: str) -> None:
 
     print(f"\n  Created '{new_name}'.")
     if keep_mesh:
-        print("  Mesh copied - ready to run an analysis.")
+        print(_copied_mesh_line(result.new_run_dir).replace("mesh: ", "Mesh ", 1))
         print()
         return
 

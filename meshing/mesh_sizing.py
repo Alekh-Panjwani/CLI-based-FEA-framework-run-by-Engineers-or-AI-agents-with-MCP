@@ -206,7 +206,7 @@ _UNREACHABLE_DISK_NOTE = {
     "tet": "The mesh on disk is the LAST one built; `fea run` refuses it until a mesh "
            "that passes the checks is built.",
     "hex": "No hex mesh was built by this command; a mesh built earlier, if any, is "
-           "unchanged and is what `fea run` will solve.",
+           "left unchanged, and `fea run` checks it as usual.",
 }
 
 
@@ -304,7 +304,7 @@ _THICKNESS_DISK_NOTE = {
     "tet": "The rejected mesh is on disk and `fea run` refuses it until a mesh that "
            "passes the checks is built.",
     "hex": "No hex mesh was built by this command; a mesh built earlier, if any, is "
-           "unchanged and is what `fea run` will solve.",
+           "left unchanged, and `fea run` checks it as usual.",
 }
 
 
@@ -436,7 +436,6 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
             return nodes
     ceiling = policy.node_ceiling(kind)
 
-    recorded = False
     try:
         if size is not None:
             if size <= 0:
@@ -466,6 +465,11 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
         # Step 6 (and the memory estimate), then step 7.
         policy.check_nodes(nodes, "tet", kind, ram_bytes)
         thickness_stop(measure.volume, measure.thinnest, final_size, kind, "tet")
+        # Only here, with every check complete and passed, is the pending stop removed. Any
+        # exception before this line (ResourceStop of another reason, PipelineError,
+        # KeyboardInterrupt, a failing set_stop) leaves the mesh refused (hard rule 13).
+        if built and gated_run_dir is not None:
+            mesh_run_state.clear_stop(gated_run_dir)
         return SizingResult(size=final_size, nodes=nodes, iterations=iterations, kind=kind,
                             mesher="tet", thinnest=measure.thinnest, volume=measure.volume,
                             elements_across=measure.thinnest / final_size, history=history, note=note)
@@ -473,11 +477,7 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
         if built and exc.reason in ("thickness", "target_unreachable"):
             mesh_run_state.set_stop(gated_run_dir, exc.reason,
                                     str(exc).split("\n  Exit code 3")[0])
-            recorded = True
         raise
-    finally:
-        if built and gated_run_dir is not None and not recorded:
-            mesh_run_state.clear_stop(gated_run_dir)
 
 
 def hex_geometry(step_path: Path) -> dict:

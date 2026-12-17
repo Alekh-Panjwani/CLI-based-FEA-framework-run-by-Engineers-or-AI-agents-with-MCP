@@ -48,7 +48,8 @@ class UnreachableTextTests(unittest.TestCase):
         text = self._stop("hex")
         self.assertNotIn("LAST one built", text)
         self.assertIn("No hex mesh was built by this command", text)
-        self.assertIn("unchanged and is what `fea run` will solve", text)
+        self.assertIn("left unchanged, and `fea run` checks it as usual", text)
+        self.assertNotIn("will solve", text)
 
 
 class ThicknessSizeRoundingTests(unittest.TestCase):

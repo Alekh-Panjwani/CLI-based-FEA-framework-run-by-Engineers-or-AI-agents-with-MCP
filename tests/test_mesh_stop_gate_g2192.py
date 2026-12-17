@@ -204,12 +204,67 @@ class HexNotGatedTests(unittest.TestCase):
             sizing.size_hex_mesh(project, "r1", target_nodes=7_000, ram_bytes=8 * GIB)
             before = run_layout.mesh_file(run_dir).read_bytes()
             text = self._hex_stop(project)
-            self.assertIn("unchanged and is what `fea run` will solve", text)
+            self.assertIn("left unchanged, and `fea run` checks it as usual", text)
+            self.assertNotIn("will solve", text)
             self.assertEqual(run_layout.mesh_file(run_dir).read_bytes(), before)
             self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.CURRENT)
             with self.assertRaises(PipelineError) as ctx:
                 _run(project)
             self.assertEqual(str(ctx.exception), STUB)
+
+
+class RoundTwoTests(unittest.TestCase):
+    def _interrupted_check(self, exc):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            with mock.patch.object(policy, "check_nodes", side_effect=exc), mock.patch("sys.stdout"):
+                with self.assertRaises(type(exc)):
+                    sizing.size_tet_mesh(project, "r1", size=8.0, ram_bytes=8 * GIB)
+            self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.STOPPED)
+            with self.assertRaises(policy.ResourceStop) as ctx:
+                _run(project)
+            self.assertEqual(ctx.exception.reason, "mesh_stopped")
+
+    def test_c1_pipeline_error_in_checks_leaves_mesh_refused(self):
+        self._interrupted_check(PipelineError("check failed"))
+
+    def test_c1_keyboard_interrupt_in_checks_leaves_mesh_refused(self):
+        self._interrupted_check(KeyboardInterrupt())
+
+    def test_c1_failing_set_stop_leaves_mesh_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            with mock.patch.object(mesh_run_state, "set_stop", side_effect=OSError("disk")), \
+                    mock.patch("sys.stdout"):
+                with self.assertRaises(OSError):
+                    sizing.size_tet_mesh(project, "r1", size=15.0, ram_bytes=8 * GIB)
+            with self.assertRaises(policy.ResourceStop) as ctx:
+                _run(project)
+            self.assertEqual(ctx.exception.reason, "mesh_stopped")
+
+    def test_c2_tet_stop_then_hex_stop_then_run_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            _stop_tet(project)
+            with mock.patch("sys.stdout"):
+                with self.assertRaises(policy.ResourceStop):
+                    sizing.size_hex_mesh(project, "r1", size=15.0, ram_bytes=8 * GIB)
+            with self.assertRaises(policy.ResourceStop) as ctx:
+                _run(project)
+            self.assertEqual(ctx.exception.reason, "mesh_stopped")
+
+    def test_m5_copy_run_line_is_truthful_for_a_stopped_copy(self):
+        import cli
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
+            copy_run.copy_run_files(project, "r1", "ok", keep_mesh=True)
+            self.assertIn("ready to run", cli._copied_mesh_line(run_layout.run_root(project, "ok")))
+            _stop_tet(project)
+            copy_run.copy_run_files(project, "r1", "r2", keep_mesh=True)
+            line = cli._copied_mesh_line(run_layout.run_root(project, "r2"))
+            self.assertIn("STOPPED", line)
+            self.assertNotIn("ready to run", line)
 
 
 class CliTests(unittest.TestCase):
