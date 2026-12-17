@@ -409,8 +409,10 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"NODE CEILING EXCEEDED. {what} is NOT solved.",
                 f"{nodes:,} nodes ({mesher}, {kind} run)",
                 f"{ceiling:,}-node ceiling (provisional)",
-                ["the node ceiling is fixed in the pipeline (provisional); no setting or "
-                 "flag raises it",
+                [("the node ceiling is fixed in the pipeline (provisional); no setting changes it"
+                  if offer_override else
+                  "the node ceiling is fixed in the pipeline (provisional); no setting or "
+                  "flag raises it"),
                  "accept a coarser mesh or a smaller model knowingly"]
                 + option_c("node_ceiling",
                            "solve anyway, this one run only, at the risk of swapping to disk, "
@@ -426,7 +428,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",
                 ["use a machine with more RAM (the budget fraction is fixed in the pipeline; "
-                 "no setting or flag changes it)",
+                 + ("no setting changes it)" if offer_override else "no setting or flag changes it)"),
                  "accept a coarser mesh knowingly"]
                 + option_c("memory_budget",
                            "solve anyway, this one run only, at the risk of swapping or a crash")),

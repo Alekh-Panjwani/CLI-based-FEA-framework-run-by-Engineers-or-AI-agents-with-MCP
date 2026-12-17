@@ -222,9 +222,9 @@ def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p) 
             f"nearest achievable {nearest_n:,} nodes at {nearest_h:g} mm "
             f"(measured: {steps}); size needed for the target: {need}",
             f"{target_nodes:,}-node target, size within [{floor:g}, {max_size:g}] mm",
-            ["raise the budget: approve a node count near the nearest achievable one",
-             f"accept the nearest achievable mesh ({nearest_n:,} nodes) knowingly, or "
-             f"choose another target or element size with --size"]),
+            [f"choose another node target (--target-nodes) or element size (--size) "
+             f"within the allowed range",
+             f"accept the nearest achievable mesh ({nearest_n:,} nodes) knowingly"]),
         reason="target_unreachable",
     )
 

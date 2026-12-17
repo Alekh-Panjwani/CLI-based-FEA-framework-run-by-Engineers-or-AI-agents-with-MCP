@@ -3452,7 +3452,7 @@ fea - FEA pipeline
                                ones as entity numbers), so a first run needs no window
   fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]
                                headless mesh of a run (sizing procedure, tet by
-                               default); prints one line; exit 3 = the user decides
+                               default); prints one line; exit 3 = resource stop
   fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
   fea check <project> [run]    solver determinism self-test
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run

@@ -246,7 +246,8 @@ class NoFalseMechanismTests(unittest.TestCase):
                 text, exc = stop_text(reason, mesher=mesher)
                 for bad in BAD_ADVICE + ("larger fraction",):
                     self.assertNotIn(bad, text)
-                self.assertIn(NO_SETTING, text)
+                self.assertIn("no setting changes it", text)       # G2.17.2.a: run path offers (c)
+                self.assertNotIn(NO_SETTING, text)
                 self.assertIn(f"({mesher}" if reason == "node_ceiling" else f"({mesher})", text)
                 self.assertIn("solve anyway", text)               # run path keeps option (c)
                 self.assertEqual(exc.reason, reason)
@@ -320,7 +321,8 @@ class PredictedStopsOfferNoOverrideTests(unittest.TestCase):
             text = str(ctx.exception)
             self.assertIn("solve anyway", text)
             self.assertIn("--accept-resource-risk node_ceiling", text)
-            self.assertIn(NO_SETTING, text)
+            self.assertIn("no setting changes it", text)       # G2.17.2.a
+            self.assertNotIn(NO_SETTING, text)
 
     def test_run_py_preflight_outside_projects_folder_keeps_option_c_without_command(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -20,7 +20,7 @@ Exit codes
        equilibrium, yield or symmetry check)
     3  RESOURCE STOP: the resource policy (core/resource_policy.py) refused to
        solve (node ceiling, memory budget) or terminated the solver (time
-       limit); the run is incomplete and the user decides
+       limit); the run is incomplete
 
 Usage
 -----
@@ -411,7 +411,7 @@ def _run_core(
     # The guard (core/resource_policy.py): read the installed RAM, compute the
     # solver budget, count the nodes of the BUILT mesh, and refuse to solve above
     # the node ceiling or the memory estimate. A refusal is a ResourceStop (exit
-    # code 3: a clean stop; the user decides), never a crash and never a result.
+    # code 3: a clean stop), never a crash and never a result.
     preflight = resource_policy.preflight_for_run(run_dir, analysis_options,
                                                   accepted=rec.get("_accepted", ()),
                                                   project_dir=project_dir, run_name=run_name)
