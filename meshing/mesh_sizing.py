@@ -463,7 +463,7 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
             iterations = len(history)
 
         # Step 6 (and the memory estimate), then step 7.
-        policy.check_nodes(nodes, "tet", kind, ram_bytes)
+        policy.check_nodes(nodes, "tet", kind, ram_bytes, command="`fea mesh`")
         thickness_stop(measure.volume, measure.thinnest, final_size, kind, "tet")
         # Only here, with every check complete and passed, is the pending stop removed. Any
         # exception before this line (ResourceStop of another reason, PipelineError,
@@ -566,7 +566,7 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
     divisions = hex_divisions_for_size(final_size, axial, la, lb)
     predicted = hex_node_count(*divisions)
     # Guard BEFORE meshing: the count is exact for a structured mesh.
-    policy.check_nodes(predicted, "hex", kind, ram_bytes)
+    policy.check_nodes(predicted, "hex", kind, ram_bytes, command="`fea mesh`")
     thickness_stop(measure.volume, thinnest, final_size, kind, "hex")
 
     stats = build_hex(divisions[0], divisions[1], divisions[2],

@@ -184,10 +184,17 @@ BAD_ADVICE = ("resource_policy.py", ".py", "edit ", "in the code", "approve a")
 NO_SETTING = "no setting or flag"
 
 
-def _no_false_mechanism(case, text):
+def _no_false_mechanism(case, text, scoped=None):
+    """scoped None: other stops (RAM, time limit) keep the plain phrase; True: a check_nodes
+    caller names its command (G2.14.2.a); False: check_nodes with no command, no claim."""
     for bad in BAD_ADVICE:
         case.assertNotIn(bad, text)
-    case.assertIn(NO_SETTING, text)
+    if scoped is None:
+        case.assertIn(NO_SETTING, text)
+    elif scoped:
+        case.assertIn(NO_SETTING + " of `fea ", text)
+    else:
+        case.assertNotIn(NO_SETTING, text)
 
 
 def _solver_stop(reason):
@@ -254,12 +261,12 @@ class NoFalseMechanismTests(unittest.TestCase):
 
 
 class PredictedStopsOfferNoOverrideTests(unittest.TestCase):
-    def _assert_no_override(self, text):
+    def _assert_no_override(self, text, scoped=True):
         text = text.split("=\n")[-1]                  # drop the CLI banner and any warning noise
         self.assertNotIn("solve anyway", text)
         self.assertNotIn("override is recorded", text)
         self.assertNotIn("--accept-resource-risk", text)
-        _no_false_mechanism(self, text)
+        _no_false_mechanism(self, text, scoped)
         self.assertIn("(a)", text)
         self.assertIn("(b)", text)
         self.assertNotIn("(c)", text)
@@ -272,7 +279,7 @@ class PredictedStopsOfferNoOverrideTests(unittest.TestCase):
                     with self.assertRaises(policy.ResourceStop) as ctx:
                         policy.check_nodes(kwargs["nodes"], mesher, "linear", kwargs["ram"],
                                            what="A mesh of 2 mm (predicted)")
-                self._assert_no_override(str(ctx.exception))
+                self._assert_no_override(str(ctx.exception), scoped=False)   # no command passed
 
     def _project(self, tmp):
         project = beam.make_project(Path(tmp))

@@ -819,7 +819,8 @@ def run_convergence_study(
             predicted = resource_policy.predicted_nodes_from_base(base_nodes, base_size, size)
             try:
                 resource_policy.check_nodes(int(predicted), "tet", guard_kind,
-                                            what=f"A mesh of {size:g} mm (predicted)")
+                                            what=f"A mesh of {size:g} mm (predicted)",
+                                            command="`fea converge`")
             except resource_policy.ResourceStop as exc:
                 failed.append({"element_size": size, "run_name": "(not created)",
                                "exit_code": resource_policy.EXIT_CODE_RESOURCE_STOP,

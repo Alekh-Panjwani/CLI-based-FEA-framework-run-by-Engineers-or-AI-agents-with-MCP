@@ -360,7 +360,7 @@ class Preflight:
 def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None,
                 what: str = "The mesh", accepted: tuple = (),
                 project_dir=None, run_name: str | None = None,
-                offer_override: bool = False) -> Preflight:
+                offer_override: bool = False, command: str | None = None) -> Preflight:
     """Refuse a node count above the ceiling or above the memory budget.
 
     Args:
@@ -370,6 +370,9 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
         offer_override: True only for the caller that can apply an override (run.py's
             preflight_for_run). Predicted-size callers leave it False: their stop shows no
             solve-anyway option, because nothing there can accept it.
+        command: the command of the caller when offer_override is False, as the user types it
+            (for example `fea mesh`); the stop then says that no setting or flag OF THAT COMMAND
+            changes the limit. None makes no claim about any command.
         mesher: 'tet' or 'hex'.
         kind: KIND_LINEAR or KIND_NONLINEAR.
         ram_bytes: installed RAM (read from the machine when None).
@@ -394,6 +397,11 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                             f"Only {', '.join(OVERRIDABLE_REASONS)} can.")
     detail = {"nodes": int(nodes), "mesher": mesher, "kind": kind, "ceiling": ceiling,
               "ram_bytes": ram, "budget_bytes": budget, "estimate_bytes": estimate}
+    # What option (a) may say about overrides when offer_override is False: only what is true of
+    # the named command, and nothing when no command is named (hard rule 13).
+    scope = f" of {command}" if command else ""
+    no_flag = f"; no setting or flag{scope} " if command else ""
+
     def option_c(reason: str, text: str) -> list[str]:
         if not offer_override:
             return []
@@ -416,8 +424,8 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{ceiling:,}-node ceiling (provisional)",
                 [("the node ceiling is fixed in the pipeline (provisional); no setting changes it"
                   if offer_override else
-                  "the node ceiling is fixed in the pipeline (provisional); no setting or "
-                  "flag raises it"),
+                  "the node ceiling is fixed in the pipeline (provisional)"
+                  + (no_flag + "raises it" if command else "")),
                  "use a coarser mesh or a smaller model"]
                 + option_c("node_ceiling",
                            "solve anyway, this one run only, at the risk of swapping to disk, "
@@ -432,8 +440,9 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{nodes:,} nodes ({mesher}); estimated {estimate / GIB:.2f} GiB",
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",
-                ["use a machine with more RAM (the budget fraction is fixed in the pipeline; "
-                 + ("no setting changes it)" if offer_override else "no setting or flag changes it)"),
+                ["use a machine with more RAM (the budget fraction is fixed in the pipeline"
+                 + ("; no setting changes it)" if offer_override else
+                    (no_flag + "changes it)" if command else ")")),
                  "use a coarser mesh or a smaller model"]
                 + option_c("memory_budget",
                            "solve anyway, this one run only, at the risk of swapping or a crash")),

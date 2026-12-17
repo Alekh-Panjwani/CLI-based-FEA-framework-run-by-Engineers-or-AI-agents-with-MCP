@@ -78,7 +78,7 @@ class ConvergenceAndHelpTests(unittest.TestCase):
             self.assertIn("NODE CEILING EXCEEDED", reason)
             self.assertNotIn("solve anyway", reason)
             self.assertNotIn("--accept-resource-risk", reason)
-            self.assertIn("no setting or flag", reason)
+            self.assertIn("no setting or flag of `fea converge` raises it", reason)   # G2.14.2.a
 
     def test_p3_cli_help_mesh_line(self):
         src = Path(cli.__file__).read_text(encoding="utf-8")
@@ -131,7 +131,8 @@ class OptionAFlagTests(unittest.TestCase):
                 with self.assertRaises(policy.ResourceStop) as ctx:
                     policy.check_nodes(nodes, "tet", "linear", ram, offer_override=False)
             text = str(ctx.exception)
-            self.assertIn("no setting or flag", text)
+            self.assertNotIn("no setting or flag", text)      # G2.14.2.a: no command named, no claim
+            self.assertNotIn("no setting changes it", text)
             self.assertNotIn("solve anyway", text)
             self.assertNotIn("--accept-resource-risk", text)
 
