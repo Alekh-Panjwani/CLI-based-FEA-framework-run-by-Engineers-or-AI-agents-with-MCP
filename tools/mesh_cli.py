@@ -19,7 +19,7 @@ tags it names must be in the tag manifest, otherwise it refuses.
 
 Output: one line, "Mesh: element size <h> mm, <N> nodes, <k> iteration(s).".
 Exit codes: 0 built; 1 refusal or error; 3 stopped by the resource policy
-(a question for the user: too many nodes, too coarse, memory).
+(a resource stop: too many nodes, too coarse, memory).
 No prompts and no window: usable by an agent.
 """
 

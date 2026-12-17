@@ -852,8 +852,8 @@ def run_convergence_study(
                            "reason": str(exc)})
             print(f"  STOPPED (resource policy: {exc.reason})")
             if exc.reason in ("time_limit", "memory_exceeded"):
-                # A solve that ran out of time or memory is the user's decision:
-                # the remaining sizes are NOT started (exit 3: stop and ask).
+                # A solve that ran out of time or memory is a resource stop:
+                # the remaining sizes are NOT started (exit 3: resource stop).
                 print("  The study is stopped here: the remaining sizes were not started.")
                 break
             continue

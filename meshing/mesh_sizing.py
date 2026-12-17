@@ -18,7 +18,7 @@ The procedure, exactly:
      finer than t/8; at most five iterations.
   6. HARD STOP: a final mesh above the node ceiling, or above the memory budget,
      is not solved: ResourceStop (reason node_ceiling / memory_budget), which the
-     caller turns into a question for the user.
+     caller turns into a resource stop (exit 3).
   7. THICKNESS CHECK: at least two elements across the thinnest dimension
      (t / h >= 2); otherwise ResourceStop (reason thickness) naming the node
      count that would be needed and whether it fits the ceiling.
@@ -290,7 +290,7 @@ def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
 def thickness_stop(volume: float, thinnest: float, size: float, kind: str, mesher: str,
                    c: float = policy.SIZING_C) -> None:
     """Step 7: raise ResourceStop (reason 'thickness') if fewer than two elements
-    span the thinnest dimension. The message gives the choices the user is asked."""
+    span the thinnest dimension. The message lists the options."""
     across = thinnest / size
     if across >= policy.MIN_ELEMENTS_ACROSS:
         return
@@ -306,8 +306,9 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
             f"{across:.2f} elements across",
             f"at least {policy.MIN_ELEMENTS_ACROSS} elements across (element size "
             f"{needed_size:g} mm or finer)",
-            [f"raise the budget: about {needed_nodes:,} nodes would be needed, which "
-             f"{fits} the {ceiling:,}-node ceiling for a {kind} run",
+            [f"mesh finer with `fea mesh --size {needed_size:g}` (or smaller): about "
+             f"{needed_nodes:,} nodes would be needed, which {fits} the "
+             f"{ceiling:,}-node ceiling for a {kind} run",
              "accept the coarse mesh knowingly"]),
         reason="thickness",
     )

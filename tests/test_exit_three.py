@@ -1,5 +1,5 @@
 """
-Exit code 3 (RESOURCE STOP: stop and ask the user) for every kind of stop, and
+Exit code 3 (RESOURCE STOP) for every kind of stop, and
 the shape of every exit-3 message: cause, measured and limiting values, the
 user's options, and "nothing continues". Each stop is forced for real or through
 the smallest possible mock.

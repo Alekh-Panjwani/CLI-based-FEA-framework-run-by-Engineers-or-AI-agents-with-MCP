@@ -215,7 +215,7 @@ def build_project(project_dir: Path, only: list[str] | None = None, echo=print,
 def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print,
               cell_set: str = "r1") -> dict[str, int]:
     """Build the mesh of every run at its own element size with the headless mesh command. A mesh the
-    resource policy refuses (exit 3, a question for the user, for example the node ceiling) is recorded
+    resource policy refuses (exit 3, a resource stop, for example the node ceiling) is recorded
     and the loop goes on; any other failure stops. Returns {run: exit code} for every run that was NOT
     meshed because of a stop."""
     from core import run_layout

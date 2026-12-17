@@ -81,7 +81,7 @@ class StopTests(unittest.TestCase):
             sizing.thickness_stop(V, T, 15.0, "linear", "tet")
         self.assertEqual(ctx.exception.reason, "thickness")
         text = str(ctx.exception)
-        self.assertIn("(a) raise the budget", text)
+        self.assertIn("(a) mesh finer with `fea mesh --size", text)
         self.assertIn("(b) accept the coarse mesh knowingly", text)
         self.assertIn("ceiling", text)
         self.assertIn("1.33 elements", text)

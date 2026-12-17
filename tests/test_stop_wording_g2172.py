@@ -137,3 +137,22 @@ class OptionAFlagTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThicknessStopTests(unittest.TestCase):
+    """P10 (POST-HOC): thickness stop option (a) names a real `fea mesh` action."""
+
+    def test_p10_option_a_names_the_real_size_option(self):
+        import tools.mesh_cli as mesh_cli
+        self.assertIn("--size", mesh_cli.build_parser().format_help())
+        for args, word in (((10000.0, 4.0, 3.0), "fits within"),
+                           ((5_000_000.0, 1.0, 5.0), "EXCEEDS")):
+            with self.assertRaises(policy.ResourceStop) as ctx:
+                sizing.thickness_stop(*args, "linear", "tet")
+            text = str(ctx.exception)
+            self.assertEqual(ctx.exception.reason, "thickness")
+            self.assertNotIn("raise the budget", text)
+            needed = args[1] / policy.MIN_ELEMENTS_ACROSS
+            self.assertIn(f"fea mesh --size {needed:g}", text)
+            self.assertIn(word, text)
+            self.assertIn("-node ceiling", text)
