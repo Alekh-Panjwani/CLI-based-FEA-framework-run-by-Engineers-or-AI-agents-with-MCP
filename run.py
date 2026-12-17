@@ -59,6 +59,29 @@ log = get_logger("run")
 # Configuration loading
 # --------------------------------------------------------------------------- #
 
+def mesh_stop_remedy(project: str, run_name: str, mesh_stop: dict) -> tuple[str, str, str]:
+    """(measured, limit, option (a)) of a `fea run` mesh_stopped message, taken from the stored
+    mesh stop text (the stop_message format: "Measured :", "Limit    :", "(a) ..." lines).
+
+    When any of the three lines cannot be read (older record, a pending sizing_unfinished
+    record, another format) the plain text is returned: it names no size (hard rule 13)."""
+    reason = mesh_stop["reason"]
+    found = {}
+    for line in mesh_stop["message"].splitlines():
+        for key, prefix in (("measured", "  Measured : "), ("limit", "  Limit    : "),
+                            ("a", "    (a) ")):
+            if line.startswith(prefix) and key not in found:
+                found[key] = line[len(prefix):].strip()
+    if len(found) == 3:
+        return (f"{found['measured']} (stop recorded by the mesh command: {reason})",
+                found["limit"],
+                f"as the mesh command's stop text says: {found['a']} "
+                f"(`fea mesh {project} {run_name}`)")
+    return (f"stop recorded by the mesh command: {reason}",
+            "a mesh that passes the sizing checks (thickness, reachable target)",
+            f"run `fea mesh {project} {run_name}` again to see the size it needs")
+
+
 def find_step_file(project_dir: Path) -> Path:
     geometry_dir = project_dir / "geometry"
     step_files = sorted(
@@ -369,17 +392,14 @@ def _run_core(
     # as the run's mesh; solving it would be a silent wrong result (hard rule 13). No override.
     mesh_stop = mesh_run_state.stop_of(mesh_state_record)
     if mesh_stop is not None:
+        measured, limit, option_a = mesh_stop_remedy(project_dir.name, run_name, mesh_stop)
         raise ResourceStop(
             resource_policy.stop_message(
                 f"MESH STOPPED: the mesh of {project_dir.name}/{run_name} was rejected "
                 f"when it was built ({mesh_stop['reason']}) and has not been replaced, so "
                 f"the run was NOT solved. {mesh_stop['message'].splitlines()[0]}",
-                f"stop recorded by the mesh command: {mesh_stop['reason']}",
-                "a mesh that passes the sizing checks (thickness, reachable target)",
-                [f"build a mesh that passes: `fea mesh {project_dir.name} {run_name} "
-                 f"--size <value>` or `--target-nodes <value>` (the stop text above "
-                 f"names the size needed)",
-                 "no setting or flag of `fea run` accepts this mesh"]),
+                measured, limit,
+                [option_a, "no setting or flag of `fea run` accepts this mesh"]),
             reason=resource_policy.REASON_MESH_STOPPED,
         )
     element_size = float(mesh_state_record["element_size"])
