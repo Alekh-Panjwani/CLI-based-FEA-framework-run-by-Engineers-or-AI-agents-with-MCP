@@ -284,7 +284,7 @@ def installed_ram_bytes() -> int:
         ) from exc
 
 
-def solver_budget_bytes(ram_bytes: int | None = None) -> int:
+def solver_budget_bytes(ram_bytes: int | None = None, step: str = STEP_RUN) -> int:
     """The solver memory budget: BUDGET_FRACTION of the installed RAM.
 
     Raises:
@@ -299,7 +299,8 @@ def solver_budget_bytes(ram_bytes: int | None = None) -> int:
                 f"at least {MINIMUM_RAM_BYTES / GIB:.0f} GiB",
                 ["move to a machine with enough memory (raise the budget)",
                  "the RAM minimum is fixed in the pipeline (provisional); no setting or "
-                 "flag lowers it"]),
+                 "flag lowers it"],
+                step=step),
             reason="ram_minimum",
         )
     return int(ram * BUDGET_FRACTION)
@@ -373,7 +374,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 what: str = "The mesh", accepted: tuple = (),
                 project_dir=None, run_name: str | None = None,
                 offer_override: bool = False, command: str | None = None,
-                step: str = STEP_RUN) -> Preflight:
+                step: str = STEP_RUN, size_given: bool | None = None) -> Preflight:
     """Refuse a node count above the ceiling or above the memory budget.
 
     Args:
@@ -389,6 +390,9 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
         step: STEP_RUN (default) or STEP_MESH. STEP_MESH is passed only by `fea mesh`: the
             headline says "NOT accepted for solving", the footer says the mesh was not accepted,
             and for a hex mesh option (b) names a larger --size. Default texts are unchanged.
+        size_given: only with STEP_MESH. True: the user typed --size, so option (b) names a larger
+            --size. False: the pipeline chose the size from the node target, so (b) names a lower
+            --target-nodes. None: the old text (hex names --size, tet the generic phrase).
         mesher: 'tet' or 'hex'.
         kind: KIND_LINEAR or KIND_NONLINEAR.
         ram_bytes: installed RAM (read from the machine when None).
@@ -403,7 +407,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
             budget. Never solves, never guesses; the message says what to ask.
     """
     ram = installed_ram_bytes() if ram_bytes is None else int(ram_bytes)
-    budget = solver_budget_bytes(ram)
+    budget = solver_budget_bytes(ram, step)
     ceiling = node_ceiling(kind)
     estimate = memory_estimate_bytes(nodes, mesher)
     accepted = tuple(accepted)
@@ -417,8 +421,12 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
     # the named command, and nothing when no command is named (hard rule 13).
     mesh_step = step == STEP_MESH
     verdict = "NOT accepted for solving" if mesh_step else "NOT solved"
-    coarser = ("use a coarser element size (`fea mesh --size <larger>`)"
-               if mesh_step and mesher == "hex" else "use a coarser mesh or a smaller model")
+    if mesh_step and size_given is False:
+        coarser = "use a lower node target (`fea mesh --target-nodes <lower>`)"
+    elif mesh_step and (size_given is True or mesher == "hex"):
+        coarser = "use a coarser element size (`fea mesh --size <larger>`)"
+    else:
+        coarser = "use a coarser mesh or a smaller model"
     scope = f" of {command}" if command else ""
     no_flag = f"; no setting or flag{scope} " if command else ""
 
