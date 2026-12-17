@@ -131,6 +131,31 @@ the user, or a time/memory stop). Distinct from 1 (error) and 2 (untrusted
 result)."""
 
 
+def override_command(project_dir, run_name: str, reason: str) -> str | None:
+    """The command a USER types to accept one overridable stop for one run, or None.
+
+    None when the project is not directly under the workspace projects folder (the
+    `fea` command takes a project NAME and rebuilds the path, so any other location
+    would print a command that fails) or when a name is empty: no placeholder is ever
+    printed. Names with spaces are double-quoted.
+    """
+    from core import workspace
+
+    if not project_dir or not run_name:
+        return None
+    project_dir = Path(project_dir)
+    if project_dir.resolve().parent != workspace.projects_dir().resolve() or not project_dir.name:
+        return None
+
+    def quoted(text: str) -> str:
+        return f'"{text}"' if any(c.isspace() for c in text) else text
+
+    # WINDOWS-UNTESTED [W-001]: "./fea" is the macOS/Linux launcher form; on Windows the
+    # launcher is fea.bat | RISK: LOW | VERIFY: the printed command form must be the one a
+    # Windows user types (not checked: fea.bat not read)
+    return f"./fea run {quoted(project_dir.name)} {quoted(run_name)} --accept-resource-risk {reason}"
+
+
 def stop_message(headline: str, measured: str, limit: str, options: list[str]) -> str:
     """The one format of every exit-3 message: the cause, the measured and the
     limiting value, the choices the user is asked to make, and the rule that
@@ -141,8 +166,9 @@ def stop_message(headline: str, measured: str, limit: str, options: list[str]) -
         f"  Measured : {measured}\n"
         f"  Limit    : {limit}\n"
         f"  Options for the user:\n{lettered}\n"
-        f"  Exit code 3: STOP AND ASK THE USER. Nothing is solved, retried or continued "
-        f"until the user answers."
+        f"  Exit code 3: NOT SOLVED. The decision is the user's. An operator (human or AI) "
+        f"must report this stop to the user and must not retry, change a limit or add an "
+        f"override until the user has decided."
     )
 
 
@@ -327,11 +353,14 @@ class Preflight:
 
 
 def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None,
-                what: str = "The mesh", accepted: tuple = ()) -> Preflight:
+                what: str = "The mesh", accepted: tuple = (),
+                project_dir=None, run_name: str | None = None) -> Preflight:
     """Refuse a node count above the ceiling or above the memory budget.
 
     Args:
         nodes: node count (actual, or predicted for a size not yet built).
+        project_dir, run_name: only the caller that knows them (run.py) passes them; they
+            put the user's override command into option (c). Without them no command is shown.
         mesher: 'tet' or 'hex'.
         kind: KIND_LINEAR or KIND_NONLINEAR.
         ram_bytes: installed RAM (read from the machine when None).
@@ -356,6 +385,11 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                             f"Only {', '.join(OVERRIDABLE_REASONS)} can.")
     detail = {"nodes": int(nodes), "mesher": mesher, "kind": kind, "ceiling": ceiling,
               "ram_bytes": ram, "budget_bytes": budget, "estimate_bytes": estimate}
+    def option_c(reason: str, text: str) -> str:
+        command = override_command(project_dir, run_name, reason)
+        return f"{text} ({command}); the override is recorded" if command \
+            else f"{text}; the override is recorded"
+
     overrides = []
     if nodes > ceiling and "node_ceiling" in accepted:
         overrides.append(f"RESOURCE LIMIT OVERRIDDEN BY USER: node ceiling {nodes:,} nodes "
@@ -369,11 +403,12 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"NODE CEILING EXCEEDED. {what} is NOT solved.",
                 f"{nodes:,} nodes ({mesher}, {kind} run)",
                 f"{ceiling:,}-node ceiling (provisional)",
-                [f"raise the budget: approve a ceiling of at least {nodes:,} nodes "
-                 f"(core/resource_policy.py)",
+                [f"raise the budget: the user approves a ceiling of at least {nodes:,} nodes "
+                 f"(a user decision; the ceiling is provisional)",
                  "accept a coarser mesh or a smaller model knowingly",
-                 "solve anyway, this one run only (python run.py PROJECT RUN "
-                 "--accept-resource-risk node_ceiling); the override is recorded"]),
+                 option_c("node_ceiling",
+                          "solve anyway, this one run only, at the risk of swapping to disk, "
+                          "running very slowly or crashing")]),
             reason="node_ceiling", detail=detail,
         )
     if estimate > budget and "memory_budget" not in accepted:
@@ -386,9 +421,8 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{ram / GIB:.1f} GiB installed)",
                 ["raise the budget (a machine with more RAM, or a larger fraction of it)",
                  "accept a coarser mesh knowingly",
-                 "solve anyway, this one run only, at the risk of swapping or a crash "
-                 "(python run.py PROJECT RUN --accept-resource-risk memory_budget); "
-                 "the override is recorded"]),
+                 option_c("memory_budget",
+                          "solve anyway, this one run only, at the risk of swapping or a crash")]),
             reason="memory_budget", detail=detail,
         )
     return Preflight(kind=kind, nodes=int(nodes), mesher=mesher, ceiling=ceiling,
@@ -397,7 +431,8 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
 
 
 def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = None,
-                      accepted: tuple = ()) -> Preflight:
+                      accepted: tuple = (), project_dir=None,
+                      run_name: str | None = None) -> Preflight:
     """The preflight run.py calls before solving: count the BUILT mesh's nodes and
     apply check_nodes with the run's mesher type and analysis kind."""
     from meshing import mesh_run_state
@@ -407,7 +442,7 @@ def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = N
     mesher = state["mesher_type"] if state else "tet"
     nodes = count_mesh_nodes(run_layout.mesh_file(run_dir))
     return check_nodes(nodes, mesher, analysis_kind(analysis_options), ram_bytes,
-                       accepted=accepted)
+                       accepted=accepted, project_dir=project_dir, run_name=run_name)
 
 
 def predicted_nodes_from_size(volume_mm3: float, size_mm: float, c: float = SIZING_C) -> float:

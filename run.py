@@ -20,7 +20,7 @@ Exit codes
        equilibrium, yield or symmetry check)
     3  RESOURCE STOP: the resource policy (core/resource_policy.py) refused to
        solve (node ceiling, memory budget) or terminated the solver (time
-       limit); the run is incomplete and the user must be asked
+       limit); the run is incomplete and the user decides
 
 Usage
 -----
@@ -173,6 +173,14 @@ def run(
         except ResourceStop as exc:
             rec.update(exit_code=EXIT_CODE_RESOURCE_STOP, status=run_summary.STATUS_STOP,
                        reason=str(exc))
+            # What the stop knows is shown in the summary (same formats as a pass); a stop
+            # that carries no figures (ram_minimum, before meshing) stays "not reached".
+            nodes_known = exc.detail.get("nodes")
+            if nodes_known is not None:
+                rec.update(nodes=f"{int(nodes_known):,}",
+                           resource_check=f"STOPPED ({exc.reason}): {int(nodes_known):,} nodes "
+                                          f"({exc.detail.get('mesher', '?')}); not solved, "
+                                          f"see Reason")
             try:
                 stop_file.write_text(json.dumps({"reason": exc.reason, "detail": exc.detail},
                                                 indent=2) + "\n", encoding="utf-8")
@@ -403,9 +411,10 @@ def _run_core(
     # The guard (core/resource_policy.py): read the installed RAM, compute the
     # solver budget, count the nodes of the BUILT mesh, and refuse to solve above
     # the node ceiling or the memory estimate. A refusal is a ResourceStop (exit
-    # code 3: a clean stop that asks the user), never a crash and never a result.
+    # code 3: a clean stop; the user decides), never a crash and never a result.
     preflight = resource_policy.preflight_for_run(run_dir, analysis_options,
-                                                  accepted=rec.get("_accepted", ()))
+                                                  accepted=rec.get("_accepted", ()),
+                                                  project_dir=project_dir, run_name=run_name)
     log.stage(preflight.summary())
     print(f"  {preflight.summary()}")
     rec.update(resource_check=preflight.summary(), nodes=f"{preflight.nodes:,}")

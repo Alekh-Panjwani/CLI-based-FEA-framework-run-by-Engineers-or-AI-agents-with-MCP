@@ -21,7 +21,7 @@ from core import run_layout
 
 STATUS_TRUSTED = "COMPLETED - result trusted"
 STATUS_UNTRUSTED = "COMPLETED - RESULT NOT TRUSTED"
-STATUS_STOP = "RESOURCE STOP - run NOT completed; ask the user"
+STATUS_STOP = "RESOURCE STOP - run NOT completed; the user decides"
 STATUS_ERROR = "ERROR - run NOT completed"
 
 

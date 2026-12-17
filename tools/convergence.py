@@ -1049,7 +1049,7 @@ def manifest_plot_entries(plot_paths: dict[str, Path], run_dir: Path) -> dict[st
 def failure_summary(failed: list[dict[str, Any]]) -> str:
     """Plain lines naming every size whose solve was not recorded, for the
     menu and the command line to show after a study call."""
-    lines = ["", "  NOT RECORDED - these solves ended with a non-zero exit code (3 = resource stop: ask the user):"]
+    lines = ["", "  NOT RECORDED - these solves ended with a non-zero exit code (3 = resource stop: the user decides):"]
     for entry in failed:
         lines.append(f"    {entry['element_size']:g} mm  exit code {entry['exit_code']}  "
                      f"(run {entry['run_name']})")
@@ -1474,7 +1474,7 @@ def main(argv: list[str] | None = None) -> int:
         print(failure_summary(outcome["failed"]))
         if any(entry["exit_code"] == resource_policy.EXIT_CODE_RESOURCE_STOP
                for entry in outcome["failed"]):
-            return resource_policy.EXIT_CODE_RESOURCE_STOP     # stop and ask the user
+            return resource_policy.EXIT_CODE_RESOURCE_STOP     # stop; the user decides
         return 2
     return 0
 

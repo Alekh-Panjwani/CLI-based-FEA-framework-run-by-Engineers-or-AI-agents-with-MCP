@@ -236,7 +236,7 @@ def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print,
         text = done.stdout + done.stderr
         if done.returncode == 3:
             reason = next((ln.strip() for ln in text.splitlines() if "CEILING" in ln or "MEMORY" in ln.upper()), "")
-            echo(f"    exit 3 (resource stop, ask the user; NOT meshed): {reason}")
+            echo(f"    exit 3 (resource stop, the user decides; NOT meshed): {reason}")
             stopped[run] = 3
             continue
         echo(f"    exit {done.returncode}: {(done.stdout.strip().splitlines() or [''])[0]}")

@@ -1625,7 +1625,7 @@ def resource_risk_text(stop: dict) -> str:
     else:
         head = (f"  NODE CEILING EXCEEDED\n"
                 f"    Measured : {d['nodes']:,} nodes ({d['mesher']}, {d['kind']} run)\n"
-                f"    Limit    : {d['ceiling']:,}-node ceiling")
+                f"    Limit    : {d['ceiling']:,}-node ceiling (provisional)")
     return (head + "\n  RISK: solving anyway may make this Mac swap to disk, become very slow, "
             "or crash.\n  The override applies to this one run only and is recorded in "
             "the run summary.\n  The RAM minimum, the time limit and the memory watchdog "
@@ -3452,7 +3452,7 @@ fea - FEA pipeline
                                ones as entity numbers), so a first run needs no window
   fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]
                                headless mesh of a run (sizing procedure, tet by
-                               default); prints one line; exit 3 = ask the user
+                               default); prints one line; exit 3 = the user decides
   fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
   fea check <project> [run]    solver determinism self-test
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
