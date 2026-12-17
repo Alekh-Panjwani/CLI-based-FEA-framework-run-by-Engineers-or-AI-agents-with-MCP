@@ -236,7 +236,7 @@ def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print,
         text = done.stdout + done.stderr
         if done.returncode == 3:
             reason = next((ln.strip() for ln in text.splitlines() if "CEILING" in ln or "MEMORY" in ln.upper()), "")
-            echo(f"    exit 3 (resource stop, the user decides; NOT meshed): {reason}")
+            echo(f"    exit 3 (resource stop; NOT meshed): {reason}")
             stopped[run] = 3
             continue
         echo(f"    exit {done.returncode}: {(done.stdout.strip().splitlines() or [''])[0]}")
@@ -272,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
           f"(controls and twins first, then the nl run that reads them)")
     if stopped:
         print()
-        print(f"NOT MESHED, the resource policy asks the user (exit 3): {', '.join(stopped)}.")
+        print(f"NOT MESHED, stopped by the resource policy (exit 3): {', '.join(stopped)}.")
         return 3
     return 0
 

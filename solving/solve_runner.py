@@ -582,8 +582,8 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
                     f"and its results must not be used. See {solver_log}.",
                     f"{completed.total_elapsed:.0f} s elapsed",
                     f"{time_limit_s:.0f} s time limit (provisional)",
-                    ["raise the budget: approve a longer time limit "
-                     "(core/resource_policy.py)",
+                    ["the time limit is fixed in the pipeline (provisional); no setting or "
+                     "flag raises it",
                      "accept a coarser mesh or a smaller model knowingly"]),
                 reason="time_limit",
             )
@@ -593,7 +593,8 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
                 f"never swaps. The run is INCOMPLETE. See {solver_log}.",
                 f"{(completed.peak_rss_bytes or 0) / 1024 ** 3:.2f} GiB resident",
                 f"{(memory_limit_bytes or 0) / 1024 ** 3:.2f} GiB solver budget",
-                ["raise the budget (a machine with more RAM, or a larger fraction of it)",
+                ["use a machine with more RAM (the budget fraction is fixed in the pipeline; "
+                 "no setting or flag changes it)",
                  "accept a coarser mesh knowingly"]),
             reason="memory_exceeded",
         )

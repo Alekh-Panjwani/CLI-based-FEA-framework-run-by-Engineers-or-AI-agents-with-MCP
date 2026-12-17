@@ -406,7 +406,7 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                     f"was NOT meshed.",
                     f"about {predicted:,.0f} nodes predicted (tet, {kind} run)",
                     f"{ceiling:,}-node ceiling (provisional)",
-                    [f"raise the budget: approve a ceiling of at least {predicted:,.0f} nodes",
+                    ["the node ceiling is fixed in the pipeline (provisional); no setting or flag raises it",
                      "accept a coarser element size knowingly"]),
                 reason="node_ceiling",
             )
@@ -498,7 +498,7 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                     f"was NOT meshed.",
                     f"{nodes_for(size):,} hex nodes ({kind} run)",
                     f"{ceiling:,}-node ceiling (provisional)",
-                    [f"raise the budget: approve a ceiling of at least {nodes_for(size):,} nodes",
+                    ["the node ceiling is fixed in the pipeline (provisional); no setting or flag raises it",
                      "accept a coarser element size knowingly"]),
                 reason="node_ceiling",
             )

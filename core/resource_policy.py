@@ -281,8 +281,8 @@ def solver_budget_bytes(ram_bytes: int | None = None) -> int:
                 f"{ram / GIB:.1f} GiB installed",
                 f"at least {MINIMUM_RAM_BYTES / GIB:.0f} GiB",
                 ["move to a machine with enough memory (raise the budget)",
-                 "approve a lower registered minimum in core/resource_policy.py, "
-                 "accepting the risk that the machine swaps"]),
+                 "the RAM minimum is fixed in the pipeline (provisional); no setting or "
+                 "flag lowers it"]),
             reason="ram_minimum",
         )
     return int(ram * BUDGET_FRACTION)
@@ -354,13 +354,17 @@ class Preflight:
 
 def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None,
                 what: str = "The mesh", accepted: tuple = (),
-                project_dir=None, run_name: str | None = None) -> Preflight:
+                project_dir=None, run_name: str | None = None,
+                offer_override: bool = False) -> Preflight:
     """Refuse a node count above the ceiling or above the memory budget.
 
     Args:
         nodes: node count (actual, or predicted for a size not yet built).
         project_dir, run_name: only the caller that knows them (run.py) passes them; they
             put the user's override command into option (c). Without them no command is shown.
+        offer_override: True only for the caller that can apply an override (run.py's
+            preflight_for_run). Predicted-size callers leave it False: their stop shows no
+            solve-anyway option, because nothing there can accept it.
         mesher: 'tet' or 'hex'.
         kind: KIND_LINEAR or KIND_NONLINEAR.
         ram_bytes: installed RAM (read from the machine when None).
@@ -385,10 +389,12 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                             f"Only {', '.join(OVERRIDABLE_REASONS)} can.")
     detail = {"nodes": int(nodes), "mesher": mesher, "kind": kind, "ceiling": ceiling,
               "ram_bytes": ram, "budget_bytes": budget, "estimate_bytes": estimate}
-    def option_c(reason: str, text: str) -> str:
+    def option_c(reason: str, text: str) -> list[str]:
+        if not offer_override:
+            return []
         command = override_command(project_dir, run_name, reason)
-        return f"{text} ({command}); the override is recorded" if command \
-            else f"{text}; the override is recorded"
+        return [f"{text} ({command}); the override is recorded" if command
+                else f"{text}; the override is recorded"]
 
     overrides = []
     if nodes > ceiling and "node_ceiling" in accepted:
@@ -403,12 +409,12 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"NODE CEILING EXCEEDED. {what} is NOT solved.",
                 f"{nodes:,} nodes ({mesher}, {kind} run)",
                 f"{ceiling:,}-node ceiling (provisional)",
-                [f"raise the budget: the user approves a ceiling of at least {nodes:,} nodes "
-                 f"(a user decision; the ceiling is provisional)",
-                 "accept a coarser mesh or a smaller model knowingly",
-                 option_c("node_ceiling",
-                          "solve anyway, this one run only, at the risk of swapping to disk, "
-                          "running very slowly or crashing")]),
+                ["the node ceiling is fixed in the pipeline (provisional); no setting or "
+                 "flag raises it",
+                 "accept a coarser mesh or a smaller model knowingly"]
+                + option_c("node_ceiling",
+                           "solve anyway, this one run only, at the risk of swapping to disk, "
+                           "running very slowly or crashing")),
             reason="node_ceiling", detail=detail,
         )
     if estimate > budget and "memory_budget" not in accepted:
@@ -419,10 +425,11 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{nodes:,} nodes ({mesher}); estimated {estimate / GIB:.2f} GiB",
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",
-                ["raise the budget (a machine with more RAM, or a larger fraction of it)",
-                 "accept a coarser mesh knowingly",
-                 option_c("memory_budget",
-                          "solve anyway, this one run only, at the risk of swapping or a crash")]),
+                ["use a machine with more RAM (the budget fraction is fixed in the pipeline; "
+                 "no setting or flag changes it)",
+                 "accept a coarser mesh knowingly"]
+                + option_c("memory_budget",
+                           "solve anyway, this one run only, at the risk of swapping or a crash")),
             reason="memory_budget", detail=detail,
         )
     return Preflight(kind=kind, nodes=int(nodes), mesher=mesher, ceiling=ceiling,
@@ -442,7 +449,8 @@ def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = N
     mesher = state["mesher_type"] if state else "tet"
     nodes = count_mesh_nodes(run_layout.mesh_file(run_dir))
     return check_nodes(nodes, mesher, analysis_kind(analysis_options), ram_bytes,
-                       accepted=accepted, project_dir=project_dir, run_name=run_name)
+                       accepted=accepted, project_dir=project_dir, run_name=run_name,
+                       offer_override=True)
 
 
 def predicted_nodes_from_size(volume_mm3: float, size_mm: float, c: float = SIZING_C) -> float:

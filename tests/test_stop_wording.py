@@ -31,11 +31,11 @@ def stop_text(reason, project_dir=None, run_name=None, mesher="tet"):
     try:
         if reason == "node_ceiling":
             policy.check_nodes(500_000, mesher, "linear", 64 * GIB, project_dir=project_dir,
-                               run_name=run_name)
+                               run_name=run_name, offer_override=True)
         else:
             with mock.patch.object(policy, "NODE_CEILING_LINEAR", 10_000_000):   # memory stop alone
                 policy.check_nodes(250_000, mesher, "linear", 8 * GIB, project_dir=project_dir,
-                                   run_name=run_name)
+                                   run_name=run_name, offer_override=True)
     except policy.ResourceStop as exc:
         assert exc.reason == reason, exc.reason
         return str(exc), exc
@@ -168,6 +168,199 @@ class OptionTests(unittest.TestCase):
                     run_module.run(project, "r1", export_vtu=False, quiet=True)
             self.assertIn(f"./fea run {project.name} r1 --accept-resource-risk node_ceiling",
                           str(ctx.exception))
+
+
+# ---- G2.15.2.a: leftovers. No stop names a mechanism that does not exist; predicted-size
+# stops (no caller can accept an override) offer no solve-anyway option. Text only: hex is a
+# label (the wording does not depend on the mesher). ----
+import io as _io
+import subprocess as _subprocess
+from contextlib import redirect_stderr, redirect_stdout
+
+from tests.test_exit_three import mesh_cli_code
+from tools import make_plastic_ld_benchmark as bench
+
+BAD_ADVICE = ("resource_policy.py", ".py", "edit ", "in the code", "approve a")
+NO_SETTING = "no setting or flag"
+
+
+def _no_false_mechanism(case, text):
+    for bad in BAD_ADVICE:
+        case.assertNotIn(bad, text)
+    case.assertIn(NO_SETTING, text)
+
+
+def _solver_stop(reason):
+    from solving import solve_runner
+
+    class Model:
+        ccx_path = "ccx"
+
+        def __init__(self, folder):
+            self.folder = folder
+
+        def write_ccx_input_file(self):
+            run_layout.ensure_parent(run_layout.inp_file(self.folder, "job")).write_text(
+                "*HEADING\n", encoding="utf-8")
+
+    stopped = _subprocess.CompletedProcess(args=[], returncode=-15, stdout="", stderr="")
+    stopped.total_elapsed = 301.0
+    stopped.stopped_reason = reason
+    stopped.peak_rss_bytes = 5 * GIB
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        with mock.patch.object(solve_runner, "check_solver_available", return_value="ccx"), \
+             mock.patch.object(solve_runner, "_run_with_elapsed_indicator", return_value=stopped):
+            with mock.patch("sys.stdout"), unittest.TestCase().assertRaises(policy.ResourceStop) as ctx:
+                solve_runner.solve(Model(folder), folder, "job", time_limit_s=300,
+                                   memory_limit_bytes=4 * GIB)
+    return str(ctx.exception), ctx.exception
+
+
+class NoFalseMechanismTests(unittest.TestCase):
+    def test_reasons_are_not_overridable_or_are_run_path_only(self):
+        for reason in ("ram_minimum", "time_limit", "memory_exceeded"):
+            self.assertNotIn(reason, policy.OVERRIDABLE_REASONS)     # C-4: text ties to this
+
+    def test_ram_minimum(self):
+        with self.assertRaises(policy.ResourceStop) as ctx:
+            policy.check_nodes(1, "tet", "linear", 1 * GIB)
+        text = str(ctx.exception)
+        _no_false_mechanism(self, text)
+        self.assertEqual(ctx.exception.reason, "ram_minimum")
+        self.assertNotIn("override", text.split("Exit code 3")[0])
+
+    def test_time_limit_and_memory_exceeded(self):
+        text, exc = _solver_stop("time_limit")
+        self.assertEqual(exc.reason, "time_limit")
+        _no_false_mechanism(self, text)
+        self.assertNotIn("approve", text)
+        text, exc = _solver_stop("memory")
+        self.assertEqual(exc.reason, "memory_exceeded")
+        _no_false_mechanism(self, text)
+        self.assertNotIn("larger fraction", text)
+
+    def test_node_ceiling_and_memory_budget_run_path_tet_and_hex(self):
+        for mesher in ("tet", "hex"):
+            for reason in ("node_ceiling", "memory_budget"):
+                text, exc = stop_text(reason, mesher=mesher)
+                for bad in BAD_ADVICE + ("larger fraction",):
+                    self.assertNotIn(bad, text)
+                self.assertIn(NO_SETTING, text)
+                self.assertIn(f"({mesher}" if reason == "node_ceiling" else f"({mesher})", text)
+                self.assertIn("solve anyway", text)               # run path keeps option (c)
+                self.assertEqual(exc.reason, reason)
+
+
+class PredictedStopsOfferNoOverrideTests(unittest.TestCase):
+    def _assert_no_override(self, text):
+        text = text.split("=\n")[-1]                  # drop the CLI banner and any warning noise
+        self.assertNotIn("solve anyway", text)
+        self.assertNotIn("override is recorded", text)
+        self.assertNotIn("--accept-resource-risk", text)
+        _no_false_mechanism(self, text)
+        self.assertIn("(a)", text)
+        self.assertIn("(b)", text)
+        self.assertNotIn("(c)", text)
+
+    def test_check_nodes_default_as_convergence_calls_it(self):
+        for kwargs in ({"nodes": 500_000, "ram": 64 * GIB}, {"nodes": 250_000, "ram": 8 * GIB}):
+            for mesher in ("tet", "hex"):
+                with mock.patch.object(policy, "NODE_CEILING_LINEAR",
+                                       100_000 if kwargs["nodes"] == 500_000 else 10_000_000):
+                    with self.assertRaises(policy.ResourceStop) as ctx:
+                        policy.check_nodes(kwargs["nodes"], mesher, "linear", kwargs["ram"],
+                                           what="A mesh of 2 mm (predicted)")
+                self._assert_no_override(str(ctx.exception))
+
+    def _project(self, tmp):
+        project = beam.make_project(Path(tmp))
+        beam.write_run(project, "r1")
+        return project
+
+    def test_mesh_sizing_tet_check_nodes_after_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(tmp)
+            with mock.patch.object(policy, "installed_ram_bytes", return_value=8 * GIB), \
+                 mock.patch.object(policy, "KIB_PER_NODE_TET", 1_000_000):
+                code, err = mesh_cli_code([str(project), "r1", "--size", "10"])
+            self.assertEqual(code, 3, err)
+            self.assertIn("MEMORY BUDGET", err)
+            self._assert_no_override(err)
+
+    def test_mesh_sizing_tet_predicted_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(tmp)
+            with mock.patch.object(policy, "NODE_CEILING_LINEAR", 10):
+                code, err = mesh_cli_code([str(project), "r1", "--size", "10"])
+            self.assertEqual(code, 3, err)
+            self.assertIn("predicted", err)
+            self._assert_no_override(err)
+
+    def test_mesh_sizing_hex_predicted_refusal_and_guard(self):
+        from meshing import mesh_sizing as sizing
+        for patch in (mock.patch.object(policy, "NODE_CEILING_LINEAR", 10),
+                      mock.patch.object(policy, "KIB_PER_NODE_HEX", 100_000_000)):
+            with tempfile.TemporaryDirectory() as tmp:
+                project = self._project(tmp)
+                with patch, mock.patch.object(policy, "installed_ram_bytes", return_value=8 * GIB):
+                    code, err = mesh_cli_code([str(project), "r1", "--hex", "--size", "10"])
+                self.assertEqual(code, 3, err)
+                self._assert_no_override(err)
+
+    def test_run_py_preflight_still_offers_override_with_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = beam.make_project(Path(tmp))
+            beam.write_run(project, "r1", loads=LOADS)
+            mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
+            with mock.patch.object(workspace, "projects_dir", return_value=project.parent), \
+                 mock.patch.object(policy, "NODE_CEILING_LINEAR", 1000), mock.patch("sys.stdout"):
+                with self.assertRaises(policy.ResourceStop) as ctx:
+                    run_module.run(project, "r1", export_vtu=False, quiet=True)
+            text = str(ctx.exception)
+            self.assertIn("solve anyway", text)
+            self.assertIn("--accept-resource-risk node_ceiling", text)
+            self.assertIn(NO_SETTING, text)
+
+    def test_run_py_preflight_outside_projects_folder_keeps_option_c_without_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = beam.make_project(Path(tmp))
+            beam.write_run(project, "r1", loads=LOADS)
+            mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
+            with mock.patch.object(policy, "NODE_CEILING_LINEAR", 1000), mock.patch("sys.stdout"):
+                with self.assertRaises(policy.ResourceStop) as ctx:
+                    run_module.run(project, "r1", export_vtu=False, quiet=True)
+            text = str(ctx.exception)
+            self.assertIn("solve anyway", text)
+            self.assertIn("the override is recorded", text)
+            self.assertNotIn("--accept-resource-risk", text)
+
+
+class BenchmarkToolLinesTests(unittest.TestCase):
+    def test_mesh_stop_lines_say_no_user_is_asked(self):
+        lines = []
+        done = _subprocess.CompletedProcess(args=[], returncode=3,
+                                            stdout="NODE CEILING EXCEEDED. x\n", stderr="")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(bench.subprocess, "run", return_value=done):
+                stopped = bench.mesh_runs(Path(tmp), None, echo=lines.append)
+        self.assertTrue(stopped)
+        self.assertTrue(all(code == 3 for code in stopped.values()))
+        joined = "\n".join(lines)
+        self.assertIn("exit 3 (resource stop; NOT meshed)", joined)
+        self.assertNotIn("user decides", joined)
+        self.assertNotIn("asks the user", joined)
+
+    def test_main_final_line_and_exit_code(self):
+        out = _io.StringIO()
+        with mock.patch.object(bench, "build_project"), \
+             mock.patch.object(bench, "mesh_runs", return_value={"run_a": 3}), \
+             mock.patch("core.workspace.projects_dir", return_value=Path("/nonexistent")), \
+             redirect_stdout(out):
+            code = bench.main(["--mesh"])
+        self.assertEqual(code, 3)
+        self.assertIn("NOT MESHED, stopped by the resource policy (exit 3): run_a", out.getvalue())
+        self.assertNotIn("asks the user", out.getvalue())
 
 
 if __name__ == "__main__":
