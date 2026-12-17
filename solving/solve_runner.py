@@ -584,7 +584,8 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
                     f"{time_limit_s:.0f} s time limit (provisional)",
                     ["the time limit is fixed in the pipeline (provisional); no setting or "
                      "flag raises it",
-                     "accept a coarser mesh or a smaller model knowingly"]),
+                     "mesh coarser (`fea mesh --size <larger>`) or solve a smaller model, "
+                     "then run again"]),
                 reason="time_limit",
             )
         raise ResourceStop(
@@ -595,7 +596,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
                 f"{(memory_limit_bytes or 0) / 1024 ** 3:.2f} GiB solver budget",
                 ["use a machine with more RAM (the budget fraction is fixed in the pipeline; "
                  "no setting or flag changes it)",
-                 "accept a coarser mesh knowingly"]),
+                 "mesh coarser (`fea mesh --size <larger>`), then run again"]),
             reason="memory_exceeded",
         )
 

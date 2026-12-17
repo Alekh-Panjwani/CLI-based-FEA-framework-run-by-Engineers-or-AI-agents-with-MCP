@@ -58,14 +58,15 @@ class MeshSizingSites(unittest.TestCase):
                       "(every element size, including --size, is checked)", text)
 
     def test_site2_option_a_size_passes_the_check_it_names(self):
-        # the printed size must itself clear the thickness check. Thinnest values whose
-        # half is not exact in 6 digits (1/3, 12.34567891) re-hit the check by rounding:
-        # MEASURED, out of scope here (option (a) is unchanged); noted for a bug leaf.
-        for thinnest in (20.0, 3.3, 0.7, 4.5, 16.0):
+        # the printed size must itself clear the thickness check, parsed back from the text.
+        # 1/3 and 12.34567891 re-hit the check when %g rounds UP (MEASURED before G2.19.2.a);
+        # the size is now rounded DOWN at the printed precision.
+        for thinnest in (20.0, 3.3, 0.7, 4.5, 16.0, 1 / 3, 12.34567891, 0.1, 7.0):
             with self.assertRaises(policy.ResourceStop) as ctx:
                 sizing.thickness_stop(1000.0, thinnest, thinnest, "linear", "tet")
             printed = float(re.search(r"--size ([0-9.e+-]+)", str(ctx.exception)).group(1))
             sizing.thickness_stop(1000.0, thinnest, printed, "linear", "tet")   # must not raise
+            self.assertGreaterEqual(thinnest / printed, 2.0)
 
     def _ceiling_text(self, exc):
         self.assertEqual(exc.reason, "node_ceiling")

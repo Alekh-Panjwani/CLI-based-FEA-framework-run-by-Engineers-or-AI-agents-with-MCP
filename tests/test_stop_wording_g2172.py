@@ -86,9 +86,9 @@ class ConvergenceAndHelpTests(unittest.TestCase):
         self.assertIn("exit 3 = resource stop", block)
         self.assertNotIn("decides", block)
         # `fea mesh` has no override flag (mesh_cli), so the text must not offer one
-        mesh_cli = Path(cli.__file__).parent / "meshing" / "mesh_cli.py"
-        if mesh_cli.is_file():
-            self.assertNotIn("accept-resource-risk", mesh_cli.read_text(encoding="utf-8"))
+        mesh_cli = Path(cli.__file__).parent / "tools" / "mesh_cli.py"
+        self.assertTrue(mesh_cli.is_file(), mesh_cli)          # a missing file must fail, not skip
+        self.assertNotIn("accept-resource-risk", mesh_cli.read_text(encoding="utf-8"))
 
 
 class TargetUnreachableTests(unittest.TestCase):
@@ -136,10 +136,6 @@ class OptionAFlagTests(unittest.TestCase):
             self.assertNotIn("--accept-resource-risk", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ThicknessStopTests(unittest.TestCase):
     """P10 (POST-HOC): thickness stop option (a) names a real `fea mesh` action."""
 
@@ -157,3 +153,7 @@ class ThicknessStopTests(unittest.TestCase):
             self.assertIn(f"fea mesh --size {needed:g}", text)
             self.assertIn(word, text)
             self.assertIn("-node ceiling", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -35,6 +35,7 @@ is refused before any meshing.
 
 from __future__ import annotations
 
+import decimal
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -200,7 +201,16 @@ def next_size(history: list[tuple[int, float, int]], target_nodes: int, h: float
     return h * (nodes / target_nodes) ** (1.0 / 3.0), None
 
 
-def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p) -> policy.ResourceStop:
+_UNREACHABLE_DISK_NOTE = {
+    "tet": "The mesh on disk is the LAST one built; `fea run` refuses it until a mesh "
+           "that passes the checks is built.",
+    "hex": "No hex mesh was built by this command; a mesh built earlier, if any, is "
+           "unchanged and is what `fea run` will solve.",
+}
+
+
+def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p,
+                 mesher: str = "tet") -> policy.ResourceStop:
     nearest_h, nearest_n = min(((h, n) for _, h, n in history),
                                key=lambda hn: abs(math.log(max(hn[1], 1) / target_nodes)))
     if math.isfinite(h_needed):
@@ -218,7 +228,7 @@ def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p) 
             f"size here (fitted exponent p = {p:.2f}; a smooth solid has p near 3), so "
             f"the {target_nodes:,}-node target would need a size {side} {bound_name} "
             f"({bound:g} mm). The sizing loop stopped after {len(history)} iteration(s) "
-            f"instead of spending the rest. The mesh on disk is the LAST one built.",
+            f"instead of spending the rest. {_UNREACHABLE_DISK_NOTE[mesher]}",
             f"nearest achievable {nearest_n:,} nodes at {nearest_h:g} mm "
             f"(measured: {steps}); size needed for the target: {need}",
             f"{target_nodes:,}-node target, size within [{floor:g}, {max_size:g}] mm",
@@ -233,7 +243,8 @@ def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p) 
 def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
                 thinnest: float, c: float = policy.SIZING_C,
                 first_size: float | None = None,
-                max_size: float | None = None) -> tuple[float, int, list[tuple[int, float, int]], str]:
+                max_size: float | None = None,
+                mesher: str = "tet") -> tuple[float, int, list[tuple[int, float, int]], str]:
     """Steps 3 to 5. `build(h)` meshes at size h and returns the node count.
 
     Iteration 1 uses the cube-root opening size; iteration 2 the cube-root update
@@ -274,7 +285,7 @@ def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
             break
         h_new, p = next_size(history, target_nodes, h, nodes)
         if p is not None and not (floor <= h_new <= ceiling_size):
-            raise _unreachable(history, target_nodes, thinnest, floor, ceiling_size, h_new, p)
+            raise _unreachable(history, target_nodes, thinnest, floor, ceiling_size, h_new, p, mesher)
         h_new = min(max(round(h_new, 3), floor), ceiling_size)
         if h_new == h:
             note = "no change in size"
@@ -288,6 +299,12 @@ def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
 # Steps 6 and 7: the stops
 # --------------------------------------------------------------------------- #
 
+def _size_rounded_down(size: float) -> float:
+    """`size` rounded DOWN to the 6 significant digits that `:g` prints, so the printed
+    size is never coarser than the size needed and cannot hit the thickness check again."""
+    return float(decimal.Context(prec=6, rounding=decimal.ROUND_DOWN).create_decimal(size))
+
+
 def thickness_stop(volume: float, thinnest: float, size: float, kind: str, mesher: str,
                    c: float = policy.SIZING_C) -> None:
     """Step 7: raise ResourceStop (reason 'thickness') if fewer than two elements
@@ -295,7 +312,7 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
     across = thinnest / size
     if across >= policy.MIN_ELEMENTS_ACROSS:
         return
-    needed_size = thinnest / policy.MIN_ELEMENTS_ACROSS
+    needed_size = _size_rounded_down(thinnest / policy.MIN_ELEMENTS_ACROSS)
     needed_nodes = int(policy.predicted_nodes_from_size(volume, needed_size, c))
     ceiling = policy.node_ceiling(kind)
     fits = "fits within" if needed_nodes <= ceiling else "EXCEEDS"
@@ -511,7 +528,8 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
     else:
         target = int(target_nodes) if target_nodes else policy.target_nodes(kind)
         final_size, _, history, note = sizing_loop(
-            nodes_for, target, measure.volume, thinnest, max_size=measure.spans[-1] / 2.0)
+            nodes_for, target, measure.volume, thinnest, max_size=measure.spans[-1] / 2.0,
+            mesher="hex")
 
     divisions = hex_divisions_for_size(final_size, axial, la, lb)
     predicted = hex_node_count(*divisions)
