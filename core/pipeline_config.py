@@ -407,7 +407,8 @@ control skips identity (ii) (no table value exists below yield)."""
 # --------------------------------------------------------------------------- #
 #
 # The clauses, the tolerance rule and the verdict order are fixed by the Tester's PREREG_1
-# (Testing Reports/agent_loops/2026-10-17_plastic-cantilever-gate-and-tolerances/) and PREREG_2.
+# (agent loop 2026-10-17_plastic-cantilever-gate-and-tolerances; development record outside this
+# repository, no longer kept) and PREREG_2.
 # THE FOUR CALIBRATED TOLERANCES BELOW ARE SET, PROVISIONAL, exactly as PREREG_2 section 4 states
 # them (tol = ceil_to_0.05_percent(max(3 W, floor)); k = 3 is a convention, not a statistical bound).
 # W is the largest error over the two round-1 cells (4.0 and 3.5 mm at 350 N), which were SPENT as

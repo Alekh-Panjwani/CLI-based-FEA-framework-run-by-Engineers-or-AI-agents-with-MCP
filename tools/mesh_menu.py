@@ -2,7 +2,7 @@
 Standalone mesh-build entry point for the new Meshing menu.
 
 Part 1 of the hex-meshing menu-integration restructure (see
-Documentation/MESHING_CONTEXT.txt). This module triggers the pipeline's
+MESHING_CONTEXT.txt, a development note kept outside this repository). This module triggers the pipeline's
 EXISTING tet/Delaunay mesh-generation code (meshing/mesher.py's own
 build_mesh(), which in turn calls meshing/mesh_config.py's
 generate_mesh() - completely unmodified, same "ELEMENT ORDER IS NOT
