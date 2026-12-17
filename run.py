@@ -401,6 +401,8 @@ def _run_core(
                 measured, limit,
                 [option_a, "no setting or flag of `fea run` accepts this mesh"]),
             reason=resource_policy.REASON_MESH_STOPPED,
+            detail={"mesh_stop_reason": mesh_stop["reason"], "measured": measured,
+                    "limit": limit},
         )
     element_size = float(mesh_state_record["element_size"])
     rec.update(mesher=mesh_state_record.get("mesher_type", "tet"), element_size=element_size)

@@ -1627,7 +1627,12 @@ def read_resource_stop(project: str, run: str) -> dict | None:
 def resource_risk_text(stop: dict) -> str:
     """The question text of an overridable resource stop: measured vs limit, then the risk."""
     from core import resource_policy as rp
-    d = stop.get("detail", {})
+    d = stop.get("detail") or {}
+    needed = ("nodes", "mesher", "estimate_bytes", "budget_bytes", "ram_bytes") \
+        if stop["reason"] == "memory_budget" else ("nodes", "mesher", "kind", "ceiling")
+    if any(k not in d for k in needed):
+        return (f"  {stop['reason'].replace('_', ' ').upper()}: the numbers of this stop were not "
+                f"recorded, so the risk cannot be shown.\n  Run `fea mesh` again to see them.")
     if stop["reason"] == "memory_budget":
         head = (f"  MEMORY BUDGET EXCEEDED\n"
                 f"    Measured : {d['nodes']:,} nodes ({d['mesher']}); estimated "

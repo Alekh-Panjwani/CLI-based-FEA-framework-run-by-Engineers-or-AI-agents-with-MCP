@@ -143,7 +143,18 @@ STOP_PENDING = "sizing_unfinished"
 (G2.19.2.a). It is replaced by the real stop reason, or removed, when the checks end;
 a kill in between leaves the mesh refused."""
 
-STOP_REASONS_RECORDED = ("thickness", "target_unreachable", STOP_PENDING)
+STOP_REASONS_RECORDED = ("thickness", "target_unreachable", "memory_budget", "node_ceiling",
+                         STOP_PENDING)
+
+STOP_REASON_WORDS = {
+    "thickness": "thickness",
+    "target_unreachable": "the target node count cannot be reached",
+    "memory_budget": "it needs more memory than the solver budget allows",
+    "node_ceiling": "it has more nodes than the pipeline ceiling allows",
+    STOP_PENDING: "its sizing checks did not finish",
+}
+"""Plain words of each recorded stop reason for the one-line mesh label (G2.23.2.a). The
+thickness wording is the one the label always had."""
 
 
 def _checked_stop(stop: dict[str, str]) -> dict[str, str]:
@@ -274,7 +285,8 @@ def mesh_label(status: MeshStatus) -> str:
     if status.state == STALE:
         return f"BUILT ({status.previous}), OUT OF DATE ({status.reason})"
     if status.state == STOPPED:
-        return (f"STOPPED ({status.previous}): the mesh was rejected ({status.reason}) "
+        words = STOP_REASON_WORDS.get(status.reason, status.reason)
+        return (f"STOPPED ({status.previous}): the mesh was rejected ({words}) "
                 f"and is not solved; build a new mesh")
     if status.state == CANNOT_CHECK:
         if status.previous:

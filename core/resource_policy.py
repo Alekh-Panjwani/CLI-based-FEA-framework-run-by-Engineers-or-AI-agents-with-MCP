@@ -86,7 +86,7 @@ to this override)."""
 
 REASON_MESH_STOPPED = "mesh_stopped"
 """Reason of the exit-3 refusal in run.py of a mesh that a sizing check (thickness,
-target_unreachable) rejected and that has not been replaced. Never overridable."""
+target_unreachable, memory_budget, node_ceiling) rejected and that has not been replaced. Never overridable."""
 
 MINIMUM_RAM_BYTES = 8 * GIB
 """PROVISIONAL. Registered minimum installed RAM. Below it nothing is run."""
@@ -195,7 +195,8 @@ class ResourceStop(PipelineError):
         reason: short machine-readable code, one of "ram_minimum",
             "node_ceiling", "memory_budget", "time_limit", "memory_exceeded",
             "thickness", "target_unreachable", "mesh_stopped" (run.py only: the mesh
-            on disk was rejected by a sizing check and has not been replaced).
+            on disk was rejected by a sizing check and has not been replaced; its detail names the
+            stored reason and the stored numbers).
     """
 
     def __init__(self, message: str, reason: str = "resource_policy", detail: dict | None = None):
