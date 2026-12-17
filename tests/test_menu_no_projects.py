@@ -65,8 +65,8 @@ class NoProjectsMenuTests(unittest.TestCase):
         self.assertTrue((project / "geometry").is_dir())
         self.assertTrue(run_layout.runs_dir(project).is_dir())
         text = out.getvalue()
-        self.assertIn("Created projects/first", text)
-        self.assertIn("first", text.split("Created projects/first")[1])  # listed afterwards
+        self.assertIn(f"Created {cli.PROJECTS_DIR / 'first'}", text)
+        self.assertIn("first", text.split(f"Created {cli.PROJECTS_DIR / 'first'}")[1])  # listed afterwards
 
     def test_both_menu_states_call_the_same_create_function(self):
         calls = []

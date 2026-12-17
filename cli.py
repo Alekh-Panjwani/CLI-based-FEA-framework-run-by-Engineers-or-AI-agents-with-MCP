@@ -23,14 +23,15 @@ menu prints as it goes, so the two are always learnable from each other:
     fea delete-project <project> [--yes] [--confirm-name NAME]
 
 Project and run names may be given bare - `beam_cantilever` rather than
-`projects/beam_cantilever` - since projects always live in the same place.
+`projects/beam_cantilever` - since projects always live in the same place: the workspace
+folder (FEA_WORKSPACE, default ../fea_workspace; see core/workspace.py).
 """
 
 import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # WINDOWS-UNTESTED [W-033]: importing readline here is assumed to fix backspace
 # across a wrapped line in every interactive prompt (ask_text, choose,
@@ -50,13 +51,16 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import prompts, run_layout
+from core import prompts, run_layout, workspace
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 from tagging import run_record
 
 PROJECT_ROOT = Path(__file__).parent.resolve()
-PROJECTS_DIR = PROJECT_ROOT / "projects"
+try:
+    PROJECTS_DIR = workspace.projects_dir()
+except workspace.WorkspaceError as _exc:
+    raise SystemExit(str(_exc))
 
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -142,17 +146,27 @@ def resolve_project(name: str) -> str:
 # Command execution
 # --------------------------------------------------------------------------- #
 
+def project_path(project: str) -> str:
+    """The project's folder as a full path, for the commands the menu runs (read at call time)."""
+    return str(PROJECTS_DIR / project)
+
+
+def _shown(argument: str) -> str:
+    """An argument as it is echoed: in double quotes when it holds a space, so it can be pasted."""
+    return f'"{argument}"' if any(c.isspace() for c in argument) else argument
+
+
 def execute(script: str, arguments: list[str]) -> int:
     """Run one of the pipeline scripts, echoing the equivalent command first."""
     command = [sys.executable, str(PROJECT_ROOT / script), *arguments]
-    printable = " ".join(["python", script, *arguments])
+    printable = " ".join(["python", script, *map(_shown, arguments)])
     print(f"\n  $ {printable}\n")
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
 
 def execute_module(module: str, arguments: list[str]) -> int:
     command = [sys.executable, "-m", module, *arguments]
-    printable = " ".join(["python", "-m", module, *arguments])
+    printable = " ".join(["python", "-m", module, *map(_shown, arguments)])
     # `fea reaction ... --json` promises PURE JSON on stdout (it is piped into a parser), so this one
     # command prints no banner when --json is given. Every other command keeps its banner as before.
     # `fea presolve-check <unknown project> <run>` hands the resolver's message to the tool with the internal
@@ -1353,7 +1367,7 @@ def choose_run_from(project: str, runs: list[str]) -> str | None:
     path (pre-filtered to only runs with a built mesh)."""
     if not runs:
         print(f"\n  {project} has no runs. Create one under "
-              f"projects/{project}/runs/<n>/run_config.py\n")
+              f"{PROJECTS_DIR / project}/runs/<n>/run_config.py\n")
         return None
     if len(runs) == 1:
         return runs[0]
@@ -1442,9 +1456,9 @@ def _project_action(project: str, action: str) -> bool:
     prompts.GoBack / ChainCancelled escaping from here is a normal return to
     the menu (see prompts.cancelled_guard), not an error."""
     if action == "geometry":
-        execute("view.py", [f"projects/{project}", "--geometry"])
+        execute("view.py", [project_path(project), "--geometry"])
     elif action == "setup":
-        execute_module("tagging.setup_run", [f"projects/{project}"])
+        execute_module("tagging.setup_run", [project_path(project)])
     elif action == "copy_run":
         copy_run_menu(project)
     elif action == "delete_run":
@@ -1532,20 +1546,20 @@ def _run_action(project: str, run: str, action: str) -> None:
     if action == "edit_setup":
         setup_menu(project, run)
     elif action == "tag":
-        execute_module("tagging.interactive", [f"projects/{project}", "--run", run])
+        execute_module("tagging.interactive", [project_path(project), "--run", run])
     elif action == "taglist":
         print("\n  Listing every face and edge. Note the numbers you want, then")
         print("  record them all in one command - see the example printed at the end.\n")
-        execute_module("tagging.pick", [f"projects/{project}", "--run", run])
+        execute_module("tagging.pick", [project_path(project), "--run", run])
     elif action == "tags":
-        execute("view.py", [f"projects/{project}", run, "--tags"])
+        execute("view.py", [project_path(project), run, "--tags"])
     elif action == "untag":
         untag_menu(project, run)
     elif action == "edit_run":
-        execute_module("tagging.setup_run", [f"projects/{project}", run, "--edit"])
+        execute_module("tagging.setup_run", [project_path(project), run, "--edit"])
     elif action == "presolve_check":
         # exactly what `fea presolve-check <project> <run>` runs; its text and exit code are the command's
-        execute_module("tools.presolve_check", [f"projects/{project}", run])
+        execute_module("tools.presolve_check", [project_path(project), run])
     elif action == "mesh_state":
         # Reuses meshing.mesh_run_state's persistent per-run state model and
         # tools.mesh_menu's build/edit logic, unchanged.
@@ -1565,7 +1579,7 @@ def _run_action(project: str, run: str, action: str) -> None:
              ("verbose", "Verbose - print everything to the terminal too")],
             default_index=1,
         )
-        arguments = [f"projects/{project}", run]
+        arguments = [project_path(project), run]
         if verbosity == "verbose":
             arguments.append("--verbose")
         run_with_resource_question(project, run, arguments)
@@ -1578,14 +1592,14 @@ def _run_action(project: str, run: str, action: str) -> None:
     elif action == "open_report":
         open_saved_report(project, run)
     elif action == "paraview":
-        execute("view.py", [f"projects/{project}", run, "--paraview"])
+        execute("view.py", [project_path(project), run, "--paraview"])
     elif action == "reaction":
         reaction_probe_menu(project, run)
     elif action == "converge":
         convergence_menu(project, run)
     elif action == "check":
         execute_module("tools.check_solver_determinism",
-                       [f"projects/{project}", run, "--sweep"])
+                       [project_path(project), run, "--sweep"])
 
 
 def read_resource_stop(project: str, run: str) -> dict | None:
@@ -1697,6 +1711,7 @@ def interactive() -> int:
     print("=" * 52)
     print("  Every command it runs is printed as it goes, so the")
     print("  direct form is always visible if you want it.")
+    print(f"  Projects folder: {PROJECTS_DIR}")
 
     while True:
         labels = []
@@ -1813,9 +1828,11 @@ def geometry_folder_hint(slug: str, platform: str | None = None) -> str:
     """The command that opens a new project's geometry folder, for the current OS."""
     platform = sys.platform if platform is None else platform
     # WINDOWS-UNTESTED [W-016]: the hint printed after fea new used the macOS open command, which does not exist on Windows; it now comes from geometry_folder_hint(), which names explorer with backslashes on win32 and open elsewhere: verified headless on Windows Server 2025 and 2022 (T16, run 10: the function returns the explorer form for win32 and for the running OS); the text as printed in a real console is unchecked | RISK: LOW | VERIFY: run fea new on a real Windows desktop and read the printed hint
+    # WINDOWS-UNTESTED (G0.2, 2026-12-17): the hint now names the full workspace path in double quotes
+    # (PureWindowsPath on win32); the Windows check above predates this and has not been re-run.
     if platform == "win32":
-        return f"explorer projects\\{slug}\\geometry"
-    return f"open projects/{slug}/geometry"
+        return f'explorer "{PureWindowsPath(PROJECTS_DIR / slug / "geometry")}"'
+    return f'open "{PROJECTS_DIR / slug / "geometry"}"'
 
 
 def untag_menu(project: str, run: str) -> None:
@@ -1897,7 +1914,7 @@ def _ensure_vtu(project: str, run: str) -> Path | None:
     run_dir = run_dir_of(project, run)
     results_dir = run_layout.results_dir(run_dir)
     jobname = run_layout.jobname(PROJECTS_DIR / project, run)
-    manual = f"python view.py projects/{project} {run} --export-vtu"
+    manual = f"python view.py {_shown(project_path(project))} {run} --export-vtu"
 
     if vtu_export.list_increments(results_dir, jobname):
         return vtu_export.find_vtu(results_dir, jobname=jobname)
@@ -2078,7 +2095,7 @@ def view_results_menu(project: str, run: str) -> None:
         show_undeformed = state["undeformed"] == "y"
 
     arguments = [
-        f"projects/{project}", run, "--results",
+        project_path(project), run, "--results",
         "--field", state["field"], "--scale", scale_arg, "--increment", increment_arg,
     ]
     if not show_undeformed:
@@ -2149,7 +2166,7 @@ def generate_report_menu(project: str, run: str) -> None:
         break
 
     execute("view.py", [
-        f"projects/{project}", run, "--report",
+        project_path(project), run, "--report",
         "--fields", ",".join(selected_keys),
     ])
 
@@ -2664,7 +2681,7 @@ def convergence_menu(project: str, run: str) -> None:
                 # results" means for a study spanning several different mesh
                 # sizes - the report's own convergence section (charts across
                 # every tested size) is the actually relevant view here.
-                execute("view.py", [f"projects/{project}", run, "--results", "--report-only"])
+                execute("view.py", [project_path(project), run, "--results", "--report-only"])
 
             elif action == "view_one":
                 sizes = manifest.get("sizes", [])
@@ -2681,7 +2698,7 @@ def convergence_menu(project: str, run: str) -> None:
                 # The persisted run is a real, ordinary run directory (Prompt
                 # A's own persistence) - reuse the exact same single-run
                 # results flow as any other normal run, not a separate path.
-                execute("view.py", [f"projects/{project}", chosen, "--results"])
+                execute("view.py", [project_path(project), chosen, "--results"])
         except (prompts.GoBack, prompts.ChainCancelled):
             print("\n  Cancelled - nothing was changed.\n")
             continue
@@ -3196,7 +3213,7 @@ def step_picker_refusal() -> str | None:
     return (
         "A file picker is needed to choose the STEP file, and it was NOT opened "
         f"({reason}). Run it from a terminal, or copy the STEP file into the "
-        "project's geometry folder yourself (projects/<project>/geometry/) "
+        f"project's geometry folder yourself ({PROJECTS_DIR}/<project>/geometry/) "
         "- this is the non-GUI way."
     )
 
@@ -3396,7 +3413,7 @@ def new_project(name: str) -> int:
     )
 
     print()
-    print(f"  Created projects/{slug}")
+    print(f"  Created {project_dir}")
     print()
     print("  Next: put ONE STEP file in the geometry folder.")
     # WINDOWS-UNTESTED [W-016]: the hint printed after fea new used the macOS open command, which does not exist on Windows; it now comes from geometry_folder_hint(), which names explorer with backslashes on win32 and open elsewhere: verified headless on Windows Server 2025 and 2022 (T16, run 10: the function returns the explorer form for win32 and for the running OS); the text as printed in a real console is unchecked | RISK: LOW | VERIFY: run fea new on a real Windows desktop and read the printed hint
@@ -3610,7 +3627,7 @@ def main(argv: list[str]) -> int:
         return untag(project, remainder, run=untag_run)
 
     if command == "setup":
-        return execute_module("tagging.setup_run", [f"projects/{project}", *remainder])
+        return execute_module("tagging.setup_run", [project_path(project), *remainder])
 
     if command == "copy-run":
         return copy_run_command(project, remainder)
@@ -3623,8 +3640,8 @@ def main(argv: list[str]) -> int:
         # (--run NAME) clicks in Gmsh. Editing tags needs the run named with --run.
         if any(argument in ("--list", "--list-edges", "--tag", "--tag-edge")
                for argument in remainder):
-            return execute_module("tagging.pick", [f"projects/{project}", *remainder])
-        return execute_module("tagging.interactive", [f"projects/{project}", *remainder])
+            return execute_module("tagging.pick", [project_path(project), *remainder])
+        return execute_module("tagging.interactive", [project_path(project), *remainder])
 
     # Separate a run name from pass-through options.
     run = None
@@ -3645,10 +3662,10 @@ def main(argv: list[str]) -> int:
                 print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
                 return 1
             run = runs[0]
-        return execute("run.py", [f"projects/{project}", run, *remainder])
+        return execute("run.py", [project_path(project), run, *remainder])
 
     if command == "view":
-        arguments = [f"projects/{project}"]
+        arguments = [project_path(project)]
         if run:
             arguments.append(run)
         if not remainder:
@@ -3662,7 +3679,7 @@ def main(argv: list[str]) -> int:
                 print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
                 return 1
             run = runs[0]
-        return execute_module("tools.mesh_cli", [f"projects/{project}", run, *remainder])
+        return execute_module("tools.mesh_cli", [project_path(project), run, *remainder])
 
     if command == "converge":
         if run is None:
@@ -3672,7 +3689,7 @@ def main(argv: list[str]) -> int:
                 return 1
             run = runs[0]
         return execute_module("tools.convergence",
-                              [f"projects/{project}", run, *remainder])
+                              [project_path(project), run, *remainder])
 
     if command == "reaction":
         # fea reaction <project> <run> <TAG> [--about x,y,z] [--json]: all three are needed,
@@ -3681,7 +3698,7 @@ def main(argv: list[str]) -> int:
             print("Usage:  fea reaction <project> <run> <TAG> [--about x,y,z] [--json]")
             return 2
         return execute_module("tools.reaction_probe",
-                              [f"projects/{project}", run, *remainder])
+                              [project_path(project), run, *remainder])
 
     if command == "presolve-check":
         # fea presolve-check <project> <run> [--json]: the run is needed, nothing is guessed
@@ -3689,7 +3706,7 @@ def main(argv: list[str]) -> int:
         if run is None or any(word != "--json" for word in remainder):
             print("Usage:  fea presolve-check <project> <run> [--json]")
             return 2
-        return execute_module("tools.presolve_check", [f"projects/{project}", run, *remainder])
+        return execute_module("tools.presolve_check", [project_path(project), run, *remainder])
 
     if command == "check":
         if run is None:
@@ -3699,7 +3716,7 @@ def main(argv: list[str]) -> int:
                 return 1
             run = runs[0]
         return execute_module("tools.check_solver_determinism",
-                              [f"projects/{project}", run, *remainder])
+                              [project_path(project), run, *remainder])
 
     return 1
 

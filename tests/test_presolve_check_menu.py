@@ -44,9 +44,9 @@ class MenuEntryTests(unittest.TestCase):
         return project
 
     def real_run(self, command, **kwargs):
-        """Run the real command, with 'projects/proj' pointed at the tmp project; record the call."""
+        """Run the real command, with cli.project_path('proj') pointed at the tmp project; record the call."""
         self.calls.append(list(command))
-        swapped = [str(self.root / "proj") if a == "projects/proj" else a for a in command]
+        swapped = [str(self.root / "proj") if a == cli.project_path("proj") else a for a in command]
         return _REAL_RUN(swapped, cwd=kwargs.get("cwd"), capture_output=True, text=True)
 
     def drive_setup_screen(self):
@@ -95,7 +95,7 @@ class MenuEntryTests(unittest.TestCase):
     def test_the_menu_calls_exactly_the_command_module_with_the_run(self):
         self.project(GOOD)
         self.drive_setup_screen()
-        self.assertEqual(self.calls, [[sys.executable, "-m", "tools.presolve_check", "projects/proj", "r1"]])
+        self.assertEqual(self.calls, [[sys.executable, "-m", "tools.presolve_check", cli.project_path("proj"), "r1"]])
 
     def test_passing_config_menu_output_and_exit_code_equal_the_command(self):
         self.project(GOOD)
@@ -104,7 +104,7 @@ class MenuEntryTests(unittest.TestCase):
         self.assertEqual((outputs, codes), ([stdout], [code]))
         self.assertEqual(code, 0)
         self.assertIn("NOT checked", stdout)
-        self.assertIn("$ python -m tools.presolve_check projects/proj r1", printed)   # the usual banner
+        self.assertIn(f"$ python -m tools.presolve_check {cli._shown(cli.project_path('proj'))} r1", printed)   # the usual banner
 
     def test_failing_configs_menu_output_and_exit_code_equal_the_command(self):
         for name, (text, first_id) in BAD.items():
@@ -129,7 +129,7 @@ class MenuEntryTests(unittest.TestCase):
                                   side_effect=lambda c, **k: self.real_run(c, **k)), \
                 redirect_stdout(io.StringIO()):
             code = cli.main(["presolve-check", "proj", "r1"])
-        self.assertEqual(self.calls, [[sys.executable, "-m", "tools.presolve_check", "projects/proj", "r1"]])
+        self.assertEqual(self.calls, [[sys.executable, "-m", "tools.presolve_check", cli.project_path("proj"), "r1"]])
         self.assertEqual(code, menu_codes[0])
 
     def test_scripted_typed_input_reaches_the_entry_from_the_run_screen(self):

@@ -245,8 +245,8 @@ class CapabilityMapTests(_Screens):
 
     def test_each_project_screen_entry_calls_its_handler(self):
         expected = {
-            "geometry": [("execute", "view.py", ["projects/proj", "--geometry"])],
-            "setup": [("execute_module", "tagging.setup_run", ["projects/proj"])],
+            "geometry": [("execute", "view.py", [cli.project_path("proj"), "--geometry"])],
+            "setup": [("execute_module", "tagging.setup_run", [cli.project_path("proj")])],
             "copy_run": [("copy_run_menu", ("proj",))],
             "delete_run": [("delete_run_menu", ("proj",))],
             "delete_project": [("delete_project_menu", ("proj",))],
@@ -274,10 +274,10 @@ class CapabilityMapTests(_Screens):
             "results": [("view_results_menu", ("proj", "run1"))],
             "report": [("generate_report_menu", ("proj", "run1"))],
             "open_report": [("open_saved_report", ("proj", "run1"))],
-            "paraview": [("execute", "view.py", ["projects/proj", "run1", "--paraview"])],
+            "paraview": [("execute", "view.py", [cli.project_path("proj"), "run1", "--paraview"])],
             "converge": [("convergence_menu", ("proj", "run1"))],
             "check": [("execute_module", "tools.check_solver_determinism",
-                       ["projects/proj", "run1", "--sweep"])],
+                       [cli.project_path("proj"), "run1", "--sweep"])],
         }
         for key, calls in expected.items():
             with self.subTest(key=key):
@@ -285,14 +285,14 @@ class CapabilityMapTests(_Screens):
 
     def test_each_setup_screen_entry_acts_on_the_chosen_run(self):
         expected = {
-            "tag": [("execute_module", "tagging.interactive", ["projects/proj", "--run", "run1"])],
-            "taglist": [("execute_module", "tagging.pick", ["projects/proj", "--run", "run1"])],
-            "tags": [("execute", "view.py", ["projects/proj", "run1", "--tags"])],
+            "tag": [("execute_module", "tagging.interactive", [cli.project_path("proj"), "--run", "run1"])],
+            "taglist": [("execute_module", "tagging.pick", [cli.project_path("proj"), "--run", "run1"])],
+            "tags": [("execute", "view.py", [cli.project_path("proj"), "run1", "--tags"])],
             "untag": [("untag_menu", ("proj", "run1"))],
             "edit_run": [("execute_module", "tagging.setup_run",
-                          ["projects/proj", "run1", "--edit"])],
+                          [cli.project_path("proj"), "run1", "--edit"])],
             "presolve_check": [("execute_module", "tools.presolve_check",
-                                ["projects/proj", "run1"])],
+                                [cli.project_path("proj"), "run1"])],
         }
         self.assertEqual(list(expected), SETUP_ORDER)
         for key, calls in expected.items():
@@ -301,9 +301,9 @@ class CapabilityMapTests(_Screens):
 
     def test_run_an_analysis_asks_the_terminal_output_question_for_this_run(self):
         self.assertEqual(self.drive(cli.run_menu, ("proj", "run1"), "run", ""),
-                         [("execute", "run.py", ["projects/proj", "run1"])])
+                         [("execute", "run.py", [cli.project_path("proj"), "run1"])])
         self.assertEqual(self.drive(cli.run_menu, ("proj", "run1"), "run", "2"),
-                         [("execute", "run.py", ["projects/proj", "run1", "--verbose"])])
+                         [("execute", "run.py", [cli.project_path("proj"), "run1", "--verbose"])])
 
     def test_the_mesh_entry_replaces_the_all_runs_mesh_list(self):
         # The old screen listed every run's mesh status; the same statuses are on the run lines of

@@ -133,7 +133,7 @@ class ViewResultsMenuTests(MenuTestCase):
             cli.view_results_menu("proj", "r1")
         script, args = self.calls[-1]
         self.assertEqual(script, "view.py")
-        self.assertEqual(args[:3], ["projects/proj", "r1", "--results"])
+        self.assertEqual(args[:3], [cli.project_path("proj"), "r1", "--results"])
         self.assertIn("S_Mises", args)
 
     def test_custom_scale_is_read_as_a_number(self):
@@ -292,11 +292,11 @@ class TerminalOutputQuestionTests(MenuTestCase):
 
     def test_enter_runs_clean(self):
         self.run_action("")
-        self.assertEqual(self.calls, [("run.py", ["projects/proj", "r1"])])
+        self.assertEqual(self.calls, [("run.py", [cli.project_path("proj"), "r1"])])
 
     def test_option_two_runs_verbose(self):
         self.run_action("2")
-        self.assertEqual(self.calls, [("run.py", ["projects/proj", "r1", "--verbose"])])
+        self.assertEqual(self.calls, [("run.py", [cli.project_path("proj"), "r1", "--verbose"])])
 
     def test_slash_b_and_slash_q_cancel_without_solving(self):
         for command in ("/b", "/q", "b", "q"):

@@ -72,7 +72,7 @@ class VtuRecoveryTests(unittest.TestCase):
             path, text = self._call(cli._vtu_field_choices)
         conv.assert_not_called()
         self.assertEqual(path, [])
-        self.assertIn("python view.py projects/proj r1 --export-vtu", text)
+        self.assertIn(f"python view.py {cli._shown(cli.project_path('proj'))} r1 --export-vtu", text)
         self.assertNotIn("Traceback", text)
 
     def test_solve_failed_marker_blocks_conversion(self):
@@ -91,7 +91,7 @@ class VtuRecoveryTests(unittest.TestCase):
             path, text = self._call(cli._vtu_field_choices)
         self.assertEqual(path, [])
         self.assertIn("no converter", text)
-        self.assertIn("python view.py projects/proj r1 --export-vtu", text)
+        self.assertIn(f"python view.py {cli._shown(cli.project_path('proj'))} r1 --export-vtu", text)
         self.assertNotIn("Traceback", text)
 
 

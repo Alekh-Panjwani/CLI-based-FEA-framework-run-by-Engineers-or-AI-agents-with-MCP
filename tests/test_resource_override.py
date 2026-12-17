@@ -117,13 +117,13 @@ class RunOverrideTests(unittest.TestCase):
 
     def test_cli_flag_is_parsed_per_run_and_never_a_default(self):
         with mock.patch.object(run_module, "run", return_value=0) as run_mock:
-            run_module.main(["projects/p", "r1"])
+            run_module.main([cli.project_path("p"), "r1"])
             self.assertEqual(run_mock.call_args.kwargs["accept_resource_risk"], ())
-            run_module.main(["projects/p", "r1", "--accept-resource-risk", "memory_budget"])
+            run_module.main([cli.project_path("p"), "r1", "--accept-resource-risk", "memory_budget"])
             self.assertEqual(run_mock.call_args.kwargs["accept_resource_risk"], ("memory_budget",))
         with self.assertRaises(SystemExit):                       # time limit etc. are not choices
             with contextlib.redirect_stderr(io.StringIO()):
-                run_module.main(["projects/p", "r1", "--accept-resource-risk", "time_limit"])
+                run_module.main([cli.project_path("p"), "r1", "--accept-resource-risk", "time_limit"])
 
 
 class MenuQuestionTests(unittest.TestCase):
@@ -151,7 +151,7 @@ class MenuQuestionTests(unittest.TestCase):
         with mock.patch.object(cli, "execute", side_effect=fake_execute), \
              mock.patch.object(prompts, "stdin_is_terminal", return_value=terminal), \
              typed(*answers) as (scripted, out):
-            result = cli.run_with_resource_question("proj", "r1", ["projects/proj", "r1"])
+            result = cli.run_with_resource_question("proj", "r1", [cli.project_path("proj"), "r1"])
         return calls, result, out.getvalue(), scripted
 
     def test_question_shows_numbers_and_risk(self):
@@ -172,7 +172,7 @@ class MenuQuestionTests(unittest.TestCase):
     def test_y_reruns_with_the_recorded_flag(self):
         calls, code, out, _ = self._go(["y"], [3, 0])
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[1], ["projects/proj", "r1", "--accept-resource-risk", "memory_budget"])
+        self.assertEqual(calls[1], [cli.project_path("proj"), "r1", "--accept-resource-risk", "memory_budget"])
         self.assertEqual(code, 0)
         self.assertNotIn("--accept-resource-risk", calls[0])      # the first call never carried it
 
@@ -199,7 +199,7 @@ class MenuQuestionTests(unittest.TestCase):
         with mock.patch.object(cli, "run_with_resource_question") as q, \
              typed("", ):
             cli._run_action("proj", "r1", "run")
-        q.assert_called_once_with("proj", "r1", ["projects/proj", "r1"])
+        q.assert_called_once_with("proj", "r1", [cli.project_path("proj"), "r1"])
 
 
 if __name__ == "__main__":

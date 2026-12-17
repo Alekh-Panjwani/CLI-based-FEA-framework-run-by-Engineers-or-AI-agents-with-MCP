@@ -354,11 +354,11 @@ class RunNamedExplicitlyTests(_Tmp):
             cli.main(["tag", "p", "--run", "r1", "--tag", "A=1"])
             cli.main(["tag", "p", "--tag-edge", "E=1", "--run", "r1"])
         self.assertEqual(calls, [
-            ("tagging.interactive", ["projects/p"]),
-            ("tagging.interactive", ["projects/p", "--run", "r1"]),
-            ("tagging.pick", ["projects/p", "--list"]),
-            ("tagging.pick", ["projects/p", "--run", "r1", "--tag", "A=1"]),
-            ("tagging.pick", ["projects/p", "--tag-edge", "E=1", "--run", "r1"]),
+            ("tagging.interactive", [str(self.root / "p")]),
+            ("tagging.interactive", [str(self.root / "p"), "--run", "r1"]),
+            ("tagging.pick", [str(self.root / "p"), "--list"]),
+            ("tagging.pick", [str(self.root / "p"), "--run", "r1", "--tag", "A=1"]),
+            ("tagging.pick", [str(self.root / "p"), "--tag-edge", "E=1", "--run", "r1"]),
         ])
 
 

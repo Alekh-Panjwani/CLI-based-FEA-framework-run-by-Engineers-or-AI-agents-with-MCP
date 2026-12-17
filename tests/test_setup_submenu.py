@@ -113,7 +113,7 @@ class SetupScreenTests(_Drive):
         # Edit setup, "Tag from a coordinate table", then back, back
         text, calls = self.drive("1", "2", "/b", "/b")
         self.assertEqual(calls, [("execute_module", "tagging.pick",
-                                  ["projects/proj", "--run", "run1"])])
+                                  [cli.project_path("proj"), "--run", "run1"])])
         self.assertEqual(text.count(SETUP_SCREEN_STATUS), 2)     # shown again after the action
         self.assertEqual(text.count(RUN_SCREEN_STATUS), 2)       # not again until "/b"
         after_action = text.index("Listing every face and edge")

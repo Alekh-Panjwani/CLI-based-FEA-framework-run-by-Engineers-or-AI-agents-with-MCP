@@ -407,7 +407,7 @@ class CommandWiringTests(unittest.TestCase):
             code = cli.main(["reaction", "p", "r1", "FIXED_END", "--about", "0,10,10", "--json"])
         self.assertEqual(code, 0)
         self.assertEqual(calls, [("tools.reaction_probe",
-                                  ["projects/p", "r1", "FIXED_END", "--about", "0,10,10", "--json"])])
+                                  [cli.project_path("p"), "r1", "FIXED_END", "--about", "0,10,10", "--json"])])
 
     def test_missing_run_or_tag_is_a_usage_error_not_a_guess(self):
         with mock.patch.object(cli, "execute_module", lambda m, a: self.fail("must not run")), \
@@ -426,7 +426,7 @@ class BannerTests(unittest.TestCase):
         "real = subprocess.run\n"
         "tmp = sys.argv[1]\n"
         "cli.resolve_project = lambda name: name\n"
-        "cli.subprocess.run = lambda cmd, **kw: real([tmp if c == 'projects/p' else c for c in cmd], **kw)\n"
+        "cli.subprocess.run = lambda cmd, **kw: real([tmp if c == cli.project_path('p') else c for c in cmd], **kw)\n"
         "sys.exit(cli.main(sys.argv[2:]))\n")
 
     def _run_cli_through_pipe(self, project, argv):
@@ -450,7 +450,7 @@ class BannerTests(unittest.TestCase):
     def test_the_reaction_banner_is_kept_without_json_and_for_other_modules(self):
         for module, args, banner in (("tools.reaction_probe", ["projects/p", "r1", "T"], True),
                                      ("tools.convergence", ["projects/p", "r1", "--json"], True),
-                                     ("tools.reaction_probe", ["projects/p", "r1", "T", "--json"], False)):
+                                     ("tools.reaction_probe", [cli.project_path("p"), "r1", "T", "--json"], False)):
             out = io.StringIO()
             with mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=0)), \
                     redirect_stdout(out):

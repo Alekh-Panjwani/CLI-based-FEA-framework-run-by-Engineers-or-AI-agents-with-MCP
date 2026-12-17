@@ -12,6 +12,7 @@
 Every check has a CONTROL that shows the helper can fail.
 """
 
+from pathlib import PureWindowsPath  # G0.2: the hint now names the full workspace path
 import ast
 import os
 import shutil
@@ -167,10 +168,10 @@ rec.check("W-012: neither file has a bare .unlink() call left", not bare_unlinks
 rec.control("W-012: the unlink scanner finds a bare unlink in a sample", len(bare_unlinks(ast.parse("p.unlink(missing_ok=True)"))) == 1)
 
 # ------------------------------------------------------------------ W-016
-rec.check("W-016: the hint for win32 names explorer with backslashes", cli.geometry_folder_hint("my_part", "win32") == "explorer projects\\my_part\\geometry", cli.geometry_folder_hint("my_part", "win32"))
-rec.check("W-016: the hint for darwin and linux names open with forward slashes", cli.geometry_folder_hint("my_part", "darwin") == "open projects/my_part/geometry" and cli.geometry_folder_hint("my_part", "linux") == "open projects/my_part/geometry", "")
+rec.check("W-016: the hint for win32 names explorer with backslashes", cli.geometry_folder_hint("my_part", "win32") == 'explorer "%s"' % PureWindowsPath(cli.PROJECTS_DIR / "my_part" / "geometry"), cli.geometry_folder_hint("my_part", "win32"))
+rec.check("W-016: the hint for darwin and linux names open with forward slashes", cli.geometry_folder_hint("my_part", "darwin") == 'open "%s"' % (cli.PROJECTS_DIR / "my_part" / "geometry") and cli.geometry_folder_hint("my_part", "linux") == 'open "%s"' % (cli.PROJECTS_DIR / "my_part" / "geometry"), "")
 rec.check("W-016: with no argument the hint matches this OS", cli.geometry_folder_hint("x").startswith("explorer ") == IS_WINDOWS, cli.geometry_folder_hint("x"))
-rec.control("W-016: a hint that always says open would be caught by the win32 row", cli.geometry_folder_hint("my_part", "win32") != "open projects/my_part/geometry")
+rec.control("W-016: a hint that always says open would be caught by the win32 row", not cli.geometry_folder_hint("my_part", "win32").startswith("open "))
 
 # ------------------------------------------------------------------ W-018
 run_a = tmp / "machine_a" / "projects" / "p" / "runs" / "r"

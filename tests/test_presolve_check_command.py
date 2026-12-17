@@ -277,12 +277,12 @@ class CliDispatchTests(unittest.TestCase):
         code, out, sub = self.dispatch(["presolve-check", "proj", "r1", "--json"])
         self.assertEqual((code, out), (0, ""))
         args = sub.call_args[0][0]
-        self.assertEqual(args[1:], ["-m", "tools.presolve_check", "projects/proj", "r1", "--json"])
+        self.assertEqual(args[1:], ["-m", "tools.presolve_check", cli.project_path("proj"), "r1", "--json"])
 
     def test_text_mode_keeps_the_usual_banner(self):
         code, out, sub = self.dispatch(["presolve-check", "proj", "r1"])
         self.assertEqual(code, 0)
-        self.assertIn("python -m tools.presolve_check projects/proj r1", out)
+        self.assertIn(f"python -m tools.presolve_check {cli._shown(cli.project_path('proj'))} r1", out)
 
     def test_usage_errors_exit_2(self):
         for argv in (["presolve-check", "proj"], ["presolve-check", "proj", "--json"],
@@ -303,7 +303,7 @@ class CliDispatchTests(unittest.TestCase):
                 mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=0)) as sub, \
                 contextlib.redirect_stdout(io.StringIO()):
             cli.main(["check", "proj", "r1"])
-        self.assertEqual(sub.call_args[0][0][1:], ["-m", "tools.check_solver_determinism", "projects/proj", "r1"])
+        self.assertEqual(sub.call_args[0][0][1:], ["-m", "tools.check_solver_determinism", cli.project_path("proj"), "r1"])
 
 
 class ProjectResolutionTests(unittest.TestCase):
@@ -407,7 +407,7 @@ class ProjectResolutionTests(unittest.TestCase):
 
     def test_a_resolved_project_is_passed_unchanged(self):
         code, out, sub = self.dispatch(["presolve-check", "proj_a", "r1", "--json"])
-        self.assertEqual(sub.call_args[0][0][1:], ["-m", "tools.presolve_check", "projects/proj_a", "r1", "--json"])
+        self.assertEqual(sub.call_args[0][0][1:], ["-m", "tools.presolve_check", cli.project_path("proj_a"), "r1", "--json"])
         self.assertNotIn("--project-error", sub.call_args[0][0])
 
     def test_other_commands_keep_the_resolver_exit(self):

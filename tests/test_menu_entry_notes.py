@@ -103,7 +103,7 @@ class MenuCreateGuard(unittest.TestCase):
         self.assertTrue((project / "geometry").is_dir())
         self.assertTrue(run_layout.runs_dir(project).is_dir())
         text = out.getvalue()
-        self.assertIn("Created projects/first", text)
+        self.assertIn(f"Created {cli.PROJECTS_DIR / 'first'}", text)
         self.assertNotIn("A file picker is needed", text)
         self.picker.assert_called_once()
 

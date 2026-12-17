@@ -388,7 +388,7 @@ class MeshCommandTests(unittest.TestCase):
             code = cli.main(["mesh", "beam", "run_01", "--target-nodes", "9000"])
         self.assertEqual(code, 0)
         execute.assert_called_once_with(
-            "tools.mesh_cli", ["projects/beamcopy", "run_01", "--target-nodes", "9000"])
+            "tools.mesh_cli", [cli.project_path("beamcopy"), "run_01", "--target-nodes", "9000"])
 
     def test_the_real_command_runs_without_a_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
