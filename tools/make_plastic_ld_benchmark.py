@@ -251,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cells", choices=CELL_SETS, default="r1",
                         help="r1 = PREREG_1 cells (default), r2 = PREREG_2 cells (default project "
                              f"{DEFAULT_PROJECT_R2}, runs prefixed {R2_PREFIX})")
-    parser.add_argument("--project", default=None, help="project folder name under projects/")
+    parser.add_argument("--project", default=None, help="project folder name in the workspace's projects folder")
     parser.add_argument("--mesh", action="store_true", help="also build every mesh (no solve)")
     parser.add_argument("--only", default="", help="comma-separated run names to write (default all)")
     parser.add_argument("--list", action="store_true", help="print the cells and write nothing")
@@ -262,12 +262,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{cell['run']:<18} {cell['kind']:<8} {cell['force']:>5g} N  mesh {cell['size']:g} mm")
         return 0
     project_name = args.project or (DEFAULT_PROJECT_R2 if args.cells == "r2" else DEFAULT_PROJECT)
-    project_dir = PROJECT_ROOT / "projects" / project_name
+    from core import workspace
+    project_dir = workspace.projects_dir() / project_name
     build_project(project_dir, only, cell_set=args.cells)
     stopped = mesh_runs(project_dir, only, cell_set=args.cells) if args.mesh else {}
     print()
     print("Written, nothing solved. Solve a cell with:")
-    print(f"  .venv/bin/python run.py projects/{project_name} <run>      "
+    print(f"  .venv/bin/python run.py \"{project_dir}\" <run>      "
           f"(controls and twins first, then the nl run that reads them)")
     if stopped:
         print()

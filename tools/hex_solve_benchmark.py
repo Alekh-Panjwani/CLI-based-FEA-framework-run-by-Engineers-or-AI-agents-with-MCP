@@ -80,10 +80,8 @@ HEX_MESH_PATH = PROJECT_ROOT / "tools" / "_hex_transfinite_proof_output.msh"
 WORKING_DIR = PROJECT_ROOT / "tools" / "_hex_solve_benchmark_work"
 JOBNAME = "hex_solve_benchmark"
 
-MY_FIRST_RUN_REPORT = (
-    PROJECT_ROOT / "projects" / "beam_cantilever" / "runs" / "my_first_run"
-    / "report_data_my_first_run.json"
-)
+# The tet reference (my_first_run's report_data_my_first_run.json) is given on the command line
+# (--reference-report); nothing is read from a fixed project folder.
 
 MATERIAL_NAME = "ss304"
 FIXED_END_NAME = "FIXED_END"
@@ -146,15 +144,16 @@ def _build_physical_groups(gmsh, end_faces: dict[str, int]) -> None:
     print(f"  Physical groups created: {BODY_GROUP_NAME}, {FIXED_END_NAME}, {LOAD_FACE_NAME}")
 
 
-def run_benchmark() -> dict:
+def run_benchmark(reference_report: Path) -> dict:
+    reference_report = Path(reference_report)
     if not HEX_MESH_PATH.is_file():
         raise PipelineError(
             f"Milestone 1's hex mesh not found at {HEX_MESH_PATH}. Run "
             f"tools/hex_transfinite_proof.py first - this script reuses that "
             f"existing proven artifact, it does not regenerate it."
         )
-    if not MY_FIRST_RUN_REPORT.is_file():
-        raise PipelineError(f"my_first_run's report data not found at {MY_FIRST_RUN_REPORT}")
+    if not reference_report.is_file():
+        raise PipelineError(f"my_first_run's report data not found at {reference_report}")
 
     WORKING_DIR.mkdir(parents=True, exist_ok=True)
     setup_logging(WORKING_DIR / "pipeline.log", verbose=False)
@@ -233,7 +232,7 @@ def run_benchmark() -> dict:
     max_mises = float(np.max(parsed["mises"])) if "mises" in parsed else None
 
     print("\nSTEP 7: compare against my_first_run's existing tet-mesh result")
-    tet_report = json.loads(MY_FIRST_RUN_REPORT.read_text(encoding="utf-8"))
+    tet_report = json.loads(reference_report.read_text(encoding="utf-8"))
     tet_key_numbers = tet_report.get("key_numbers", {}).get("data", {})
     tet_disp = tet_key_numbers.get("max_displacement_mm")
     tet_mises = tet_key_numbers.get("max_von_mises_mpa")
@@ -280,8 +279,15 @@ def run_benchmark() -> dict:
     return result
 
 
-def main() -> int:
-    result = run_benchmark()
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Milestone-3 hex solve, compared with a tet run's report data.")
+    parser.add_argument("--reference-report", required=True, type=Path,
+                        help="the tet run's report_data_<run>.json, e.g. "
+                             "<workspace>/projects/beam_cantilever/runs/my_first_run/report_data_my_first_run.json")
+    args = parser.parse_args(argv)
+    result = run_benchmark(args.reference_report)
 
     print("\n" + "=" * 72)
     print("SIDE-BY-SIDE COMPARISON (hex mesh, Milestone 3  vs  my_first_run tet mesh)")

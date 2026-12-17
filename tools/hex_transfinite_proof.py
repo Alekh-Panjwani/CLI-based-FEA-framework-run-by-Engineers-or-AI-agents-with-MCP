@@ -54,7 +54,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from core.logging_setup import PipelineError  # noqa: E402
 from tools.sweep_classifier import classify_sweepability  # noqa: E402
 
-STEP_FILE = PROJECT_ROOT / "projects" / "beam_cantilever" / "geometry" / "beam_400x20x20.step"
+# The STEP file is given on the command line (--step); nothing is read from a project folder and no
+# STEP file is copied. The reference beam is "STEP files/beam_400x20x20.step" next to fea_pipeline/.
 OUTPUT_MESH = PROJECT_ROOT / "tools" / "_hex_transfinite_proof_output.msh"
 
 # Division counts. Named constants per this project's Agentic Discipline
@@ -119,17 +120,18 @@ def _classify_curves(cap_faces: list[int], all_curves: list[tuple[int, int]]):
     return sorted(cap_curve_tags), axial_tags, cross_lengths
 
 
-def build_hex_mesh() -> dict:
-    if not STEP_FILE.is_file():
-        raise PipelineError(f"STEP file not found: {STEP_FILE}")
+def build_hex_mesh(step_file: Path) -> dict:
+    step_file = Path(step_file)
+    if not step_file.is_file():
+        raise PipelineError(f"STEP file not found: {step_file}")
 
     # Step 1: get the classifier's own SWEEPABLE verdict, axis, and cap
     # faces. This is the thing that actually parameterizes the transfinite
     # setup below - not an independent re-derivation.
-    verdict = classify_sweepability(str(STEP_FILE))
+    verdict = classify_sweepability(str(step_file))
     if verdict.status != "SWEEPABLE":
         raise PipelineError(
-            f"sweep_classifier reported {verdict.status} for {STEP_FILE.name}, "
+            f"sweep_classifier reported {verdict.status} for {step_file.name}, "
             f"not SWEEPABLE - this proof script only handles the SWEEPABLE case."
         )
     cap_faces = list(verdict.cap_faces)
@@ -144,7 +146,7 @@ def build_hex_mesh() -> dict:
     gmsh.option.setNumber("General.Terminal", 0)
     try:
         gmsh.model.add("hex_transfinite_proof")
-        gmsh.model.occ.importShapes(str(STEP_FILE))
+        gmsh.model.occ.importShapes(str(step_file))
         gmsh.model.occ.synchronize()
 
         volumes = gmsh.model.getEntities(3)
@@ -233,7 +235,7 @@ def build_hex_mesh() -> dict:
         nodes_ok = hex20_nodes_per_element == 20
 
         result = {
-            "step_file": str(STEP_FILE),
+            "step_file": str(step_file),
             "classifier_axis": axis,
             "classifier_cap_faces": cap_faces,
             "divisions_axial": DIVISIONS_AXIAL,
@@ -262,6 +264,10 @@ def main() -> int:
         description="Milestone-1 proof: Gmsh transfinite+recombine hex mesh on beam_cantilever."
     )
     parser.add_argument(
+        "--step", required=True, type=Path,
+        help="the beam's STEP file, e.g. \"../STEP files/beam_400x20x20.step\" (never copied)",
+    )
+    parser.add_argument(
         "--open-in-gmsh", action="store_true",
         help="After the gate checks, open the resulting mesh in Gmsh's GUI "
              "with solid faces shown (Mesh.SurfaceFaces=1) rather than the "
@@ -269,7 +275,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    result = build_hex_mesh()
+    result = build_hex_mesh(args.step)
 
     print(json.dumps(result, indent=2))
 
