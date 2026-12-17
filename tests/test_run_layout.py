@@ -29,6 +29,7 @@ EXPECTED = {
     "studies_dir": (lambda: L.studies_dir(R), "/w/projects/beam/runs/r1/studies"),
     "config_file": (lambda: L.config_file(R), "/w/projects/beam/runs/r1/run_config.py"),
     "summary_file": (lambda: L.summary_file(R), "/w/projects/beam/runs/r1/run_summary.txt"),
+    "resource_stop_file": (lambda: L.resource_stop_file(R), "/w/projects/beam/runs/r1/resource_stop.json"),
     "raw_dir": (lambda: L.raw_dir(R), "/w/projects/beam/runs/r1/results/raw"),
     "report_dir": (lambda: L.report_dir(R), "/w/projects/beam/runs/r1/report"),
     "report_file": (lambda: L.report_file(R), "/w/projects/beam/runs/r1/report/report_r1.html"),
