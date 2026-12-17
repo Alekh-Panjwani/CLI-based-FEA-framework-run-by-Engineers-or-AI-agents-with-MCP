@@ -24,6 +24,7 @@ RUNS_FOLDER = "runs"
 _LAYOUT = {
     "config":            ((), "run_config.py"),
     "summary":           ((), "run_summary.txt"),
+    "resource_stop":     ((), "resource_stop.json"),
     "report":            (("report",), "report_{stem}.html"),
     "report_data":       (("report",), "report_data_{stem}.json"),
     "pipeline_log":      (("results", "raw"), "pipeline_{stem}.log"),
@@ -257,6 +258,11 @@ def config_file(run_folder) -> Path:
 
 def summary_file(run_folder) -> Path:
     return _file(run_folder, "summary")
+
+
+def resource_stop_file(run_folder) -> Path:
+    """The machine-readable record of the last resource stop, next to run_summary.txt."""
+    return _file(run_folder, "resource_stop")
 
 
 def report_file(run_folder, ref: str | None = None) -> Path:

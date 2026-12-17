@@ -97,7 +97,7 @@ class RunOverrideTests(unittest.TestCase):
             with mock.patch.object(policy, "NODE_CEILING_LINEAR", 1000):
                 with self.assertRaises(policy.ResourceStop):
                     self._run(project)
-            record = json.loads((run_dir / run_module.STOP_RECORD_NAME).read_text(encoding="utf-8"))
+            record = json.loads((run_layout.resource_stop_file(run_dir)).read_text(encoding="utf-8"))
             self.assertEqual(record["reason"], "node_ceiling")
 
     def test_flag_is_recorded_in_the_summary_and_printed(self):
@@ -113,7 +113,7 @@ class RunOverrideTests(unittest.TestCase):
             text = run_layout.summary_file(run_dir).read_text(encoding="utf-8")
             self.assertIn("RESOURCE LIMIT OVERRIDDEN BY USER: node ceiling", text)
             self.assertIn("RESOURCE LIMIT OVERRIDDEN BY USER", out.getvalue())
-            self.assertFalse((run_dir / run_module.STOP_RECORD_NAME).exists())   # stale record cleared
+            self.assertFalse((run_layout.resource_stop_file(run_dir)).exists())   # stale record cleared
 
     def test_cli_flag_is_parsed_per_run_and_never_a_default(self):
         with mock.patch.object(run_module, "run", return_value=0) as run_mock:
@@ -137,7 +137,7 @@ class MenuQuestionTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def _stop(self, stop):
-        (self.run_dir / "resource_stop.json").write_text(json.dumps(stop), encoding="utf-8")
+        run_layout.resource_stop_file(self.run_dir).write_text(json.dumps(stop), encoding="utf-8")
 
     def _go(self, answers, codes, terminal=True):
         calls = []

@@ -1606,7 +1606,7 @@ def read_resource_stop(project: str, run: str) -> dict | None:
     """The record run.py leaves for its last resource stop (reason and numbers), or None."""
     import json
     try:
-        path = run_dir_of(project, run) / "resource_stop.json"
+        path = run_layout.resource_stop_file(run_dir_of(project, run))
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None

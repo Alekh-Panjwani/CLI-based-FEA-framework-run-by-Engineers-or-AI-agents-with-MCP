@@ -51,9 +51,8 @@ from solving.gravity_options import GRAVITY_VALIDATION_CASES  # noqa: E402
 
 log = get_logger("run")
 
-STOP_RECORD_NAME = "resource_stop.json"
-"""Machine-readable record of the last resource stop (reason and numbers), written
-into the run folder next to run_summary.txt so the menu can ask its question."""
+# The resource stop record (reason and numbers) is written next to run_summary.txt so the menu can ask
+# its question; its path comes from run_layout.resource_stop_file (the reader in cli.py uses the same one).
 
 
 # --------------------------------------------------------------------------- #
@@ -165,7 +164,7 @@ def run(
     collector = _WarningCollector()
     rec: dict = {"project": project_dir.name, "run": run_name, "_collector": collector,
                  "_accepted": tuple(accept_resource_risk)}
-    stop_file = run_dir / STOP_RECORD_NAME
+    stop_file = run_layout.resource_stop_file(run_dir)
     stop_file.unlink(missing_ok=True)                       # a stale stop record must never be read
     logging.getLogger().addHandler(collector)
     try:

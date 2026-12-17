@@ -27,7 +27,7 @@ OWNED_NAMES = (
     "_hex_cross_section.geo", "_view_mesh.geo", "mesh.msh", "mesh_inputs", "mesh_state.json", "mesh.building.msh",
     "convergence_study.json", "report_", "pipeline_", "render_", "view_settings.json", "SOLVE_FAILED.txt",
     "parsed_results.npz", "solve_report.json", "plasticity_report.json", "summary.txt", "equilibrium.txt",
-    "symmetry.txt", "validation.txt", "validation_report.json", "spooles.out", "_solver.log",
+    "symmetry.txt", "validation.txt", "resource_stop", "validation_report.json", "spooles.out", "_solver.log",
 )
 FILE_LIKE = re.compile(r"\.(geo|json|txt|log|png|html|msh|npz|py|inp|frd|vtu|pvd|out|sta|cvg|dat|12d)$")
 PATH_CALLS = {"joinpath", "glob", "rglob", "with_name", "with_suffix", "Path", "join"}
@@ -46,6 +46,8 @@ ALLOWED = {
         "scratch .geo for the geometry window (written to a temp folder), not a run file",
     ("core/materials/material_loader.py", ".json"): "the material library, not a run",
     ("core/materials/material_loader.py", "*.json"): "the material library, not a run",
+    ("meshing/mesher.py", "job.json"): "temp hand-off file in a throw-away folder, not a run file",
+    ("meshing/mesher.py", "result.json"): "temp hand-off file in a throw-away folder, not a run file",
     ("cli.py", "project_config.py"): "a project-level file, not a run-level one",
     ("meshing/mesh_state.py", "project_config.py"): "a project-level file, not a run-level one",
     ("run.py", "sweep_classifier.py"): "a tools script, not a run file",
@@ -124,7 +126,7 @@ class NoInlinePathsTests(unittest.TestCase):
     def test_the_scanner_flags_an_inline_literal(self):
         for source in ('x = run_dir / "results" / "a.frd"', 'x = Path(d).joinpath("setup")',
                        'x = run_dir.glob("*.frd")', 'x = d / f"{job}.inp"', 'x = d / "tagging/tag_manifest.json"',
-                       'x = d / ("mesh" if a else "b")', 'x = d / "report_r.html"'):
+                       'x = d / ("mesh" if a else "b")', 'x = d / "report_r.html"', 'x = d / "resource_stop.json"'):
             with self.subTest(source):
                 self.assertTrue(inline_path_pieces(source), source)
 
