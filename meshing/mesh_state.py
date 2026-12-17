@@ -301,7 +301,7 @@ def check_mesh_current(project_dir: Path, run_name: str) -> tuple[bool, str]:
     run_dir = run_layout.run_root(project_dir, run_name)
     mesh_path = run_layout.mesh_file(run_dir)
 
-    state = mesh_run_state.load_state(run_dir)
+    state = mesh_run_state.load_built_state(run_dir)
     if state is None:
         return False, "no mesh has been built yet"
     if not mesh_path.is_file():

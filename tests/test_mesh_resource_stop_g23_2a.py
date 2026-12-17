@@ -120,13 +120,64 @@ class RecordedReasons(unittest.TestCase):
             _hex(project, target_nodes=7_000)
             self.assertIsNone(_stop_of(run_dir))
 
-    def test_b3_hex_stop_without_any_mesh_writes_no_state(self):
+    def _no_mesh_case(self, mesher):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            with _ceiling(6000 if mesher == "hex" else 100):
+                with self.assertRaises(policy.ResourceStop):
+                    (_hex(project, target_nodes=7_000) if mesher == "hex"
+                     else _tet(project, size=8.0))
+            self.assertTrue(run_layout.mesh_state_file(run_dir).is_file())
+            self.assertEqual(_stop_of(run_dir)["reason"], "node_ceiling")
+            status = mesh_run_state.mesh_status(run_dir)
+            self.assertEqual(status.state, mesh_run_state.STOPPED)
+            label = mesh_run_state.mesh_label(status)
+            self.assertIn("no mesh to solve", label)
+            self.assertNotIn("rejected", label)
+            with self.assertRaises(policy.ResourceStop) as ctx:
+                _run(project)
+            self.assertEqual(ctx.exception.reason, "mesh_stopped")
+            text = str(ctx.exception)
+            self.assertIn("6,185" if mesher == "hex" else "predicted", text)
+            self.assertIn("6,000" if mesher == "hex" else "100-node ceiling", text)
+            self.assertNotIn("No mesh has been built", text)
+            # readers that need a built mesh see "no mesh", never a KeyError
+            self.assertIsNone(mesh_run_state.load_built_state(run_dir))
+            ok, why = __import__("meshing.mesh_state", fromlist=["x"]).check_mesh_current(
+                project, "r1")
+            self.assertFalse(ok)
+            self.assertIn("no mesh has been built", why)
+            self.assertEqual(mesh_run_state.describe(mesh_run_state.load_state(run_dir)), label)
+            return project, run_dir
+
+    def test_b3_hex_stop_without_any_mesh_is_stored_and_run_quotes_it(self):
+        self._no_mesh_case("hex")
+
+    def test_b3_tet_stop_without_any_mesh_is_stored_and_run_quotes_it(self):
+        self._no_mesh_case("tet")
+
+    def test_b9_passing_build_clears_a_stored_stop_over_a_stop_only_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             project, run_dir = _project(tmp)
             with _ceiling(6000):
                 with self.assertRaises(policy.ResourceStop):
                     _hex(project, target_nodes=7_000)
-            self.assertFalse(run_layout.mesh_state_file(run_dir).exists())
+            self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.STOPPED)
+            _hex(project, target_nodes=5_000)
+            self.assertIsNone(_stop_of(run_dir))
+            self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.CURRENT)
+
+    def test_b9_passing_build_clears_a_stored_stop_over_an_older_mesh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            _hex(project, target_nodes=7_000)
+            with _ceiling(6000):
+                with self.assertRaises(policy.ResourceStop):
+                    _hex(project, target_nodes=7_000)
+            self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.STOPPED)
+            _hex(project, target_nodes=5_000)
+            self.assertIsNone(_stop_of(run_dir))
+            self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.CURRENT)
 
     def test_b8_other_failure_keeps_pending_record(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,6 +205,67 @@ class Wording(unittest.TestCase):
             self.assertEqual(record["detail"]["mesh_stop_reason"], "node_ceiling")
             self.assertIn("3,820", record["detail"]["measured"])
             self.assertIn("3,500", record["detail"]["limit"])
+
+    def _text_and_record(self, project, run_dir):
+        with self.assertRaises(policy.ResourceStop) as ctx:
+            _run(project)
+        record = json.loads(run_layout.resource_stop_file(run_dir).read_text(encoding="utf-8"))
+        return str(ctx.exception), record
+
+    def test_c1_fea_run_text_and_measured_have_no_code_word(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            with _ceiling(3500):
+                with self.assertRaises(policy.ResourceStop):
+                    _tet(project, size=8.0)
+            text, record = self._text_and_record(project, run_dir)
+            for token in TOKENS:
+                self.assertNotIn(token, text)
+                self.assertNotIn(token, record["detail"]["measured"])
+            self.assertIn("3,820", record["detail"]["measured"])
+
+    def test_c2_before_build_stop_does_not_say_rejected_when_built_nor_show_older_mesh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            _hex(project, target_nodes=7_000)
+            with _ceiling(6000):
+                with self.assertRaises(policy.ResourceStop):
+                    _hex(project, target_nodes=7_000)
+            text, _ = self._text_and_record(project, run_dir)
+            flat = " ".join(text.split())
+            self.assertNotIn("rejected when it was built", flat)
+            self.assertIn("the last mesh request", flat)
+            self.assertIn("stopped before building", flat)
+            self.assertIn("older mesh", flat)
+            self.assertIn("until a mesh build passes", flat)
+            label = mesh_run_state.mesh_label(mesh_run_state.mesh_status(run_dir))
+            self.assertNotIn("was rejected", label)
+            self.assertIn("stopped before building", label)
+            self.assertIn("older mesh (hex", label)  # named as the older one, refused
+            self.assertIn("refused until a new build passes", label)
+
+    def test_c2_tet_predicted_stop_over_older_mesh_says_before_building(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            _tet(project, size=8.0)
+            with _ceiling(100):
+                with self.assertRaises(policy.ResourceStop):
+                    _tet(project, size=8.0)
+            text, _ = self._text_and_record(project, run_dir)
+            self.assertNotIn("rejected when it was built", " ".join(text.split()))
+            self.assertIn("stopped before building", " ".join(text.split()))
+
+    def test_c2_post_build_stop_keeps_the_rejected_wording(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project, run_dir = _project(tmp)
+            with _ceiling(3500):
+                with self.assertRaises(policy.ResourceStop):
+                    _tet(project, size=8.0)
+            self.assertFalse(_stop_of(run_dir).get("before_build"))
+            label = mesh_run_state.mesh_label(mesh_run_state.mesh_status(run_dir))
+            self.assertIn("the mesh was rejected", label)
+            text, _ = self._text_and_record(project, run_dir)
+            self.assertIn("rejected when it was built", " ".join(text.split()))
 
     def test_b5_b6_menu_line_has_no_code_word(self):
         for reason in ("memory_budget", "node_ceiling", "target_unreachable",

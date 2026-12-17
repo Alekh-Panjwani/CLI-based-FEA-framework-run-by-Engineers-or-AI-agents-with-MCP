@@ -710,7 +710,7 @@ def run_convergence_study(
     # restructure: a run's mesh, including its size, is owned exclusively
     # by the "Mesh (Create/Edit)" menu).
     base_run_dir = run_layout.run_root(project_dir, run_name)
-    base_state = mesh_run_state.load_state(base_run_dir)
+    base_state = mesh_run_state.load_built_state(base_run_dir)
     if base_state is None:
         raise PipelineError(
             f"{run_name} has no mesh built yet (via 'Mesh (Create/Edit)'), so "

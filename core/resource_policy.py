@@ -492,7 +492,7 @@ def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = N
     from meshing import mesh_run_state
 
     run_dir = Path(run_dir)
-    state = mesh_run_state.load_state(run_dir)
+    state = mesh_run_state.load_built_state(run_dir)
     mesher = state["mesher_type"] if state else "tet"
     nodes = count_mesh_nodes(run_layout.mesh_file(run_dir))
     return check_nodes(nodes, mesher, analysis_kind(analysis_options), ram_bytes,

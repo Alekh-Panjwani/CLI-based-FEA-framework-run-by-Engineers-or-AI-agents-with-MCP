@@ -1371,7 +1371,7 @@ def _load_control_run_element_size(
     try:
         from meshing import mesh_run_state
         control_run_dir = run_layout.run_root(project_dir, control_run_name)
-        state = mesh_run_state.load_state(control_run_dir)
+        state = mesh_run_state.load_built_state(control_run_dir)
         if state is None:
             return None
         return float(state["element_size"])
@@ -1674,7 +1674,7 @@ def validate_cantilever_plastic_increment(
     if run_dir is not None:
         try:
             from meshing import mesh_run_state
-            state = mesh_run_state.load_state(Path(run_dir))
+            state = mesh_run_state.load_built_state(Path(run_dir))
             if state is not None:
                 this_element_size = float(state["element_size"])
         except Exception:

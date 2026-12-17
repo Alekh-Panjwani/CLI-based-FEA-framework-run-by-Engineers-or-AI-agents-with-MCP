@@ -1911,7 +1911,7 @@ def _current_element_size(project: str, run: str) -> float | None:
     from meshing import mesh_run_state
 
     run_dir = run_dir_of(project, run)
-    state = mesh_run_state.load_state(run_dir)
+    state = mesh_run_state.load_built_state(run_dir)
     return float(state["element_size"]) if state else None
 
 
@@ -2738,7 +2738,7 @@ def mesh_menu_run(project: str, run: str, mesh_run_state, show_status: bool = Tr
     while True:
         status = mesh_status(project, run)
         try:
-            state = mesh_run_state.load_state(run_dir)
+            state = mesh_run_state.load_built_state(run_dir)
         except PipelineError:
             state = None  # unreadable state: the status line already says so
         if show_status:

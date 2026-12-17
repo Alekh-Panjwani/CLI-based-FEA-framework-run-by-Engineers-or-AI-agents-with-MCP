@@ -73,7 +73,7 @@ def _current_mesh_element_size(run_dir: Path) -> float | None:
     """
     from meshing import mesh_run_state
 
-    state = mesh_run_state.load_state(run_dir)
+    state = mesh_run_state.load_built_state(run_dir)
     return float(state["element_size"]) if state else None
 
 

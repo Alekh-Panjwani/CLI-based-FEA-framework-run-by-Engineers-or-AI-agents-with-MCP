@@ -157,15 +157,36 @@ STOP_REASON_WORDS = {
 thickness wording is the one the label always had."""
 
 
-def _checked_stop(stop: dict[str, str]) -> dict[str, str]:
-    if (set(stop) != {"reason", "message"} or stop["reason"] not in STOP_REASONS_RECORDED
-            or not stop["message"]):
+def _checked_stop(stop: dict[str, Any]) -> dict[str, Any]:
+    """Validate a stop record: reason + message, and an optional `before_build: true` (the
+    stop was raised before any mesh of that request was built; G2.23.2.a round 2)."""
+    keys = set(stop)
+    if (not {"reason", "message"} <= keys or not keys <= {"reason", "message", "before_build"}
+            or stop["reason"] not in STOP_REASONS_RECORDED or not stop["message"]
+            or ("before_build" in keys and stop["before_build"] is not True)):
         raise PipelineError(f"A mesh stop record needs a reason in {STOP_REASONS_RECORDED} and a "
-                            f"message; got {stop!r}.")
-    return {"reason": str(stop["reason"]), "message": str(stop["message"])}
+                            f"message (and only optionally before_build true); got {stop!r}.")
+    checked = {"reason": str(stop["reason"]), "message": str(stop["message"])}
+    if "before_build" in keys:
+        checked["before_build"] = True
+    return checked
 
 
-def stop_of(state: dict[str, Any] | None) -> dict[str, str] | None:
+def is_stop_only(state: dict[str, Any] | None) -> bool:
+    """True for a mesh_state.json that holds only a stop record (the run never had a mesh:
+    a "stop" and no element_size). Every reader that needs a built mesh goes through
+    load_built_state() instead of load_state()."""
+    return bool(state) and "stop" in state and "element_size" not in state
+
+
+def load_built_state(run_dir: Path) -> dict[str, Any] | None:
+    """Like load_state, but None for a run without a built mesh (no file, or a stop-only
+    file). Readers of element_size / mesher_type use this one."""
+    state = load_state(run_dir)
+    return None if state is None or is_stop_only(state) else state
+
+
+def stop_of(state: dict[str, Any] | None) -> dict[str, Any] | None:
     """The stop record of a loaded state, or None. A malformed record is an error, never
     ignored (hard rule 13)."""
     if not state or "stop" not in state:
@@ -176,30 +197,42 @@ def stop_of(state: dict[str, Any] | None) -> dict[str, str] | None:
     return _checked_stop(stop)
 
 
-def _rewrite_stop(run_dir: Path, stop: dict[str, str] | None) -> None:
+def _rewrite_stop(run_dir: Path, stop: dict[str, Any] | None, create: bool = False) -> None:
     state = load_state(run_dir)
+    if state is None and create and stop is not None:
+        state = {"state_version": MESH_STATE_VERSION, "built": False}
     if state is None:
         raise PipelineError(f"Cannot record a mesh stop for {run_dir}: it has no mesh_state.json.")
     state.pop("stop", None)
     if stop is not None:
         state["stop"] = _checked_stop(stop)
-    path = run_layout.mesh_state_file(run_dir)
+    path = run_layout.ensure_parent(run_layout.mesh_state_file(run_dir))
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     # WINDOWS-UNTESTED [W-054]: os.replace is an atomic overwrite on the same volume | RISK: LOW | VERIFY: a stop on Windows leaves mesh_state.json with the "stop" key and no .tmp file beside it
     os.replace(tmp, path)
 
 
-def set_stop(run_dir: Path, reason: str, message: str) -> None:
-    """Mark the mesh on disk as rejected (atomic rewrite of mesh_state.json)."""
-    _rewrite_stop(run_dir, {"reason": reason, "message": message})
+def set_stop(run_dir: Path, reason: str, message: str, before_build: bool = False,
+             create: bool = False) -> None:
+    """Mark the mesh on disk as rejected (atomic rewrite of mesh_state.json).
+
+    before_build: the stop was raised before the request's mesh was built (the mesh on disk,
+    if any, is an older one). create: with no mesh_state.json, write a stop-only file."""
+    stop = {"reason": reason, "message": message}
+    if before_build:
+        stop["before_build"] = True
+    _rewrite_stop(run_dir, stop, create=create)
 
 
 def clear_stop(run_dir: Path) -> None:
     """Remove a stop record (atomic rewrite); a no-op without one."""
     state = load_state(run_dir)
     if state is not None and "stop" in state:
-        _rewrite_stop(run_dir, None)
+        if is_stop_only(state):
+            run_layout.mesh_state_file(run_dir).unlink()
+        else:
+            _rewrite_stop(run_dir, None)
 
 
 # --------------------------------------------------------------------------- #
@@ -225,7 +258,8 @@ STOPPED = "STOPPED"            # mesh.msh present but REJECTED by a sizing check
 class MeshStatus:
     state: str
     reason: str = ""      # why STALE / the message for CANNOT_CHECK, else ""
-    previous: str = ""    # "tet, 5 mm" / "hex, 10x4x4 divisions" / "hex"; "" if unknown
+    previous: str = ""    # "tet, 5 mm" / "hex, 10x4x4 divisions" / "hex"; "" if unknown or no mesh
+    before_build: bool = False  # STOPPED: the stop came before the request's mesh was built
 
 
 def mesh_file_exists(run_dir: Path) -> bool:
@@ -254,6 +288,14 @@ def mesh_status(run_dir: Path) -> MeshStatus:
         return MeshStatus(CANNOT_CHECK, str(exc))
     if state is None:
         return MeshStatus(NO_STATE)
+    if is_stop_only(state):
+        try:
+            stop = stop_of(state)
+        except PipelineError as exc:
+            return MeshStatus(CANNOT_CHECK, str(exc))
+        if stop is None:
+            return MeshStatus(CANNOT_CHECK, "mesh_state.json holds neither a mesh nor a stop")
+        return MeshStatus(STOPPED, stop["reason"], "", True)
     previous = _previous(state)
     if not mesh_file_exists(run_dir):
         return MeshStatus(FILE_MISSING, previous=previous)
@@ -262,7 +304,7 @@ def mesh_status(run_dir: Path) -> MeshStatus:
     except PipelineError as exc:
         return MeshStatus(CANNOT_CHECK, str(exc), previous)
     if stop is not None:
-        return MeshStatus(STOPPED, stop["reason"], previous)
+        return MeshStatus(STOPPED, stop["reason"], previous, bool(stop.get("before_build")))
 
     from meshing import mesh_state
 
@@ -286,6 +328,12 @@ def mesh_label(status: MeshStatus) -> str:
         return f"BUILT ({status.previous}), OUT OF DATE ({status.reason})"
     if status.state == STOPPED:
         words = STOP_REASON_WORDS.get(status.reason, status.reason)
+        if status.before_build and not status.previous:
+            return (f"STOPPED: the last mesh request stopped before building ({words}); "
+                    f"there is no mesh to solve; build a new mesh")
+        if status.before_build:
+            return (f"STOPPED: the last mesh request stopped before building ({words}); the "
+                    f"older mesh ({status.previous}) is refused until a new build passes")
         return (f"STOPPED ({status.previous}): the mesh was rejected ({words}) "
                 f"and is not solved; build a new mesh")
     if status.state == CANNOT_CHECK:
@@ -312,10 +360,14 @@ def describe(state: dict[str, Any] | None, mesh_file_present: bool = True) -> st
     callers that only have the state dict). Same wording as mesh_label()."""
     if state is None:
         return mesh_label(MeshStatus(NO_STATE))
+    if is_stop_only(state):
+        stop = stop_of(state)
+        return mesh_label(MeshStatus(STOPPED, stop["reason"], "", True))
     previous = _previous(state)
     if not mesh_file_present:
         return mesh_label(MeshStatus(FILE_MISSING, previous=previous))
     stop = stop_of(state)
     if stop is not None:
-        return mesh_label(MeshStatus(STOPPED, stop["reason"], previous))
+        return mesh_label(MeshStatus(STOPPED, stop["reason"], previous,
+                                     bool(stop.get("before_build"))))
     return mesh_label(MeshStatus(CURRENT, previous=previous))

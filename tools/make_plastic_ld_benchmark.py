@@ -226,7 +226,9 @@ def mesh_runs(project_dir: Path, only: list[str] | None = None, echo=print,
         if only and run not in only:
             continue
         state_file = run_layout.mesh_state_file(run_layout.run_root(project_dir, run))
-        if state_file.is_file():
+        from meshing import mesh_run_state
+        if state_file.is_file() and mesh_run_state.load_built_state(
+                run_layout.run_root(project_dir, run)) is not None:
             echo(f"  Mesh of {run} exists; left alone.")
             continue
         echo(f"  Meshing {run} at {cell['size']:g} mm ...")

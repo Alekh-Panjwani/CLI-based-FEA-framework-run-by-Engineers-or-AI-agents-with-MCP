@@ -65,7 +65,9 @@ def mesh_stop_remedy(project: str, run_name: str, mesh_stop: dict) -> tuple[str,
 
     When any of the three lines cannot be read (older record, a pending sizing_unfinished
     record, another format) the plain text is returned: it names no size (hard rule 13)."""
-    reason = mesh_stop["reason"]
+    from meshing import mesh_run_state
+
+    words = mesh_run_state.STOP_REASON_WORDS.get(mesh_stop["reason"], mesh_stop["reason"])
     found = {}
     for line in mesh_stop["message"].splitlines():
         for key, prefix in (("measured", "  Measured : "), ("limit", "  Limit    : "),
@@ -73,11 +75,11 @@ def mesh_stop_remedy(project: str, run_name: str, mesh_stop: dict) -> tuple[str,
             if line.startswith(prefix) and key not in found:
                 found[key] = line[len(prefix):].strip()
     if len(found) == 3:
-        return (f"{found['measured']} (stop recorded by the mesh command: {reason})",
+        return (f"{found['measured']} (stop recorded by the mesh command: {words})",
                 found["limit"],
                 f"as the mesh command's stop text says: {found['a']} "
                 f"(`fea mesh {project} {run_name}`)")
-    return (f"stop recorded by the mesh command: {reason}",
+    return (f"stop recorded by the mesh command: {words}",
             "a mesh that passes the sizing checks (thickness, reachable target)",
             f"run `fea mesh {project} {run_name}` again to see the size it needs")
 
@@ -393,11 +395,19 @@ def _run_core(
     mesh_stop = mesh_run_state.stop_of(mesh_state_record)
     if mesh_stop is not None:
         measured, limit, option_a = mesh_stop_remedy(project_dir.name, run_name, mesh_stop)
+        words = mesh_run_state.STOP_REASON_WORDS.get(mesh_stop["reason"], mesh_stop["reason"])
+        if mesh_stop.get("before_build"):
+            older = ("There is no mesh to solve." if mesh_run_state.is_stop_only(mesh_state_record)
+                     else "The older mesh of this run stays refused until a mesh build passes.")
+            what = (f"the last mesh request for {project_dir.name}/{run_name} stopped before "
+                    f"building ({words}). {older}")
+        else:
+            what = (f"the mesh of {project_dir.name}/{run_name} was rejected when it was built "
+                    f"({words}) and has not been replaced")
         raise ResourceStop(
             resource_policy.stop_message(
-                f"MESH STOPPED: the mesh of {project_dir.name}/{run_name} was rejected "
-                f"when it was built ({mesh_stop['reason']}) and has not been replaced, so "
-                f"the run was NOT solved. {mesh_stop['message'].splitlines()[0]}",
+                f"MESH STOPPED: {what}, so the run was NOT solved. "
+                f"{mesh_stop['message'].splitlines()[0]}",
                 measured, limit,
                 [option_a, "no setting or flag of `fea run` accepts this mesh"]),
             reason=resource_policy.REASON_MESH_STOPPED,

@@ -634,7 +634,7 @@ def validate_cantilever_plastic_large_deflection(
     if run_dir is not None:
         try:
             from meshing import mesh_run_state
-            state = mesh_run_state.load_state(Path(run_dir))
+            state = mesh_run_state.load_built_state(Path(run_dir))
             if state is not None:
                 element_size = float(state["element_size"])
         except Exception:  # noqa: BLE001

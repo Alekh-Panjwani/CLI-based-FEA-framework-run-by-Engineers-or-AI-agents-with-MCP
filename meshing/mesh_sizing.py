@@ -403,18 +403,20 @@ def hex_divisions_for_size(h: float, axial: float, side_a: float, side_b: float)
 RECORDED_RESOURCE_REASONS = ("memory_budget", "node_ceiling")
 
 
-def _record_resource_stop(project_dir: Path, run_name: str, exc: "policy.ResourceStop") -> None:
+def _record_resource_stop(project_dir: Path, run_name: str, exc: "policy.ResourceStop",
+                          before_build: bool) -> None:
     """Store a memory_budget / node_ceiling stop (predicted or measured, tet or hex) in the
     run's mesh_state.json, so an older mesh on disk is refused until a later build passes
     (G2.23.2.a, decision D-r-20261217-2152-s06-01). A run with no mesh state has no mesh to
-    refuse (`fea run` says "No mesh has been built"), so nothing is written for it. A failing
-    write is raised, never ignored (hard rule 13)."""
+    refuse; for it a stop-only mesh_state.json is created (round 2, decision
+    D-r-20261217-2152-s06-04), so `fea run` can quote the stored numbers. before_build says the
+    stop came before this request's mesh was built. A failing write is raised, never ignored
+    (hard rule 13)."""
     if exc.reason not in RECORDED_RESOURCE_REASONS:
         return
     run_dir = run_layout.require_existing_run(project_dir, run_name, MISSING_RUN_HINT)
-    if mesh_run_state.load_state(run_dir) is None:
-        return
-    mesh_run_state.set_stop(run_dir, exc.reason, str(exc).split("\n  Exit code 3")[0])
+    mesh_run_state.set_stop(run_dir, exc.reason, str(exc).split("\n  Exit code 3")[0],
+                            before_build=before_build, create=True)
 
 
 def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = None,
@@ -499,7 +501,7 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
             mesh_run_state.set_stop(gated_run_dir, exc.reason,
                                     str(exc).split("\n  Exit code 3")[0])
         else:
-            _record_resource_stop(project_dir, run_name, exc)
+            _record_resource_stop(project_dir, run_name, exc, before_build=not built)
         raise
 
 
@@ -595,7 +597,7 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                            step=policy.STEP_MESH, size_given=size is not None)
         thickness_stop(measure.volume, thinnest, final_size, kind, "hex")
     except policy.ResourceStop as exc:
-        _record_resource_stop(project_dir, run_name, exc)
+        _record_resource_stop(project_dir, run_name, exc, before_build=True)
         raise
 
     stats = build_hex(divisions[0], divisions[1], divisions[2],
