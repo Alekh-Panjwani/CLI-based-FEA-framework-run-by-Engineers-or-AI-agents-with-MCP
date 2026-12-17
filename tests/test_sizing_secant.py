@@ -14,8 +14,8 @@ from unittest import mock
 
 import numpy as np
 
-from core import resource_policy as policy
-from meshing import mesh_sizing as sizing
+from core import resource_policy as policy, run_layout
+from meshing import mesh_run_state, mesh_sizing as sizing
 from tools import mesh_cli, mesh_menu
 
 from tests import _project_builder as beam
@@ -46,8 +46,10 @@ class UnreachableCommandTests(unittest.TestCase):
             project = self._project(tmp)
             beam_calls = []
 
-            def flat(project_dir, run_name, mesher, size):
+            def flat(project_dir, run_name, mesher, size, stop=None):
                 beam_calls.append(size)
+                mesh_run_state.save_state(run_layout.run_root(project_dir, run_name), mesher, size, {},
+                                          stop=stop)           # what the real build writes
                 return {"nodes": 57_000 - int(size)}          # nearly insensitive to size
 
             with mock.patch.object(mesh_menu, "build_run_mesh", side_effect=flat):
@@ -56,6 +58,8 @@ class UnreachableCommandTests(unittest.TestCase):
             self.assertIn("TARGET UNREACHABLE", err)
             assert_stop_format(self, err)
             self.assertLess(len(beam_calls), policy.MAX_ITERATIONS)
+            state = mesh_run_state.load_state(run_layout.run_root(project, "r1"))
+            self.assertEqual(mesh_run_state.stop_of(state)["reason"], "target_unreachable")
 
 
 class SizingCurveTests(unittest.TestCase):

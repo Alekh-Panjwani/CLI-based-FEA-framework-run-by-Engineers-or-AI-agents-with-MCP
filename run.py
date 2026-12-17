@@ -365,6 +365,23 @@ def _run_core(
             f"No mesh has been built for {project_dir.name}/{run_name}. Build one "
             f"first via the 'Mesh (Create/Edit)' menu."
         )
+    # A mesh that a sizing check rejected (thickness, target_unreachable) is still on disk
+    # as the run's mesh; solving it would be a silent wrong result (hard rule 13). No override.
+    mesh_stop = mesh_run_state.stop_of(mesh_state_record)
+    if mesh_stop is not None:
+        raise ResourceStop(
+            resource_policy.stop_message(
+                f"MESH STOPPED: the mesh of {project_dir.name}/{run_name} was rejected "
+                f"when it was built ({mesh_stop['reason']}) and has not been replaced, so "
+                f"the run was NOT solved. {mesh_stop['message'].splitlines()[0]}",
+                f"stop recorded by the mesh command: {mesh_stop['reason']}",
+                "a mesh that passes the sizing checks (thickness, reachable target)",
+                [f"build a mesh that passes: `fea mesh {project_dir.name} {run_name} "
+                 f"--size <value>` or `--target-nodes <value>` (the stop text above "
+                 f"names the size needed)",
+                 "no setting or flag of `fea run` accepts this mesh"]),
+            reason=resource_policy.REASON_MESH_STOPPED,
+        )
     element_size = float(mesh_state_record["element_size"])
     rec.update(mesher=mesh_state_record.get("mesher_type", "tet"), element_size=element_size)
     mesh_stats = mesh_state_record.get("stats") or {}

@@ -43,6 +43,7 @@ from typing import Callable
 
 from core import resource_policy as policy, run_layout
 from core.logging_setup import PipelineError, get_logger
+from meshing import mesh_run_state
 
 log = get_logger(__name__)
 
@@ -299,6 +300,14 @@ def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
 # Steps 6 and 7: the stops
 # --------------------------------------------------------------------------- #
 
+_THICKNESS_DISK_NOTE = {
+    "tet": "The rejected mesh is on disk and `fea run` refuses it until a mesh that "
+           "passes the checks is built.",
+    "hex": "No hex mesh was built by this command; a mesh built earlier, if any, is "
+           "unchanged and is what `fea run` will solve.",
+}
+
+
 def _size_rounded_down(size: float) -> float:
     """`size` rounded DOWN to the 6 significant digits that `:g` prints, so the printed
     size is never coarser than the size needed and cannot hit the thickness check again."""
@@ -320,7 +329,7 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
         policy.stop_message(
             f"THICKNESS CHECK FAILED: too few elements across the thinnest dimension "
             f"({thinnest:g} mm) at an element size of {size:g} mm. The mesh is NOT "
-            f"accepted for solving.",
+            f"accepted for solving. {_THICKNESS_DISK_NOTE[mesher]}",
             f"{across:.2f} elements across",
             f"at least {policy.MIN_ELEMENTS_ACROSS} elements across (element size "
             f"{needed_size:g} mm or finer)",
@@ -410,42 +419,65 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
     kind = run_kind(project_dir, run_name)
     if measure is None:
         measure = measure_part(_find_step(project_dir))
+    # The real build saves the mesh state WITH a pending stop record (one write, no crash
+    # window); the checks below then replace it with the real stop or remove it. An injected
+    # `build` (tests) writes no state and is not gated.
+    gated_run_dir = None
+    built = []
     if build is None:
+        gated_run_dir = run_layout.require_existing_run(project_dir, run_name, MISSING_RUN_HINT)
+
         def build(h: float) -> int:
-            return int(mesh_menu.build_run_mesh(project_dir, run_name, "tet", h)["nodes"])
+            nodes = int(mesh_menu.build_run_mesh(
+                project_dir, run_name, "tet", h,
+                stop={"reason": mesh_run_state.STOP_PENDING,
+                      "message": "the sizing checks of this mesh did not finish"})["nodes"])
+            built.append(h)
+            return nodes
     ceiling = policy.node_ceiling(kind)
 
-    if size is not None:
-        if size <= 0:
-            raise PipelineError(f"element size must be positive, got {size}")
-        predicted = policy.predicted_nodes_from_size(measure.volume, size)
-        if predicted > PREDICTION_REFUSAL_FACTOR * ceiling:
-            raise policy.ResourceStop(
-                policy.stop_message(
-                    f"NODE CEILING EXCEEDED (predicted). An element size of {size:g} mm "
-                    f"was NOT meshed.",
-                    f"about {predicted:,.0f} nodes predicted (tet, {kind} run)",
-                    f"{ceiling:,}-node ceiling (provisional)",
-                    ["the node ceiling is fixed in the pipeline (provisional); no setting or flag of "
-                     "`fea mesh` raises it",
-                     "use a coarser element size (`fea mesh --size <larger>`)"]),
-                reason="node_ceiling",
-            )
-        nodes = build(round(size, 6))
-        history = [(1, size, nodes)]
-        final_size, note, iterations = size, "size given by the caller", 1
-    else:
-        target = int(target_nodes) if target_nodes else policy.target_nodes(kind)
-        final_size, nodes, history, note = sizing_loop(
-            build, target, measure.volume, measure.thinnest, max_size=measure.spans[-1] / 2.0)
-        iterations = len(history)
+    recorded = False
+    try:
+        if size is not None:
+            if size <= 0:
+                raise PipelineError(f"element size must be positive, got {size}")
+            predicted = policy.predicted_nodes_from_size(measure.volume, size)
+            if predicted > PREDICTION_REFUSAL_FACTOR * ceiling:
+                raise policy.ResourceStop(
+                    policy.stop_message(
+                        f"NODE CEILING EXCEEDED (predicted). An element size of {size:g} mm "
+                        f"was NOT meshed.",
+                        f"about {predicted:,.0f} nodes predicted (tet, {kind} run)",
+                        f"{ceiling:,}-node ceiling (provisional)",
+                        ["the node ceiling is fixed in the pipeline (provisional); no setting or flag of "
+                         "`fea mesh` raises it",
+                         "use a coarser element size (`fea mesh --size <larger>`)"]),
+                    reason="node_ceiling",
+                )
+            nodes = build(round(size, 6))
+            history = [(1, size, nodes)]
+            final_size, note, iterations = size, "size given by the caller", 1
+        else:
+            target = int(target_nodes) if target_nodes else policy.target_nodes(kind)
+            final_size, nodes, history, note = sizing_loop(
+                build, target, measure.volume, measure.thinnest, max_size=measure.spans[-1] / 2.0)
+            iterations = len(history)
 
-    # Step 6 (and the memory estimate), then step 7.
-    policy.check_nodes(nodes, "tet", kind, ram_bytes)
-    thickness_stop(measure.volume, measure.thinnest, final_size, kind, "tet")
-    return SizingResult(size=final_size, nodes=nodes, iterations=iterations, kind=kind,
-                        mesher="tet", thinnest=measure.thinnest, volume=measure.volume,
-                        elements_across=measure.thinnest / final_size, history=history, note=note)
+        # Step 6 (and the memory estimate), then step 7.
+        policy.check_nodes(nodes, "tet", kind, ram_bytes)
+        thickness_stop(measure.volume, measure.thinnest, final_size, kind, "tet")
+        return SizingResult(size=final_size, nodes=nodes, iterations=iterations, kind=kind,
+                            mesher="tet", thinnest=measure.thinnest, volume=measure.volume,
+                            elements_across=measure.thinnest / final_size, history=history, note=note)
+    except policy.ResourceStop as exc:
+        if built and exc.reason in ("thickness", "target_unreachable"):
+            mesh_run_state.set_stop(gated_run_dir, exc.reason,
+                                    str(exc).split("\n  Exit code 3")[0])
+            recorded = True
+        raise
+    finally:
+        if built and gated_run_dir is not None and not recorded:
+            mesh_run_state.clear_stop(gated_run_dir)
 
 
 def hex_geometry(step_path: Path) -> dict:

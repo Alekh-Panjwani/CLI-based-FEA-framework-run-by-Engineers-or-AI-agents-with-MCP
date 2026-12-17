@@ -76,6 +76,7 @@ def build_run_mesh(
     mesher_type: str,
     element_size: float,
     verbose: bool = False,
+    stop: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """
     Build (or rebuild) a run's mesh via the new, standalone Meshing menu
@@ -94,6 +95,8 @@ def build_run_mesh(
             menu also update run_config.py's own ELEMENT_SIZE) is a Part
             2 question, not this one's.
         verbose: Whether Gmsh writes progress to the terminal.
+        stop: a mesh stop record, saved in the same write as the build state
+            (mesh_run_state.save_state); only the sizing loop passes one.
 
     Returns:
         The stats dict from meshing.mesher.build_mesh(), plus the
@@ -170,7 +173,7 @@ def build_run_mesh(
     )
     mesh_state.save_fingerprint(mesh_path, fingerprint_now)
 
-    mesh_run_state.save_state(run_dir, mesher_type, element_size, stats)
+    mesh_run_state.save_state(run_dir, mesher_type, element_size, stats, stop=stop)
 
     return {**stats, "mesher_type": mesher_type, "element_size": element_size}
 

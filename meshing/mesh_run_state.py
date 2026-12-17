@@ -38,6 +38,7 @@ preserve the other's content.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -93,9 +94,15 @@ def save_state(
     mesher_type: str,
     element_size: float,
     stats: dict[str, Any],
+    stop: dict[str, str] | None = None,
 ) -> None:
     """
     Persist a run's mesh-state record after a successful build.
+
+    `stop` (G2.19.2.a) is the record of a mesh that was built and then REJECTED by a
+    sizing check ({"reason", "message"}); it is written in the SAME file write as the
+    build state, so no crash can leave a rejected mesh with a clean state. A normal
+    build passes None and so clears any earlier stop.
 
     Args:
         run_dir: The run's own directory (runs/<project>/<run_name>).
@@ -124,9 +131,64 @@ def save_state(
         "element_size": float(element_size),
         "stats": stats,
     }
+    if stop is not None:
+        payload["stop"] = _checked_stop(stop)
     path = run_layout.ensure_parent(run_layout.mesh_state_file(run_dir))
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     log.info("Wrote mesh state to %s", path)
+
+
+STOP_PENDING = "sizing_unfinished"
+"""Reason of the record a sizing build is saved with BEFORE its checks have run
+(G2.19.2.a). It is replaced by the real stop reason, or removed, when the checks end;
+a kill in between leaves the mesh refused."""
+
+STOP_REASONS_RECORDED = ("thickness", "target_unreachable", STOP_PENDING)
+
+
+def _checked_stop(stop: dict[str, str]) -> dict[str, str]:
+    if (set(stop) != {"reason", "message"} or stop["reason"] not in STOP_REASONS_RECORDED
+            or not stop["message"]):
+        raise PipelineError(f"A mesh stop record needs a reason in {STOP_REASONS_RECORDED} and a "
+                            f"message; got {stop!r}.")
+    return {"reason": str(stop["reason"]), "message": str(stop["message"])}
+
+
+def stop_of(state: dict[str, Any] | None) -> dict[str, str] | None:
+    """The stop record of a loaded state, or None. A malformed record is an error, never
+    ignored (hard rule 13)."""
+    if not state or "stop" not in state:
+        return None
+    stop = state["stop"]
+    if not isinstance(stop, dict):
+        raise PipelineError(f"The mesh stop record is malformed: {stop!r}")
+    return _checked_stop(stop)
+
+
+def _rewrite_stop(run_dir: Path, stop: dict[str, str] | None) -> None:
+    state = load_state(run_dir)
+    if state is None:
+        raise PipelineError(f"Cannot record a mesh stop for {run_dir}: it has no mesh_state.json.")
+    state.pop("stop", None)
+    if stop is not None:
+        state["stop"] = _checked_stop(stop)
+    path = run_layout.mesh_state_file(run_dir)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    # WINDOWS-UNTESTED [W-054]: os.replace is an atomic overwrite on the same volume | RISK: LOW | VERIFY: a stop on Windows leaves mesh_state.json with the "stop" key and no .tmp file beside it
+    os.replace(tmp, path)
+
+
+def set_stop(run_dir: Path, reason: str, message: str) -> None:
+    """Mark the mesh on disk as rejected (atomic rewrite of mesh_state.json)."""
+    _rewrite_stop(run_dir, {"reason": reason, "message": message})
+
+
+def clear_stop(run_dir: Path) -> None:
+    """Remove a stop record (atomic rewrite); a no-op without one."""
+    state = load_state(run_dir)
+    if state is not None and "stop" in state:
+        _rewrite_stop(run_dir, None)
 
 
 # --------------------------------------------------------------------------- #
@@ -145,6 +207,7 @@ FILE_MISSING = "FILE_MISSING"  # state present, mesh.msh absent
 STALE = "STALE"                # mesh.msh present, check_mesh_current says out of date
 CANNOT_CHECK = "CANNOT_CHECK"  # the check (or reading the state) raised
 CURRENT = "CURRENT"            # mesh.msh present and current
+STOPPED = "STOPPED"            # mesh.msh present but REJECTED by a sizing check; run.py refuses it
 
 
 @dataclass(frozen=True)
@@ -183,6 +246,12 @@ def mesh_status(run_dir: Path) -> MeshStatus:
     previous = _previous(state)
     if not mesh_file_exists(run_dir):
         return MeshStatus(FILE_MISSING, previous=previous)
+    try:
+        stop = stop_of(state)
+    except PipelineError as exc:
+        return MeshStatus(CANNOT_CHECK, str(exc), previous)
+    if stop is not None:
+        return MeshStatus(STOPPED, stop["reason"], previous)
 
     from meshing import mesh_state
 
@@ -204,6 +273,9 @@ def mesh_label(status: MeshStatus) -> str:
         return f"NOT BUILT (mesh file missing; was {status.previous})"
     if status.state == STALE:
         return f"BUILT ({status.previous}), OUT OF DATE ({status.reason})"
+    if status.state == STOPPED:
+        return (f"STOPPED ({status.previous}): the mesh was rejected ({status.reason}) "
+                f"and is not solved; build a new mesh")
     if status.state == CANNOT_CHECK:
         if status.previous:
             return f"BUILT ({status.previous}), CANNOT CHECK ({status.reason})"
@@ -212,10 +284,10 @@ def mesh_label(status: MeshStatus) -> str:
 
 
 def offers_analysis(status: MeshStatus) -> bool:
-    """Whether "Run an analysis" is offered for this run. A stale or
-    unreadable-check mesh is offered: run.py then refuses it with its own
-    reason, as before."""
-    return status.state in (CURRENT, STALE, CANNOT_CHECK)
+    """Whether "Run an analysis" is offered for this run. A stale,
+    unreadable-check or STOPPED mesh is offered: run.py then refuses it with its
+    own reason, as before."""
+    return status.state in (CURRENT, STALE, CANNOT_CHECK, STOPPED)
 
 
 def offers_build_not_edit(status: MeshStatus) -> bool:
@@ -231,4 +303,7 @@ def describe(state: dict[str, Any] | None, mesh_file_present: bool = True) -> st
     previous = _previous(state)
     if not mesh_file_present:
         return mesh_label(MeshStatus(FILE_MISSING, previous=previous))
+    stop = stop_of(state)
+    if stop is not None:
+        return mesh_label(MeshStatus(STOPPED, stop["reason"], previous))
     return mesh_label(MeshStatus(CURRENT, previous=previous))
