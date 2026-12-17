@@ -102,7 +102,8 @@ class TargetUnreachableTests(unittest.TestCase):
             self.assertNotIn(bad, text)
         self.assertIn("--target-nodes", text)
         self.assertIn("--size", text)
-        self.assertIn("knowingly", text)
+        self.assertNotIn("knowingly", text)
+        self.assertIn("no setting or flag of `fea mesh` accepts the nearest achievable mesh", text)
 
 
 class OptionAFlagTests(unittest.TestCase):

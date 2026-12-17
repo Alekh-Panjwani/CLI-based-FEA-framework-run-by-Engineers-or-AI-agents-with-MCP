@@ -23,7 +23,7 @@ The guard has three jobs:
      refused without meshing.
 
 A refusal raises ResourceStop (a PipelineError). run.py reports it as a clean
-stop with exit code 3 ("stopped by the resource policy; ask the user"), never as
+stop with exit code 3 ("stopped by the resource policy"), never as
 a crash and never as a completed run.
 """
 
@@ -413,7 +413,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                   if offer_override else
                   "the node ceiling is fixed in the pipeline (provisional); no setting or "
                   "flag raises it"),
-                 "accept a coarser mesh or a smaller model knowingly"]
+                 "use a coarser mesh or a smaller model"]
                 + option_c("node_ceiling",
                            "solve anyway, this one run only, at the risk of swapping to disk, "
                            "running very slowly or crashing")),
@@ -429,7 +429,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{ram / GIB:.1f} GiB installed)",
                 ["use a machine with more RAM (the budget fraction is fixed in the pipeline; "
                  + ("no setting changes it)" if offer_override else "no setting or flag changes it)"),
-                 "accept a coarser mesh knowingly"]
+                 "use a coarser mesh or a smaller model"]
                 + option_c("memory_budget",
                            "solve anyway, this one run only, at the risk of swapping or a crash")),
             reason="memory_budget", detail=detail,

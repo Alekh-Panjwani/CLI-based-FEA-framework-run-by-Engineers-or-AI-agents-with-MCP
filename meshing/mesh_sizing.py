@@ -224,7 +224,8 @@ def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p) 
             f"{target_nodes:,}-node target, size within [{floor:g}, {max_size:g}] mm",
             [f"choose another node target (--target-nodes) or element size (--size) "
              f"within the allowed range",
-             f"accept the nearest achievable mesh ({nearest_n:,} nodes) knowingly"]),
+             f"no setting or flag of `fea mesh` accepts the nearest achievable mesh "
+             f"({nearest_n:,} nodes); only option (a) changes the outcome"]),
         reason="target_unreachable",
     )
 
@@ -309,7 +310,8 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
             [f"mesh finer with `fea mesh --size {needed_size:g}` (or smaller): about "
              f"{needed_nodes:,} nodes would be needed, which {fits} the "
              f"{ceiling:,}-node ceiling for a {kind} run",
-             "accept the coarse mesh knowingly"]),
+             "no setting or flag of `fea mesh` accepts a mesh that fails this check "
+             "(every element size, including --size, is checked)"]),
         reason="thickness",
     )
 
@@ -382,7 +384,7 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
         build / measure: injection points for tests.
 
     Raises:
-        ResourceStop: ceiling, memory budget, or thickness (ask the user).
+        ResourceStop: ceiling, memory budget, or thickness (exit code 3, resource stop).
         PipelineError: anything the run, the geometry or the mesher refuses.
     """
     from tools import mesh_menu
@@ -407,8 +409,9 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                     f"was NOT meshed.",
                     f"about {predicted:,.0f} nodes predicted (tet, {kind} run)",
                     f"{ceiling:,}-node ceiling (provisional)",
-                    ["the node ceiling is fixed in the pipeline (provisional); no setting or flag raises it",
-                     "accept a coarser element size knowingly"]),
+                    ["the node ceiling is fixed in the pipeline (provisional); no setting or flag of "
+                     "`fea mesh` raises it",
+                     "use a coarser element size (`fea mesh --size <larger>`)"]),
                 reason="node_ceiling",
             )
         nodes = build(round(size, 6))
@@ -499,8 +502,9 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                     f"was NOT meshed.",
                     f"{nodes_for(size):,} hex nodes ({kind} run)",
                     f"{ceiling:,}-node ceiling (provisional)",
-                    ["the node ceiling is fixed in the pipeline (provisional); no setting or flag raises it",
-                     "accept a coarser element size knowingly"]),
+                    ["the node ceiling is fixed in the pipeline (provisional); no setting or flag of "
+                     "`fea mesh` raises it",
+                     "use a coarser element size (`fea mesh --size <larger>`)"]),
                 reason="node_ceiling",
             )
         final_size, history, note = size, [(1, size, nodes_for(size))], "size given by the caller"
