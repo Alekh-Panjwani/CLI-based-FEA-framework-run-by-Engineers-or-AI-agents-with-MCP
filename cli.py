@@ -18,6 +18,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea open-report <project> [run]
     fea copy-run <project> <source_run> <new_name> [edit options]
     fea edit-run <project> <run> [edit options] [--allow-stale-results]
+    fea rename-run <project> <run> <new_name>
     fea delete-run <project> <run> [--yes]
     fea delete-study <project> <run> [--yes]
     fea delete-project <project> [--yes] [--confirm-name NAME]
@@ -832,6 +833,36 @@ def edit_run_command(project: str, args: list[str]) -> int:
     return 0
 
 
+RENAME_RUN_USAGE = "Usage:  fea rename-run <project> <run> <new_name>"
+
+
+def rename_run_command(args: list[str]) -> int:
+    """fea rename-run <project> <run> <new_name>: rename ONE run (the run screen's Rename run, which
+    calls this same function). No prompt. Moves the run folder and the file names inside it that carry
+    the run name (also inside convergence-study children), and updates the study manifest; file
+    contents of solver output and written reports are never rewritten. Exit 0 = renamed, 1 = refused
+    or failed (nothing changed, or changes undone), 2 = usage."""
+    from core import run_rename
+
+    positional = [word for word in args if not word.startswith("-")]
+    if len(positional) != 3 or len(positional) != len(args):
+        print(f"\n  fea rename-run needs exactly <project>, <run> and <new_name>.\n{RENAME_RUN_USAGE}")
+        return 2
+    project_word, old, new = positional
+    try:
+        if not project_word.strip():
+            raise run_rename.RenameRefused("the project name is empty.")
+        project = resolve_project(project_word)
+        project_dir = PROJECTS_DIR / project
+        run_rename.rename_run(project_dir, old, new)
+    except run_rename.RenameRefused as error:
+        print(f"\n  REFUSED: {error}\n  Nothing was renamed.\n")
+        return 1
+    print(f"\n  Renamed run '{old}' to '{new}' in project '{project}'. Old written reports and the "
+          f"text inside solver output keep the old name (history).\n")
+    return 0
+
+
 DELETE_RUN_USAGE = "Usage:  fea delete-run <project> <run> [--yes]"
 
 DELETE_RUN_NOTE = ("Note: the next new run may reuse this run's sequence number (the first free "
@@ -1515,10 +1546,17 @@ def run_menu(project: str, run: str) -> None:
             ("CHECKS AND STUDIES",
              [("converge", "Check mesh convergence"),
               ("check", "Check solver determinism")] if has_results(project, run) else []),
+            ("OTHERS",
+             [("rename_run", "Rename run")]),
         ])
         action = choose("What would you like to do?", options, headings=headings)
         if action is None:
             return
+        if action == "rename_run":
+            # The run screen continues on the renamed run (M2: land on what was just changed).
+            run = prompts.cancelled_guard(lambda: rename_run_menu(project, run),
+                                          "Cancelled - nothing was changed.") or run
+            continue
         prompts.cancelled_guard(
             lambda: _run_action(project, run, action), "Cancelled - nothing was changed."
         )
@@ -3118,6 +3156,16 @@ def view_run_mesh(project: str, run: str) -> None:
         print(f"\n{exc}\n")
 
 
+def rename_run_menu(project: str, run: str) -> str | None:
+    """Ask for the new name and call the same function as `fea rename-run` (no confirmation, M9).
+    Returns the run's name afterwards (the new name when renamed, None when it was not)."""
+    new = prompts.ask_text(f"New name for run '{run}'")
+    if not new:
+        return None
+    code = rename_run_command([project, run, new])
+    return new if code == 0 else None
+
+
 def delete_run_menu(project: str) -> None:
     """
     Delete a run by picking it from a list, then confirming.
@@ -3494,6 +3542,14 @@ fea - FEA pipeline
                                OLD values), a run with convergence children is refused; atomic
                                write, a no-op writes nothing; exit 0 = edited / no change,
                                1 = refused / not found, 2 = usage
+  fea rename-run <project> <run> <new_name>
+                               rename one run (the run screen's Rename run): moves the run
+                               folder, renames the solver/log/report files inside it (and in
+                               its convergence-study children) that carry the run name, and
+                               updates the study manifest. No prompt. Solver output text and
+                               old written reports keep the old name. A study child is refused
+                               (rename its base run). Exit 0 = renamed, 1 = refused (nothing
+                               changed), 2 = usage
   fea delete-run <project> <run> [--yes]
                                DELETE one run folder (the menu's Delete a run). Without --yes
                                it is a dry run: prints the path, file count and size, deletes
@@ -3592,10 +3648,13 @@ def main(argv: list[str]) -> int:
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",
                        "presolve-check", "summary", "open-report", "copy-run", "edit-run",
-                       "delete-run", "delete-study", "delete-project"):
+                       "delete-run", "delete-study", "delete-project", "rename-run"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
+
+    if command == "rename-run":
+        return rename_run_command(rest)
 
     if command == "delete-run":
         return delete_run_command(rest)

@@ -57,8 +57,8 @@ class RunScreenTests(_Drive):
         text, _ = self.drive("/b")
         lines = text.splitlines()
         headings = [line.strip() for line in lines if line.strip() in
-                    ("SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES")]
-        self.assertEqual(headings, ["SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES"])
+                    ("SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES", "OTHERS")]
+        self.assertEqual(headings, ["SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES", "OTHERS"])
         entries = [m.groups() for line in lines if (m := re.match(r"\s+(\d+)\. (.*)", line))]
         self.assertEqual([int(n) for n, _ in entries], list(range(1, len(RUN_ORDER) + 1)))
         self.assertEqual(entries[0], ("1", "Edit setup"))

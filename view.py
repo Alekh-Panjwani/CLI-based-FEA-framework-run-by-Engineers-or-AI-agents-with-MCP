@@ -132,15 +132,17 @@ def find_frd(results_dir: Path, jobname: str | None = None) -> Path:
     results_dir = Path(results_dir)
     if jobname is not None:
         candidate = run_layout.frd_file(results_dir, jobname)
+        others = [p.name for p in run_layout.frd_files(results_dir) if p != candidate]
+        if others:
+            # A result file under another job name: what a rename that left a file under the old run
+            # (or project) name looks like. Never read a guessed file, never report "no results" (R13).
+            raise PipelineError(
+                f"STRAY RESULT FILE under another job name in {run_layout.raw_of_results(results_dir)}: "
+                f"{', '.join(others)} (this run's job name is '{jobname}', expected "
+                f"'{jobname}.frd'). A rename may have left it under the old name; nothing was read."
+            )
         if candidate.is_file():
             return candidate
-        others = [p.name for p in run_layout.frd_files(results_dir)]
-        if others:
-            print(
-                f"  Note: ignoring {len(others)} .frd file(s) in "
-                f"{run_layout.raw_of_results(results_dir)} that do not belong to this run's own jobname "
-                f"('{jobname}'): {', '.join(others)}"
-            )
         raise PipelineError(
             f"No .frd file named '{jobname}.frd' in {run_layout.raw_of_results(results_dir)}. Run the "
             f"analysis first."

@@ -52,12 +52,14 @@ CAPABILITIES = {
     "Reaction at a tagged face": ("run", "reaction"),
     "Check mesh convergence": ("run", "converge"),
     "Check solver determinism": ("run", "check"),
+    "Rename run": ("run", "rename_run"),
 }
 PROJECT_ORDER = ["run:run1", "run:run2", "setup", "geometry", "copy_run", "delete_run",
                  "delete_project"]
 SETUP_ORDER = ["tag", "taglist", "tags", "untag", "edit_run", "presolve_check"]
 RUN_ORDER = ["edit_setup", "mesh_state", "mesh", "run",
-             "summary", "results", "report", "open_report", "paraview", "reaction", "converge", "check"]
+             "summary", "results", "report", "open_report", "paraview", "reaction", "converge", "check",
+             "rename_run"]
 
 
 def full_project(root: Path):
@@ -106,7 +108,8 @@ class OrderAndHeadingsTests(_Screens):
         prompt, options, headings, text = self.screen(cli.run_menu, "proj", "run1")
         self.assertEqual([key for key, _ in options], RUN_ORDER)
         self.assertEqual(headings, {"edit_setup": "SETUP", "mesh_state": "MESH", "run": "SOLVE",
-                                    "summary": "RESULTS", "converge": "CHECKS AND STUDIES"})
+                                    "summary": "RESULTS", "converge": "CHECKS AND STUDIES",
+                                    "rename_run": "OTHERS"})
         self.assertNotIn("EXPORT", "".join(headings.values()))
         self.assertIn("proj / run1  -  mesh state: BUILT (tet, 5 mm)", text)
 
@@ -115,8 +118,8 @@ class OrderAndHeadingsTests(_Screens):
             cli.run_menu("proj", "run1")
         lines = out.getvalue().splitlines()
         order = [line.strip() for line in lines if line.strip() in
-                 ("SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES")]
-        self.assertEqual(order, ["SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES"])
+                 ("SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES", "OTHERS")]
+        self.assertEqual(order, ["SETUP", "MESH", "SOLVE", "RESULTS", "CHECKS AND STUDIES", "OTHERS"])
         numbers = [int(m.group(1)) for line in lines if (m := re.match(r"\s+(\d+)\. ", line))]
         self.assertEqual(numbers, list(range(1, len(RUN_ORDER) + 1)))
 
@@ -124,8 +127,8 @@ class OrderAndHeadingsTests(_Screens):
         # run2: no results, no summary, no report (and its mesh is built, so Solve stays)
         _, options, headings, _ = self.screen(cli.run_menu, "proj", "run2")
         self.assertEqual([key for key, _ in options],
-                         ["edit_setup", "mesh_state", "mesh", "run"])
-        self.assertEqual(set(headings.values()), {"SETUP", "MESH", "SOLVE"})
+                         ["edit_setup", "mesh_state", "mesh", "run", "rename_run"])
+        self.assertEqual(set(headings.values()), {"SETUP", "MESH", "SOLVE", "OTHERS"})
 
     def test_a_run_without_a_mesh_has_no_solve_group(self):
         run_layout.mesh_file(run_layout.run_root(self.proj.project_dir, "run2")).unlink()
@@ -202,7 +205,7 @@ class CapabilityMapTests(_Screens):
 
     HANDLERS = ("copy_run_menu", "delete_run_menu", "delete_project_menu", "untag_menu", "setup_menu",
                 "mesh_menu_run", "view_run_mesh", "show_run_summary", "view_results_menu",
-                "generate_report_menu", "open_saved_report", "convergence_menu")
+                "generate_report_menu", "open_saved_report", "convergence_menu", "rename_run_menu")
 
     def drive(self, function, args, key, *answers):
         """Choose `key` on the screen, then go back; returns the calls the entry made."""
@@ -278,6 +281,7 @@ class CapabilityMapTests(_Screens):
             "converge": [("convergence_menu", ("proj", "run1"))],
             "check": [("execute_module", "tools.check_solver_determinism",
                        [cli.project_path("proj"), "run1", "--sweep"])],
+            "rename_run": [("rename_run_menu", ("proj", "run1"))],
         }
         for key, calls in expected.items():
             with self.subTest(key=key):
