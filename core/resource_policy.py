@@ -451,7 +451,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"NODE CEILING EXCEEDED. {what} is {verdict}.",
                 f"{nodes:,} nodes ({mesher}, {kind} run)",
                 f"{ceiling:,}-node ceiling (provisional)",
-                [("the node ceiling is fixed in the pipeline (provisional); no setting changes the "
+                [("the node ceiling is fixed in the pipeline (provisional); no setting of `fea run` changes the "
                   "ceiling itself, only option (c) skips it for this one run"
                   if offer_override else
                   "the node ceiling is fixed in the pipeline (provisional)"
@@ -472,7 +472,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",
                 ["use a machine with more RAM (the budget fraction is fixed in the pipeline"
-                 + ("; no setting changes the budget itself, only option (c) skips it for this one "
+                 + ("; no setting of `fea run` changes the budget itself, only option (c) skips it for this one "
                     "run)" if offer_override else
                     (no_flag + "changes it)" if command else ")")),
                  coarser]

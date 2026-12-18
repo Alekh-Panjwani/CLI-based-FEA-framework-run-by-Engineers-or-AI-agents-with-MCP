@@ -158,8 +158,9 @@ class Q3NoSettingPhrasesNameTheirCommand(unittest.TestCase):
         for reason in ("node_ceiling", "memory_budget"):
             text, _ = stop_text(reason)
             self.assertNotIn("no setting changes it", text)
-            self.assertRegex(text, r"no setting changes the (ceiling|budget) itself, only "
+            self.assertRegex(text, r"no setting of `fea run` changes the (ceiling|budget) itself, only "
                                    r"option \(c\) skips it for this one run")
+            self.assertIn("`fea run`", text.split("no setting")[1].split(",")[0])
             self.assertIn("(c) solve anyway", text)            # (c) exists where (c) is named
 
     def test_solver_stops_name_fea_run(self):
