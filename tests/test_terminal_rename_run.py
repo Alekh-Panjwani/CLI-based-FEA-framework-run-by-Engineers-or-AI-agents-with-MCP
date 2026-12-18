@@ -181,6 +181,42 @@ class RenameTests(_Base):
         self.assertFalse([n for n in raw if "r_hex" in n])
 
 
+class NestedRawTests(_Base):
+    def _plant(self, run):
+        raw = run_layout.raw_dir(self.project / "runs" / run)
+        job = run_layout.jobname(PROJECT, run)
+        nested = raw / "_determinism_trial_0"
+        nested.mkdir()
+        (nested / (job + ".frd")).write_bytes(b"x")
+        (nested / (job + ".inp")).write_bytes(b"y")
+        return nested
+
+    def test_run_rename_moves_nested_files_incl_study_child(self):
+        nested = self._plant("r_tet")
+        child = run_layout.raw_dir(self.project / "runs" / "r_tet" / "studies/convergence/10mm")
+        cjob = run_layout.jobname(PROJECT, "r_tet_converge_10mm")
+        (child / "_determinism_trial_1").mkdir()
+        (child / "_determinism_trial_1" / (cjob + ".frd")).write_bytes(b"z")
+        code, out = self.run_cli(PROJECT, "r_tet", "r_tet2")
+        self.assertEqual(code, 0, out)
+        new = self.project / "runs" / "r_tet2"
+        n = run_layout.raw_dir(new) / "_determinism_trial_0"
+        self.assertEqual(sorted(os.listdir(n)), sorted(run_layout.jobname(PROJECT, "r_tet2") + e
+                                                        for e in (".frd", ".inp")))
+        c = run_layout.raw_dir(new / "studies/convergence/10mm") / "_determinism_trial_1"
+        self.assertEqual(os.listdir(c), [run_layout.jobname(PROJECT, "r_tet2_converge_10mm") + ".frd"])
+
+    def test_project_rename_moves_nested_files(self):
+        self._plant("r_hex")
+        out = io.StringIO()
+        with mock.patch.object(cli, "PROJECTS_DIR", self.projects), redirect_stdout(out):
+            code = cli.main(["rename-project", PROJECT, "beam2"])
+        self.assertEqual(code, 0, out.getvalue())
+        n = run_layout.raw_dir(self.projects / "beam2" / "runs" / "r_hex") / "_determinism_trial_0"
+        self.assertEqual(sorted(os.listdir(n)), sorted(run_layout.jobname("beam2", "r_hex") + e
+                                                        for e in (".frd", ".inp")))
+
+
 class RefusalTests(_Base):
     def test_target_exists(self):
         self.assertRefused(PROJECT, "r_tet", "r_hex")
@@ -355,12 +391,12 @@ class StrayResultFileTests(_Base):
             view.find_frd(results, "beam_r_hex")
         self.assertNotIn("STRAY", str(none.exception))
 
-    def test_stray_next_to_the_right_file_is_also_refused(self):
+    def test_own_file_wins_over_other_named_frd(self):
         import view
         raw = run_layout.raw_dir(self.project / "runs" / "r_hex")
-        (raw / "beam_old.frd").write_bytes(b"stale")
-        with self.assertRaises(PipelineError):
-            view.find_frd(run_layout.results_dir(self.project / "runs" / "r_hex"), "beam_r_hex")
+        (raw / "beam_old.frd").write_bytes(b"other")
+        got = view.find_frd(run_layout.results_dir(self.project / "runs" / "r_hex"), "beam_r_hex")
+        self.assertEqual(got.name, "beam_r_hex.frd")
 
 
 class MenuTests(_Base):

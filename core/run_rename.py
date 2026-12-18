@@ -38,9 +38,12 @@ def _moves_of_folder(old_project: str, new_project: str, folder: Path, old_ref: 
     new_job = run_layout.jobname(new_project, new_ref)
     if raw.is_dir() and old_job != new_job:
         solver_log = run_layout.solver_log_file(run_layout.results_dir(folder), old_job).name
-        for entry in sorted(raw.iterdir()):
-            if entry.name.startswith(old_job + ".") or entry.name == solver_log:
-                moves.append((entry, raw / (new_job + entry.name[len(old_job):])))
+        # raw itself and every nested subfolder (e.g. raw/_determinism_trial_0), files only
+        for here, dirs, files in os.walk(raw):
+            dirs.sort()
+            for fname in sorted(files):
+                if fname.startswith(old_job + ".") or fname == solver_log:
+                    moves.append((Path(here) / fname, Path(here) / (new_job + fname[len(old_job):])))
     if old_ref == new_ref:      # a project rename: only the job-name files carry the project name
         return moves
     for old_path, new_path in (
