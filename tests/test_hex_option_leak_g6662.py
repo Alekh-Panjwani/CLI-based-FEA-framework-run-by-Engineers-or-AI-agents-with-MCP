@@ -129,6 +129,24 @@ class HexOptionLeakTests(unittest.TestCase):
             self.assertNotIsInstance(ctx.exception, NameError)
             self.assertEqual(_snapshot(), before)
 
+    def test_t7_a_failed_restore_after_a_good_build_is_loud(self):
+        import gmsh
+        from core.logging_setup import PipelineError
+        real = gmsh.option.setNumber
+
+        def failing_restore(name, value):
+            if name == "Mesh.RecombineAll" and value == 0:     # only the restore sets it back to 0
+                raise RuntimeError("injected restore failure")
+            return real(name, value)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project, _, geometry = self._project(tmp)
+            with mock.patch.object(gmsh.option, "setNumber", failing_restore):
+                with self.assertRaises(PipelineError) as ctx:
+                    self._hex(project, geometry)
+            self.assertIn("could not be restored", str(ctx.exception))
+            self.assertIn("injected restore failure", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

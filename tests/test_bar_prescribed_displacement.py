@@ -342,16 +342,6 @@ BEAM_EXPECTED = E_MPA * 20.0 * 20.0 * 0.1 / 400.0            # 19300 N, by hand
 class RealSolveTests(unittest.TestCase):
     """Real CalculiX solves of the 400 x 20 x 20 beam, a coarse Smoke-size mesh (DIRECTION ONLY)."""
 
-    def setUp(self):
-        # The hex mesher leaves gmsh's Mesh.RecombineAll at 1 (a pre-existing leak, parked). Whatever
-        # this test does, the option is put back so no later test in the process meshes with pyramids.
-        self.addCleanup(self._reset_recombine)
-
-    @staticmethod
-    def _reset_recombine():
-        from meshing import gmsh_import
-        gmsh_import.init_gmsh().option.setNumber("Mesh.RecombineAll", 0)
-
     def _solve(self, mesher, value=0.1, stated=None, size=10.0):
         with tempfile.TemporaryDirectory() as tmp:
             project = beam.make_project(Path(tmp))
@@ -367,11 +357,6 @@ class RealSolveTests(unittest.TestCase):
                 mesh_menu.build_run_hex_mesh(project, "r1", 20, 2, 2,
                                              geometry["side_a_tag"], geometry["side_b_tag"])
             else:
-                # The hex mesher sets the gmsh option Mesh.RecombineAll = 1 and never resets it, so a
-                # tet mesh built later in the SAME process comes out with pyramids that pygccx refuses
-                # (found while writing this test; a pre-existing leak, parked, not fixed here). The
-                # real commands run one mesh per process; the test resets the option itself.
-                self._reset_recombine()
                 mesh_menu.build_run_mesh(project, "r1", mesher, size)
             with mock.patch("sys.stdout"):
                 code = run_module.run(project, "r1", export_vtu=False, quiet=True)

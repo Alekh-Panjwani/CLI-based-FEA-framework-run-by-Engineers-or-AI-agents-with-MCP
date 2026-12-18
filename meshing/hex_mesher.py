@@ -204,6 +204,7 @@ def build_hex_mesh(
     # The global options this build sets are read BEFORE the try, so the restore in
     # the finally block can never hit an unassigned name and mask the real error.
     prior_options = {name: gmsh.option.getNumber(name) for name in _HEX_GLOBAL_OPTIONS}
+    build_ok = False
     try:
         volumes = gmsh.model.getEntities(3)
         if len(volumes) != 1:
@@ -394,6 +395,7 @@ def build_hex_mesh(
             divisions_cross_b,
         )
 
+        build_ok = True
         return {
             "nodes": len(node_tags),
             "hex20_elements": hex20_count,
@@ -412,11 +414,20 @@ def build_hex_mesh(
         except OSError:
             pass
         # Restore the shared session's options (a later tet mesh in this process
-        # must not inherit RecombineAll=1). Never raises, so it cannot mask an error.
+        # must not inherit RecombineAll=1). A failed restore is loud when the build
+        # itself succeeded (hard rule 13); when the build already raised, that
+        # original error stays and the restore failure is only logged.
         try:
             for name, value in prior_options.items():
                 gmsh.option.setNumber(name, value)
-        except Exception:  # noqa: BLE001 - best effort; the build's own error stays
-            log.warning("Could not restore the Gmsh options %s after the hex build.",
-                        list(prior_options))
+        except Exception as restore_exc:  # noqa: BLE001
+            if build_ok:
+                gmsh_import.finalize_gmsh()
+                raise PipelineError(
+                    f"The hex mesh was built, but the Gmsh options {list(prior_options)} "
+                    f"could not be restored ({restore_exc}). A later mesh in this process "
+                    "could inherit hex settings; the result is not trusted."
+                ) from restore_exc
+            log.warning("Could not restore the Gmsh options %s after a failed hex build: %s",
+                        list(prior_options), restore_exc)
         gmsh_import.finalize_gmsh()
