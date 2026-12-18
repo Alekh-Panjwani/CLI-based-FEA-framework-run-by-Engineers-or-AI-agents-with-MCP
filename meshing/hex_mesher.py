@@ -34,6 +34,9 @@ log = get_logger(__name__)
 # so the verdict logic reads as intent, not magic numbers.
 ELEM_TYPE_TET10 = 11
 ELEM_TYPE_HEX20 = 17
+
+# Global Gmsh options build_hex_mesh sets and restores (G6.6.2.a).
+_HEX_GLOBAL_OPTIONS = ("Mesh.RecombineAll", "Mesh.ElementOrder", "Mesh.SecondOrderIncomplete")
 ELEM_TYPE_HEX27 = 12
 ELEM_TYPE_PRISM15 = 13
 ELEM_TYPE_PRISM18 = 18
@@ -198,6 +201,9 @@ def build_hex_mesh(
     cap_faces = list(verdict.cap_faces)
 
     gmsh = gmsh_import.import_step(step_path, verbose=verbose)
+    # The global options this build sets are read BEFORE the try, so the restore in
+    # the finally block can never hit an unassigned name and mask the real error.
+    prior_options = {name: gmsh.option.getNumber(name) for name in _HEX_GLOBAL_OPTIONS}
     try:
         volumes = gmsh.model.getEntities(3)
         if len(volumes) != 1:
@@ -329,6 +335,7 @@ def build_hex_mesh(
         entity_tags = tag_resolution.resolve_project_tags(gmsh, run_dir, required_tags)
         physical_groups_module.create_physical_groups(gmsh, entity_tags)
 
+        # Global Gmsh options: put back in the finally block below (G6.6.2.a).
         gmsh.option.setNumber("Mesh.RecombineAll", 1)
         gmsh.option.setNumber("Mesh.ElementOrder", 2)
         gmsh.option.setNumber("Mesh.SecondOrderIncomplete", 1)
@@ -404,4 +411,12 @@ def build_hex_mesh(
             run_layout.mesh_building_for_mesh(mesh_path).unlink(missing_ok=True)
         except OSError:
             pass
+        # Restore the shared session's options (a later tet mesh in this process
+        # must not inherit RecombineAll=1). Never raises, so it cannot mask an error.
+        try:
+            for name, value in prior_options.items():
+                gmsh.option.setNumber(name, value)
+        except Exception:  # noqa: BLE001 - best effort; the build's own error stays
+            log.warning("Could not restore the Gmsh options %s after the hex build.",
+                        list(prior_options))
         gmsh_import.finalize_gmsh()

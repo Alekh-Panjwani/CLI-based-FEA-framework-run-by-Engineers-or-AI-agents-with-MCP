@@ -53,6 +53,10 @@ def configure_mesh(
     # would silently downgrade hexahedra later, so it is set explicitly here.
     gmsh.option.setNumber("Mesh.SecondOrderIncomplete", 0)
 
+    # The hex mesher turns recombination on globally; tets must never inherit it
+    # (it would put pyramids into the mesh), so the tet path sets it off itself.
+    gmsh.option.setNumber("Mesh.RecombineAll", 0)
+
     gmsh.option.setNumber("Mesh.MeshSizeMax", element_size)
     gmsh.option.setNumber("Mesh.MeshSizeMin", 0.0)
 
