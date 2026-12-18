@@ -19,6 +19,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea copy-run <project> <source_run> <new_name> [edit options]
     fea edit-run <project> <run> [edit options] [--allow-stale-results]
     fea rename-run <project> <run> <new_name>
+    fea rename-project <project> <new_name>
     fea delete-run <project> <run> [--yes]
     fea delete-study <project> <run> [--yes]
     fea delete-project <project> [--yes] [--confirm-name NAME]
@@ -852,7 +853,10 @@ def rename_run_command(args: list[str]) -> int:
     try:
         if not project_word.strip():
             raise run_rename.RenameRefused("the project name is empty.")
-        project = resolve_project(project_word)
+        project = project_word      # exact name only: a rename never guesses a project from a prefix
+        if project not in list_projects():
+            raise run_rename.RenameRefused(f"No project is named exactly '{project}'. Projects: "
+                                           f"{', '.join(list_projects()) or 'none'}.")
         project_dir = PROJECTS_DIR / project
         run_rename.rename_run(project_dir, old, new)
     except run_rename.RenameRefused as error:
@@ -860,6 +864,35 @@ def rename_run_command(args: list[str]) -> int:
         return 1
     print(f"\n  Renamed run '{old}' to '{new}' in project '{project}'. Old written reports and the "
           f"text inside solver output keep the old name (history).\n")
+    return 0
+
+
+RENAME_PROJECT_USAGE = "Usage:  fea rename-project <project> <new_name>"
+
+
+def rename_project_command(args: list[str]) -> int:
+    """fea rename-project <project> <new_name>: rename a whole project (the project screen's Rename
+    project, which calls this same function). No prompt. Renames the project folder, the solver files
+    of every run (their job name starts with the project name) and PROJECT_NAME in project_config.py.
+    Written reports and solver output text keep the old name (history). Exit 0 = renamed, 1 = refused
+    or failed (nothing changed, or changes undone), 2 = usage."""
+    from core import run_rename
+
+    positional = [word for word in args if not word.startswith("-")]
+    if len(positional) != 2 or len(positional) != len(args):
+        print(f"\n  fea rename-project needs exactly <project> and <new_name>.\n{RENAME_PROJECT_USAGE}")
+        return 2
+    project_word, new = positional
+    try:
+        if not project_word.strip():
+            raise run_rename.RenameRefused("the project name is empty.")
+        project = project_word      # exact name only: a rename never guesses a project from a prefix
+        run_rename.rename_project(PROJECTS_DIR, project, new)
+    except run_rename.RenameRefused as error:
+        print(f"\n  REFUSED: {error}\n  Nothing was renamed.\n")
+        return 1
+    print(f"\n  Renamed project '{project}' to '{new}'. Old written reports and the text inside "
+          f"solver output keep the old name (history).\n")
     return 0
 
 
@@ -1471,7 +1504,8 @@ def project_menu(project: str) -> None:
               if has_geometry(project) else [])
              + ([("copy_run", "Copy a run  -  reuse an existing run's settings"),
                  ("delete_run", "Delete a run")] if runs else [])
-             + [("delete_project", "Delete this project")]),
+             + [("rename_project", "Rename project"),
+                ("delete_project", "Delete this project")]),
         ])
 
         action = choose(f"{project}  -  which run?", options, headings=headings)
@@ -1481,6 +1515,11 @@ def project_menu(project: str) -> None:
             run_menu(project, action[len("run:"):])
             continue
 
+        if action == "rename_project":
+            # The screen continues on the renamed project (M2).
+            project = prompts.cancelled_guard(lambda: rename_project_menu(project),
+                                              "Cancelled - nothing was changed.") or project
+            continue
         runs_before = set(list_runs(project))
         deleted = prompts.cancelled_guard(
             lambda: _project_action(project, action), "Cancelled - nothing was changed."
@@ -3166,6 +3205,15 @@ def rename_run_menu(project: str, run: str) -> str | None:
     return new if code == 0 else None
 
 
+def rename_project_menu(project: str) -> str | None:
+    """Ask for the new name and call the same function as `fea rename-project` (no confirmation, M9).
+    Returns the new name when renamed, None when not."""
+    new = prompts.ask_text(f"New name for project '{project}'")
+    if not new:
+        return None
+    return new if rename_project_command([project, new]) == 0 else None
+
+
 def delete_run_menu(project: str) -> None:
     """
     Delete a run by picking it from a list, then confirming.
@@ -3550,6 +3598,13 @@ fea - FEA pipeline
                                old written reports keep the old name. A study child is refused
                                (rename its base run). Exit 0 = renamed, 1 = refused (nothing
                                changed), 2 = usage
+  fea rename-project <project> <new_name>
+                               rename a whole project (the project screen's Rename project):
+                               the project folder, the solver files of every run (job name
+                               starts with the project name) and PROJECT_NAME in
+                               project_config.py. No prompt. Written reports and solver output
+                               text keep the old name. exit 0 = renamed, 1 = refused (nothing
+                               changed), 2 = usage
   fea delete-run <project> <run> [--yes]
                                DELETE one run folder (the menu's Delete a run). Without --yes
                                it is a dry run: prints the path, file count and size, deletes
@@ -3648,13 +3703,17 @@ def main(argv: list[str]) -> int:
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",
                        "presolve-check", "summary", "open-report", "copy-run", "edit-run",
-                       "delete-run", "delete-study", "delete-project", "rename-run"):
+                       "delete-run", "delete-study", "delete-project", "rename-run",
+                       "rename-project"):
         print(f"Unknown command '{command}'.")
         print(USAGE)
         return 1
 
     if command == "rename-run":
         return rename_run_command(rest)
+
+    if command == "rename-project":
+        return rename_project_command(rest)
 
     if command == "delete-run":
         return delete_run_command(rest)

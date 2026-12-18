@@ -199,6 +199,9 @@ class RefusalTests(_Base):
     def test_source_missing(self):
         self.assertRefused(PROJECT, "nope", "x", text="No run is named exactly 'nope'")
 
+    def test_project_is_matched_exactly_never_by_prefix(self):
+        self.assertRefused("bea", "r_tet", "x", text="No project is named exactly 'bea'")
+
     def test_study_child_is_refused(self):
         self.assertRefused(PROJECT, "r_tet/10mm", "x", text="rename its base run")
 
@@ -246,6 +249,93 @@ class RefusalTests(_Base):
         self.assertEqual(code, 1, out)
         self.assertIn("changes were undone", out)
         self.assertEqual(listing(self.base), before)
+
+
+class ProjectRenameTests(_Base):
+    def run_project_cli(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(cli, "PROJECTS_DIR", self.projects), redirect_stdout(out):
+            code = cli.main(["rename-project", *argv])
+        return code, out.getvalue()
+
+    def test_every_run_and_child_gets_the_new_job_prefix(self):
+        old = self.project
+        before = {str(p.relative_to(old)): p.read_bytes() for p in old.rglob("*") if p.is_file()}
+        code, out = self.run_project_cli(PROJECT, "beam2")
+        self.assertEqual(code, 0, out)
+        new = self.projects / "beam2"
+        self.assertFalse(old.exists())
+        after = {str(p.relative_to(new)): p.read_bytes() for p in new.rglob("*") if p.is_file()}
+        expected = {}
+        for rel, data in before.items():
+            base = os.path.basename(rel)
+            if rel == "project_config.py":
+                continue
+            if "/raw/" in "/" + rel and base.startswith("beam_"):     # job-name files only
+                rel = rel[:-len(base)] + "beam2_" + base[len("beam_"):]
+            expected[rel] = data
+        self.assertEqual({k: v for k, v in after.items() if k != "project_config.py"}, expected)
+        self.assertEqual([n for n in after if "/raw/" in n and os.path.basename(n).startswith("beam_")], [])
+        # pipeline logs, reports and renders carry no project name: same names, same bytes (in expected)
+        text = (new / "project_config.py").read_text()
+        self.assertIn('PROJECT_NAME = "beam2"', text)
+        self.assertNotIn('"beam"', text)
+        self.assertEqual(text.splitlines()[1], "beam2")
+        manifest = json.loads((new / "runs/r_tet/studies/convergence/convergence_study.json").read_text())
+        self.assertEqual(manifest["run_name"], "r_tet")
+
+    def test_refusals_leave_the_tree_unchanged(self):
+        (self.projects / "other").mkdir()
+        beam.make_project(self.projects, "taken")
+        for argv, text in [((PROJECT, "taken"), "already exists"), ((PROJECT, "Bad Name"), "not a valid"),
+                           ((PROJECT, "a/b"), "not a valid"), ((PROJECT, PROJECT), "same as the old"),
+                           (("nope", "x"), "No project")]:
+            before = listing(self.base)
+            code, out = self.run_project_cli(*argv)
+            self.assertEqual(code, 1, (argv, out))
+            self.assertIn(text, out)
+            self.assertEqual(listing(self.base), before, argv)
+
+    def test_a_file_already_at_a_new_name_refuses_before_any_move(self):
+        (self.project / "runs/r_hex/results/raw/beam2_r_hex.frd").write_bytes(b"x")
+        before = listing(self.base)
+        code, out = self.run_project_cli(PROJECT, "beam2")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(listing(self.base), before)
+
+    def test_midway_failure_is_undone(self):
+        real = os.rename
+        count = []
+
+        def flaky(src, dst):
+            count.append(1)
+            if len(count) == 5:
+                raise OSError("disk says no")
+            return real(src, dst)
+
+        before = listing(self.base)
+        with mock.patch("core.run_rename.os.rename", side_effect=flaky):
+            code, out = self.run_project_cli(PROJECT, "beam2")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(listing(self.base), before)
+
+    def test_usage(self):
+        for argv in [(), (PROJECT,), (PROJECT, "a", "b")]:
+            self.assertEqual(self.run_project_cli(*argv)[0], 2)
+
+    def test_menu_entry_calls_the_same_function(self):
+        seen = []
+        real = cli.rename_project_command
+        choices = iter(["rename_project", None])
+        with mock.patch.object(cli, "PROJECTS_DIR", self.projects), \
+                mock.patch.object(cli, "choose", side_effect=lambda *a, **k: next(choices)), \
+                mock.patch.object(cli, "rename_project_command",
+                                  side_effect=lambda a: seen.append(a) or real(a)), \
+                mock.patch.object(cli.prompts, "ask_text", side_effect=lambda *a, **k: "beam2"), \
+                redirect_stdout(io.StringIO()):
+            cli.project_menu(PROJECT)
+        self.assertEqual(seen, [[PROJECT, "beam2"]])
+        self.assertTrue((self.projects / "beam2" / "project_config.py").is_file())
 
 
 class StrayResultFileTests(_Base):

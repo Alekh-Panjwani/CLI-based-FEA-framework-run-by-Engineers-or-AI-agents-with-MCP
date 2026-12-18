@@ -34,6 +34,7 @@ CAPABILITIES = {
     "Set up a new run": ("project", "setup"),
     "Copy a run": ("project", "copy_run"),
     "Delete a run": ("project", "delete_run"),
+    "Rename project": ("project", "rename_project"),
     "Delete a project": ("project", "delete_project"),
     "Tag by clicking": ("setup", "tag"),
     "Tag from a coordinate table": ("setup", "taglist"),
@@ -55,7 +56,7 @@ CAPABILITIES = {
     "Rename run": ("run", "rename_run"),
 }
 PROJECT_ORDER = ["run:run1", "run:run2", "setup", "geometry", "copy_run", "delete_run",
-                 "delete_project"]
+                 "rename_project", "delete_project"]
 SETUP_ORDER = ["tag", "taglist", "tags", "untag", "edit_run", "presolve_check"]
 RUN_ORDER = ["edit_setup", "mesh_state", "mesh", "run",
              "summary", "results", "report", "open_report", "paraview", "reaction", "converge", "check",
@@ -141,14 +142,15 @@ class OrderAndHeadingsTests(_Screens):
         for run in ("run1", "run2"):
             run_layout.config_file(run_layout.run_root(self.proj.project_dir, run)).unlink()
         _, options, headings, _ = self.screen(cli.project_menu, "proj")
-        self.assertEqual([key for key, _ in options], ["setup", "geometry", "delete_project"])
+        self.assertEqual([key for key, _ in options], ["setup", "geometry", "rename_project", "delete_project"])
         self.assertEqual(headings, {"setup": "RUN", "geometry": "OTHERS"})
 
     def test_a_project_without_a_step_file_offers_no_setup_and_no_geometry(self):
         (self.proj.project_dir / "geometry" / "part.step").unlink()
         _, options, _, _ = self.screen(cli.project_menu, "proj")
         self.assertEqual([key for key, _ in options],
-                         ["run:run1", "run:run2", "copy_run", "delete_run", "delete_project"])
+                         ["run:run1", "run:run2", "copy_run", "delete_run", "rename_project",
+                          "delete_project"])
         _, options, _, _ = self.screen(cli.setup_menu, "proj", "run1")
         self.assertNotIn("tag", [key for key, _ in options])
         self.assertNotIn("taglist", [key for key, _ in options])
@@ -203,7 +205,7 @@ class CapabilityMapTests(_Screens):
     """Every capability of the old menu is reachable at its new place, once, through a real
     handler; each entry is driven through the real menu function and its call is recorded."""
 
-    HANDLERS = ("copy_run_menu", "delete_run_menu", "delete_project_menu", "untag_menu", "setup_menu",
+    HANDLERS = ("copy_run_menu", "delete_run_menu", "rename_project_menu", "delete_project_menu", "untag_menu", "setup_menu",
                 "mesh_menu_run", "view_run_mesh", "show_run_summary", "view_results_menu",
                 "generate_report_menu", "open_saved_report", "convergence_menu", "rename_run_menu")
 
@@ -252,6 +254,7 @@ class CapabilityMapTests(_Screens):
             "setup": [("execute_module", "tagging.setup_run", [cli.project_path("proj")])],
             "copy_run": [("copy_run_menu", ("proj",))],
             "delete_run": [("delete_run_menu", ("proj",))],
+            "rename_project": [("rename_project_menu", ("proj",))],
             "delete_project": [("delete_project_menu", ("proj",))],
         }
         for key, calls in expected.items():

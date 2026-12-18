@@ -19,26 +19,30 @@ from pathlib import Path
 
 from core import names, run_layout
 from core.logging_setup import PipelineError
+from core.project_files import PROJECT_CONFIG_NAME
 
 
 class RenameRefused(PipelineError):
     """The rename was refused or failed; the message is one plain line."""
 
 
-def _moves_of_folder(project_dir: Path, folder: Path, old_ref: str, new_ref: str) -> list[tuple[Path, Path]]:
+def _moves_of_folder(old_project: str, new_project: str, folder: Path, old_ref: str,
+                     new_ref: str) -> list[tuple[Path, Path]]:
     """(source, target) for every file of one run folder (a run or a study child) whose name carries
     the run name. Every name is built or matched through core.run_layout. A job-name file matches only
     when the old job name is followed by '.' or '_solver.log', so a run 'r' never takes the files of a
     run 'r_tet'."""
     moves: list[tuple[Path, Path]] = []
     raw = run_layout.raw_dir(folder)
-    old_job = run_layout.jobname(project_dir, old_ref)
-    new_job = run_layout.jobname(project_dir, new_ref)
-    if raw.is_dir():
+    old_job = run_layout.jobname(old_project, old_ref)
+    new_job = run_layout.jobname(new_project, new_ref)
+    if raw.is_dir() and old_job != new_job:
         solver_log = run_layout.solver_log_file(run_layout.results_dir(folder), old_job).name
         for entry in sorted(raw.iterdir()):
             if entry.name.startswith(old_job + ".") or entry.name == solver_log:
                 moves.append((entry, raw / (new_job + entry.name[len(old_job):])))
+    if old_ref == new_ref:      # a project rename: only the job-name files carry the project name
+        return moves
     for old_path, new_path in (
             (run_layout.pipeline_log_file(folder, old_ref), run_layout.pipeline_log_file(folder, new_ref)),
             (run_layout.report_file(folder, old_ref), run_layout.report_file(folder, new_ref)),
@@ -59,6 +63,16 @@ def _moves_of_folder(project_dir: Path, folder: Path, old_ref: str, new_ref: str
     return moves
 
 
+def _check_targets(moves: list[tuple[Path, Path]]) -> None:
+    targets = [dst for _, dst in moves]
+    for src, dst in moves:
+        if os.path.lexists(dst) and not (dst.exists() and src.exists() and os.path.samefile(src, dst)):
+            raise RenameRefused(f"'{dst}' already exists next to '{src.name}' (a file under the old "
+                                f"and one under the new name); nothing was renamed.")
+    if len(set(targets)) != len(targets):
+        raise RenameRefused("two files would get the same new name; nothing was renamed.")
+
+
 def plan_run_rename(project_dir, old: str, new: str) -> tuple[list[tuple[Path, Path]], Path | None]:
     """Every file move a rename of run `old` to `new` needs (base run and children), and the study
     manifest path when there is one. Raises RenameRefused for any problem; moves nothing."""
@@ -69,14 +83,8 @@ def plan_run_rename(project_dir, old: str, new: str) -> tuple[list[tuple[Path, P
     for size in run_layout.study_sizes(run_folder):
         pairs.append((f"{old}/{size}", f"{new}/{size}"))
     for old_ref, new_ref in pairs:
-        moves += _moves_of_folder(project_dir, run_layout.run_root(project_dir, old_ref), old_ref, new_ref)
-    targets = [dst for _, dst in moves]
-    for src, dst in moves:
-        if os.path.lexists(dst) and not (dst.exists() and src.exists() and os.path.samefile(src, dst)):
-            raise RenameRefused(f"'{dst}' already exists next to '{src.name}' (a file under the old "
-                                f"and one under the new run name); nothing was renamed.")
-    if len(set(targets)) != len(targets):
-        raise RenameRefused("two files would get the same new name; nothing was renamed.")
+        moves += _moves_of_folder(project_dir.name, project_dir.name, run_layout.run_root(project_dir, old_ref), old_ref, new_ref)
+    _check_targets(moves)
     manifest = run_layout.study_manifest_file(run_folder)
     return moves, (manifest if manifest.is_file() else None)
 
@@ -158,3 +166,72 @@ def rename_run(project_dir, old: str, new: str) -> list[tuple[Path, Path]]:
                             + "".join(problems)) from None
     return done
 
+
+
+def _undo(done: list[tuple[Path, Path]]) -> str:
+    try:
+        for src, dst in reversed(done):
+            os.rename(dst, src)
+    except OSError as undo_error:
+        return f" UNDO FAILED ({undo_error}); check the project by hand."
+    return ""
+
+
+def rename_project(projects_root, old: str, new: str) -> list[tuple[Path, Path]]:
+    """Rename project `old` to `new` under projects_root: the solver files of every run and study child
+    (their job name starts with the project name), PROJECT_NAME in project_config.py, then the project
+    folder. Pipeline logs, reports and renders carry no project name and are not touched. Raises
+    RenameRefused; a failure half way undoes the moves."""
+    from tagging import fingerprint
+
+    root = Path(projects_root)
+    project_dir = root / old
+    existing = [p.name for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
+    if "/" in old or "\\" in old or not (project_dir / PROJECT_CONFIG_NAME).is_file():
+        raise RenameRefused(f"No project is named exactly '{old}'.")
+    if new == old:
+        raise RenameRefused(f"The new name is the same as the old one ('{old}'); nothing to do.")
+    if new != fingerprint.normalise_name(new).lower():
+        raise RenameRefused(f"'{new}' is not a valid project name: use lower-case letters, digits and "
+                            f"underscores only (for example '{fingerprint.normalise_name(new).lower()}').")
+    reason = names.check_directory_name(
+        new, [n for n in existing if not (n == old and new.lower() == old.lower())])
+    if reason:
+        raise RenameRefused(f"'{new}' is not a valid project name: {reason}.")
+    if project_dir.is_symlink():
+        raise RenameRefused(f"The folder of '{old}' is a symbolic link; it is not renamed.")
+    config = project_dir / PROJECT_CONFIG_NAME
+    text = config.read_text(encoding="utf-8")
+    line = f'PROJECT_NAME = "{old}"\n'
+    if text.count(line) != 1:
+        raise RenameRefused(f"project_config.py of '{old}' does not hold exactly one line {line.strip()}; "
+                            f"nothing was renamed.")
+    new_text = text.replace(line, f'PROJECT_NAME = "{new}"\n')
+    head = f'"""\n{old}\n'
+    if text.startswith(head):
+        new_text = f'"""\n{new}\n' + new_text[len(head):]
+    moves: list[tuple[Path, Path]] = []
+    for run in run_layout.list_runs(project_dir):
+        pairs = [run] + [f"{run}/{size}" for size in run_layout.study_sizes(run_layout.run_root(project_dir, run))]
+        for ref in pairs:
+            moves += _moves_of_folder(old, new, run_layout.run_root(project_dir, ref), ref, ref)
+    _check_targets(moves)
+    done: list[tuple[Path, Path]] = []
+    config_changed = False
+    try:
+        for src, dst in moves:
+            os.rename(src, dst)
+            done.append((src, dst))
+        config.write_text(new_text, encoding="utf-8")
+        config_changed = True
+        os.rename(project_dir, root / new)
+    except OSError as error:
+        problems = ""
+        if config_changed:
+            try:
+                config.write_text(text, encoding="utf-8")
+            except OSError as undo_error:
+                problems = f" UNDO of project_config.py FAILED ({undo_error})."
+        raise RenameRefused(f"Rename of project '{old}' failed ({error}); changes were undone."
+                            + problems + _undo(done)) from None
+    return done
