@@ -2,7 +2,7 @@
 Mesh sizing driver: the procedure of OPERATOR_MANUAL.txt section 9.3.
 
 It chooses an element size from the part's volume and thinnest dimension so that
-the mesh has about the target number of nodes, and stops (asks the user) when
+the mesh has about the target number of nodes, and stops (reports to the user) when
 the mesh would be too big or too coarse. Every numeric constant comes from
 core/resource_policy.py and is PROVISIONAL there.
 
@@ -202,14 +202,6 @@ def next_size(history: list[tuple[int, float, int]], target_nodes: int, h: float
     return h * (nodes / target_nodes) ** (1.0 / 3.0), None
 
 
-_UNREACHABLE_DISK_NOTE = {
-    "tet": "The mesh on disk is the LAST one built; `fea run` refuses it until a mesh "
-           "that passes the checks is built.",
-    "hex": "No hex mesh was built by this command; a mesh built earlier, if any, is "
-           "left unchanged, and `fea run` checks it as usual.",
-}
-
-
 def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p,
                  mesher: str = "tet") -> policy.ResourceStop:
     nearest_h, nearest_n = min(((h, n) for _, h, n in history),
@@ -229,7 +221,7 @@ def _unreachable(history, target_nodes, thinnest, floor, max_size, h_needed, p,
             f"size here (fitted exponent p = {p:.2f}; a smooth solid has p near 3), so "
             f"the {target_nodes:,}-node target would need a size {side} {bound_name} "
             f"({bound:g} mm). The sizing loop stopped after {len(history)} iteration(s) "
-            f"instead of spending the rest. {_UNREACHABLE_DISK_NOTE[mesher]}",
+            f"instead of spending the rest.",
             f"nearest achievable {nearest_n:,} nodes at {nearest_h:g} mm "
             f"(measured: {steps}); size needed for the target: {need}",
             f"{target_nodes:,}-node target, size within [{floor:g}, {max_size:g}] mm",
@@ -301,14 +293,6 @@ def sizing_loop(build: Callable[[float], int], target_nodes: int, volume: float,
 # Steps 6 and 7: the stops
 # --------------------------------------------------------------------------- #
 
-_THICKNESS_DISK_NOTE = {
-    "tet": "The rejected mesh is on disk and `fea run` refuses it until a mesh that "
-           "passes the checks is built.",
-    "hex": "No hex mesh was built by this command; a mesh built earlier, if any, is "
-           "left unchanged, and `fea run` checks it as usual.",
-}
-
-
 def _size_rounded_down(size: float) -> float:
     """`size` rounded DOWN to the 6 significant digits that `:g` prints, so the printed
     size is never coarser than the size needed and cannot hit the thickness check again."""
@@ -330,7 +314,7 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
         policy.stop_message(
             f"THICKNESS CHECK FAILED: too few elements across the thinnest dimension "
             f"({thinnest:g} mm) at an element size of {size:g} mm. The mesh is NOT "
-            f"accepted for solving. {_THICKNESS_DISK_NOTE[mesher]}",
+            f"accepted for solving.",
             f"{across:.2f} elements across",
             f"at least {policy.MIN_ELEMENTS_ACROSS} elements across (element size "
             f"{needed_size:g} mm or finer)",

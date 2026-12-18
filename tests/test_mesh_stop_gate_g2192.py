@@ -192,7 +192,7 @@ class HexNotGatedTests(unittest.TestCase):
             project, run_dir = _project(tmp)
             text = self._hex_stop(project)
             self.assertFalse(run_layout.mesh_state_file(run_dir).exists())
-            self.assertIn("No hex mesh was built by this command", text)
+            self.assertNotIn("No hex mesh was built by this command", text)
             with self.assertRaises(PipelineError) as ctx:
                 _run(project)
             self.assertNotIsInstance(ctx.exception, policy.ResourceStop)
@@ -204,7 +204,7 @@ class HexNotGatedTests(unittest.TestCase):
             sizing.size_hex_mesh(project, "r1", target_nodes=7_000, ram_bytes=8 * GIB)
             before = run_layout.mesh_file(run_dir).read_bytes()
             text = self._hex_stop(project)
-            self.assertIn("left unchanged, and `fea run` checks it as usual", text)
+            self.assertNotIn("`fea run`", text)             # G2.26.2.a: headline claims nothing on disk
             self.assertNotIn("will solve", text)
             self.assertEqual(run_layout.mesh_file(run_dir).read_bytes(), before)
             self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.CURRENT)

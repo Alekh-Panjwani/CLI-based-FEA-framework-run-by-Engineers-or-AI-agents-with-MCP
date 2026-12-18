@@ -112,7 +112,7 @@ class OptionAFlagTests(unittest.TestCase):
             text, exc = stop_text(reason)                       # offer_override=True
             self.assertEqual(exc.reason, reason)
             self.assertNotIn("no setting or flag", text)
-            self.assertIn("no setting changes it", text)
+            self.assertIn("no setting changes the", text)
             self.assertIn("solve anyway", text)
             self.assertIn("override is recorded", text)
 

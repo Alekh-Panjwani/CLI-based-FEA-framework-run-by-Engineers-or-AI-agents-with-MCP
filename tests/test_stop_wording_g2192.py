@@ -42,13 +42,14 @@ class UnreachableTextTests(unittest.TestCase):
 
     def test_tet_says_last_built_and_run_refuses(self):
         text = self._stop("tet")
-        self.assertIn("The mesh on disk is the LAST one built; `fea run` refuses it", text)
+        self.assertNotIn("`fea run`", text)             # G2.26.2.a: no on-disk claim
+        self.assertNotIn("on disk", text)
 
     def test_hex_makes_no_claim_of_a_built_mesh(self):
         text = self._stop("hex")
         self.assertNotIn("LAST one built", text)
-        self.assertIn("No hex mesh was built by this command", text)
-        self.assertIn("left unchanged, and `fea run` checks it as usual", text)
+        self.assertNotIn("`fea run`", text)             # G2.26.2.a: no on-disk claim
+        self.assertNotIn("No hex mesh was built", text)
         self.assertNotIn("will solve", text)
 
 

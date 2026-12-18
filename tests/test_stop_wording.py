@@ -80,14 +80,15 @@ class FooterTests(unittest.TestCase):
     def test_c3_footer_is_one_fixed_line_and_claims_no_question(self):
         for reason in ("node_ceiling", "memory_budget"):
             text, _ = stop_text(reason)
-            self.assertIn("Exit code 3: NOT SOLVED. The decision is the user's.", text)
-            self.assertIn("must not retry, change a limit or add an override until the user "
-                          "has decided", text)
+            self.assertIn("Exit code 3: NOT SOLVED. Report this stop and the options above to "
+                          "the user.", text)                      # G2.26.2.a neutral footer
+            self.assertIn("Do not retry or change a limit; choosing an option is the user's "
+                          "step.", text)
             self.assertNotIn("STOP AND ASK", text)
             self.assertNotIn("answers", text)
         with self.assertRaises(policy.ResourceStop) as ctx:
             policy.check_nodes(1, "tet", "linear", 1 * GIB)           # ram_minimum
-        self.assertIn("NOT SOLVED. The decision is the user's.", str(ctx.exception))
+        self.assertIn("NOT SOLVED. Report this stop and the options above to the user.", str(ctx.exception))
 
     def test_guard_interactive_menu_still_asks(self):
         stop = {"reason": "node_ceiling", "detail": {"nodes": 500_000, "mesher": "tet",
@@ -253,7 +254,7 @@ class NoFalseMechanismTests(unittest.TestCase):
                 text, exc = stop_text(reason, mesher=mesher)
                 for bad in BAD_ADVICE + ("larger fraction",):
                     self.assertNotIn(bad, text)
-                self.assertIn("no setting changes it", text)       # G2.17.2.a: run path offers (c)
+                self.assertIn("no setting changes the", text)       # G2.17.2.a (G2.26.2.a wording): run path offers (c)
                 self.assertNotIn(NO_SETTING, text)
                 self.assertIn(f"({mesher}" if reason == "node_ceiling" else f"({mesher})", text)
                 self.assertIn("solve anyway", text)               # run path keeps option (c)
@@ -328,7 +329,7 @@ class PredictedStopsOfferNoOverrideTests(unittest.TestCase):
             text = str(ctx.exception)
             self.assertIn("solve anyway", text)
             self.assertIn("--accept-resource-risk node_ceiling", text)
-            self.assertIn("no setting changes it", text)       # G2.17.2.a
+            self.assertIn("no setting changes the", text)       # G2.17.2.a (G2.26.2.a wording)
             self.assertNotIn(NO_SETTING, text)
 
     def test_run_py_preflight_outside_projects_folder_keeps_option_c_without_command(self):

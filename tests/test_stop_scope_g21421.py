@@ -56,9 +56,9 @@ class CheckNodesScopeTests(unittest.TestCase):
         for reason in ("node_ceiling", "memory_budget"):
             text, _ = stop_text(reason)
             if reason == "node_ceiling":
-                self.assertIn("the node ceiling is fixed in the pipeline (provisional); no setting changes it", text)
+                self.assertIn("the node ceiling is fixed in the pipeline (provisional); no setting changes the ceiling itself, only option (c) skips it for this one run", text)
             else:
-                self.assertIn("(the budget fraction is fixed in the pipeline; no setting changes it)", text)
+                self.assertIn("(the budget fraction is fixed in the pipeline; no setting changes the budget itself, only option (c) skips it for this one run)", text)
             self.assertNotIn("no setting or flag", text)
 
 

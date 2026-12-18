@@ -130,8 +130,8 @@ KIND_LINEAR = "linear"
 KIND_NONLINEAR = "nonlinear"
 
 EXIT_CODE_RESOURCE_STOP = 3
-"""run.py exit code for a clean stop by the resource policy (a refusal that asks
-the user, or a time/memory stop). Distinct from 1 (error) and 2 (untrusted
+"""run.py exit code for a clean stop by the resource policy (a refusal that is
+reported to the user, or a time/memory stop). Distinct from 1 (error) and 2 (untrusted
 result)."""
 
 
@@ -167,8 +167,9 @@ STEP_MESH = "mesh"  # the `fea mesh` command: nothing was solved, the mesh was n
 def stop_message(headline: str, measured: str, limit: str, options: list[str],
                  step: str = STEP_RUN) -> str:
     """The one format of every exit-3 message: the cause, the measured and the
-    limiting value, the choices the user is asked to make, and the rule that
-    nothing continues or is retried until the user answers.
+    limiting value, the choices open to the user, and one neutral footer: the stop is
+    reported to the user, nothing is retried, and choosing an option is the user's step
+    (true for stops with and without an accept path).
 
     step: STEP_RUN (default, text unchanged) or STEP_MESH, whose footer says the mesh was
     not accepted. Both footers start with "\n  Exit code 3" (the stored mesh stop text is
@@ -182,9 +183,8 @@ def stop_message(headline: str, measured: str, limit: str, options: list[str],
         f"  Measured : {measured}\n"
         f"  Limit    : {limit}\n"
         f"  Options for the user:\n{lettered}\n"
-        f"  Exit code 3: {verdict} The decision is the user's. An operator (human or AI) "
-        f"must report this stop to the user and must not retry, change a limit or add an "
-        f"override until the user has decided."
+        f"  Exit code 3: {verdict} Report this stop and the options above to the user. "
+        f"Do not retry or change a limit; choosing an option is the user's step."
     )
 
 
@@ -300,7 +300,7 @@ def solver_budget_bytes(ram_bytes: int | None = None, step: str = STEP_RUN) -> i
                 f"at least {MINIMUM_RAM_BYTES / GIB:.0f} GiB",
                 ["move to a machine with enough memory (raise the budget)",
                  "the RAM minimum is fixed in the pipeline (provisional); no setting or "
-                 "flag lowers it"],
+                 "flag of any command lowers it"],
                 step=step),
             reason="ram_minimum",
         )
@@ -451,7 +451,8 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"NODE CEILING EXCEEDED. {what} is {verdict}.",
                 f"{nodes:,} nodes ({mesher}, {kind} run)",
                 f"{ceiling:,}-node ceiling (provisional)",
-                [("the node ceiling is fixed in the pipeline (provisional); no setting changes it"
+                [("the node ceiling is fixed in the pipeline (provisional); no setting changes the "
+                  "ceiling itself, only option (c) skips it for this one run"
                   if offer_override else
                   "the node ceiling is fixed in the pipeline (provisional)"
                   + (no_flag + "raises it" if command else "")),
@@ -471,7 +472,8 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",
                 ["use a machine with more RAM (the budget fraction is fixed in the pipeline"
-                 + ("; no setting changes it)" if offer_override else
+                 + ("; no setting changes the budget itself, only option (c) skips it for this one "
+                    "run)" if offer_override else
                     (no_flag + "changes it)" if command else ")")),
                  coarser]
                 + option_c("memory_budget",
