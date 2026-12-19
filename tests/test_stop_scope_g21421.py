@@ -55,10 +55,10 @@ class CheckNodesScopeTests(unittest.TestCase):
         # fea run (offer_override=True) is byte-identical to 1995a74; a command argument is ignored.
         for reason in ("node_ceiling", "memory_budget"):
             text, _ = stop_text(reason)
-            if reason == "node_ceiling":
-                self.assertIn("the node ceiling is fixed in the pipeline (provisional); no setting of `fea run` changes the ceiling itself, only option (c) skips it for this one run", text)
-            else:
-                self.assertIn("(the budget fraction is fixed in the pipeline; no setting of `fea run` changes the budget itself, only option (c) skips it for this one run)", text)
+            # G2.32.2.a: run-path option (a) sentences removed on purpose; two options (a) coarser, (b) solve anyway
+            self.assertNotIn("fixed in the pipeline", text)
+            self.assertIn("(a) use a coarser mesh or a smaller model", text)
+            self.assertIn("(b) solve anyway", text)
             self.assertNotIn("no setting or flag", text)
 
 

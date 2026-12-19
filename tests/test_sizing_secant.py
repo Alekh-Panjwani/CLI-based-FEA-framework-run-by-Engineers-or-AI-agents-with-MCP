@@ -24,7 +24,7 @@ GIB = 1024 ** 3
 
 
 def assert_stop_format(case, text):
-    for needed in ("Measured", "Limit", "Options for the user", "(a)", "(b)", "Exit code 3: mesh NOT accepted.", "choosing an option is the user's step"):
+    for needed in ("Measured", "Limit", "Options for the user", "(a)", "(b)", "Exit code 3: mesh NOT accepted.", "The choice is the user's."):  # G2.32.2.a: shortened footer
         case.assertIn(needed, text)
 
 

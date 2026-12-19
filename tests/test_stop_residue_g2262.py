@@ -28,8 +28,7 @@ from tests.test_stop_wording import stop_text
 from tests.test_stop_wording_g2182 import _measure
 
 GIB = 1024 ** 3
-NEUTRAL = ("Report this stop and the options above to the user. Do not retry or change a "
-           "limit; choosing an option is the user's step.")
+NEUTRAL = "The choice is the user's."   # G2.32.2.a: footer shortened (was Report this stop... Do not retry...)
 FORBIDDEN = ("override until", "until the user has decided", "decision is the user's",
              "add an override", "asks the user")
 FLAG = "--accept-resource-risk"
@@ -157,11 +156,10 @@ class Q3NoSettingPhrasesNameTheirCommand(unittest.TestCase):
     def test_run_branch_separates_the_limit_from_this_one_run(self):
         for reason in ("node_ceiling", "memory_budget"):
             text, _ = stop_text(reason)
-            self.assertNotIn("no setting changes it", text)
-            self.assertRegex(text, r"no setting of `fea run` changes the (ceiling|budget) itself, only "
-                                   r"option \(c\) skips it for this one run")
-            self.assertIn("`fea run`", text.split("no setting")[1].split(",")[0])
-            self.assertIn("(c) solve anyway", text)            # (c) exists where (c) is named
+            # G2.32.2.a: run-path block is two options; the "no setting of `fea run`" option (a) is gone
+            self.assertNotIn("no setting", text)
+            self.assertNotIn("fixed in the pipeline", text)
+            self.assertIn("(b) solve anyway", text)
 
     def test_solver_stops_name_fea_run(self):
         self.assertIn("no setting or flag of `fea run` raises it", _solver_stop("time_limit"))

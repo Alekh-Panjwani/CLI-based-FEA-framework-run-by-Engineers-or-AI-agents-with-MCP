@@ -1,0 +1,7 @@
+MESH STOPPED: the mesh of beamcopy/r1 was rejected when it was built (thickness) and has not been replaced, so the run was NOT solved. THICKNESS CHECK FAILED: too few elements across the thinnest dimension (20 mm) at an element size of 15 mm. The mesh is NOT accepted for solving.
+  Measured : 1.33 elements across (stop recorded by the mesh command: thickness)
+  Limit    : at least 2 elements across (element size 10 mm or finer)
+  Options for the user:
+    (a) as the mesh command's stop text says: mesh finer with `fea mesh --size 10` (or smaller): about 1,439 nodes would be needed, which fits within the 100,000-node ceiling for a linear run (`fea mesh beamcopy r1`)
+    (b) no setting or flag of `fea run` accepts this mesh
+  Exit code 3: NOT SOLVED. Report this stop and the options above to the user. Do not retry or change a limit; choosing an option is the user's step.

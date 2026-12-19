@@ -167,9 +167,9 @@ STEP_MESH = "mesh"  # the `fea mesh` command: nothing was solved, the mesh was n
 def stop_message(headline: str, measured: str, limit: str, options: list[str],
                  step: str = STEP_RUN) -> str:
     """The one format of every exit-3 message: the cause, the measured and the
-    limiting value, the choices open to the user, and one neutral footer: the stop is
-    reported to the user, nothing is retried, and choosing an option is the user's step
-    (true for stops with and without an accept path).
+    limiting value, the choices open to the user, and one short footer: the stop is not
+    solved (or the mesh not accepted) and the choice is the user's (true for stops with and
+    without an accept path).
 
     step: STEP_RUN (default, text unchanged) or STEP_MESH, whose footer says the mesh was
     not accepted. Both footers start with "\n  Exit code 3" (the stored mesh stop text is
@@ -183,8 +183,7 @@ def stop_message(headline: str, measured: str, limit: str, options: list[str],
         f"  Measured : {measured}\n"
         f"  Limit    : {limit}\n"
         f"  Options for the user:\n{lettered}\n"
-        f"  Exit code 3: {verdict} Report this stop and the options above to the user. "
-        f"Do not retry or change a limit; choosing an option is the user's step."
+        f"  Exit code 3: {verdict} The choice is the user's."
     )
 
 
@@ -451,15 +450,13 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"NODE CEILING EXCEEDED. {what} is {verdict}.",
                 f"{nodes:,} nodes ({mesher}, {kind} run)",
                 f"{ceiling:,}-node ceiling (provisional)",
-                [("the node ceiling is fixed in the pipeline (provisional); no setting of `fea run` changes the "
-                  "ceiling itself, only option (c) skips it for this one run"
-                  if offer_override else
-                  "the node ceiling is fixed in the pipeline (provisional)"
-                  + (no_flag + "raises it" if command else "")),
-                 coarser]
-                + option_c("node_ceiling",
-                           "solve anyway, this one run only, at the risk of swapping to disk, "
-                           "running very slowly or crashing"),
+                (([coarser] + option_c("node_ceiling",
+                                       "solve anyway, this one run only, at the risk of swapping to disk, "
+                                       "running very slowly or crashing"))
+                 if offer_override else
+                 ["the node ceiling is fixed in the pipeline (provisional)"
+                  + (no_flag + "raises it" if command else ""),
+                  coarser]),
                 step=step),
             reason="node_ceiling", detail=detail,
         )
@@ -471,13 +468,12 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
                 f"{nodes:,} nodes ({mesher}); estimated {estimate / GIB:.2f} GiB",
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",
-                ["use a machine with more RAM (the budget fraction is fixed in the pipeline"
-                 + ("; no setting of `fea run` changes the budget itself, only option (c) skips it for this one "
-                    "run)" if offer_override else
-                    (no_flag + "changes it)" if command else ")")),
-                 coarser]
-                + option_c("memory_budget",
-                           "solve anyway, this one run only, at the risk of swapping or a crash"),
+                (([coarser] + option_c("memory_budget",
+                                       "solve anyway, this one run only, at the risk of swapping or a crash"))
+                 if offer_override else
+                 ["use a machine with more RAM (the budget fraction is fixed in the pipeline"
+                  + (no_flag + "changes it)" if command else ")"),
+                  coarser]),
                 step=step),
             reason="memory_budget", detail=detail,
         )
