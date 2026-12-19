@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,9 @@ _PIPELINE_ROOT = Path(__file__).resolve().parent.parent
 ATTEMPT_TIMEOUT_S = 1800
 """A single attempt that runs longer than this is killed and counted as failed."""
 
+HEARTBEAT_S = 60
+"""Seconds between the 'Still meshing' progress lines printed while a worker runs."""
+
 FALLBACK_LADDER = (
     # (rung name, high_order_optimize, curvature multiplier on the requested value)
     ("requested", 1, 1),
@@ -42,6 +46,13 @@ Rung 0 is exactly what the caller asked for; every later rung is a recorded
 deviation, never silent."""
 
 
+def _heartbeat(stop: threading.Event, started: float) -> None:
+    while not stop.wait(HEARTBEAT_S):
+        secs = int(time.monotonic() - started)
+        print(f"  Still meshing: {secs // 60} min {secs % 60} s in this attempt "
+              f"(each attempt stops at {ATTEMPT_TIMEOUT_S // 60} min).", flush=True)
+
+
 def _run_worker(job: dict) -> dict:
     """Run one attempt in a subprocess. Always returns a dict with 'ok'."""
     with tempfile.TemporaryDirectory(prefix="mesh_attempt_") as tmp:
@@ -49,12 +60,18 @@ def _run_worker(job: dict) -> dict:
         result_path = Path(tmp) / "result.json"
         job_path.write_text(json.dumps(job), encoding="utf-8")
         cmd = [sys.executable, "-m", "meshing.mesh_worker", str(job_path), str(result_path)]
+        stop = threading.Event()
+        beat = threading.Thread(target=_heartbeat, args=(stop, time.monotonic()), daemon=True)
+        beat.start()
         try:
             proc = subprocess.run(cmd, cwd=_PIPELINE_ROOT, capture_output=True, text=True,
                                   timeout=ATTEMPT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             return {"ok": False, "retryable": True,
                     "message": f"the meshing process exceeded {ATTEMPT_TIMEOUT_S} s and was stopped"}
+        finally:
+            stop.set()
+            beat.join()
         if result_path.is_file():
             return json.loads(result_path.read_text(encoding="utf-8"))
         tail = (proc.stderr or "").strip().splitlines()[-1:] or ["(no output)"]
