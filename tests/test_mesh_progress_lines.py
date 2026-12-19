@@ -39,6 +39,26 @@ class StartLineTests(unittest.TestCase):
         self.assertEqual(text.count("Meshing (tet, 9 mm)"), 1)
         self.assertLess(text.index("Meshing (tet"), text.index("Mesh built:"))
 
+    def test_start_line_interval_from_constant(self):
+        with mock.patch.object(mesher, "HEARTBEAT_S", 45):
+            text = _run_menu_build(10)
+        self.assertIn("progress every 45 s.", text)
+        self.assertNotIn("every 60 s", text)
+
+    def test_element_count_has_separators(self):
+        text = _run_menu_build(10)
+        self.assertIn("10 nodes, 5 C3D10", text)
+        stats = {"nodes": 1234567, "tet10_elements": 7654321, "mesher_type": "tet",
+                 "element_size": 9.0}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                mock.patch("meshing.mesh_sizing.run_kind", return_value="linear"), \
+                mock.patch.object(prompts, "ask_number", return_value=9.0), \
+                mock.patch("tools.mesh_menu.build_run_mesh", lambda *a: stats), \
+                mock.patch.object(cli, "PROJECTS_DIR", Path("/nonexistent_projects")):
+            cli._mesh_menu_build_tet("proj", "r1", None)
+        self.assertIn("1,234,567 nodes, 7,654,321 C3D10 elements", out.getvalue())
+
 
 class HeartbeatTests(unittest.TestCase):
     def _run(self, fake_run, interval=0.1):
@@ -85,8 +105,14 @@ class HeartbeatTests(unittest.TestCase):
         def boom(*a, **k):
             raise OSError("nope")
         before = threading.active_count()
-        with self.assertRaises(OSError):
-            self._run(boom)
+        out = io.StringIO()
+        with self.assertRaises(OSError), contextlib.redirect_stdout(out), \
+                mock.patch.object(mesher, "HEARTBEAT_S", 0.1), \
+                mock.patch.object(mesher.subprocess, "run", boom):
+            mesher._run_worker({})
+        n = out.getvalue().count("Still meshing:")
+        time.sleep(0.35)
+        self.assertEqual(out.getvalue().count("Still meshing:"), n)
         self.assertEqual(threading.active_count(), before)
 
 
@@ -102,6 +128,9 @@ class NodeLimitTests(unittest.TestCase):
         self.assertEqual(text.count("Over the solver node limit"), 1)
         self.assertIn(f"{self.L + 1:,} nodes, limit {self.L:,} (linear run)", text)
         self.assertIn(f"Mesh built: {self.L + 1:,} nodes", text)
+        self.assertNotIn("will stop", text)
+        self.assertNotIn("will ask", text)
+        self.assertIn("stops at this limit unless the risk is accepted", text)
 
     def test_t4_nonlinear_ceiling(self):  # T4
         N = policy.NODE_CEILING_NONLINEAR

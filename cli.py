@@ -2909,8 +2909,9 @@ def _mesh_menu_build_tet(project: str, run: str, state) -> bool:
     )
 
     from tools import mesh_menu as mesh_menu_module
+    from meshing import mesher as mesher_module
     print(f"\n  Meshing (tet, {element_size:g} mm). Large parts can take several "
-          f"minutes; progress every 60 s.", flush=True)
+          f"minutes; progress every {mesher_module.HEARTBEAT_S:g} s.", flush=True)
     try:
         stats = mesh_menu_module.build_run_mesh(
             PROJECTS_DIR / project, run, mesh_run_state.MESHER_TET, element_size,
@@ -2920,10 +2921,10 @@ def _mesh_menu_build_tet(project: str, run: str, state) -> bool:
         return False
 
     nodes = stats.get("nodes")
-    nodes_text = f"{nodes:,}" if isinstance(nodes, int) else f"{nodes}"
+    nodes_text = _with_separators(nodes)
     print(
         f"\n  Mesh built: {nodes_text} nodes, "
-        f"{stats.get('tet10_elements')} C3D10 elements "
+        f"{_with_separators(stats.get('tet10_elements'))} C3D10 elements "
         f"({stats['mesher_type']}, {stats['element_size']:g} mm)"
     )
     limit_line = _node_limit_line(PROJECTS_DIR / project, run, nodes)
@@ -2933,10 +2934,15 @@ def _mesh_menu_build_tet(project: str, run: str, state) -> bool:
     return True
 
 
+def _with_separators(value) -> str:
+    return f"{value:,}" if isinstance(value, int) else f"{value}"
+
+
 def _node_limit_line(project_dir, run: str, nodes) -> str:
     """One advice line when the mesh is over the solver node limit, or a line
     saying the limit could not be checked. Empty when the mesh is within it.
-    The solve itself asks before going on (resource_policy.check_nodes)."""
+    The solve itself stops at the limit unless the risk is accepted
+    (resource_policy.check_nodes; run_with_resource_question asks only on a terminal)."""
     if not isinstance(nodes, int):
         return "Solver node limit not checked: the node count is unknown."
     try:
@@ -2950,7 +2956,8 @@ def _node_limit_line(project_dir, run: str, nodes) -> str:
     if nodes <= ceiling:
         return ""
     return (f"Over the solver node limit: {nodes:,} nodes, limit {ceiling:,} ({kind} run). "
-            f"The solve will ask before going on; a larger element size avoids this.")
+            f"The solve stops at this limit unless the risk is accepted; "
+            f"a larger element size avoids this.")
 
 
 def _ask_positive_float(question: str) -> float:
