@@ -141,7 +141,7 @@ class SummaryRecordTests(unittest.TestCase):
                "mesh_min_element_size": 0.3, "mesh_min_scaled_jacobian": 0.07,
                "mesh_effective_curvature": 12}
         text = run_summary.build_text(rec, Path("projects/p/runs/r"))
-        self.assertIn("high_order_optimize_2 (FALLBACK", text)
+        self.assertIn("Mesh settings : fallback, curved-element optimisation mode 2", text)
         self.assertIn("min scaled Jacobian 0.07", text)
 
 

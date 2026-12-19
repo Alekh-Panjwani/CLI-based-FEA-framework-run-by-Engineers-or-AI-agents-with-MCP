@@ -68,8 +68,15 @@ def main(argv: list[str]) -> int:
         # with other optimiser settings would not change it.
         result = {"ok": False, "retryable": False, "message": str(exc)}
     except Exception as exc:  # Gmsh raised a catchable Python error
-        result = {"ok": False, "retryable": True,
-                  "message": f"{type(exc).__name__}: {exc}"}
+        # Gmsh's Python API raises a plain Exception at every error site: that
+        # is a Gmsh reason, shown verbatim. Any other class is a pipeline bug
+        # and keeps its class name so it is never hidden.
+        if type(exc) is Exception:
+            reason = str(exc).strip()
+            message = f"Gmsh: {reason}" if reason else "Gmsh stopped without giving a reason"
+        else:
+            message = f"internal error in the mesh step ({type(exc).__name__}): {exc}"
+        result = {"ok": False, "retryable": True, "message": message}
     tmp = result_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(result), encoding="utf-8")
     os.replace(tmp, result_path)

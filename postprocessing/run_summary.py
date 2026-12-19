@@ -74,6 +74,20 @@ def _describe_constraint(c: dict[str, Any]) -> str:
     return line
 
 
+def _describe_mesh_settings(rec: dict) -> str:
+    """Plain words for the mesh attempt that was kept. The fallback flag decides;
+    the ladder gives only the optimisation mode number (it also carries a
+    curvature multiplier, not named here)."""
+    if not rec.get("mesh_fallback_used"):
+        return "as requested"
+    from meshing import mesher
+    for index, (name, hoo, _mult) in enumerate(mesher.FALLBACK_LADDER):
+        if name == rec.get("mesh_rung") and index > 0:
+            return (f"fallback, curved-element optimisation mode {hoo} "
+                    "(the requested settings failed, see mesh_state.json)")
+    return "fallback (the requested settings failed, see mesh_state.json)"
+
+
 def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     """The text of run_summary.txt from the collected record."""
     run_dir = Path(run_dir)
@@ -118,9 +132,7 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
             f"Element size  : {rec.get('element_size', 'not reached')} mm",
             f"Node count    : {rec.get('nodes', 'not reached')}"]
     if rec.get("mesh_rung"):
-        mesh.append(f"Mesh rung     : {rec['mesh_rung']}"
-                    + (" (FALLBACK: the requested settings failed, see mesh_state.json)"
-                       if rec.get("mesh_fallback_used") else " (requested settings)"))
+        mesh.append(f"Mesh settings : {_describe_mesh_settings(rec)}")
         mesh.append(f"Smallest elem : {rec.get('mesh_min_element_size')} mm; min scaled Jacobian "
                     f"{rec.get('mesh_min_scaled_jacobian')}; curvature elements "
                     f"{rec.get('mesh_effective_curvature')}")

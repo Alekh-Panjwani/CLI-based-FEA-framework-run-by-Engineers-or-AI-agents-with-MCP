@@ -94,4 +94,4 @@ def check_quality(quality: dict, threshold: float = MIN_SCALED_JACOBIAN) -> None
         raise PipelineError(
             f"The mesh's worst element has a scaled Jacobian of "
             f"{quality['min_scaled_jacobian']:.4f}, below the minimum "
-            f"{threshold} (meshing/mesh_quality.py). It is refused.")
+            f"{threshold}. It is refused.")
