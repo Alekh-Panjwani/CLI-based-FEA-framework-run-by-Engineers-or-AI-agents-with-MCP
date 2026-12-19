@@ -147,8 +147,9 @@ class SummaryRecordTests(unittest.TestCase):
 
 class WorkerProcessTests(unittest.TestCase):
     def test_crashing_worker_becomes_structured_failure(self):
-        # a worker that aborts the interpreter the way Gmsh's C++ exception does
-        fake_cmd = [mesher.sys.executable, "-c", "import os; os.abort()"]
+        # a worker killed by a signal, standing in for Gmsh's C++ abort. SIGKILL rather than
+        # os.abort(): SIGABRT makes macOS show a "Python quit unexpectedly" dialog on every suite run
+        fake_cmd = [mesher.sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
         real_run = mesher.subprocess.run
 
         def run(cmd, **kw):
