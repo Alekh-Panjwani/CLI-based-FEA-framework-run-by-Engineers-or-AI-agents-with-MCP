@@ -2939,8 +2939,8 @@ def _with_separators(value) -> str:
 
 
 def _node_limit_line(project_dir, run: str, nodes) -> str:
-    """One advice line when the mesh is over the solver node limit, or a line
-    saying the limit could not be checked. Empty when the mesh is within it.
+    """One line stating the fact when the mesh is over the solver node limit, or
+    a line saying the limit could not be checked. Empty when the mesh is within it.
     The solve itself stops at the limit unless the risk is accepted
     (resource_policy.check_nodes; run_with_resource_question asks only on a terminal)."""
     if not isinstance(nodes, int):

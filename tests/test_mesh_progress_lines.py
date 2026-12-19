@@ -143,6 +143,28 @@ class NodeLimitTests(unittest.TestCase):
         self.assertEqual(text.count("Solver node limit not checked: ANALYSIS is not a plain literal."), 1)
         self.assertNotIn("Over the solver node limit", text)
 
+    def test_unknown_node_count_is_reported(self):
+        for bad in (None, "12", 3.5):
+            self.assertEqual(cli._node_limit_line(Path("."), "r", bad),
+                             "Solver node limit not checked: the node count is unknown.")
+
+    def test_node_ceiling_error_is_reported_first_line(self):
+        from meshing import mesh_sizing
+        with mock.patch.object(mesh_sizing, "run_kind", return_value="linear"), \
+                mock.patch.object(policy, "node_ceiling",
+                                  side_effect=ValueError("no ceiling\nsecond line")):
+            line = cli._node_limit_line(Path("."), "r", 100)
+        self.assertEqual(line, "Solver node limit not checked: no ceiling.")
+        self.assertNotIn("\n", line)
+
+    def test_run_kind_error_first_line_direct(self):
+        from meshing import mesh_sizing
+        with mock.patch.object(mesh_sizing, "run_kind", side_effect=PipelineError("bad kind\nmore")):
+            line = cli._node_limit_line(Path("."), "r", 100)
+        self.assertTrue(line.startswith("Solver node limit not checked: "))
+        self.assertIn("bad kind", line)
+        self.assertNotIn("more", line)
+
 
 if __name__ == "__main__":
     unittest.main()
