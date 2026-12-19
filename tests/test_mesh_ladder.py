@@ -110,7 +110,7 @@ class LadderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(PipelineError) as ctx:
                 self.build([CRASH, CRASH], tmp, (("a", 1, 1), ("b", 2, 1)))
-            self.assertIn("every rung", str(ctx.exception))
+            self.assertIn("every setting tried failed", str(ctx.exception))
             self.assertFalse((Path(tmp) / "m" / "mesh.msh").exists())
             self.assertEqual(list((Path(tmp) / "m").iterdir()), [])  # attempt file removed or never kept
 

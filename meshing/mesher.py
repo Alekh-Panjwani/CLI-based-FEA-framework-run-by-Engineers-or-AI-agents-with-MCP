@@ -79,6 +79,53 @@ def _run_worker(job: dict) -> dict:
                 "message": f"the meshing process died with return code {proc.returncode}: {tail[0]}"}
 
 
+
+def _curv_for(curvature_elements: int, curv_mult) -> int:
+    return int(curvature_elements * curv_mult) if curvature_elements > 0 else 0
+
+
+def _curv_text(curv: int) -> str:
+    return "curvature refinement off" if curv <= 0 else f"curvature refinement {curv}"
+
+
+def _attempt_label(index: int, total: int, element_size: float, curv: int, hoo: int) -> str:
+    return (f"Meshing attempt {index + 1} of {total} (size {element_size:g} mm, "
+            f"{_curv_text(curv)}, curved-element optimisation mode {hoo})")
+
+
+def _next_hint(ladder, index: int, curvature_elements: int) -> str:
+    """Say what comes next, only if an attempt remains and only what is true of it."""
+    if index + 1 >= len(ladder):
+        return ""
+    this = (ladder[index][1], _curv_for(curvature_elements, ladder[index][2]))
+    nxt = (ladder[index + 1][1], _curv_for(curvature_elements, ladder[index + 1][2]))
+    return ("Trying the next attempt with different settings." if this != nxt
+            else "Trying the next attempt.")
+
+
+def _reason_then(reason: str, hint: str) -> str:
+    """Reason verbatim, ended by a full stop, then the hint (if any)."""
+    if not hint:
+        return reason
+    return reason + ("" if reason.endswith(".") else ".") + " " + hint
+
+
+def _changed_text(ladder, index: int, curvature_elements: int, curv: int, hoo: int) -> str:
+    """Success-line clause: what differs from the request (ladder[0]), or the plain fact."""
+    if index == 0:
+        return "with the requested settings"
+    req_curv = _curv_for(curvature_elements, ladder[0][2])
+    req_hoo = ladder[0][1]
+    changes = []
+    if curv != req_curv:
+        changes.append(f"{_curv_text(req_curv)} -> {_curv_text(curv)}")
+    if hoo != req_hoo:
+        changes.append(f"curved-element optimisation mode {req_hoo} -> {hoo}")
+    if not changes:
+        return "after earlier attempts did not succeed (settings equal the request)"
+    return "with a different setting than requested: " + ", ".join(changes)
+
+
 def build_mesh(
     step_path: Path,
     run_dir: Path,
@@ -111,7 +158,7 @@ def build_mesh(
         min_scaled_jacobian, fallback_used, attempts).
 
     Raises:
-        PipelineError: every rung failed, or the mesh that was produced fails
+        PipelineError: every attempt failed, or the mesh that was produced fails
             the independent quality check.
     """
     log.info("--- Meshing stage ---")
@@ -119,9 +166,11 @@ def build_mesh(
     mesh_path = Path(mesh_path)
     mesh_path.parent.mkdir(parents=True, exist_ok=True)
     attempts: list[dict] = []
+    lines: list[str] = []   # one text line per failed or refused attempt
+    total = len(ladder)
 
     for index, (rung, hoo, curv_mult) in enumerate(ladder):
-        curv = int(curvature_elements * curv_mult) if curvature_elements > 0 else 0
+        curv = _curv_for(curvature_elements, curv_mult)
         candidate = mesh_path.with_name(mesh_path.stem + ".attempt" + mesh_path.suffix)
         job = {
             "step_path": str(step_path), "run_dir": str(run_dir),
@@ -140,9 +189,11 @@ def build_mesh(
                              "seconds": elapsed})
             if not result.get("retryable", False):
                 raise PipelineError(result["message"])
-            log.warning("MESH ATTEMPT FAILED (rung %d '%s', size %g mm, curvature %d, "
-                        "HighOrderOptimize %d): %s", index, rung, element_size, curv, hoo,
-                        result["message"])
+            lines.append(f"{_attempt_label(index, total, element_size, curv, hoo)}: "
+                         f"failed: {result['message']}")
+            log.warning("%s failed: %s", _attempt_label(index, total, element_size, curv, hoo),
+                        _reason_then(result["message"],
+                                     _next_hint(ladder, index, curvature_elements)))
             continue
 
         stats = result["stats"]
@@ -153,7 +204,11 @@ def build_mesh(
             attempts.append({"rung": rung, "ok": False, "message": str(exc),
                              "seconds": elapsed,
                              "min_scaled_jacobian": quality["min_scaled_jacobian"]})
-            log.warning("MESH ATTEMPT REFUSED (rung %d '%s'): %s", index, rung, exc)
+            lines.append(f"{_attempt_label(index, total, element_size, curv, hoo)}: "
+                         f"refused by the mesh quality check: {exc}")
+            log.warning("%s refused by the mesh quality check: %s",
+                        _attempt_label(index, total, element_size, curv, hoo),
+                        _reason_then(str(exc), _next_hint(ladder, index, curvature_elements)))
             candidate.unlink(missing_ok=True)
             continue
 
@@ -172,14 +227,12 @@ def build_mesh(
         })
         if index > 0:
             log.warning(
-                "MESH BUILT BY FALLBACK RUNG %d '%s' (requested size %g mm, curvature %d, "
-                "HighOrderOptimize 1 failed): %d nodes, smallest element %.3g mm, "
-                "min scaled Jacobian %.3f",
-                index, rung, element_size, curvature_elements, stats["nodes"],
-                quality["min_edge_mm"], quality["min_scaled_jacobian"])
+                "The mesh was built on attempt %d of %d %s. %s nodes, smallest element "
+                "%.3g mm, min scaled Jacobian %.3f",
+                index + 1, total, _changed_text(ladder, index, curvature_elements, curv, hoo),
+                f"{stats['nodes']:,}", quality["min_edge_mm"], quality["min_scaled_jacobian"])
         return stats
 
-    summary = "; ".join(f"{a['rung']}: {a['message']}" for a in attempts)
     raise PipelineError(
-        f"Meshing at {element_size:g} mm failed on every rung of the fallback ladder "
-        f"({summary}). No mesh was written. Use a smaller element size.")
+        f"Meshing at {element_size:g} mm failed: every setting tried failed. "
+        f"No mesh was written.\n" + "\n".join(lines))

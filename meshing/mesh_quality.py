@@ -89,11 +89,9 @@ def check_quality(quality: dict, threshold: float = MIN_SCALED_JACOBIAN) -> None
         raise PipelineError(
             f"The mesh contains {quality['n_inverted']} inverted quadratic "
             f"tetrahedra (non-positive Jacobian). It is refused: a folded element "
-            f"gives a wrong result without any solver error. Use a smaller "
-            f"element size.")
+            f"gives a wrong result without any solver error.")
     if quality["min_scaled_jacobian"] < threshold:
         raise PipelineError(
             f"The mesh's worst element has a scaled Jacobian of "
             f"{quality['min_scaled_jacobian']:.4f}, below the minimum "
-            f"{threshold} (meshing/mesh_quality.py). It is refused. Use a "
-            f"smaller element size.")
+            f"{threshold} (meshing/mesh_quality.py). It is refused.")
