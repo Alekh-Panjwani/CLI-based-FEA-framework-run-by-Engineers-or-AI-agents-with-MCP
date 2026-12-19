@@ -2,7 +2,7 @@
 G2.17.2.a: stop texts say "the user decides" / "approve" only where a path exists.
 STATUS_STOP, the convergence failure line, the mesh help line, the target_unreachable
 options and the node_ceiling / memory_budget option (a) on the run path (which offers
---accept-resource-risk in option (c)). Wording only; exit codes and reasons unchanged.
+--accept-resource-risk in option (b)). Wording only; exit codes and reasons unchanged.
 Everything is mocked or uses the tiny beam project: no real solve.
 
 Run with:

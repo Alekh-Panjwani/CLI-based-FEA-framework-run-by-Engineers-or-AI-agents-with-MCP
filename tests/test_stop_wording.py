@@ -1,6 +1,6 @@
 """
 G2.14.2.a: what a resource stop tells the user. The summary shows what the stop knows
-(C1), option (c) names the real command or none (C4-C6), the footer claims no question
+(C1), option (b) names the real command or none (C4-C6), the footer claims no question
 (C3), the node stop states its risk (C4). Everything is mocked: no solve is run.
 
 Run with:
@@ -256,7 +256,7 @@ class NoFalseMechanismTests(unittest.TestCase):
                 self.assertNotIn("no setting of", text)       # G2.32.2.a: run-path option (a) removed
                 self.assertNotIn(NO_SETTING, text)
                 self.assertIn(f"({mesher}" if reason == "node_ceiling" else f"({mesher})", text)
-                self.assertIn("solve anyway", text)               # run path keeps option (c)
+                self.assertIn("solve anyway", text)               # run path keeps option (b)
                 self.assertEqual(exc.reason, reason)
 
 

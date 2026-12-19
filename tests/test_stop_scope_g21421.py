@@ -52,7 +52,7 @@ class CheckNodesScopeTests(unittest.TestCase):
         self.assertIn("the budget fraction is fixed in the pipeline)", self._stop("memory_budget", "tet"))
 
     def test_run_path_texts_unchanged(self):
-        # fea run (offer_override=True) is byte-identical to 1995a74; a command argument is ignored.
+        # fea run (offer_override=True) has two options since G2.32.2.a (was byte-identical to 1995a74); a command argument is ignored.
         for reason in ("node_ceiling", "memory_budget"):
             text, _ = stop_text(reason)
             # G2.32.2.a: run-path option (a) sentences removed on purpose; two options (a) coarser, (b) solve anyway

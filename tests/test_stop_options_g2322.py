@@ -2,22 +2,54 @@
 or smaller model, (b) solve anyway with the exact --accept-resource-risk command); every stop
 ends in the one short footer "Exit code 3: <verdict> The choice is the user's."; all other stop
 options are unchanged. Hex and tet are both mesher arguments of the same text (unit level)."""
+import contextlib
+import io
 import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import resource_policy as policy
+import run as run_module
+from core import resource_policy as policy, run_layout
+from core.logging_setup import PipelineError
+from meshing import mesh_run_state, mesh_sizing as sizing
+from tools import convergence, mesh_menu
 from tests.test_stop_residue_g2262 import (GIB, _check, _mesh_node_ceiling, _mesh_stopped_refusal,
                                            _no_accept_texts, _ram_minimum, _solver_stop,
                                            _thickness, _unreachable)
-from tests.test_stop_wording import stop_text
+from tests import _project_builder as beam
+from tests.test_stop_wording import LOADS, stop_text
 
 FLAG = "--accept-resource-risk"
 FOOTER_PHRASES = ("Report this stop", "Do not retry", "choosing an option", "STOP AND ASK")
 RUN_OPTION_FORBIDDEN = ("no setting of", "fixed in the pipeline", "more RAM")
 OPTION_LINE = re.compile(r"^\s+\([a-z]\) ", re.M)
+
+
+def _hex_predicted_size():
+    """size_hex_mesh with a caller size whose exact node count is over 1.5 x ceiling (:559)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        project = beam.make_project(Path(tmp))
+        beam.write_run(project, "r1")
+        with mock.patch.object(policy, "node_ceiling", return_value=100), \
+             mock.patch("sys.stdout"), \
+             unittest.TestCase().assertRaises(policy.ResourceStop) as ctx:
+            sizing.size_hex_mesh(project, "r1", size=2.0, ram_bytes=8 * GIB)
+    return str(ctx.exception)
+
+
+def _converge_stop():
+    """The refusal text `fea converge` stores for a size over the ceiling (convergence.py:821)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        project = beam.make_project(Path(tmp))
+        beam.write_run(project, "r1", loads=LOADS)
+        mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
+        with mock.patch.object(policy, "NODE_CEILING_LINEAR", 10), \
+             contextlib.redirect_stdout(io.StringIO()):
+            outcome = convergence.run_convergence_study(project, "r1", [5.0, 4.0])
+    assert outcome["failed"], "no converge stop was produced"
+    return outcome["failed"][0]["reason"]
 
 
 def _all_kinds():
@@ -31,6 +63,9 @@ def _all_kinds():
                     out[f"run_{reason}_{mesher}"] = (
                         stop_text(reason, Path(tmp) / "P", "r1", mesher=mesher)[0], reason)
     out["mesh_node_ceiling"] = (_mesh_node_ceiling(), None)
+    out["predicted_size_tet_direct"] = (_mesh_node_ceiling(), None)      # mesh_sizing.py:451
+    out["predicted_size_hex_direct"] = (_hex_predicted_size(), None)     # mesh_sizing.py:559
+    out["converge_stop"] = (_converge_stop(), None)                      # convergence.py:821
     out["mesh_memory_budget"] = (_check(250_000, "tet", 8 * GIB, 10_000_000,
                                         step=policy.STEP_MESH, command="`fea mesh`"), None)
     out["predicted_size"] = (_check(500_000, "tet", 64 * GIB, 100_000,
@@ -77,9 +112,14 @@ class P9SweepOverEveryStopKind(unittest.TestCase):
                 self.assertIn("./fea run P r1 " + f"{FLAG} {kind}", lines[1])
                 for bad in RUN_OPTION_FORBIDDEN:
                     self.assertNotIn(bad, text)
-                for needed in ("Measured", "Limit", "Exit code 3", "NOT SOLVED", "(provisional)"
+                for needed in ("Measured", "Limit", "Exit code 3", "NOT SOLVED", "ceiling"
                                if kind == "node_ceiling" else "solver budget"):
                     self.assertIn(needed, text)
+
+    def test_direct_sites_are_the_ones_named(self):
+        for name in ("predicted_size_tet_direct", "predicted_size_hex_direct"):
+            self.assertIn("was NOT meshed", self.kinds[name][0], name)
+        self.assertIn("`fea converge`", self.kinds["converge_stop"][0])
 
     def test_other_stops_keep_their_non_flag_options(self):
         # S3: stops without an override path are unchanged apart from the footer.
@@ -94,6 +134,30 @@ class P9SweepOverEveryStopKind(unittest.TestCase):
         self.assertNotIn(FLAG, text)
         self.assertNotIn("None", text)
         self.assertIn("the override is recorded", text)
+
+
+class SweepLineOnlyOnHexRuns(unittest.TestCase):
+    """run.run logs the sweep classification once for a hex mesh state and never for tet."""
+
+    def _calls(self, mesher):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = beam.make_project(Path(tmp))
+            beam.write_run(project, "r1", loads=LOADS)
+            mesh_menu.build_run_mesh(project, "r1", "tet", 10.0)
+            run_dir = run_layout.run_root(project, "r1")
+            record = dict(mesh_run_state.load_state(run_dir), mesher_type=mesher)
+            with mock.patch.object(mesh_run_state, "load_state", return_value=record), \
+                 mock.patch.object(run_module, "log_sweep_classification") as sweep, \
+                 mock.patch("solving.pygccx_builder.create_model",
+                            side_effect=PipelineError("stub")), \
+                 mock.patch("sys.stdout"):
+                with self.assertRaises(PipelineError):
+                    run_module.run(project, "r1", export_vtu=False, quiet=True)
+            return sweep.call_count
+
+    def test_hex_once_tet_never(self):
+        self.assertEqual(self._calls("hex"), 1)
+        self.assertEqual(self._calls("tet"), 0)
 
 
 class P4MeshStoppedText(unittest.TestCase):
