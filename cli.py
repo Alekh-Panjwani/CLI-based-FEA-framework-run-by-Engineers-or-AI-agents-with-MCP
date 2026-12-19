@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
+from typing import NamedTuple
 
 # WINDOWS-UNTESTED [W-033]: importing readline here is assumed to fix backspace
 # across a wrapped line in every interactive prompt (ask_text, choose,
@@ -3440,55 +3441,107 @@ def pick_and_copy_step_file(geometry_dir: Path) -> None:
     empty geometry folder. The original fallback (drag or paste a file in
     by hand) remains available in every one of these cases; each one prints
     a short explanation of what happened and why nothing was copied.
+    The checks and the copy are copy_step_into(), shared with `fea new --step`.
     """
-    import shutil
-
     chosen = _ask_for_step_file()
     if chosen is None:
         return
+    outcome = copy_step_into(Path(chosen), geometry_dir)
+    _print_step_outcome(outcome, geometry_dir)
 
-    source = Path(chosen)
+
+# Exit codes of `fea new <name> --step PATH` (listed on the USAGE line).
+# 1 and 2 keep their old meaning (1 = no name / name unusable or taken on the
+# plain route, 2 = no picker possible). Each refusal class has its own number.
+STEP_EXIT_MISSING = 4       # --step path does not exist / is not a file
+STEP_EXIT_SUFFIX = 5        # not a .step or .stp file
+STEP_EXIT_DIRECTORY = 6     # --step path is a folder
+STEP_EXIT_NAME_TAKEN = 7    # a project of that name already exists
+STEP_EXIT_SECOND_STEP = 8   # geometry folder already holds a STEP file
+STEP_EXIT_USAGE = 9         # --step without a value, or an unknown argument
+STEP_EXIT_BAD_NAME = 10     # the project name cannot be used
+STEP_EXIT_COPY_FAILED = 11  # the copy itself failed (project already made)
+
+
+class StepOutcome(NamedTuple):
+    """One STEP check/copy result: code 0 = ok, otherwise a refusal class."""
+    code: int
+    message: str
+
+
+def check_step_source(source: Path, geometry_dir: Path | None = None) -> StepOutcome:
+    """
+    Check a STEP source path without writing anything. Shared by the picker
+    and `fea new --step` (one copy of the refusal logic). When geometry_dir
+    already holds a STEP file the result is the second-STEP refusal.
+    """
+    if source.is_dir():
+        return StepOutcome(
+            STEP_EXIT_DIRECTORY, f"'{source}' is a folder, not a STEP file.")
+    if not source.is_file():
+        return StepOutcome(
+            STEP_EXIT_MISSING, f"STEP file '{source}' does not exist.")
     if source.suffix.lower() not in (".step", ".stp"):
-        print(f"\n  '{source.name}' is not a .step or .stp file - skipped.")
-        print(f"  Copy the correct file into {geometry_dir} yourself.\n")
-        return
+        return StepOutcome(
+            STEP_EXIT_SUFFIX,
+            f"'{source.name}' is not a .step or .stp file - skipped.")
+    if geometry_dir is not None:
+        existing = [
+            p for p in geometry_dir.glob("*")
+            if p.suffix.lower() in (".step", ".stp")
+        ]
+        if existing:
+            return StepOutcome(
+                STEP_EXIT_SECOND_STEP,
+                f"{geometry_dir} already has a STEP file "
+                f"({existing[0].name}). The pipeline expects exactly one.\n"
+                f"  '{source.name}' was NOT copied - remove the existing "
+                f"file first if you want to replace it.")
+    return StepOutcome(0, "")
 
-    existing = [
-        p for p in geometry_dir.glob("*")
-        if p.suffix.lower() in (".step", ".stp")
-    ]
-    if existing:
-        print(f"\n  {geometry_dir} already has a STEP file "
-              f"({existing[0].name}). The pipeline expects exactly one.")
-        print(f"  '{source.name}' was NOT copied - remove the existing file "
-              f"first if you want to replace it.\n")
-        return
 
+def copy_step_into(source: Path, geometry_dir: Path) -> StepOutcome:
+    """Check, then copy source into geometry_dir. Refusals are returned."""
+    outcome = check_step_source(source, geometry_dir)
+    if outcome.code != 0:
+        return outcome
     try:
         shutil.copy2(source, geometry_dir / source.name)
     except Exception as exc:  # noqa: BLE001
-        print(f"\n  Could not copy '{source.name}' into {geometry_dir}: {exc}")
-        print(f"  Copy it yourself instead.\n")
-        return
+        return StepOutcome(
+            STEP_EXIT_COPY_FAILED,
+            f"Could not copy '{source.name}' into {geometry_dir}: {exc}")
+    return StepOutcome(0, f"Copied {source.name} into {geometry_dir}")
 
-    print(f"\n  Copied {source.name} into {geometry_dir}\n")
+
+def _print_step_outcome(outcome: StepOutcome, geometry_dir: Path) -> None:
+    print(f"\n  {outcome.message}")
+    if outcome.code == STEP_EXIT_SUFFIX:
+        print(f"  Copy the correct file into {geometry_dir} yourself.")
+    elif outcome.code == STEP_EXIT_COPY_FAILED:
+        print("  Copy it yourself instead.")
+    print()
 
 
-def new_project(name: str) -> int:
+def _new_project_slug(name: str) -> tuple[str | None, str | None, str]:
     """
-    Create an empty project, ready for a STEP file.
-
-    Two directories (geometry and runs; tags live inside each run) and a
-    configuration file. Doing it by hand is not hard,
-    but it is several commands to remember at exactly the point someone is least
-    likely to remember them - starting a new part, having not done it for weeks.
+    Resolve a project name WITHOUT creating or printing anything. Returns
+    (slug, problem, message); problem is None, "bad_name", "exists" or
+    "bad_dir_name".
     """
-    from core import pipeline_config as cfg
     from tagging import fingerprint
 
     def _ask(question: str, default: str = "") -> str:
         return name
 
+    try:
+        # A taken name is told apart from an unusable one (own exit code).
+        taken = fingerprint.normalise_name(name).lower()
+        if taken and PROJECTS_DIR.is_dir() and (PROJECTS_DIR / taken).is_dir() \
+                and check_project_name_input(name) is None:
+            return taken, "exists", f"A project called {taken} already exists."
+    except Exception:  # noqa: BLE001
+        pass
     try:
         slug = ask_valid_name(
             _ask,
@@ -3501,20 +3554,57 @@ def new_project(name: str) -> int:
             max_attempts=1,
         )
     except PipelineError as exc:
-        print(f"\n  '{name}' cannot be used as a project name: {exc}\n")
-        return 1
+        return None, "bad_name", f"'{name}' cannot be used as a project name: {exc}"
     except Exception:  # noqa: BLE001
-        print(f"\n  '{name}' cannot be used as a project name.\n")
-        return 1
+        return None, "bad_name", f"'{name}' cannot be used as a project name."
 
-    project_dir = PROJECTS_DIR / slug
-    if project_dir.exists():
-        print(f"\n  A project called {slug} already exists.\n")
-        return 1
-
+    if (PROJECTS_DIR / slug).exists():
+        return slug, "exists", f"A project called {slug} already exists."
     problem = check_directory_name(slug)
     if problem is not None:
-        raise PipelineError(f"Invalid project name {slug!r}: {problem}.")
+        return slug, "bad_dir_name", f"Invalid project name {slug!r}: {problem}."
+    return slug, None, ""
+
+
+def new_project_with_step(name: str, step_text: str) -> int:
+    """
+    `fea new <name> --step PATH`: validate everything first, create nothing
+    on any refusal, then make the project and copy the named STEP file.
+    Returns 0 or a distinct STEP_EXIT_* code. No picker, no GUI.
+    """
+    source = Path(step_text).expanduser()
+    outcome = check_step_source(source)
+    if outcome.code != 0:
+        print(f"\n  {outcome.message}\n  No project was created.\n")
+        return outcome.code
+    _, problem, message = _new_project_slug(name)
+    if problem is not None:
+        print(f"\n  {message}\n  No project was created.\n")
+        return STEP_EXIT_NAME_TAKEN if problem == "exists" else STEP_EXIT_BAD_NAME
+    return new_project(name, step_source=source)
+
+
+def new_project(name: str, step_source: Path | None = None) -> int:
+    """
+    Create an empty project, ready for a STEP file.
+
+    Two directories (geometry and runs; tags live inside each run) and a
+    configuration file. Doing it by hand is not hard,
+    but it is several commands to remember at exactly the point someone is least
+    likely to remember them - starting a new part, having not done it for weeks.
+
+    With step_source (an already checked path, from `fea new --step`) that file
+    is copied in and the exit code reports the copy; without it the native
+    picker is offered and the result is always 0, as before.
+    """
+    slug, problem, message = _new_project_slug(name)
+    if problem in ("bad_name", "exists"):
+        print(f"\n  {message}\n")
+        return 1
+    if problem == "bad_dir_name":
+        raise PipelineError(message)
+
+    project_dir = PROJECTS_DIR / slug
 
     for folder in (project_dir / "geometry", run_layout.runs_dir(project_dir)):
         folder.mkdir(parents=True)
@@ -3533,12 +3623,18 @@ def new_project(name: str) -> int:
     print(f"      {geometry_folder_hint(slug)}")
     print()
 
-    pick_and_copy_step_file(project_dir / "geometry")
+    step_code = 0
+    if step_source is not None:
+        outcome = copy_step_into(step_source, project_dir / "geometry")
+        _print_step_outcome(outcome, project_dir / "geometry")
+        step_code = outcome.code
+    else:
+        pick_and_copy_step_file(project_dir / "geometry")
 
     print("  Then, from the menu: View geometry, and check the bounding box")
     print("  printed in the terminal matches your part's real size in mm.")
     print()
-    return 0
+    return step_code
 
 
 USAGE = """
@@ -3546,7 +3642,16 @@ fea - FEA pipeline
 
   fea                          interactive menu, nothing to memorise
   fea list                     show projects and runs
-  fea new <n>               create an empty project, ready for a STEP file
+  fea new <n> [--step PATH]    create an empty project, ready for a STEP file;
+                               with --step PATH copy that STEP file in, no window
+                               (works under FEA_NO_GUI); nothing is created on a
+                               refusal. Exit 0 = ok, 1 = no name / name unusable
+                               (without --step), 2 = no picker possible (without
+                               --step), 4 = path missing, 5 = not .step/.stp,
+                               6 = path is a folder, 7 = project name exists,
+                               8 = project already has a STEP file, 9 = bad
+                               --step usage, 10 = project name unusable,
+                               11 = copy failed (project made, geometry empty)
   fea run <project> [run]      solve and validate (the run must already have a
                                built mesh - use "fea mesh" below or the interactive
                                menu's own "Mesh (Create/Edit)" entry to build one)
@@ -3658,6 +3763,38 @@ underlying options still work:
 """
 
 
+def _new_with_step_args(rest: list[str]) -> int:
+    """Parse `fea new <name> --step PATH`; the picker guard does not apply."""
+    usage = "Usage: fea new <n> --step PATH   (one name, one path after --step)"
+    name = None
+    step = None
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "--step":
+            if step is not None or i + 1 >= len(rest):
+                print(f"\n  {usage}\n")
+                return STEP_EXIT_USAGE
+            step = rest[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--step="):
+            step = None if step is not None else arg[len("--step="):]
+            if not step:
+                print(f"\n  {usage}\n")
+                return STEP_EXIT_USAGE
+        elif arg.startswith("--") or name is not None:
+            print(f"\n  Unexpected argument '{arg}'.  {usage}\n")
+            return STEP_EXIT_USAGE
+        else:
+            name = arg
+        i += 1
+    if name is None:
+        print(f"\n  What should the project be called?  {usage}\n")
+        return STEP_EXIT_USAGE
+    return new_project_with_step(name, step)
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         return interactive()
@@ -3673,6 +3810,8 @@ def main(argv: list[str]) -> int:
         if not rest:
             print("What should the project be called?  fea new <n>")
             return 1
+        if any(a == "--step" or a.startswith("--step=") for a in rest):
+            return _new_with_step_args(rest)
         refusal = step_picker_refusal()
         if refusal is not None:
             # Refused before anything is created: `fea new` ends by opening
