@@ -144,6 +144,16 @@ def log_sweep_classification(step_path: Path) -> None:
         log.warning("Sweep classification: %s - %s", status, reason)
 
 
+def log_sweep_classification_if_hex(mesh_state_record: dict, step_path: Path) -> bool:
+    """Call log_sweep_classification only when the run's mesh state records mesher_type == "hex".
+    Any other value or a missing key: no call, no log record (the line is diagnostic only).
+    Returns whether the classification was started."""
+    if mesh_state_record.get("mesher_type") != "hex":
+        return False
+    log_sweep_classification(step_path)
+    return True
+
+
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
@@ -322,7 +332,6 @@ def _run_core(
     run_layout.require_manifest(run_dir)
 
     step_path = find_step_file(project_dir)
-    log_sweep_classification(step_path)
     mesh_path = run_layout.mesh_file(run_dir)
 
     constraints = list(getattr(run_config, "CONSTRAINTS", []))
@@ -390,6 +399,9 @@ def _run_core(
             f"No mesh has been built for {project_dir.name}/{run_name}. Build one "
             f"first via the 'Mesh (Create/Edit)' menu."
         )
+    # Hex-only diagnostic, gated on the run's own recorded mesher (no default: a state without
+    # `mesher_type` prints nothing). Runs before the mesh-stop raise below.
+    log_sweep_classification_if_hex(mesh_state_record, step_path)
     # A mesh that a sizing check rejected (thickness, target_unreachable) is still on disk
     # as the run's mesh; solving it would be a silent wrong result (hard rule 13). No override.
     mesh_stop = mesh_run_state.stop_of(mesh_state_record)

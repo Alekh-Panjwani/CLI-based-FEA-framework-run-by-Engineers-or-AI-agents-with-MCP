@@ -163,7 +163,7 @@ def execute(script: str, arguments: list[str]) -> int:
     """Run one of the pipeline scripts, echoing the equivalent command first."""
     command = [sys.executable, str(PROJECT_ROOT / script), *arguments]
     printable = " ".join(["python", script, *map(_shown, arguments)])
-    print(f"\n  $ {printable}\n")
+    print(f"\n  $ {printable}\n", flush=True)  # flushed: the child's output must not come first
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
 
@@ -178,7 +178,7 @@ def execute_module(module: str, arguments: list[str]) -> int:
     quiet = (module in ("tools.reaction_probe", "tools.presolve_check") and "--json" in arguments) or \
             (module == "tools.presolve_check" and "--project-error" in arguments)
     if not quiet:
-        print(f"\n  $ {printable}\n")
+        print(f"\n  $ {printable}\n", flush=True)
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
 
@@ -2956,8 +2956,7 @@ def _node_limit_line(project_dir, run: str, nodes) -> str:
     if nodes <= ceiling:
         return ""
     return (f"Over the solver node limit: {nodes:,} nodes, limit {ceiling:,} ({kind} run). "
-            f"The solve stops at this limit unless the risk is accepted; "
-            f"a larger element size avoids this.")
+            f"The solve stops at this limit unless the risk is accepted.")
 
 
 def _ask_positive_float(question: str) -> float:
