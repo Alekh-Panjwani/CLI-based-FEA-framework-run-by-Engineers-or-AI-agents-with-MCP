@@ -80,6 +80,10 @@ CASES = {
     "check_other_flag": ["check", "alpha", "r1", "--trials", "2", "--sweep"],
     "converge_banner": ["converge", "alpha", "r1", "--sizes", "4,2"],
     "mesh_banner": ["mesh", "alpha", "r1"],
+    "summary_bare_usage": ["summary"],
+    "check_bare_usage": ["check"],
+    "help_flag": ["--help"],
+    "help_word": ["help"],
 }
 
 
