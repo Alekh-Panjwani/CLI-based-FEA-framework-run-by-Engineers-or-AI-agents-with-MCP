@@ -19,3 +19,9 @@ pyvista>=0.44          # instant interactive result viewer
 #   brew install --cask paraview
 # The Gmsh GUI needs no separate install - it ships inside the gmsh package
 # above, as an executable in the virtual environment's bin directory.
+
+# MCP server (fea_pipeline/mcp_server/, stdio). Exact pin on purpose: the server
+# uses the private attribute FastMCP._mcp_server and adds its own stdout guard,
+# both valid for 1.30.0 only (GM.1.2.c). Do not loosen without re-running
+# tests/test_mcp_server_gm12c.py. Pulls in starlette, uvicorn, pydantic, httpx etc.
+mcp==1.30.0
