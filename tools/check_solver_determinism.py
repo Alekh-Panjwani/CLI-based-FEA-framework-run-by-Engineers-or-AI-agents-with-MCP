@@ -27,9 +27,51 @@ USAGE
 `--sweep` tests 1, 2, 4 and 8 threads in turn and reports the highest count
 that reproduced exactly, which is the highest count safe to use on this
 machine.
+
+MACHINE-READABLE OUTPUT (--json)
+--------------------------------
+    python -m tools.check_solver_determinism projects/beam_cantilever run_01 --json
+
+With --json the whole run is quiet: every print of this tool and the logging console go to
+STDERR, and STDOUT holds exactly ONE JSON object, written at the very end, on every exit path
+(success, non-determinism, error, usage error, --help). Real CalculiX solves ARE run (this check is
+not read-only): `fea check --json` is not a dry run.
+
+Fields of the object (the status word is the single verdict; narrative is only in "message"):
+    command            "check"
+    status             "deterministic"     every tested thread count reproduced exactly; exit 0
+                       "non_deterministic" at least one tested thread count did not; exit 2
+                       "usage_error"       bad command line (argparse); exit 2
+                       "error"             the check could not be completed (no run, no .inp, ccx not
+                                           found, a trial failed, unexpected error); exit 1
+                       "help"              --help was asked; exit 0
+                       (the wrapper `fea check` adds, with its own JSON and the same exit code as its
+                       human text: "unknown_project", "usage_error", "no_solved_run", "ambiguous_run": exit 1)
+    exit_code          the process exit code (same number as the shell sees)
+    read_only          always false
+    mode               "sweep" | "unpinned" | "pinned"  (sweep wins when both flags are given)
+    pinned, sweep      booleans, the two flags as run
+    describes_real_runs  present and false ONLY when --unpinned: those results do not describe how the
+                       pipeline really solves
+    project, run       names as given (null when not known)
+    input              the .inp file name (null when not reached)
+    solver             the ccx executable used (null when not reached)
+    trials             solves requested per thread count
+    results            one entry per thread count that was COMPLETED: {threads, trials, deterministic
+                       (bool), max_deviation, magnitude_spread, magnitudes}. Non-finite numbers are
+                       written as the strings "nan"/"inf"
+    safe_threads, unsafe_threads   lists of thread counts
+    solves_run         number of CalculiX solves actually STARTED (int)
+    trial_folders_left paths of _determinism_trial_* folders that EXIST on disk when the JSON is
+                       written (measured with is_dir at that moment): none after a fully good check
+                       (a good trial deletes its folder), the failed trial's folder after an error
+    message            error / usage text, "" otherwise
 """
 
 import argparse
+import contextlib
+import json
+import math
 import os
 import shutil
 import subprocess
@@ -49,6 +91,10 @@ from postprocessing import frd_parser  # noqa: E402
 from solving.solve_runner import check_solver_available  # noqa: E402
 
 log = get_logger(__name__)
+
+# What the run has done so far, kept for the --json body (also when a trial raises half-way).
+# Reset at the start of every main().
+_TALLY = {"solves_started": 0, "results": []}
 
 EXACT_TOLERANCE = 1e-12
 """A deterministic solver reproduces its own output exactly. Anything above
@@ -115,6 +161,7 @@ def check_determinism(inp_path: Path, threads: int, trials: int, pin_solver: boo
     magnitudes = []
 
     for trial in range(trials):
+        _TALLY["solves_started"] += 1
         result = _solve_once(inp_path, threads, trial, pin_solver=pin_solver)
         magnitudes.append(result["max_magnitude"])
 
@@ -135,7 +182,7 @@ def check_determinism(inp_path: Path, threads: int, trials: int, pin_solver: boo
         print(f"      spread in peak displacement        : {spread:.6e} mm")
         print(f"      values seen: {', '.join(f'{m:.6g}' for m in sorted(set(magnitudes)))}")
 
-    return {
+    outcome = {
         "threads": threads,
         "trials": trials,
         "deterministic": deterministic,
@@ -143,10 +190,21 @@ def check_determinism(inp_path: Path, threads: int, trials: int, pin_solver: boo
         "magnitude_spread": spread,
         "magnitudes": magnitudes,
     }
+    _TALLY["results"].append(outcome)
+    return outcome
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Test CalculiX solver determinism.")
+class _UsageError(Exception):
+    """argparse refused the command line (--json mode only; the human mode keeps argparse's exit)."""
+
+
+class _JsonParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise _UsageError(message)
+
+
+def _build_parser(parser_class=argparse.ArgumentParser) -> argparse.ArgumentParser:
+    parser = parser_class(description="Test CalculiX solver determinism.")
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("run_name", type=str)
     parser.add_argument("--threads", type=int, default=None,
@@ -159,6 +217,107 @@ def main(argv: list[str] | None = None) -> int:
                         help="Leave the equation solver unpinned, reproducing the raw "
                              "SPOOLES defect. Diagnostic only - this is not how the "
                              "pipeline solves.")
+    return parser
+
+
+def _clean(value):
+    """JSON-safe copy: non-finite floats become the strings 'nan' / 'inf' (strict JSON has none)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(v) for v in value]
+    return value
+
+
+def _main_json(argv: list[str]) -> int:
+    """The --json run: all prints and logging to stderr, ONE JSON object on the real stdout at the end."""
+    real_stdout = sys.stdout
+    _TALLY["solves_started"] = 0
+    _TALLY["results"] = []
+    ctx = {"project": None, "run": None, "input": None, "solver": None, "trials": None,
+           "pinned": True, "sweep": False, "folder": None}
+    status, message, code = "error", "", 1
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            try:
+                args = _build_parser(_JsonParser).parse_args([a for a in argv if a != "--json"])
+                ctx.update(project=args.project_dir.name, run=args.run_name, trials=args.trials,
+                           pinned=not args.unpinned, sweep=args.sweep)
+                status, message, code = _check_body(args, ctx)
+            except _UsageError as exc:
+                status, message, code = "usage_error", str(exc), 2
+            except SystemExit as exc:
+                if exc.code not in (0, None):
+                    raise
+                status, message, code = "help", "", 0
+            except PipelineError as exc:
+                status, message, code = "error", str(exc), 1
+            except Exception as exc:  # the one JSON object must exist on every path
+                status, message, code = "error", f"UNEXPECTED ERROR: {type(exc).__name__}: {exc}", 1
+    finally:
+        results = list(_TALLY["results"])
+        left = []
+        if ctx["folder"] is not None:
+            left = sorted(str(p) for p in Path(ctx["folder"]).glob("_determinism_trial_*") if p.is_dir())
+        body = {
+            "command": "check",
+            "status": status,
+            "exit_code": code,
+            "read_only": False,
+            "mode": "sweep" if ctx["sweep"] else ("pinned" if ctx["pinned"] else "unpinned"),
+            "pinned": ctx["pinned"],
+            "sweep": ctx["sweep"],
+        }
+        if not ctx["pinned"]:
+            body["describes_real_runs"] = False
+        body.update({
+            "project": ctx["project"], "run": ctx["run"], "input": ctx["input"],
+            "solver": ctx["solver"], "trials": ctx["trials"],
+            "results": results,
+            "safe_threads": [r["threads"] for r in results if r["deterministic"]],
+            "unsafe_threads": [r["threads"] for r in results if not r["deterministic"]],
+            "solves_run": _TALLY["solves_started"],
+            "trial_folders_left": left,
+            "message": message,
+        })
+        real_stdout.write(json.dumps(_clean(body), indent=2, allow_nan=False) + "\n")
+        real_stdout.flush()
+    return code
+
+
+def _check_body(args, ctx: dict) -> tuple[str, str, int]:
+    """The --json counterpart of the checks and the loop of the human main (same order, same functions)."""
+    setup_logging()  # inside the stderr redirect: the console handler binds to stderr
+    import logging
+    logging.getLogger("postprocessing.frd_parser").setLevel(logging.WARNING)
+
+    results_dir = run_layout.results_dir(
+        run_layout.require_existing_run(args.project_dir.resolve(), args.run_name))
+    inp_files = run_layout.inp_files(results_dir)
+    if not inp_files:
+        raise PipelineError(
+            f"No CalculiX input file in {results_dir}. Run the analysis once first.")
+    inp_path = inp_files[0]
+    ctx["input"] = inp_path.name
+    ctx["folder"] = inp_path.parent
+    ctx["solver"] = check_solver_available(cfg.CCX_PATH)
+
+    thread_counts = [1, 2, 4, 8] if args.sweep else [args.threads or cfg.CCX_NUM_THREADS]
+    for t in thread_counts:
+        check_determinism(inp_path, t, args.trials, pin_solver=not args.unpinned)
+    unsafe = [r for r in _TALLY["results"] if not r["deterministic"]]
+    if unsafe:
+        return "non_deterministic", "", 2
+    return "deterministic", "", 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if "--json" in raw:
+        return _main_json(raw)
+    parser = _build_parser()
     args = parser.parse_args(argv)
 
     setup_logging()
