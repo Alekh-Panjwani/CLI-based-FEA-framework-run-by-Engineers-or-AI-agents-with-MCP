@@ -130,6 +130,19 @@ class ViewCommandGuard(_FlagCase):
         qv.assert_not_called()
         save.assert_not_called()
 
+    def test_view_results_refusal_without_saved_view_line(self):
+        saved = {"scale": 2.0, "show_undeformed": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            project, _ = _project_with_results(tmp)
+            with mock.patch.object(vtu_export, "find_vtu", return_value=VTU), \
+                    mock.patch.object(view_settings, "field_settings", return_value=saved), \
+                    mock.patch.object(quick_view, "quick_view") as qv:
+                code, out = self._main(project, ["--results"])
+        self.assertEqual(code, 1)
+        self.assertIn("FEA_NO_GUI", out)
+        self.assertNotIn("Using the saved view", out)
+        qv.assert_not_called()
+
     def test_view_results_with_screenshot_still_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             project, _ = _project_with_results(tmp)

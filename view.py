@@ -366,11 +366,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # --------------------------------------------------------------- results
+    used_saved_view = False
     saved = view_settings.field_settings(run_dir, _frd_for(results_dir, jobname), args.field)
     if saved is not None and args.scale is None:
         scale_arg = saved["scale"]
         show_undeformed = saved["show_undeformed"]
-        print(f"  Using the saved view for '{args.field}': scale={scale_arg!r}.")
+        used_saved_view = True
     else:
         scale_arg = args.scale if args.scale is not None else "default"
         show_undeformed = not args.no_undeformed
@@ -382,6 +383,9 @@ def main(argv: list[str] | None = None) -> int:
         print("\n  " + native_gmsh.window_refusal("The results window")
               + f" Use --screenshot for an off-screen picture, or unset {native_gmsh.NO_GUI_ENV}.\n")
         return 1
+
+    if used_saved_view:
+        print(f"  Using the saved view for '{args.field}': scale={scale_arg!r}.")
 
     summary = quick_view.quick_view(
         vtu_path=vtu_path,
