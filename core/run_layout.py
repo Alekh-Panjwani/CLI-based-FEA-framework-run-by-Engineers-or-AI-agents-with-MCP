@@ -93,6 +93,12 @@ def _raw(results_folder, key: str, **names) -> Path:
     return Path(results_folder) / RAW_FOLDER / _RAW_FILES[key].format(**names)
 
 
+def frd_in_raw(raw_folder, job: str) -> Path:
+    """The .frd of `job` inside a folder that IS the solver's working folder
+    (a raw folder, or a scratch folder where ccx ran). `frd_file` builds on it."""
+    return Path(raw_folder) / _RAW_FILES["frd"].format(job=job)
+
+
 # ----------------------------------------------------------------------------- project level
 def runs_dir(project_dir) -> Path:
     """The folder that holds every run of a project."""
@@ -411,7 +417,7 @@ def inp_file(results_folder, job: str) -> Path:
 
 
 def frd_file(results_folder, job: str) -> Path:
-    return _raw(results_folder, "frd", job=job)
+    return frd_in_raw(Path(results_folder) / RAW_FOLDER, job)
 
 
 def sta_file(results_folder, job: str) -> Path:

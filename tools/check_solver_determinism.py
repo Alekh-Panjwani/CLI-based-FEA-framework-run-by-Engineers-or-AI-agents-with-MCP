@@ -137,9 +137,9 @@ def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = Tru
             + "\n".join(completed.stdout.strip().splitlines()[-10:])
         )
 
-    frd_path = run_layout.frd_file(work_dir, jobname)
+    frd_path = run_layout.frd_in_raw(work_dir, jobname)
     if not frd_path.is_file():
-        raise PipelineError(f"Trial {trial} produced no result file.")
+        raise PipelineError(f"Trial {trial} produced no result file at {frd_path}.")
 
     parsed = frd_parser.parse_frd(frd_path)
     result = {
