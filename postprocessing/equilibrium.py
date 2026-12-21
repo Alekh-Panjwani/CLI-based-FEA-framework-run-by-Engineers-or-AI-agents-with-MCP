@@ -79,11 +79,16 @@ def applied_resultant(
     has_pressure = False
 
     for entry in loads:
-        kind = str(entry.get("type", "force")).lower()
+        kind = _load_kind(entry)
         if kind == "force":
-            total += np.asarray(entry["vector"], dtype=float)
-        elif kind == "pressure":
+            total += _load_vector3(entry, "vector")
+        else:
             has_pressure = True
+            if "magnitude" not in entry or "target" not in entry:
+                raise PipelineError(
+                    f"Equilibrium check: a pressure load ({_load_name(entry)}) has no "
+                    "'magnitude' or no 'target'. Refusing to guess it."
+                )
             name = str(entry["target"]).upper()
             tag = manifest_tags.get(name)
             if tag is None:
@@ -105,82 +110,126 @@ def applied_resultant(
     return total, "exact"
 
 
+def _load_kind(entry: dict[str, Any]) -> str:
+    """The load's type ('force' when none is given, as the builder reads it). Anything
+    other than force or pressure is refused: the check never skips what it cannot read."""
+    kind = str(entry.get("type", "force")).lower()
+    if kind not in ("force", "pressure"):
+        raise PipelineError(
+            f"Equilibrium check cannot read a load of type '{kind}' ({_load_name(entry)}): "
+            "only force and pressure loads are known. Refusing to skip it."
+        )
+    return kind
+
+
+def _load_name(entry: dict[str, Any]) -> str:
+    return f"target {entry.get('target', '?')}"
+
+
+def _load_vector3(entry: dict[str, Any], key: str) -> np.ndarray:
+    """A force load's finite 3-vector under `key`, or a PipelineError naming the load and
+    the key (never a KeyError, never a default)."""
+    if key not in entry:
+        raise PipelineError(
+            f"Equilibrium check: a force load ({_load_name(entry)}) has no '{key}'. "
+            "Refusing to assume one."
+        )
+    try:
+        arr = np.asarray(entry[key], dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise PipelineError(
+            f"Equilibrium check: the '{key}' of a force load ({_load_name(entry)}) is not numeric."
+        ) from exc
+    if arr.shape != (3,) or not np.all(np.isfinite(arr)):
+        raise PipelineError(
+            f"Equilibrium check: the '{key}' of a force load ({_load_name(entry)}) must be "
+            f"three finite numbers, got {entry[key]!r}."
+        )
+    return arr
+
+
+def _is_eccentric(entry: dict[str, Any]) -> bool:
+    offset = entry.get("offset")
+    return bool(offset) and not all(float(v) == 0.0 for v in offset)
+
+
+def has_eccentric_load(loads: list[dict[str, Any]]) -> bool:
+    """True when at least one load has a non-zero offset. This alone decides whether the
+    moment check runs (it is not changed by which other loads exist)."""
+    return any(_is_eccentric(entry) for entry in loads)
+
+
+def has_pressure_load(loads: list[dict[str, Any]]) -> bool:
+    return any(_load_kind(entry) == "pressure" for entry in loads)
+
+
 def applied_moment_about_origin(loads: list[dict[str, Any]]) -> tuple[np.ndarray, bool]:
     """
-    Sum the moment every ECCENTRIC force load introduces, about the global
-    origin.
+    The applied moment about the global origin, summed over EVERY force load
+    (cross(pilot_position, vector), eccentric or not), as the gravity path does.
 
-    The origin is used as the reference point for every run, regardless of
-    how many eccentric loads exist - not because it is special, but because
-    moment equilibrium genuinely holds about ANY consistent reference point,
-    and a reference that depended on which single load happened to be
-    eccentric would silently change meaning the moment a second eccentric
-    load was added to the same run. A load with no offset (or an
-    all-zero offset) contributes nothing, matching build_model()'s own
-    "no offset -> no moment" behaviour exactly.
+    The moment check runs only when at least one load is eccentric (has_eccentric_load).
+    A plain force's moment about the origin is part of what the reactions carry, so it
+    must be in the sum whenever the check runs. Pressure entries (no vector, no
+    pilot_position) are skipped by type first. A force load without a pilot_position
+    when the check runs is a PipelineError, never the origin.
 
     Returns:
-        Tuple of (moment vector in N*mm, whether ANY load was eccentric).
-        The second value lets the caller skip the entire moment-balance
-        report when it is False, so a run with no eccentric load is
-        completely unaffected by this feature.
+        Tuple of (moment vector in N*mm, whether ANY load was eccentric). When no load is
+        eccentric the vector is zero and the caller skips the moment report, so a run with
+        no eccentric load is completely unaffected.
     """
+    any_eccentric = has_eccentric_load(loads)
     total = np.zeros(3)
-    any_eccentric = False
+    if not any_eccentric:
+        return total, False
     for entry in loads:
-        offset = entry.get("offset")
-        if not offset or all(float(v) == 0.0 for v in offset):
+        if _load_kind(entry) != "force":
             continue
-        vector = np.asarray(entry["vector"], dtype=float)
-        pilot_position = np.asarray(entry["pilot_position"], dtype=float)
+        vector = _load_vector3(entry, "vector")
+        pilot_position = _load_vector3(entry, "pilot_position")
         total += np.cross(pilot_position, vector)
-        any_eccentric = True
-    return total, any_eccentric
+    return total, True
 
 
 def reaction_moment_about_origin(
     parsed: dict[str, Any],
     node_sets: dict[str, list[int]],
     constraints: list[dict[str, Any]],
+    mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """
-    Sum r x F over every constrained node, about the global origin - the
-    moment counterpart to the existing per-node force summation in
-    check_equilibrium() below.
+    Sum r x F over every held node-DOF, about the global origin - the moment
+    counterpart to the force summation in check_equilibrium().
 
-    Reuses the exact same per-node, per-constrained-DOF masking logic as
-    the force sum: only the DOF components a node is ACTUALLY held in
-    contribute, since an unconstrained (or partially constrained)
-    component is an internal force that cancels against neighbouring
-    elements and must not leak into either the force or the moment check.
+    Each node-DOF counts ONCE, whatever number of constraint entries hold it: the
+    boolean `mask` (the one constrained_reaction builds) is used, or built here from the
+    same rule when not given. Only held components contribute; an unconstrained component
+    is an internal force that cancels against neighbouring elements.
 
-    Returns a zero vector (not an error) if node coordinates are
-    unavailable or there is nothing to sum - the caller only uses this
-    when applied_moment_about_origin() has already confirmed an eccentric
-    load exists, and a genuine data gap is reported the same way the
-    existing force-balance check already reports one, rather than raising.
+    Raises PipelineError when node coordinates or nodal forces are missing: the caller only
+    uses this when the moment check is required, so a data gap is never a zero moment.
     """
     if "coordinates" not in parsed or "nodal_force" not in parsed:
-        return np.zeros(3)
+        raise PipelineError(
+            "Moment check: the result has no node coordinates or no nodal forces, so the "
+            "reaction moment cannot be computed. Refusing to report it as zero."
+        )
 
     node_ids = parsed["node_ids"]
-    coordinates = parsed["coordinates"]
+    coordinates = np.asarray(parsed["coordinates"], dtype=float)
     forces = parsed["nodal_force"]
-    index_of = {int(n): i for i, n in enumerate(node_ids)}
+    if mask is None:
+        index_of = {int(n): i for i, n in enumerate(node_ids)}
+        mask = np.zeros_like(forces)
+        for entry in constraints:
+            name = str(entry["target"]).upper()
+            rows = [index_of[int(n)] for n in node_sets.get(name, []) if int(n) in index_of]
+            for dof in [int(d) - 1 for d in entry["dof"]]:
+                if rows:
+                    mask[rows, dof] = 1.0
 
-    total = np.zeros(3)
-    for entry in constraints:
-        name = str(entry["target"]).upper()
-        dofs = [int(d) - 1 for d in entry["dof"]]
-        rows = [index_of[int(n)] for n in node_sets.get(name, [])
-                if int(n) in index_of]
-        for row in rows:
-            masked_force = np.zeros(3)
-            for dof in dofs:
-                masked_force[dof] = forces[row, dof]
-            total += np.cross(coordinates[row], masked_force)
-
-    return total
+    return np.cross(coordinates, forces * mask).sum(axis=0)
 
 
 def _vector3(value: Any, what: str) -> np.ndarray:
@@ -309,7 +358,7 @@ def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correc
         moment_residual / applied_moment_magnitude if applied_moment_magnitude else 0.0
     )
 
-    _, any_eccentric = applied_moment_about_origin(loads)
+    any_eccentric = has_eccentric_load(loads)
     lines.append("")
     if any_eccentric:
         lines += [
@@ -846,9 +895,17 @@ def check_equilibrium(
                                 gravity_correction, reaction_for_balance, applied_force_total)
         return "\n".join(lines)
 
+    if has_eccentric_load(loads) and has_pressure_load(loads):
+        # the moment of a pressure load is not computed, so a verdict would be wrong
+        lines += [
+            "",
+            "Moment check: not done - the moment of a pressure load is not computed.",
+        ]
+        return "\n".join(lines)
+
     applied_moment, any_eccentric = applied_moment_about_origin(loads)
     if any_eccentric:
-        reaction_moment = reaction_moment_about_origin(parsed, node_sets, constraints)
+        reaction_moment = reaction_moment_about_origin(parsed, node_sets, constraints, mask)
         moment_total = applied_moment + reaction_moment
         moment_residual = float(np.linalg.norm(moment_total))
         applied_moment_magnitude = float(np.linalg.norm(applied_moment))

@@ -19,13 +19,8 @@ At least one load has an off-centroid pilot node, which introduces
 a moment as well as a force. Checked the same way as force above,
 about the global origin.
 
-Applied moment (about origin)  (          -7,           20,            0) N*mm
+Applied moment (about origin)  (          -5,           20,           -8) N*mm
 Reaction moment                (           5,          -20,            8) N*mm
-Moment residual                (          -2,            0,            8) N*mm
+Moment residual                (           0,            0,            0) N*mm
 
-  *** MOMENT DOES NOT BALANCE ***
-  Residual is 38.92% of the applied moment, above the 0.5% threshold.
-
-  An eccentric load's moment is not being fully reacted. Usual
-  causes are the same as for a force imbalance: check the tagged
-  constraint faces before trusting this result.
+  MOMENT BALANCED - residual is 0.00% of the applied moment.

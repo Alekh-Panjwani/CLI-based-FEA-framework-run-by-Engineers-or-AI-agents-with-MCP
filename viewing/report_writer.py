@@ -348,7 +348,27 @@ def _parse_equilibrium_force(text: str) -> dict[str, Any]:
     }
 
 
+_MOMENT_NOT_DONE = "Moment check: not done"
+
+
 def _parse_equilibrium_moment(text: str) -> dict[str, Any] | None:
+    if _MOMENT_NOT_DONE in text:
+        # an eccentric force together with a pressure load: no verdict was made, and the
+        # report says so (passed None -> the card shows as a warning, never as a pass)
+        reason = next(line.strip() for line in text.splitlines() if _MOMENT_NOT_DONE in line)
+        return {
+            "data": {
+                "applied_moment_Nmm": None,
+                "reaction_moment_Nmm": None,
+                "moment_residual_Nmm": None,
+                "residual_percent": None,
+                "passed": None,
+            },
+            "narrative": {
+                "headline": "Moment not checked",
+                "detail": reason,
+            },
+        }
     if "MOMENT BALANCED" not in text and "MOMENT DOES NOT BALANCE" not in text:
         return None
 

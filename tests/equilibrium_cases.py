@@ -60,7 +60,7 @@ def golden_cases():
     per = _reactions_for(force, pos)
     cases["single_eccentric"] = (parsed_with_forces(per), NODE_SETS, CONSTRAINTS,
                                  [force_load(force, pos, offset=(0.0, 0.2, 0.0))], TAGS)
-    # 4 eccentric + plain force (known defect pinned: the moment check omits the plain force's moment)
+    # 4 eccentric + plain force (the moment check sums the moment of EVERY force load; G2.13.2.a)
     f2 = (0.0, -4.0, 0.0)
     pos2 = (2.0, 0.5, 0.5)
     per4 = _reactions_for(force, pos, extra=[(f2, pos2)])
