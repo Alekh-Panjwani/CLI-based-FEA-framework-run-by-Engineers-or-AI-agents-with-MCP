@@ -307,6 +307,12 @@ def skip_message(what: str) -> str:
     )
 
 
+def window_refusal(what: str) -> str:
+    """Plain text for a window that was refused because FEA_NO_GUI is set (ParaView, PyVista,
+    browser). One wording source for those sites; Gmsh keeps skip_message."""
+    return f"{what} was not opened: {NO_GUI_ENV} is set."
+
+
 def launch(executable: Path, geo_path: Path) -> int:
     """
     Open a .geo script in the native Gmsh application and wait for it to close.

@@ -88,6 +88,15 @@ class CommandTests(unittest.TestCase):
 
 
 class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # tests/__init__.py sets FEA_NO_GUI=1 suite-wide; this class exercises an opener path
+        # (opener mocked), which FEA_NO_GUI now refuses (G2.38.2.a).
+        import os
+        _patch = mock.patch.dict(os.environ, {"FEA_NO_GUI": ""})
+        _patch.start()
+        self.addCleanup(_patch.stop)
+
     def _launch(self, platform, found, runner=None, popen=None):
         sleeps = []
         with mock.patch.object(pl, "find_paraview", return_value=found):

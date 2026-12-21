@@ -274,6 +274,11 @@ def open_saved_report(project: str, run: str, opener=None) -> Path | None:
     if not path.is_file():
         print(f"\n  {project}/{run} has no saved report. Use 'Generate report' first.\n")
         return None
+    from viewing import native_gmsh  # the one FEA_NO_GUI predicate (G2.38.2.a)
+    if native_gmsh.gui_disabled():
+        # before any opener (injected or real) and before the "Opened" line
+        print(f"\n  Report not opened: {native_gmsh.NO_GUI_ENV} is set ({path}).\n")
+        return None
     if opener is None:
         import webbrowser
         # WINDOWS-UNTESTED [W-046]: webbrowser.open(path.resolve().as_uri()) hands a file:///C:/... URI to the default Windows handler (os.startfile), percent-encoding spaces and non-ASCII letters, and returns False when there is no handler (open-report turns that into an error; the report auto-open ignores it) | RISK: LOW | VERIFY: on a real Windows machine run `fea open-report` and the report auto-open on a project path with a space and with a non-ASCII letter and confirm the HTML report opens in the default browser
@@ -3332,7 +3337,7 @@ def delete_project_menu(project: str) -> bool:
     return True
 
 
-NO_GUI_ENV = "FEA_NO_GUI"
+from viewing.native_gmsh import NO_GUI_ENV  # noqa: E402  one name source (R5)
 
 
 def step_picker_refusal() -> str | None:

@@ -1418,6 +1418,10 @@ def write_report(project: str, run_name: str, run_dir: Path, results_dir: Path,
     print(f"  Report saved: {html_path.name}")
 
     if auto_open:
+        from viewing import native_gmsh  # the one FEA_NO_GUI predicate (G2.38.2.a)
+        if native_gmsh.gui_disabled():
+            print("  " + native_gmsh.window_refusal("The report"))
+            return html_path, json_path
         try:
             # WINDOWS-UNTESTED [W-046]: webbrowser.open(path.resolve().as_uri()) hands a file:///C:/... URI to the default Windows handler (os.startfile), percent-encoding spaces and non-ASCII letters, and returns False when there is no handler (open-report turns that into an error; the report auto-open ignores it) | RISK: LOW | VERIFY: on a real Windows machine run `fea open-report` and the report auto-open on a project path with a space and with a non-ASCII letter and confirm the HTML report opens in the default browser
             webbrowser.open(html_path.resolve().as_uri())

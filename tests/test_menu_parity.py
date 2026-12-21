@@ -77,6 +77,15 @@ class ProjectListingTests(unittest.TestCase):
 
 
 class MenuFunctionTests(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # tests/__init__.py sets FEA_NO_GUI=1 suite-wide; this class exercises an opener path
+        # (opener mocked), which FEA_NO_GUI now refuses (G2.38.2.a).
+        import os
+        _patch = mock.patch.dict(os.environ, {"FEA_NO_GUI": ""})
+        _patch.start()
+        self.addCleanup(_patch.stop)
+
     def _solved(self, tmp, report=False):
         project = beam.make_project(Path(tmp), previous_run="t0")
         setup_config.write_run_from_config(project, "t1", CONFIG)
@@ -140,6 +149,15 @@ class MenuFunctionTests(unittest.TestCase):
 
 
 class NoBrowserTests(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # tests/__init__.py sets FEA_NO_GUI=1 suite-wide; this class exercises an opener path
+        # (opener mocked), which FEA_NO_GUI now refuses (G2.38.2.a).
+        import os
+        _patch = mock.patch.dict(os.environ, {"FEA_NO_GUI": ""})
+        _patch.start()
+        self.addCleanup(_patch.stop)
+
     def test_headless_report_writes_the_file_and_launches_no_browser(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch("viewing.report_writer.webbrowser.open") as opener:

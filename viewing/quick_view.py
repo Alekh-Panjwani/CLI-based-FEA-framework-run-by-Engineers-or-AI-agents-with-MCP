@@ -410,6 +410,12 @@ def quick_view(
     Returns:
         Dictionary of the values reported on screen.
     """
+    from viewing import native_gmsh  # the one FEA_NO_GUI predicate (G2.38.2.a)
+    if screenshot is None and native_gmsh.gui_disabled():
+        raise PipelineError(
+            native_gmsh.window_refusal("The results window")
+            + f" Use --screenshot for an off-screen picture, or unset {native_gmsh.NO_GUI_ENV}."
+        )
     try:
         (pv, mesh, warped, scalar_name, field_label, unit, max_displacement,
          peak_value, resolved_scale, scale_mode, shrinks) = _load_and_prepare(

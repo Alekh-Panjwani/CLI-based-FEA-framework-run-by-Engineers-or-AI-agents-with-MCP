@@ -111,6 +111,15 @@ class SummaryCommandTests(unittest.TestCase):
 
 
 class OpenReportCommandTests(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # tests/__init__.py sets FEA_NO_GUI=1 suite-wide; this class exercises an opener path
+        # (opener mocked), which FEA_NO_GUI now refuses (G2.38.2.a).
+        import os
+        _patch = mock.patch.dict(os.environ, {"FEA_NO_GUI": ""})
+        _patch.start()
+        self.addCleanup(_patch.stop)
+
     def test_opens_through_the_opener_and_exits_0(self):
         with tempfile.TemporaryDirectory() as tmp:
             make(tmp, report=["t0"])

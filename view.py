@@ -286,8 +286,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.paraview:
-        from viewing import paraview_launcher
+        from viewing import native_gmsh, paraview_launcher
 
+        if native_gmsh.gui_disabled():
+            print("\n  " + native_gmsh.window_refusal("ParaView")
+                  + f" Unset {native_gmsh.NO_GUI_ENV} to open it.\n")
+            return 1
         print()
         print("Open this file in ParaView:")
         print(f"  {vtu_path}")
@@ -370,6 +374,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         scale_arg = args.scale if args.scale is not None else "default"
         show_undeformed = not args.no_undeformed
+
+    from viewing import native_gmsh
+
+    if args.screenshot is None and native_gmsh.gui_disabled():
+        # before quick_view and before the "viewed" settings save below: no window, no record
+        print("\n  " + native_gmsh.window_refusal("The results window")
+              + f" Use --screenshot for an off-screen picture, or unset {native_gmsh.NO_GUI_ENV}.\n")
+        return 1
 
     summary = quick_view.quick_view(
         vtu_path=vtu_path,

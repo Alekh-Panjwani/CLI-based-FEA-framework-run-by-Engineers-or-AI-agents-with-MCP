@@ -166,6 +166,9 @@ def launch(vtu: Path, platform: str | None = None, runner=subprocess.run,
     Hand `vtu` to ParaView. Returns (ok, message): the message is the line to print. ok is True
     only when the launch command itself reported success. Never raises for a launch problem.
     """
+    from viewing import native_gmsh  # the one FEA_NO_GUI predicate (G2.38.2.a)
+    if native_gmsh.gui_disabled():
+        return False, "  " + native_gmsh.window_refusal("ParaView")
     platform = platform or sys.platform
     vtu = Path(vtu)
     by_hand = f"Open this file in ParaView by hand:\n  {vtu}"
