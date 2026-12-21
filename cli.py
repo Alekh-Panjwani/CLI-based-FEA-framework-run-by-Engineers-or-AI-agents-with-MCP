@@ -281,6 +281,8 @@ def list_json() -> tuple[dict, int]:
         command        "list"
         status         "ok" (exit 0) | "no_projects" (exit 1)
         exit_code      the process exit code
+        read_only      true (a listing changes nothing)
+        error          only when status is "no_projects": the message (absent when ok)
         projects_dir   the projects folder
         projects       [{name, has_geometry, has_manifest,
                          runs: [{name, marks}]}]   marks = the words the human list prints after
@@ -297,19 +299,25 @@ def list_json() -> tuple[dict, int]:
             "runs": [{"name": run, "marks": run_marks(name, run)} for run in list_runs(name)],
         })
     code = 0 if projects else 1
-    return {"command": "list", "status": "ok" if projects else "no_projects", "exit_code": code,
-            "projects_dir": str(PROJECTS_DIR), "projects": projects}, code
+    body = {"command": "list", "status": "ok" if projects else "no_projects", "exit_code": code,
+            "read_only": True, "projects_dir": str(PROJECTS_DIR), "projects": projects}
+    if not projects:
+        body["error"] = f"No projects in {PROJECTS_DIR}"
+    return body, code
 
 
 def _json_refusal(command: str, status: str, code: int, message: str, **fields) -> int:
     """One JSON error object for the --json form of summary / check; returns the exit code."""
     body = {"command": command, "status": status, "exit_code": code, "project": None, "run": None}
+    if command == "summary":
+        body["read_only"] = True
     if command == "check":   # a refusal before any solve: nothing was started, nothing was written
         body.update(read_only=False, results=[], solves_run=0, trial_folders_left=[])
     else:
         body.update(summary_path=None, summary_text=None)
     body.update(fields)
     body["message"] = message
+    body["error"] = message   # the error message under the key "error" (kept equal to "message")
     _emit_json(body)
     return code
 
@@ -318,7 +326,7 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
     """`fea summary <project> [run] --json`: the --json twin of summary_command (same exit codes).
 
     Body (ONE object on stdout):
-        command "summary"; exit_code; project; run (null when not known); message ("" when ok)
+        command "summary"; read_only true; error (= message, on every non-ok status); exit_code; project; run (null when not known); message ("" when ok)
         status  "ok" (0, summary shown) | "no_summary" (1) | "unknown_run" (1) | "ambiguous_run" (1:
                 run not named and the project has 0 or several runs; "runs" lists them) |
                 "usage_error" (2: extra arguments) | "unknown_project" (1; given by the caller
@@ -354,7 +362,7 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
     except (OSError, UnicodeDecodeError) as error:
         return _json_refusal("summary", "error", 1, f"{path} could not be read: {error}", **fields)
     _emit_json({"command": "summary", "status": "ok", "exit_code": 0, **fields,
-                "summary_text": text, "message": ""})
+                "summary_text": text, "read_only": True, "message": ""})
     return 0
 
 
@@ -3773,8 +3781,6 @@ fea - FEA pipeline
 
   fea                          interactive menu, nothing to memorise
   fea list                     show projects and runs
-  fea list --json              the same as ONE JSON object on stdout (nothing else); status
-                               ok (exit 0) / no_projects (exit 1)
   fea new <n> [--step PATH]    create an empty project, ready for a STEP file;
                                with --step PATH copy that STEP file in, no window
                                (works under FEA_NO_GUI); nothing is created on a
@@ -3805,17 +3811,10 @@ fea - FEA pipeline
                                headless mesh of a run (sizing procedure, tet by
                                default); prints one line; exit 3 = resource stop
   fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
-  fea check <project> [run]    solver determinism self-test (REAL solves: not read-only;
-                               trial folders may remain after an error)
-  fea check <project> [run] --json   the same, ONE JSON object on stdout (status deterministic
-                               / non_deterministic / error / usage_error / unknown_project /
-                               no_solved_run / ambiguous_run; exit codes as without --json)
+  fea check <project> [run]    solver determinism self-test
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
                                Summary shows); exit 0 = shown, 1 = none / unknown
                                run / run not named, 2 = usage
-  fea summary <project> [run] --json   the same as ONE JSON object (summary_text is the file
-                               verbatim); status ok / no_summary / unknown_project /
-                               unknown_run / ambiguous_run / usage_error; same exit codes
   fea open-report <project> [run]
                                open the run's saved HTML report in the browser without
                                regenerating it; exit 0 = opened, 1 = none / unknown run /

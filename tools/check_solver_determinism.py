@@ -41,6 +41,8 @@ Fields of the object (the status word is the single verdict; narrative is only i
     command            "check"
     status             "deterministic"     every tested thread count reproduced exactly; exit 0
                        "non_deterministic" at least one tested thread count did not; exit 2
+                       "not_compared"      --trials below 2: no two results were compared, nothing is
+                                           established; exit 0 (as without --json); "message" says so
                        "usage_error"       bad command line (argparse); exit 2
                        "error"             the check could not be completed (no run, no .inp, ccx not
                                            found, a trial failed, unexpected error); exit 1
@@ -66,6 +68,8 @@ Fields of the object (the status word is the single verdict; narrative is only i
                        written (measured with is_dir at that moment): none after a fully good check
                        (a good trial deletes its folder), the failed trial's folder after an error
     message            error / usage text, "" otherwise
+    error              the error message (equal to "message"); present only when status is "error" or
+                       "usage_error"
 """
 
 import argparse
@@ -282,6 +286,8 @@ def _main_json(argv: list[str]) -> int:
             "trial_folders_left": left,
             "message": message,
         })
+        if status in ("error", "usage_error"):
+            body["error"] = message   # the error message under the key "error" (equal to "message")
         real_stdout.write(json.dumps(_clean(body), indent=2, allow_nan=False) + "\n")
         real_stdout.flush()
     return code
@@ -310,6 +316,9 @@ def _check_body(args, ctx: dict) -> tuple[str, str, int]:
     unsafe = [r for r in _TALLY["results"] if not r["deterministic"]]
     if unsafe:
         return "non_deterministic", "", 2
+    if args.trials < 2:   # one solve per thread count: nothing was compared; exit code stays 0 as in human mode
+        return ("not_compared", "Only one trial per thread count: no two results were compared, so nothing "
+                "is established about determinism. Use --trials 2 or more.", 0)
     return "deterministic", "", 0
 
 

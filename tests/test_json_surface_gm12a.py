@@ -369,6 +369,21 @@ class ToolJsonTests(FixtureMixin, unittest.TestCase):
         self.assertIn("SOLVER DETERMINISM SELF-TEST", out.getvalue())
         self.assertIn("RESULT: reproducible at", out.getvalue())
 
+    def test_one_trial_is_not_compared_exit_code_unchanged(self):
+        code, body, _ = self.run_tool(["--json", "--threads", "2", "--trials", "1"], solve=self.same)
+        self.assertEqual((code, body["status"], body["exit_code"]), (0, "not_compared", 0))
+        self.assertIn("--trials 2", body["message"])
+        self.assertNotIn("error", body)
+
+    def test_two_trials_are_still_deterministic(self):
+        code, body, _ = self.run_tool(["--json", "--threads", "2", "--trials", "2"], solve=self.same)
+        self.assertEqual((code, body["status"]), (0, "deterministic"))
+
+    def test_tool_error_and_usage_bodies_carry_error(self):
+        code, body, _ = self.run_tool(["--json", "--trials", "many"])
+        self.assertEqual(body["error"], body["message"])
+        self.assertTrue(body["error"])
+
 
 class RealProcessJsonTests(FixtureMixin, unittest.TestCase):
     """Real subprocesses through the real print sites; the 'solver' is a shell script that fails."""
@@ -419,6 +434,46 @@ class RealProcessJsonTests(FixtureMixin, unittest.TestCase):
         done = self.run_cmd(["cli.py", "check", "alpha", "r1", "--json", "--trials", "x"], self.ccx)
         body = only_json(self, done.stdout)
         self.assertEqual((done.returncode, body["status"]), (2, "usage_error"))
+
+
+class Round2SchemaTests(FixtureMixin, unittest.TestCase):
+    """Round 2: read_only on list/summary, the "error" key on error bodies, usage block byte-identical."""
+
+    def test_list_and_summary_ok_are_read_only_true(self):
+        _, out, _ = cli_call(self.root, ["list", "--json"])
+        self.assertIs(only_json(self, out)["read_only"], True)
+        _, out, _ = cli_call(self.root, ["summary", "alpha", "r1", "--json"])
+        body = only_json(self, out)
+        self.assertIs(body["read_only"], True)
+        self.assertNotIn("error", body)
+
+    def test_every_error_body_carries_error_equal_to_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, out, _ = cli_call(tmp, ["list", "--json"])
+        body = only_json(self, out)
+        self.assertEqual(body["status"], "no_projects")
+        self.assertTrue(body["error"])
+        for argv in (["summary", "nosuch", "--json"], ["summary", "alpha", "--json"],
+                     ["summary", "alpha", "zz", "--json"], ["summary", "gamma", "--json"],
+                     ["summary", "alpha", "r1", "x", "--json"], ["check", "nosuch", "--json"],
+                     ["check", "gamma", "--json"] ):
+            with self.subTest(argv):
+                _, out, _ = cli_call(self.root, argv)
+                body = only_json(self, out)
+                if body["status"] in ("ok", "deterministic"):
+                    continue
+                self.assertTrue(body["error"])
+                self.assertEqual(body["error"], body["message"])
+                if body["command"] == "summary":
+                    self.assertIs(body["read_only"], True)
+
+    def test_usage_block_text_is_the_one_of_55abf1d(self):
+        # bare summary / check / --help print cli.USAGE; the golden holds their sha256 from 55abf1d
+        for name in ("summary_bare_usage", "check_bare_usage", "help_flag", "help_word"):
+            self.assertIn(name, GOLDEN)
+        self.assertIn("  fea check <project> [run]    solver determinism self-test\n  fea summary <project> [run]"
+                      "  print the run's run_summary.txt", cli.USAGE)
+        self.assertIn("  fea list                     show projects and runs\n  fea new", cli.USAGE)
 
 
 if __name__ == "__main__":
