@@ -109,7 +109,12 @@ def view_geometry(
         With background=True, the subprocess.Popen handle of the Gmsh process
         this call started (pass it to native_gmsh.close_launched() to close
         the window), or None if nothing was opened. Always None otherwise.
+        With FEA_NO_GUI set nothing is opened, one line says so, and None is returned.
     """
+    if native_gmsh.gui_disabled():
+        print(native_gmsh.skip_message("the geometry view"))
+        return None
+
     if native_gmsh.find_native_gmsh() is None:
         if background:
             print(
@@ -215,7 +220,14 @@ def view_mesh(mesh_path: Path, show_quality: bool = False) -> None:
         mesh_path: Path to the .msh file.
         show_quality: Add an element quality field (minSICN) as a colour map.
             Values near 1 are well-shaped; values approaching 0 are degenerate.
+
+    With FEA_NO_GUI set nothing is opened (no native launch, no in-process
+    gmsh.fltk.run); one line says so and the function returns.
     """
+    if native_gmsh.gui_disabled():
+        print(native_gmsh.skip_message(f"the mesh view of {Path(mesh_path).name}"))
+        return
+
     if native_gmsh.find_native_gmsh() is None:
         _require_display()
 

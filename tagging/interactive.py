@@ -346,6 +346,14 @@ def tag_interactively(project_dir: Path, run_dir: Path) -> dict[str, Any]:
         raise PipelineError(f"No STEP file in {geometry_dir}")
     step_path = step_files[0]
 
+    if native_gmsh.gui_disabled():
+        raise PipelineError(
+            f"Click-to-tag needs the Gmsh window, but {native_gmsh.NO_GUI_ENV} is set, so "
+            f"no window was opened and nothing was written. Unset {native_gmsh.NO_GUI_ENV} "
+            f"to tag interactively, or tag from the command line: "
+            f"fea tag {project_dir.name} --list"
+        )
+
     native = native_gmsh.find_native_gmsh()
     if native is None:
         raise PipelineError(

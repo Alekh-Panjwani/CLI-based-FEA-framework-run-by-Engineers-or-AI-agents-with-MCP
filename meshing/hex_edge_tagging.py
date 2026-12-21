@@ -128,6 +128,13 @@ def tag_cross_sections(
         PipelineError: If no native Gmsh is available, or if the session
             did not produce exactly one CROSS_A and one CROSS_B curve.
     """
+    if native_gmsh.gui_disabled():
+        raise PipelineError(
+            f"Hex mesh setup needs the Gmsh window to click-tag cross-A/cross-B, but "
+            f"{native_gmsh.NO_GUI_ENV} is set, so no window was opened and nothing was "
+            f"changed. Unset {native_gmsh.NO_GUI_ENV} to tag interactively."
+        )
+
     native = native_gmsh.find_native_gmsh()
     if native is None:
         raise PipelineError(

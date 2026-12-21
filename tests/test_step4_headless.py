@@ -363,6 +363,16 @@ class RunNamedExplicitlyTests(_Tmp):
 
 
 class NonTerminalTests(_Tmp):
+    def setUp(self):
+        super().setUp()
+        # tests/__init__.py sets FEA_NO_GUI=1 suite-wide; this class exercises the launch path
+        # (Gmsh itself is stubbed), which FEA_NO_GUI now skips (G2.36.2.a).
+        import os
+        from unittest import mock as _mock
+        _patch = _mock.patch.dict(os.environ, {"FEA_NO_GUI": ""})
+        _patch.start()
+        self.addCleanup(_patch.stop)
+
     def test_the_pick_is_not_launched_without_a_terminal(self):
         project = builder.make_project(self.root, "p", previous_run="r1")
         run_dir = run_layout.run_root(project, "r1")

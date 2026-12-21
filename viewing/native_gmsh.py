@@ -287,6 +287,26 @@ def find_native_gmsh() -> Path | None:
     return None
 
 
+NO_GUI_ENV = "FEA_NO_GUI"
+
+#: Value launch() returns when FEA_NO_GUI skipped the launch (no process ran). No caller reads it.
+LAUNCH_SKIPPED = -1
+
+
+def gui_disabled() -> bool:
+    """True when FEA_NO_GUI is set and non-empty: no Gmsh window may be opened.
+    Read inline from the environment (no import from cli: cycle risk)."""
+    return bool(os.environ.get(NO_GUI_ENV))
+
+
+def skip_message(what: str) -> str:
+    """The one plain line printed when a window is skipped because of FEA_NO_GUI."""
+    return (
+        f"  {NO_GUI_ENV} is set, so {what} was not opened. "
+        f"Unset {NO_GUI_ENV} to open Gmsh windows."
+    )
+
+
 def launch(executable: Path, geo_path: Path) -> int:
     """
     Open a .geo script in the native Gmsh application and wait for it to close.
@@ -296,8 +316,13 @@ def launch(executable: Path, geo_path: Path) -> int:
         geo_path: Script to open.
 
     Returns:
-        The application's exit status.
+        The application's exit status, or LAUNCH_SKIPPED when FEA_NO_GUI is
+        set (nothing was started).
     """
+    if gui_disabled():
+        print(skip_message(f"the Gmsh window for {Path(geo_path).name}"))
+        return LAUNCH_SKIPPED
+
     import sys
     import time
 
@@ -377,7 +402,7 @@ def launch(executable: Path, geo_path: Path) -> int:
     return returncode
 
 
-def launch_background(executable: Path, geo_path: Path) -> subprocess.Popen:
+def launch_background(executable: Path, geo_path: Path) -> subprocess.Popen | None:
     """
     Open a .geo script in the native Gmsh application WITHOUT waiting for it
     to close, and bring it to the front.
@@ -399,8 +424,13 @@ def launch_background(executable: Path, geo_path: Path) -> subprocess.Popen:
 
     Returns:
         The Popen handle for the process THIS call started (and only that
-        one), for close_launched().
+        one), for close_launched(). None when FEA_NO_GUI is set (nothing
+        was started).
     """
+    if gui_disabled():
+        print(skip_message(f"the Gmsh window for {Path(geo_path).name}"))
+        return None
+
     import sys
     import time
 

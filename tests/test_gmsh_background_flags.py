@@ -10,6 +10,7 @@ Run with:
     python -m unittest tests.test_gmsh_background_flags -v
 """
 
+import os
 import subprocess
 import sys
 import unittest
@@ -22,7 +23,8 @@ from viewing import native_gmsh
 class LaunchBackgroundFlagTests(unittest.TestCase):
     def _launch(self, platform):
         popen = mock.Mock(return_value=mock.Mock())
-        with mock.patch.object(sys, "platform", platform), \
+        with mock.patch.dict(os.environ, {"FEA_NO_GUI": ""}), \
+                mock.patch.object(sys, "platform", platform), \
                 mock.patch.object(subprocess, "Popen", popen), \
                 mock.patch.object(subprocess, "run"), \
                 mock.patch("time.sleep"):

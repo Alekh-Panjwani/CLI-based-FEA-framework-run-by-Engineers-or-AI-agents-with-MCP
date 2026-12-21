@@ -47,6 +47,16 @@ class UntagHintTests(unittest.TestCase):
 
 
 class OtherHintTests(SetupFixture):
+    def setUp(self):
+        super().setUp()
+        # tests/__init__.py sets FEA_NO_GUI=1 suite-wide; this class exercises the launch path
+        # (Gmsh itself is stubbed), which FEA_NO_GUI now skips (G2.36.2.a).
+        import os
+        from unittest import mock as _mock
+        _patch = _mock.patch.dict(os.environ, {"FEA_NO_GUI": ""})
+        _patch.start()
+        self.addCleanup(_patch.stop)
+
     def test_the_usage_example_names_a_run(self):
         self.assertIn("  fea view le10 run_01 --tags\n", cli.USAGE)
         self.assertNotIn("fea view le10 --tags", cli.USAGE)

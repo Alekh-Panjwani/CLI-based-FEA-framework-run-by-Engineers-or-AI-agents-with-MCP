@@ -8,6 +8,7 @@ Run with:
 
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,8 @@ class MeshViewerConsoleTests(unittest.TestCase):
             mesh = Path(tmp) / "mesh.msh"
             _mesh_with_groups(mesh)
             out, err = io.StringIO(), io.StringIO()
-            with mock.patch.object(native_gmsh, "find_native_gmsh", return_value=Path("/fake/Gmsh.app/Contents/MacOS/gmsh")), \
+            with mock.patch.dict(os.environ, {"FEA_NO_GUI": ""}), \
+                    mock.patch.object(native_gmsh, "find_native_gmsh", return_value=Path("/fake/Gmsh.app/Contents/MacOS/gmsh")), \
                     mock.patch.object(native_gmsh.subprocess, "Popen", _FakeProcess), \
                     mock.patch.object(native_gmsh.subprocess, "run"), \
                     mock.patch.object(native_gmsh.time if hasattr(native_gmsh, "time") else __import__("time"), "sleep"), \

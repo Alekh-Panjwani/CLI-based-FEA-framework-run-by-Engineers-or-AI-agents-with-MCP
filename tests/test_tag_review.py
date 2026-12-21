@@ -58,6 +58,16 @@ class TagSessionWritesNothingWhenDiscardedTests(unittest.TestCase):
     """The whole click-to-tag session, with Gmsh and the geometry replaced:
     the manifest is saved only after the explicit answer."""
 
+    def setUp(self):
+        super().setUp()
+        # tests/__init__.py sets FEA_NO_GUI=1 suite-wide; this class exercises the launch path
+        # (Gmsh itself is stubbed), which FEA_NO_GUI now skips (G2.36.2.a).
+        import os
+        from unittest import mock as _mock
+        _patch = _mock.patch.dict(os.environ, {"FEA_NO_GUI": ""})
+        _patch.start()
+        self.addCleanup(_patch.stop)
+
     def session(self, *answers):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
