@@ -3,9 +3,11 @@
 T1 client round trip, T2 stdout hygiene per noise path, T3 clean exit on stdin EOF.
 mcp is a pinned requirement: a missing SDK makes these tests fail, never skip.
 
-MCP_SERVER_TEST_ROOT (env, test-only) points the launched server at another copy
-of the fea_pipeline folder; the Tester uses it to run scratch-copy mutants.
+MCP_SERVER_TEST_ROOT (env) is read ONLY by this test module (never by mcp_server/):
+it selects the folder used as cwd/import root for the launched processes, so a
+scratch copy of fea_pipeline (mutant) can be tested.
 """
+import shutil
 import asyncio
 import json
 import os
@@ -56,9 +58,9 @@ INITIALIZED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 class _Server:
     """Raw JSON-RPC driver around a server subprocess (all waits bounded)."""
 
-    def __init__(self, args):
+    def __init__(self, args, cwd=None):
         self.proc = subprocess.Popen(
-            args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            args, cwd=cwd or ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, env=dict(os.environ, PYTHONUNBUFFERED="1"))
         self.out_lines, self.err_lines = [], []
         self._q = queue.Queue()
@@ -79,13 +81,18 @@ class _Server:
         self.proc.stdin.flush()
 
     def recv(self):
-        """Next stdout line parsed as JSON; AssertionError on timeout or non-JSON."""
-        try:
-            line = self._q.get(timeout=LIMIT)
-        except queue.Empty:
-            raise AssertionError("no response within %.0f s; stdout=%r stderr=%r"
-                                 % (LIMIT, self.out_lines, self.err_lines))
-        return json.loads(line)
+        """Next stdout line that is JSON. Non-JSON lines are skipped here (they stay in
+        out_lines; the tests assert on them per marker). AssertionError on timeout."""
+        while True:
+            try:
+                line = self._q.get(timeout=LIMIT)
+            except queue.Empty:
+                raise AssertionError("no response within %.0f s; stdout=%r stderr=%r"
+                                     % (LIMIT, self.out_lines, self.err_lines))
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
 
     def handshake(self):
         self.send(INIT)
@@ -122,6 +129,22 @@ class _Server:
             self.proc.kill()
             self.proc.wait()
         self._close()
+
+
+def _nonjsonrpc(lines):
+    """Stdout lines that do not decode as a JSON-RPC 2.0 object (safe decode, no raise)."""
+    bad = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            bad.append(line)
+            continue
+        if not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0":
+            bad.append(line)
+    return bad
 
 
 def _alive(pid):
@@ -186,10 +209,7 @@ class T2StdoutHygiene(unittest.TestCase):
         self.assertEqual(json.loads(self.call["result"]["content"][0]["text"])["child_rc"], 0)
 
     def test_stdout_is_only_jsonrpc(self):
-        for line in self.out:
-            if not line.strip():
-                continue
-            self.assertEqual(json.loads(line).get("jsonrpc"), "2.0", line)
+        self.assertEqual(_nonjsonrpc(self.out), [])
 
     def test_each_marker_on_stderr_not_stdout(self):
         for m in self.MARKERS:
@@ -221,8 +241,55 @@ class T3CleanExit(unittest.TestCase):
             srv.kill()
         self.assertEqual(rc, 0, srv.err_lines)
         self.assertFalse(_alive(srv.proc.pid))
-        for line in srv.out_lines:
-            self.assertEqual(json.loads(line).get("jsonrpc"), "2.0")
+        self.assertEqual(_nonjsonrpc(srv.out_lines), [])
+
+
+NOISE = textwrap.dedent('''
+
+    # --- P8 test noise (import time, scratch copy only) ---
+    import os as _os, subprocess as _sp, sys as _sys
+    print("P8_PRINT")
+    _os.write(1, b"P8_OSWRITE\\n")
+    _sp.run([_sys.executable, "-c", "print('P8_CHILD')"])
+''')
+
+
+class P8ShippedMain(unittest.TestCase):
+    """POST-HOC P8: the real `python -m mcp_server` (shipped __main__) on a scratch copy of the
+    package whose server module is noisy at import time. Guard must be installed before that import."""
+    MARKERS = ["P8_PRINT", "P8_OSWRITE", "P8_CHILD"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        shutil.copytree(os.path.join(ROOT, "mcp_server"), os.path.join(cls._tmp.name, "mcp_server"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        with open(os.path.join(cls._tmp.name, "mcp_server", "server.py"), "a") as f:
+            f.write(NOISE)
+        srv = _Server([sys.executable, "-m", "mcp_server"], cwd=cls._tmp.name)
+        try:
+            srv.handshake()
+            srv.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            cls.listing = srv.recv()
+            cls.rc = srv.finish()
+        finally:
+            srv.kill()
+        cls.out, cls.err = srv.out_lines, srv.err_lines
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_each_marker_on_stderr_not_stdout(self):
+        for m in self.MARKERS:
+            with self.subTest(marker=m):
+                self.assertFalse(any(m in l for l in self.out), "%s leaked to stdout: %r" % (m, self.out))
+                self.assertTrue(any(m in l for l in self.err), "%s not found on stderr: %r" % (m, self.err))
+
+    def test_stdout_only_jsonrpc_and_clean_exit(self):
+        self.assertEqual(_nonjsonrpc(self.out), [])
+        self.assertEqual([t["name"] for t in self.listing["result"]["tools"]], ["server_info"])
+        self.assertEqual(self.rc, 0)
 
 
 if __name__ == "__main__":
