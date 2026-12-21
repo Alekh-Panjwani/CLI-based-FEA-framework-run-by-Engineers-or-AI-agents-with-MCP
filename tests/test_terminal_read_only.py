@@ -92,9 +92,12 @@ class SummaryCommandTests(unittest.TestCase):
     def test_extra_arguments_are_refused_with_usage_exit_2(self):
         with tempfile.TemporaryDirectory() as tmp:
             make(tmp, summary=["t0"])
+            # GM.1.2.a CHANGED THIS ON PURPOSE: `summary ... --json` used to be pinned here as a
+            # usage error (exit 2); it is now the JSON form (tests/test_json_surface_gm12a.py).
+            # Extra arguments other than --json are still refused with usage exit 2.
             for argv in (["summary", "beamcopy", "t0", "extra"],
-                         ["summary", "beamcopy", "t0", "--json"],
-                         ["summary", "beamcopy", "--json"]):
+                         ["summary", "beamcopy", "t0", "--other"],
+                         ["summary", "beamcopy", "--other"]):
                 code, out = call(tmp, argv)
                 self.assertEqual(code, 2, argv)
                 self.assertIn("Usage:  fea summary <project> [run]", out)

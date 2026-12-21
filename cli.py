@@ -9,12 +9,12 @@ to remember to activate.
 Direct commands remain available for anyone who prefers them, and are what the
 menu prints as it goes, so the two are always learnable from each other:
 
-    fea list
+    fea list [--json]
     fea run <project> [run]
     fea view <project> [run]
     fea tag <project>
-    fea check <project> [run]
-    fea summary <project> [run]
+    fea check <project> [run] [--json]
+    fea summary <project> [run] [--json]
     fea open-report <project> [run]
     fea copy-run <project> <source_run> <new_name> [edit options]
     fea edit-run <project> <run> [edit options] [--allow-stale-results]
@@ -29,6 +29,7 @@ Project and run names may be given bare - `beam_cantilever` rather than
 folder (FEA_WORKSPACE, default ../fea_workspace; see core/workspace.py).
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -175,7 +176,9 @@ def execute_module(module: str, arguments: list[str]) -> int:
     # `fea presolve-check <unknown project> <run>` hands the resolver's message to the tool with the internal
     # --project-error flag; the tool prints that error itself (status line and note), so the banner, which
     # would echo the flag and the same multi-line text, is left out. Scoped to this one tool.
-    quiet = (module in ("tools.reaction_probe", "tools.presolve_check") and "--json" in arguments) or \
+    # `fea check ... --json` (tools.check_solver_determinism) is pure JSON on stdout as well (GM.1.2.a).
+    quiet = (module in ("tools.reaction_probe", "tools.presolve_check", "tools.check_solver_determinism")
+             and "--json" in arguments) or \
             (module == "tools.presolve_check" and "--project-error" in arguments)
     if not quiet:
         print(f"\n  $ {printable}\n", flush=True)
@@ -264,6 +267,95 @@ def show_run_summary(project: str, run: str) -> bool:
     print(path.read_text(encoding="utf-8").rstrip())
     print(f"\n  File: {path}\n")
     return True
+
+
+def _emit_json(body: dict) -> None:
+    """The one JSON object a --json command writes: all of stdout, nothing before or after."""
+    print(json.dumps(body, indent=2, ensure_ascii=False))
+
+
+def list_json() -> tuple[dict, int]:
+    """`fea list --json`: the body and exit code of the same listing `fea list` prints.
+
+    Body (ONE object on stdout, nothing else):
+        command        "list"
+        status         "ok" (exit 0) | "no_projects" (exit 1)
+        exit_code      the process exit code
+        projects_dir   the projects folder
+        projects       [{name, has_geometry, has_manifest,
+                         runs: [{name, marks}]}]   marks = the words the human list prints after
+                       the run name ("meshed", "solved", "summary", "report"; [] = "not run")
+    Built from the same helpers as the human listing (list_projects, has_geometry, has_manifest,
+    list_runs, run_marks). Only the exact word --json selects it; any other flag is ignored as before.
+    """
+    projects = []
+    for name in list_projects():
+        projects.append({
+            "name": name,
+            "has_geometry": has_geometry(name),
+            "has_manifest": has_manifest(name),
+            "runs": [{"name": run, "marks": run_marks(name, run)} for run in list_runs(name)],
+        })
+    code = 0 if projects else 1
+    return {"command": "list", "status": "ok" if projects else "no_projects", "exit_code": code,
+            "projects_dir": str(PROJECTS_DIR), "projects": projects}, code
+
+
+def _json_refusal(command: str, status: str, code: int, message: str, **fields) -> int:
+    """One JSON error object for the --json form of summary / check; returns the exit code."""
+    body = {"command": command, "status": status, "exit_code": code, "project": None, "run": None}
+    if command == "check":   # a refusal before any solve: nothing was started, nothing was written
+        body.update(read_only=False, results=[], solves_run=0, trial_folders_left=[])
+    else:
+        body.update(summary_path=None, summary_text=None)
+    body.update(fields)
+    body["message"] = message
+    _emit_json(body)
+    return code
+
+
+def summary_json(project: str, run: str | None, extra: list[str]) -> int:
+    """`fea summary <project> [run] --json`: the --json twin of summary_command (same exit codes).
+
+    Body (ONE object on stdout):
+        command "summary"; exit_code; project; run (null when not known); message ("" when ok)
+        status  "ok" (0, summary shown) | "no_summary" (1) | "unknown_run" (1) | "ambiguous_run" (1:
+                run not named and the project has 0 or several runs; "runs" lists them) |
+                "usage_error" (2: extra arguments) | "unknown_project" (1; given by the caller
+                of this function, see main) | "error" (1: file not readable as UTF-8)
+        summary_path   the run_summary.txt path (null when the run is not known)
+        summary_text   the file's content, VERBATIM (exact bytes decoded as UTF-8, nothing stripped);
+                       null unless status is ok
+    """
+    if extra:
+        return _json_refusal("summary", "usage_error", 2, f"Usage:  fea summary <project> [run] [--json]",
+                             project=project, summary_path=None, summary_text=None)
+    if run is None:
+        runs = list_runs(project)
+        if len(runs) != 1:
+            return _json_refusal("summary", "ambiguous_run", 1,
+                                 f"Which run? {project} has: {', '.join(runs) or 'none'}",
+                                 project=project, summary_path=None, summary_text=None, runs=runs)
+        run = runs[0]
+    else:
+        try:
+            run_layout.require_existing_run(PROJECTS_DIR / project, run)
+        except PipelineError as error:
+            return _json_refusal("summary", "unknown_run", 1, str(error), project=project,
+                                 summary_path=None, summary_text=None)
+    path = run_layout.summary_file(run_dir_of(project, run))
+    fields = {"project": project, "run": run, "summary_path": str(path), "summary_text": None}
+    if not path.is_file():
+        return _json_refusal("summary", "no_summary", 1,
+                             f"{project}/{run} has no run_summary.txt (it is written at the end of "
+                             f"every run made with this version).", **fields)
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return _json_refusal("summary", "error", 1, f"{path} could not be read: {error}", **fields)
+    _emit_json({"command": "summary", "status": "ok", "exit_code": 0, **fields,
+                "summary_text": text, "message": ""})
+    return 0
 
 
 def open_saved_report(project: str, run: str, opener=None) -> Path | None:
@@ -3681,6 +3773,8 @@ fea - FEA pipeline
 
   fea                          interactive menu, nothing to memorise
   fea list                     show projects and runs
+  fea list --json              the same as ONE JSON object on stdout (nothing else); status
+                               ok (exit 0) / no_projects (exit 1)
   fea new <n> [--step PATH]    create an empty project, ready for a STEP file;
                                with --step PATH copy that STEP file in, no window
                                (works under FEA_NO_GUI); nothing is created on a
@@ -3711,10 +3805,17 @@ fea - FEA pipeline
                                headless mesh of a run (sizing procedure, tet by
                                default); prints one line; exit 3 = resource stop
   fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
-  fea check <project> [run]    solver determinism self-test
+  fea check <project> [run]    solver determinism self-test (REAL solves: not read-only;
+                               trial folders may remain after an error)
+  fea check <project> [run] --json   the same, ONE JSON object on stdout (status deterministic
+                               / non_deterministic / error / usage_error / unknown_project /
+                               no_solved_run / ambiguous_run; exit codes as without --json)
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
                                Summary shows); exit 0 = shown, 1 = none / unknown
                                run / run not named, 2 = usage
+  fea summary <project> [run] --json   the same as ONE JSON object (summary_text is the file
+                               verbatim); status ok / no_summary / unknown_project /
+                               unknown_run / ambiguous_run / usage_error; same exit codes
   fea open-report <project> [run]
                                open the run's saved HTML report in the browser without
                                regenerating it; exit 0 = opened, 1 = none / unknown run /
@@ -3840,6 +3941,7 @@ def main(argv: list[str]) -> int:
 
     command = argv[0].lower()
     rest = argv[1:]
+    json_summary = False
 
     if command in ("-h", "--help", "help"):
         print(USAGE)
@@ -3860,6 +3962,10 @@ def main(argv: list[str]) -> int:
         return new_project(rest[0])
 
     if command == "list":
+        if "--json" in rest:
+            body, code = list_json()
+            _emit_json(body)
+            return code
         projects = list_projects()
         if not projects:
             print(f"\nNo projects in {PROJECTS_DIR}\n")
@@ -3921,6 +4027,23 @@ def main(argv: list[str]) -> int:
                                   [Path(typed).name, typed_run, "--project-error", reason,
                                    *(["--json"] if "--json" in rest else [])])
 
+    if command in ("summary", "check") and "--json" in rest:
+        # --json promises ONE JSON object on every path, so an unknown / ambiguous / missing project
+        # is reported here as JSON (resolve_project's SystemExit text would leave stdout empty).
+        # For summary the word --json may stand anywhere (it takes no other option).
+        if command == "summary":
+            rest = [a for a in rest if a != "--json"]
+            json_summary = True
+        typed = rest[0] if rest and not rest[0].startswith("-") else ""
+        reason = "no project was given. Try:  fea list" if not typed else None
+        if typed:
+            try:
+                resolve_project(typed)
+            except SystemExit as exc:
+                reason = str(exc.code)
+        if reason is not None:
+            return _json_refusal(command, "unknown_project", 1, reason)
+
     if not rest:
         print(f"Which project? Try:  fea list\n{USAGE}")
         return 1
@@ -3963,6 +4086,8 @@ def main(argv: list[str]) -> int:
         remainder = remainder[1:]
 
     if command == "summary":
+        if json_summary:
+            return summary_json(project, run, remainder)
         return summary_command(project, run, remainder)
 
     if command == "open-report":
@@ -4025,6 +4150,11 @@ def main(argv: list[str]) -> int:
         if run is None:
             runs = [r for r in list_runs(project) if has_results(project, r)]
             if len(runs) != 1:
+                if "--json" in remainder:
+                    return _json_refusal(
+                        "check", "ambiguous_run" if runs else "no_solved_run", 1,
+                        f"Which run? Solved runs: {', '.join(runs) or 'none'}",
+                        project=project, runs=runs, solves_run=0, trial_folders_left=[])
                 print(f"Which run? Solved runs: {', '.join(runs) or 'none'}")
                 return 1
             run = runs[0]
