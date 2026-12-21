@@ -150,7 +150,15 @@ def _load_vector3(entry: dict[str, Any], key: str) -> np.ndarray:
 
 def _is_eccentric(entry: dict[str, Any]) -> bool:
     offset = entry.get("offset")
-    return bool(offset) and not all(float(v) == 0.0 for v in offset)
+    if not offset:
+        return False
+    try:
+        return not all(float(v) == 0.0 for v in offset)
+    except (TypeError, ValueError) as exc:
+        raise PipelineError(
+            f"Equilibrium check: the 'offset' of a load ({_load_name(entry)}) is not numeric: "
+            f"{offset!r}."
+        ) from exc
 
 
 def has_eccentric_load(loads: list[dict[str, Any]]) -> bool:
@@ -161,6 +169,27 @@ def has_eccentric_load(loads: list[dict[str, Any]]) -> bool:
 
 def has_pressure_load(loads: list[dict[str, Any]]) -> bool:
     return any(_load_kind(entry) == "pressure" for entry in loads)
+
+
+def validate_loads(loads: list[dict[str, Any]]) -> None:
+    """Every load entry is read BEFORE any branch of the check: the type is known, every
+    force load has a finite vector, and when any load is eccentric every force load also has
+    a pilot_position. An eccentric force together with a pressure load is refused (the moment
+    of a pressure load is not computed; run.py refuses it before the solve, this is the
+    defence for any other caller). Raises PipelineError, never skips an entry."""
+    kinds = [_load_kind(entry) for entry in loads]
+    eccentric = has_eccentric_load(loads)
+    if eccentric and "pressure" in kinds:
+        raise PipelineError(
+            "Equilibrium check: an offset (eccentric) force load together with a pressure "
+            "load is not supported - the moment of a pressure load is not computed, so no "
+            "moment verdict can be given. Refusing to check it."
+        )
+    for entry, kind in zip(loads, kinds):
+        if kind == "force":
+            _load_vector3(entry, "vector")
+            if eccentric:
+                _load_vector3(entry, "pilot_position")
 
 
 def applied_moment_about_origin(loads: list[dict[str, Any]]) -> tuple[np.ndarray, bool]:
@@ -740,6 +769,8 @@ def check_equilibrium(
             "check it as if it had none."
         )
 
+    validate_loads(loads)
+
     if "nodal_force" not in parsed:
         if grav is not None:
             raise PipelineError(
@@ -893,14 +924,6 @@ def check_equilibrium(
     if grav is not None:
         lines += _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction,
                                 gravity_correction, reaction_for_balance, applied_force_total)
-        return "\n".join(lines)
-
-    if has_eccentric_load(loads) and has_pressure_load(loads):
-        # the moment of a pressure load is not computed, so a verdict would be wrong
-        lines += [
-            "",
-            "Moment check: not done - the moment of a pressure load is not computed.",
-        ]
         return "\n".join(lines)
 
     applied_moment, any_eccentric = applied_moment_about_origin(loads)

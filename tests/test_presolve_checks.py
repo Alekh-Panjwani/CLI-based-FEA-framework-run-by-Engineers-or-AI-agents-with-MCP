@@ -103,6 +103,8 @@ PROVOKE = {
     "DISPLACEMENT_COMBINATION": dict(constraints=[PLAIN, DRIVEN], loads=[], analysis_spec={"nlgeom": True}),
     "GRAVITY_WITH_NLGEOM_OR_PLASTICITY": dict(loads=[], gravity_spec=GRAV, analysis_spec={"nlgeom": True}),
     "GRAVITY_WITH_PRESSURE_LOAD": dict(loads=[PRESSURE], gravity_spec=GRAV),
+    "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD": dict(loads=[PRESSURE, dict(
+        target="LOAD_FACE", type="force", vector=[0, 0, -1], pilot_position=[0, 0, 0], offset=[0, 1, 0])]),
     "NLGEOM_UNSUPPORTED_FEATURES": dict(loads=[PRESSURE], analysis_spec={"nlgeom": True}),
     "PLASTICITY_UNSUPPORTED_FEATURES": dict(material_name="benchmark_plastic", symmetry_plane="XY",
                                             analysis_spec={"plasticity": True}),
@@ -127,6 +129,7 @@ PINNED_IDS = (
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
     "GRAVITY_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",
+    "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD",
     "NLGEOM_UNSUPPORTED_FEATURES", "PLASTICITY_UNSUPPORTED_FEATURES", "LD_VALIDATION_CONFIG",
     "VALIDATION_CASE_NEEDS_ANALYSIS", "VALIDATION_BLOCK_INVALID",
 )

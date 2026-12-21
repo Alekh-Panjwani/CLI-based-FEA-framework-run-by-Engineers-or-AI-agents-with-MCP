@@ -74,6 +74,7 @@ L1 = "L1 gravity"
 L2 = "L2 prescribed displacement"
 L2_BAR = "L2/O2 bar_prescribed_displacement case"
 O1 = "O1 strain"
+G2132 = "G2.13.2.a equilibrium moment"
 EARLIER = "earlier (pre-O3 refusal)"
 
 _GRAVITY_IDS = {
@@ -119,6 +120,7 @@ _UNSUPPORTED_IDS = {
     "displacement_combination": "DISPLACEMENT_COMBINATION",
     "gravity_with_nlgeom_or_plasticity": "GRAVITY_WITH_NLGEOM_OR_PLASTICITY",
     "gravity_with_pressure_load": "GRAVITY_WITH_PRESSURE_LOAD",
+    "eccentric_force_with_pressure_load": "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD",
     "nlgeom_unsupported_features": "NLGEOM_UNSUPPORTED_FEATURES",
     "plasticity_unsupported_features": "PLASTICITY_UNSUPPORTED_FEATURES",
 }
@@ -138,6 +140,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("DISPLACEMENT_COMBINATION", L2),
     ("GRAVITY_WITH_NLGEOM_OR_PLASTICITY", L1),
     ("GRAVITY_WITH_PRESSURE_LOAD", L1),
+    ("ECCENTRIC_FORCE_WITH_PRESSURE_LOAD", G2132),
     ("NLGEOM_UNSUPPORTED_FEATURES", EARLIER),
     ("PLASTICITY_UNSUPPORTED_FEATURES", EARLIER),
     ("LD_VALIDATION_CONFIG", EARLIER),

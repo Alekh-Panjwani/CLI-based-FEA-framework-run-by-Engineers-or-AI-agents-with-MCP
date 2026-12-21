@@ -17,6 +17,7 @@ import numpy as np
 
 from core.logging_setup import PipelineError
 from postprocessing import equilibrium as eq
+from solving import analysis_options
 from tests import equilibrium_cases as ec
 from viewing import report_writer
 
@@ -153,41 +154,58 @@ class ReactionMomentCountsEachNodeDofOnceTests(unittest.TestCase):
 
 
 class PressureWithEccentricForceTests(unittest.TestCase):
+    """Round 2 (POST-HOC): refused, not 'not done'."""
     PRESSURE = {"target": "LOAD_FACE", "type": "pressure", "magnitude": 2.0}     # builder shape
 
     def loads(self):
         return [self.PRESSURE, ec.force_load((0.0, 0.0, -10.0), POS2, offset=(0.0, 0.2, 0.0))]
 
-    def text(self):
-        return run({n: (0.0, 0.0, 2.5) for n in ec.FIXED}, self.loads())
+    def test_r2_2_check_equilibrium_refuses_the_combination(self):
+        with self.assertRaises(PipelineError) as ctx:
+            run({n: (0.0, 0.0, 2.5) for n in ec.FIXED}, self.loads())
+        self.assertIn("pressure", str(ctx.exception))
 
-    def test_p7_no_moment_verdict_and_a_visible_line(self):
-        text = self.text()
-        self.assertIn("Moment check: not done", text)
-        self.assertNotIn("MOMENT BALANCED", text)
-        self.assertNotIn("MOMENT DOES NOT BALANCE", text)
-        self.assertNotIn("Applied moment", text)
+    def test_r2_2_malformed_force_entry_still_raises_with_pressure_present(self):
+        for bad in ({"target": "T", "offset": [0, 1, 0], "pilot_position": [0, 0, 0]},      # no vector
+                    {"target": "T", "vector": [0, 0, 1], "offset": [0, 1, 0]}):             # no pilot_position
+            with self.assertRaises(PipelineError):
+                eq.validate_loads([self.PRESSURE, bad])
+        with self.assertRaises(PipelineError):          # pressure first, malformed force after it
+            eq.validate_loads([self.PRESSURE, {"target": "T"}])
 
-    def test_p7_force_block_equals_the_same_input_without_the_moment_part(self):
-        text = self.text()
-        force_block = text.split("\nMoment check: not done")[0]
-        self.assertTrue(force_block.startswith("\nEQUILIBRIUM"))
-        self.assertIn("magnitude only", force_block)
+    def test_r2_2_non_numeric_offset_is_a_pipeline_error(self):
+        with self.assertRaises(PipelineError):
+            eq.has_eccentric_load([{"target": "T", "offset": ["a", 0, 0]}])
 
-    def test_p10_report_writer_shows_the_not_checked_line(self):
-        section = report_writer._parse_equilibrium_moment(self.text())
-        self.assertEqual(section["narrative"]["headline"], "Moment not checked")
-        self.assertIn("not done", section["narrative"]["detail"])
-        self.assertIsNone(section["data"]["passed"])
-        html_text = report_writer._html_checks({"equilibrium_moment": section})
-        self.assertIn("Moment not checked", html_text)
-        self.assertIn("WARN", html_text)
+    def test_report_writer_has_no_not_checked_card(self):
+        self.assertFalse(hasattr(report_writer, "_MOMENT_NOT_DONE"))
+        self.assertIsNone(report_writer._parse_equilibrium_moment("Moment check: not done"))
 
-    def test_p10_balanced_text_still_parses_as_balanced(self):
+    def test_balanced_text_still_parses_as_balanced(self):
         section = report_writer._parse_equilibrium_moment(run(U1_REACTIONS, u1_loads()))
         self.assertIs(section["data"]["passed"], True)
         self.assertTrue(section["narrative"]["headline"].startswith("MOMENT BALANCED"))
         np.testing.assert_allclose(section["data"]["applied_moment_Nmm"], (-5, 20, -8))
+
+
+class PresolveRefusalTests(unittest.TestCase):
+    PRESSURE = {"target": "LOAD_FACE", "type": "pressure", "magnitude": 2.0}
+    ECC = {"target": "LOAD_FACE", "type": "force", "vector": [0, 0, -1],
+           "pilot_position": [0, 0, 0], "offset": [0, 1, 0]}
+    PLAIN = {"target": "LOAD_FACE", "type": "force", "vector": [0, 0, -1], "pilot_position": [0, 0, 0]}
+
+    def branches(self, loads):
+        opts = analysis_options.AnalysisOptions()
+        return [b for b, _ in analysis_options.unsupported_problems(opts, loads, None)]
+
+    def test_r2_1_refused_with_its_own_reason_code(self):
+        self.assertEqual(self.branches([self.PRESSURE, self.ECC]), ["eccentric_force_with_pressure_load"])
+        self.assertEqual(self.branches([self.ECC, self.PRESSURE]), ["eccentric_force_with_pressure_load"])
+
+    def test_r2_1_the_neighbours_are_still_accepted(self):
+        self.assertEqual(self.branches([self.PRESSURE, self.PLAIN]), [])
+        self.assertEqual(self.branches([self.ECC]), [])
+        self.assertEqual(self.branches([self.PRESSURE]), [])
 
 
 if __name__ == "__main__":

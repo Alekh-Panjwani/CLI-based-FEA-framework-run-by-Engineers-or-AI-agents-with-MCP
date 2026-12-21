@@ -118,7 +118,12 @@ class RefuseUnsupportedPlasticityTests(unittest.TestCase):
         refuse_unsupported(AnalysisOptions(plasticity=True), loads, None)
 
     def test_linear_never_refuses(self):
-        refuse_unsupported(AnalysisOptions(), PRESSURE + OFFSET, "XY")
+        # G2.13.2.a round 2: pressure + offset force is now refused (own reason code); the rest stays open
+        refuse_unsupported(AnalysisOptions(), PRESSURE, "XY")
+        refuse_unsupported(AnalysisOptions(), OFFSET, "XY")
+        with self.assertRaises(PipelineError) as ctx:
+            refuse_unsupported(AnalysisOptions(), PRESSURE + OFFSET, "XY")
+        self.assertIn("moment", str(ctx.exception))
 
     def test_nlgeom_message_unchanged(self):
         with self.assertRaises(PipelineError) as ctx:

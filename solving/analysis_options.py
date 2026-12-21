@@ -152,6 +152,38 @@ def _gravity_combination_problems(options: AnalysisOptions,
     return found
 
 
+def _eccentric_force_pressure_problems(loads: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """G2.13.2.a: an eccentric (offset) force load together with a pressure load is refused. The
+    moment check cannot compute the moment of a pressure load (its resultant depends on the CAD
+    face orientation), so such a run could not be judged for moment balance."""
+    has_pressure = False
+    eccentric = False
+    for entry in loads:
+        kind = str(entry.get("type", "force")).lower()
+        if kind == "pressure":
+            has_pressure = True
+            continue
+        offset = entry.get("offset")
+        if not offset:
+            continue
+        try:
+            if any(float(v) != 0.0 for v in offset):
+                eccentric = True
+        except (TypeError, ValueError):
+            # Not decided here: the legacy branches below (pinned by test_presolve_checks) and the
+            # equilibrium check (a PipelineError, equilibrium._is_eccentric) own a malformed offset.
+            continue
+    if has_pressure and eccentric:
+        return [(
+            "eccentric_force_with_pressure_load",
+            "An offset (eccentric) force load together with a pressure load is not supported "
+            "yet: the moment check cannot compute the moment of a pressure load, so the run "
+            "could not be judged for moment balance and is refused rather than risk a wrong "
+            "answer. Remove the offset, or use a force load instead of the pressure."
+        )]
+    return []
+
+
 def _refuse_gravity_combinations(options: AnalysisOptions,
                                  loads: list[dict[str, Any]]) -> None:
     """L1.2: GRAVITY (a body load) is validated for linear-static, elastic
@@ -183,6 +215,12 @@ def unsupported_problems(options: AnalysisOptions, loads: list[dict[str, Any]],
             if not found:
                 raise
             return found
+    try:
+        found.extend(_eccentric_force_pressure_problems(loads))
+    except Exception:
+        if not found:
+            raise
+        return found
     if not (options.nlgeom or options.plasticity):
         return found
     try:
