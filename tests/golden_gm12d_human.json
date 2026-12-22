@@ -1,0 +1,184 @@
+{
+ "commit": "0246a41261ae74c40d4c8c0f8efbaf833a3636ec",
+ "python": "3.12.14",
+ "columns": 80,
+ "cases": {
+  "pick_help": {
+   "door": "tagging.pick",
+   "words": [
+    "--help"
+   ],
+   "code": 0,
+   "stdout": "usage: pick.py [-h] [--list] [--list-edges] [--tag NAME=TAG]\n               [--tag-edge NAME=TAG] [--run NAME]\n               project_dir\n\nIdentify and fingerprint geometry faces.\n\npositional arguments:\n  project_dir          Path to the project directory.\n\noptions:\n  -h, --help           show this help message and exit\n  --list               List every face and exit.\n  --list-edges         List every edge and exit.\n  --tag NAME=TAG       Record a FACE by topological tag, e.g. --tag\n                       FIXED_END=1. Several entities may share a name: --tag\n                       OUTER=3,7. Repeatable.\n  --tag-edge NAME=TAG  Record an EDGE by topological tag, e.g. --tag-edge\n                       MIDPLANE=14. Repeatable. Use for line constraints that\n                       have no face to attach to.\n  --run NAME           The run whose tags are recorded. Required with --tag\n                       and --tag-edge; the run must exist (it has a\n                       run_config.py). Not needed for --list.\n",
+   "stderr": "",
+   "stdout_sha256": "9a9d86dd2df22832b6a20274f2eef5a2f0daf446a516d390145dbff59ae4ab7d",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "resolve_help": {
+   "door": "tagging.resolve",
+   "words": [
+    "--help"
+   ],
+   "code": 0,
+   "stdout": "usage: resolve.py [-h] --dim {face,edge} --criteria CRITERIA [--tag NAME]\n                  [--run NAME]\n                  project_dir\n\nTag a geometric entity by criteria instead of clicking or an ID.\n\npositional arguments:\n  project_dir          Path to the project directory.\n\noptions:\n  -h, --help           show this help message and exit\n  --dim {face,edge}    Kind of entity to search.\n  --criteria CRITERIA  Criteria as a JSON object, e.g. '{\"normal\": [0,0,1],\n                       \"tolerance_deg\": 5}'.\n  --tag NAME           If given, record the single resolved match under this\n                       name, writing the manifest exactly as tagging.pick\n                       would. Without it, the match (or the ambiguity report)\n                       is only printed.\n  --run NAME           The run whose manifest --tag adds to. Required with\n                       --tag; the run must exist (it has a run_config.py).\n",
+   "stderr": "",
+   "stdout_sha256": "44093ddcede9ce4066ea14aa7a38d90ba89149e7b7cf7fcd41cc22a1093eed95",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "pick_list_both": {
+   "door": "tagging.pick",
+   "words": [
+    "<P>",
+    "--list",
+    "--list-edges"
+   ],
+   "code": 0,
+   "stdout": "\n6 FACE(S) in beam_400x20x20.step. Coordinates and areas in mm:\n\n  tag    centroid x            y            z            area    normal x         y         z\n---------------------------------------------------------------------------------------------\n    1        0.0000      10.0000      10.0000        400.0000     -1.0000    0.0000    0.0000\n    2      400.0000      10.0000      10.0000        400.0000      1.0000   -0.0000   -0.0000\n    3      200.0000       0.0000      10.0000       8000.0000      0.0000   -1.0000   -0.0000\n    4      200.0000      20.0000      10.0000       8000.0000     -0.0000    1.0000    0.0000\n    5      200.0000      10.0000       0.0000       8000.0000     -0.0000    0.0000   -1.0000\n    6      200.0000      10.0000      20.0000       8000.0000      0.0000   -0.0000    1.0000\n\n12 EDGE(S). Coordinates and lengths in mm:\n\n  tag    centroid x            y            z          length   tangent x         y         z\n---------------------------------------------------------------------------------------------\n    1        0.0000       0.0000      10.0000         20.0000      0.0000    0.0000    1.0000\n    2        0.0000      10.0000       0.0000         20.0000     -0.0000    1.0000    0.0000\n    3        0.0000      20.0000      10.0000         20.0000      0.0000    0.0000    1.0000\n    4        0.0000      10.0000      20.0000         20.0000     -0.0000    1.0000    0.0000\n    5      400.0000       0.0000      10.0000         20.0000      0.0000    0.0000    1.0000\n    6      400.0000      10.0000       0.0000         20.0000     -0.0000    1.0000    0.0000\n    7      400.0000      20.0000      10.0000         20.0000      0.0000    0.0000    1.0000\n    8      400.0000      10.0000      20.0000         20.0000     -0.0000    1.0000    0.0000\n    9      200.0000       0.0000       0.0000        400.0000      1.0000    0.0000   -0.0000\n   10      200.0000       0.0000      20.0000        400.0000      1.0000    0.0000   -0.0000\n   11      200.0000      20.0000       0.0000        400.0000      1.0000    0.0000   -0.0000\n   12      200.0000      20.0000      20.0000        400.0000      1.0000    0.0000   -0.0000\n\nRecord the entities you need into an existing run, for example:\n  python -m tagging.pick <PROJ>/pbeam --run NAME --tag FIXED_END=1 --tag LOAD_FACE=2\n  python -m tagging.pick <PROJ>/pbeam --run NAME --tag OUTER=5 --tag-edge MIDPLANE_LINE=14\n\nEvery entity a run needs must be recorded in ONE invocation - each run of this command rewrites the manifest in full.\n\n",
+   "stderr": "",
+   "stdout_sha256": "46099ecdaba6b7888517da5622466cca0e6459404244da93042ed4cad2897e35",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "fea_tag_list": {
+   "door": "fea",
+   "words": [
+    "tag",
+    "pbeam",
+    "--list"
+   ],
+   "code": 0,
+   "stdout": "\n  $ python -m tagging.pick <PROJ>/pbeam --list\n\n\n6 FACE(S) in beam_400x20x20.step. Coordinates and areas in mm:\n\n  tag    centroid x            y            z            area    normal x         y         z\n---------------------------------------------------------------------------------------------\n    1        0.0000      10.0000      10.0000        400.0000     -1.0000    0.0000    0.0000\n    2      400.0000      10.0000      10.0000        400.0000      1.0000   -0.0000   -0.0000\n    3      200.0000       0.0000      10.0000       8000.0000      0.0000   -1.0000   -0.0000\n    4      200.0000      20.0000      10.0000       8000.0000     -0.0000    1.0000    0.0000\n    5      200.0000      10.0000       0.0000       8000.0000     -0.0000    0.0000   -1.0000\n    6      200.0000      10.0000      20.0000       8000.0000      0.0000   -0.0000    1.0000\n\n12 EDGE(S). Coordinates and lengths in mm:\n\n  tag    centroid x            y            z          length   tangent x         y         z\n---------------------------------------------------------------------------------------------\n    1        0.0000       0.0000      10.0000         20.0000      0.0000    0.0000    1.0000\n    2        0.0000      10.0000       0.0000         20.0000     -0.0000    1.0000    0.0000\n    3        0.0000      20.0000      10.0000         20.0000      0.0000    0.0000    1.0000\n    4        0.0000      10.0000      20.0000         20.0000     -0.0000    1.0000    0.0000\n    5      400.0000       0.0000      10.0000         20.0000      0.0000    0.0000    1.0000\n    6      400.0000      10.0000       0.0000         20.0000     -0.0000    1.0000    0.0000\n    7      400.0000      20.0000      10.0000         20.0000      0.0000    0.0000    1.0000\n    8      400.0000      10.0000      20.0000         20.0000     -0.0000    1.0000    0.0000\n    9      200.0000       0.0000       0.0000        400.0000      1.0000    0.0000   -0.0000\n   10      200.0000       0.0000      20.0000        400.0000      1.0000    0.0000   -0.0000\n   11      200.0000      20.0000       0.0000        400.0000      1.0000    0.0000   -0.0000\n   12      200.0000      20.0000      20.0000        400.0000      1.0000    0.0000   -0.0000\n\nRecord the entities you need into an existing run, for example:\n  python -m tagging.pick <PROJ>/pbeam --run NAME --tag FIXED_END=1 --tag LOAD_FACE=2\n  python -m tagging.pick <PROJ>/pbeam --run NAME --tag OUTER=5 --tag-edge MIDPLANE_LINE=14\n\nEvery entity a run needs must be recorded in ONE invocation - each run of this command rewrites the manifest in full.\n\n",
+   "stderr": "",
+   "stdout_sha256": "1dbc77c621d2a61ee73ad5ef9c791682bf6e5cf39a52202886daf84dbe053955",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "pick_no_folder": {
+   "door": "tagging.pick",
+   "words": [
+    "<P>/nosuch",
+    "--list"
+   ],
+   "code": 1,
+   "stdout": "",
+   "stderr": "\nPIPELINE ERROR\nProject directory does not exist: <PROJ>/pbeam/nosuch\n\n",
+   "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "stderr_sha256": "a412fe770974713b9f90de363023b6cfbe5bda0a53d27062a31842280341dbed"
+  },
+  "pick_no_step": {
+   "door": "tagging.pick",
+   "words": [
+    "<Q>",
+    "--list"
+   ],
+   "code": 1,
+   "stdout": "",
+   "stderr": "\nPIPELINE ERROR\nNo .step or .stp file found in <PROJ>/qempty/geometry\n\n",
+   "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "stderr_sha256": "90aab04711cc808f598ec48fdfd2820210382f10df15899b38137c9c7e66a1f1"
+  },
+  "resolve_r1": {
+   "door": "tagging.resolve",
+   "words": [
+    "<P>",
+    "--dim",
+    "face",
+    "--criteria",
+    "{\"normal\":[1,0,0],\"tolerance_deg\":5}"
+   ],
+   "code": 0,
+   "stdout": "\nMatched: tag=2  centroid=[400.0, 10.0, 10.0]  size=400.0000  direction=[1.0, 0.0, 0.0]\n\n",
+   "stderr": "",
+   "stdout_sha256": "0a93d5b160c7743299fca6af8f030b5c4d6067641429a58a10d2f15f8085d5d2",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "resolve_r3": {
+   "door": "tagging.resolve",
+   "words": [
+    "<P>",
+    "--dim",
+    "face",
+    "--criteria",
+    "{\"size_min\":7999,\"size_max\":8001}"
+   ],
+   "code": 1,
+   "stdout": "",
+   "stderr": "\nPIPELINE ERROR\n4 face(s) matched criteria {'size_min': 7999, 'size_max': 8001} - refusing to guess which one is correct. Add tighter criteria, or tag the specific entity directly by its topological tag (see tagging/pick.py) using the tag number shown below.\n\n  tag=3  centroid=[200.0, 0.0, 10.0]  size=8000.0000  direction=[0.0, -1.0, 0.0]\n  tag=4  centroid=[200.0, 20.0, 10.0]  size=8000.0000  direction=[0.0, 1.0, 0.0]\n  tag=5  centroid=[200.0, 10.0, 0.0]  size=8000.0000  direction=[0.0, 0.0, -1.0]\n  tag=6  centroid=[200.0, 10.0, 20.0]  size=8000.0000  direction=[0.0, 0.0, 1.0]\n\n",
+   "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "stderr_sha256": "f33fcf7dc1414542a64fee301162efe6ff744bcd647eeac13cccb4105b94441b"
+  },
+  "resolve_r4": {
+   "door": "tagging.resolve",
+   "words": [
+    "<P>",
+    "--dim",
+    "face",
+    "--criteria",
+    "{\"size_min\":9000}"
+   ],
+   "code": 1,
+   "stdout": "",
+   "stderr": "\nPIPELINE ERROR\nNo face matched criteria {'size_min': 9000}.\n6 face(s) were checked in beam_400x20x20.step and none satisfied every given criterion.\n\n",
+   "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "stderr_sha256": "4a289d50da07456c79251b567004774e572462521d292975f8510ea7ca279636"
+  },
+  "resolve_r5_one": {
+   "door": "tagging.resolve",
+   "words": [
+    "<P>",
+    "--dim",
+    "edge",
+    "--criteria",
+    "{\"direction\":[1,0,0],\"tolerance_deg\":5,\"centroid_near\":[200,20,20],\"radius\":1}"
+   ],
+   "code": 0,
+   "stdout": "\nMatched: tag=12  centroid=[200.0, 20.0, 20.0]  size=400.0000  direction=[1.0, 0.0, 0.0]\n\n",
+   "stderr": "",
+   "stdout_sha256": "bcdf16b2a4c7e44b0f9704ef882242d987e858153082cc04c8708dfcacb98544",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "resolve_r5_four": {
+   "door": "tagging.resolve",
+   "words": [
+    "<P>",
+    "--dim",
+    "edge",
+    "--criteria",
+    "{\"direction\":[1,0,0],\"tolerance_deg\":5}"
+   ],
+   "code": 1,
+   "stdout": "",
+   "stderr": "\nPIPELINE ERROR\n4 edge(s) matched criteria {'direction': [1, 0, 0], 'tolerance_deg': 5} - refusing to guess which one is correct. Add tighter criteria, or tag the specific entity directly by its topological tag (see tagging/pick.py) using the tag number shown below.\n\n  tag=9  centroid=[200.0, 0.0, 0.0]  size=400.0000  direction=[1.0, 0.0, 0.0]\n  tag=10  centroid=[200.0, 0.0, 20.0]  size=400.0000  direction=[1.0, 0.0, 0.0]\n  tag=11  centroid=[200.0, 20.0, 0.0]  size=400.0000  direction=[1.0, 0.0, 0.0]\n  tag=12  centroid=[200.0, 20.0, 20.0]  size=400.0000  direction=[1.0, 0.0, 0.0]\n\n",
+   "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "stderr_sha256": "3eb2b412279466ca32ba675e10a4be792c6d07d6e3bd96adfb75527c5b2dfb57"
+  },
+  "resolve_r6_not_json": {
+   "door": "tagging.resolve",
+   "words": [
+    "<P>",
+    "--dim",
+    "face",
+    "--criteria",
+    "not json"
+   ],
+   "code": 1,
+   "stdout": "",
+   "stderr": "\nPIPELINE ERROR\n--criteria is not valid JSON: Expecting value: line 1 column 1 (char 0)\n\n",
+   "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "stderr_sha256": "d458efb467c68fa6f969242dd6286ee7af988d0f5ce83ce88fada218acbba7b2"
+  },
+  "resolve_opposite": {
+   "door": "tagging.resolve",
+   "words": [
+    "<P>",
+    "--dim",
+    "face",
+    "--criteria",
+    "{\"normal\":[1,0,0],\"tolerance_deg\":5,\"centroid_near\":[0,10,10],\"radius\":1}"
+   ],
+   "code": 1,
+   "stdout": "",
+   "stderr": "\nPIPELINE ERROR\nNo face matched criteria {'normal': [1, 0, 0], 'tolerance_deg': 5, 'centroid_near': [0, 10, 10], 'radius': 1}.\n6 face(s) were checked in beam_400x20x20.step and none satisfied every given criterion.\n1 face(s) satisfy every other criterion and lie along the requested axis, but their OUTWARD normal points the opposite way (a 'normal' criterion is signed for faces). If the opposite side was intended, negate the vector:\n  tag=1  centroid=[0.0, 10.0, 10.0]  size=400.0000  direction=[-1.0, 0.0, 0.0]\n\n",
+   "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "stderr_sha256": "11fa651212e211b20c341e05a8699ab38594c31cd0705f166fc4e37df9097ea6"
+  }
+ }
+}
