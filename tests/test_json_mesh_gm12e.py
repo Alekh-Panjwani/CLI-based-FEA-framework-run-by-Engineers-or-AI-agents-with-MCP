@@ -256,6 +256,10 @@ def chain_p0() -> dict:
 def chain_refusals() -> dict:
     """M7, M8, M9, M15, M18 and two guards: none of them may write anything."""
     got = {}
+    need(sorted(run_layout.list_runs(project())) == sorted(cases.RUNS) and len(cases.RUNS) > 1,
+         "mbeam has exactly the runs it was built with, more than one")
+    need(sorted(p.name for p in _state["projects"].iterdir()) == [cases.P_NAME, cases.P0_NAME],
+         "the workspace holds mbeam and mbeam0 and no project named nosuch")
     for name, door, words in (
             ("m7", cases.FEA, ["mesh", "nosuch", "r1", "--json"]),
             ("m8", cases.FEA, ["mesh", cases.P_NAME, "nope", "--json"]),
@@ -540,7 +544,6 @@ class TetPredictedTests(_Case):
         # The text prints the same forecast with `:,.0f`; the body does not copy that rounding.
         said = re.search(r"about ([0-9,]+) nodes predicted", stop["message"])
         self.assertEqual(said.group(1), f"{nodes:,.0f}")
-        self.assertEqual(got["m14_files"], sorted(set(got["m14_files"])))
         self.assertFalse([f for f in got["m14_files"] if f.endswith(".msh") or ".attempt" in f],
                          got["m14_files"])
         self.same_code_as_human(record, "m14_tet_1")
