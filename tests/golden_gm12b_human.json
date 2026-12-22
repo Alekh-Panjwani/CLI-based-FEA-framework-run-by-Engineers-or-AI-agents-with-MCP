@@ -1,0 +1,104 @@
+{
+  "captured_at_commit": "4a88400",
+  "cases": {
+    "run_abbreviated_flag": {
+      "argv": [
+        "run",
+        "alpha",
+        "r1",
+        "--js"
+      ],
+      "code": 2,
+      "stderr": "usage: run.py [-h] [--no-vtu] [--verbose] [--no-report]\n              [--accept-resource-risk REASON]\n              project_dir run_name\nrun.py: error: unrecognized arguments: --js\n",
+      "stderr_sha256": "3f5c654d96becf271f7a4358e8b55e80f88af5e5507f2771dd028542c5cbc1bb",
+      "stdout": "\n  $ python run.py <PROJ>/alpha r1 --js\n\n",
+      "stdout_sha256": "8921847189a46280e3095a6d150fc4363fa109fad58f3fe897a8a6470667d7db"
+    },
+    "run_ambiguous_run": {
+      "argv": [
+        "run",
+        "alpha"
+      ],
+      "code": 1,
+      "stderr": "",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "Which run? alpha has: r1, r2\n",
+      "stdout_sha256": "44223faf86dfae84d42e75be292983c4b3251a5fc16eb12e57d242096c55ade8"
+    },
+    "run_bad_flag_value": {
+      "argv": [
+        "run",
+        "alpha",
+        "r1",
+        "--accept-resource-risk",
+        "bogus"
+      ],
+      "code": 2,
+      "stderr": "usage: run.py [-h] [--no-vtu] [--verbose] [--no-report]\n              [--accept-resource-risk REASON]\n              project_dir run_name\nrun.py: error: argument --accept-resource-risk: invalid choice: 'bogus' (choose from memory_budget, node_ceiling)\n",
+      "stderr_sha256": "e783861467b99e0408428678b8a2fdbe71d4f45af49605999cdb4e7391950023",
+      "stdout": "\n  $ python run.py <PROJ>/alpha r1 --accept-resource-risk bogus\n\n",
+      "stdout_sha256": "4a369eb64cb443c534dfc91f8157890aa22bc7fb60cd2e1761430e55cd0cad81"
+    },
+    "run_help": {
+      "argv": [
+        "run",
+        "alpha",
+        "r1",
+        "--help"
+      ],
+      "code": 0,
+      "stderr": "",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "\n  $ python run.py <PROJ>/alpha r1 --help\n\nusage: run.py [-h] [--no-vtu] [--verbose] [--no-report]\n              [--accept-resource-risk REASON]\n              project_dir run_name\n\nRun one FEA analysis end to end.\n\npositional arguments:\n  project_dir           Path to the project directory.\n  run_name              Run subdirectory name, e.g. run_01.\n\noptions:\n  -h, --help            show this help message and exit\n  --no-vtu              Skip the ParaView VTU export.\n  --verbose             Print full detail to the terminal (raw solver output,\n                        Gmsh progress, full warnings and tracebacks) instead\n                        of routing it to the run's own log file only.\n  --no-report           Do not write the HTML report after the run. By default\n                        the report is written (the same one the menu's\n                        'Generate report' makes) WITHOUT opening a browser.\n  --accept-resource-risk REASON\n                        Solve anyway after a resource stop, for THIS run only:\n                        REASON is the stop you accept (memory_budget or\n                        node_ceiling). Risk: the Mac may swap, slow down or\n                        crash. The override is recorded in run_summary.txt and\n                        printed. The RAM minimum, the time limit and the\n                        memory watchdog still apply.\n",
+      "stdout_sha256": "eb45660f2490bbdaf181277e3ed9b8ea757328892c39494ff2d2092fbc91f4dd"
+    },
+    "run_no_mesh": {
+      "argv": [
+        "run",
+        "alpha",
+        "r1"
+      ],
+      "code": 1,
+      "stderr": "\n======================================================================\nPIPELINE ERROR\n======================================================================\nNo mesh has been built for alpha/r1. Build one first via the 'Mesh (Create/Edit)' menu.\n\n",
+      "stderr_sha256": "eca13f3aa5b3693dfa3a28a810be3788e72b22d768ed17e7eff9bfca96d6a382",
+      "stdout": "\n  $ python run.py <PROJ>/alpha r1\n\n",
+      "stdout_sha256": "1fa00357c087fcc080adcda1c5b4649971e88bf33bfe5373953db4acfc5baa37"
+    },
+    "run_no_project": {
+      "argv": [
+        "run"
+      ],
+      "code": 1,
+      "stderr": "",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "Which project? Try:  fea list\n\nfea - FEA pipeline\n\n  fea                          interactive menu, nothing to memorise\n  fea list                     show projects and runs\n  fea new <n> [--step PATH]    create an empty project, ready for a STEP file;\n                               with --step PATH copy that STEP file in, no window\n                               (works under FEA_NO_GUI); nothing is created on a\n                               refusal. Exit 0 = ok, 1 = no name / name unusable\n                               (without --step), 2 = no picker possible (without\n                               --step), 4 = path missing, 5 = not .step/.stp,\n                               6 = path is a folder, 7 = project name exists,\n                               8 = project already has a STEP file, 9 = bad\n                               --step usage, 10 = project name unusable,\n                               11 = copy failed (project made, geometry empty)\n  fea run <project> [run]      solve and validate (the run must already have a\n                               built mesh - use \"fea mesh\" below or the interactive\n                               menu's own \"Mesh (Create/Edit)\" entry to build one)\n  fea view <project> [run]     view geometry, mesh or results\n                               (fea view <project> <run> --tags shows that run's tags)\n  fea tag <project> --run R    click faces and edges in Gmsh to tag run R (a terminal)\n  fea tag <project> --list     list the faces and edges (the coordinate table route);\n                               record with: fea tag <project> --run R --tag NAME=<n>\n  fea untag <project> [NAME] --run R\n                               remove a tag of run R, or list them if no name given\n  fea setup <project> [run]    build a run configuration by answering questions\n  fea setup <project> <run> --config FILE.json\n                               no questions: write the run from a JSON file; every\n                               missing field is listed at once, nothing is defaulted;\n                               its \"tags\" setting gives the run's tags (\"replicate\" or new\n                               ones as entity numbers), so a first run needs no window\n  fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]\n                               headless mesh of a run (sizing procedure, tet by\n                               default); prints one line; exit 3 = resource stop\n  fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes\n  fea check <project> [run]    solver determinism self-test\n  fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run\n                               Summary shows); exit 0 = shown, 1 = none / unknown\n                               run / run not named, 2 = usage\n  fea open-report <project> [run]\n                               open the run's saved HTML report in the browser without\n                               regenerating it; exit 0 = opened, 1 = none / unknown run /\n                               browser did not open (path printed), 2 = usage\n  fea copy-run <project> <source_run> <new_name> [--keep-mesh | --new-mesh]\n               [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]\n               [--nlgeom on|off] [--validation-force VALUE]\n                               copy a run under a new name with the menu's edits as options;\n                               the mesh is kept when the source has one (--new-mesh: none, build\n                               it via Mesh); a refused edit writes nothing. exit 0 = created,\n                               1 = refused / not found, 2 = usage\n  fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]\n               [--nlgeom on|off] [--validation-force VALUE] [--allow-stale-results]\n                               edit a run's values IN PLACE (the menu's Edit run values, same\n                               option grammar as copy-run); VALIDATION is not synced; a run with\n                               results/ needs --allow-stale-results (results then belong to the\n                               OLD values), a run with convergence children is refused; atomic\n                               write, a no-op writes nothing; exit 0 = edited / no change,\n                               1 = refused / not found, 2 = usage\n  fea rename-run <project> <run> <new_name>\n                               rename one run (the run screen's Rename run): moves the run\n                               folder, renames the solver/log/report files inside it (and in\n                               its convergence-study children) that carry the run name, and\n                               updates the study manifest. No prompt. Solver output text and\n                               old written reports keep the old name. A study child is refused\n                               (rename its base run). Exit 0 = renamed, 1 = refused (nothing\n                               changed), 2 = usage\n  fea rename-project <project> <new_name>\n                               rename a whole project (the project screen's Rename project):\n                               the project folder, the solver files of every run (job name\n                               starts with the project name) and PROJECT_NAME in\n                               project_config.py. No prompt. Written reports and solver output\n                               text keep the old name. exit 0 = renamed, 1 = refused (nothing\n                               changed), 2 = usage\n  fea delete-run <project> <run> [--yes]\n                               DELETE one run folder (the menu's Delete a run). Without --yes\n                               it is a dry run: prints the path, file count and size, deletes\n                               nothing; with --yes it deletes. A run with convergence children\n                               is refused (use the menu's Delete study first), so is a runs/\n                               folder that is a symbolic link. exit 0 = deleted / dry run of a\n                               deletable run, 1 = refused / not found / failed, 2 = usage\n  fea delete-study <project> <run> [--yes]\n                               DELETE the convergence study of a run (the menu's Delete study).\n                               A study has no name of its own: it is addressed by its BASE RUN,\n                               and the base run itself is NOT deleted. Without --yes it is a dry\n                               run: prints the folder, file count and size, deletes nothing; with\n                               --yes it deletes the whole studies/convergence folder (manifest,\n                               plots and every size folder, also a failed size kept on disk).\n                               Refused: no manifest (as the menu), a manifest that names anything\n                               but <run>/<size>mm inside the study, a link as the run, studies/ or\n                               studies/convergence, a runs/ folder that is a link. exit 0 =\n                               deleted / dry run, 1 = refused / not found / failed, 2 = usage\n  fea delete-project <project> [--yes] [--confirm-name NAME]\n                               DELETE a WHOLE project folder (the menu's Delete this project;\n                               geometry, tags and every run, no undo). Dry run by default: prints\n                               the path, file / link / folder counts, size, the runs and the\n                               convergence-study size runs inside, deletes nothing. Deleting needs\n                               --yes AND --confirm-name equal to the exact full project name\n                               (the menu's typed-name bar). The name must match the folder\n                               exactly (no prefix or substring), be one plain name that is a\n                               direct child of projects/; a link as projects/ or as the project\n                               folder, and a folder without project_config.py, are refused. A run\n                               in progress cannot be detected (accepted limit). No --json yet\n                               (INCOMPLETE). exit 0 = deleted / dry run, 1 = refused / not found /\n                               failed, 2 = usage\n  fea reaction <project> <run> <TAG> [--about x,y,z] [--json]\n                               force and moment of a tag's reaction in a SOLVED run\n                               (a tag that holds DOFs; RF = the force the support exerts on\n                               the body; the moment is about the tag's bounding-box centre\n                               unless --about is given; exit 0 = ok, 1 = refused, 2 = usage)\n  fea presolve-check <project> <run> [--json]\n                               the pre-solve checks (O3.1) of one run, every failed check with\n                               its id; solves nothing, writes nothing; a pass says only that\n                               mesh, tags, element types and solver were NOT checked (this is\n                               not `fea check`). exit 0 = checks passed, 1 = checks failed,\n                               2 = usage, 3 = config could not be loaded or the project is\n                               unknown / ambiguous / left out, 4 = internal error\n\nAnything after the project and run is passed straight through, so the\nunderlying options still work:\n\n  fea run beam run_01 --verbose\n  fea view le10 run_01 --results --field U\n  fea view le10 run_01 --tags\n\n",
+      "stdout_sha256": "f6d36a733822c29ed7eeb2f9485f4af0884b1a63dba334acb0e14b7217860a44"
+    },
+    "run_unknown_project": {
+      "argv": [
+        "run",
+        "nosuch",
+        "r1"
+      ],
+      "code": 1,
+      "stderr": "No project named 'nosuch'.\nAvailable: alpha\n",
+      "stderr_sha256": "7b0e1adac6a0ac64eb5a414e007d73c7cf55e3b99d4e343e15a50c414891c0d2",
+      "stdout": "",
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "run_unknown_run": {
+      "argv": [
+        "run",
+        "alpha",
+        "nosuch"
+      ],
+      "code": 1,
+      "stderr": "\n======================================================================\nPIPELINE ERROR\n======================================================================\nRun 'nosuch' does not exist as a complete run (no run_config.py in <PROJ>/alpha/runs/nosuch).\nRuns of alpha: r1, r2.\n\n",
+      "stderr_sha256": "74c62cab5b16dccc19aae58a5d2847dd550fb020096ad1e2b14defabc049fc69",
+      "stdout": "\n  $ python run.py <PROJ>/alpha nosuch\n\n",
+      "stdout_sha256": "8f070a3f56d4a41936aaca0b6cb72e09a1e7d576de2a92a277c2237badfedfbf"
+    }
+  },
+  "columns": 80,
+  "python": "3.12.14"
+}
