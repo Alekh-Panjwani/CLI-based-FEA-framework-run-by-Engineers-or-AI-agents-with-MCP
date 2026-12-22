@@ -10,7 +10,7 @@ Direct commands remain available for anyone who prefers them, and are what the
 menu prints as it goes, so the two are always learnable from each other:
 
     fea list [--json]
-    fea run <project> [run]
+    fea run <project> [run] [--json]
     fea view <project> [run]
     fea tag <project>
     fea check <project> [run] [--json]
