@@ -21,6 +21,11 @@ Output: one line, "Mesh: element size <h> mm, <N> nodes, <k> iteration(s).".
 Exit codes: 0 built; 1 refusal or error; 3 stopped by the resource policy
 (a resource stop: too many nodes, too coarse, memory).
 No prompts and no window: usable by an agent.
+
+With the exact word --json among the arguments (started as a process: `fea mesh ... --json` or
+`python -m tools.mesh_cli ... --json`) stdout holds ONE JSON object and nothing else, and the texts
+above go to stderr. The schema is the docstring of core/mesh_json.build_body. The exit codes are
+the same, plus 2 for a command line that was not accepted.
 """
 
 from __future__ import annotations
@@ -50,9 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run(argv: list[str] | None = None) -> int:
-    """Parse, build, print the one-line report; raises on refusal."""
-    args = build_parser().parse_args(argv)
+def check_values(args) -> None:
+    """Refuse flag values that cannot be used (PipelineError); nothing is read or written."""
     if args.size is not None and args.target_nodes is not None:
         raise PipelineError("Give either --size or --target-nodes, not both: --size fixes the element "
                             "size and bypasses the sizing loop that --target-nodes steers.")
@@ -60,26 +64,50 @@ def run(argv: list[str] | None = None) -> int:
         raise PipelineError(f"--target-nodes must be positive, got {args.target_nodes}.")
     if args.size is not None and args.size <= 0:
         raise PipelineError(f"--size must be positive, got {args.size}.")
-    project_dir = args.project_dir
-    if not project_dir.is_dir():
-        raise PipelineError(f"Project directory does not exist: {project_dir}")
 
-    from core import project_files, run_layout
+
+def build_mesh(args, project_dir: Path):
+    """Create the project files that are missing (one line each), then size and build the mesh of
+    the run. Returns the SizingResult; raises ResourceStop or PipelineError."""
+    from core import project_files
     from meshing import mesh_sizing
-    run_layout.require_existing_run(project_dir.resolve(), args.run_name, mesh_sizing.MISSING_RUN_HINT)
     for created in project_files.ensure_project_files(project_dir):
         print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
-    from meshing import mesh_sizing
     if args.hex:
-        result = mesh_sizing.size_hex_mesh(project_dir, args.run_name,
-                                           target_nodes=args.target_nodes, size=args.size)
-    else:
-        result = mesh_sizing.size_tet_mesh(project_dir, args.run_name,
-                                           target_nodes=args.target_nodes, size=args.size)
+        return mesh_sizing.size_hex_mesh(project_dir, args.run_name,
+                                         target_nodes=args.target_nodes, size=args.size)
+    return mesh_sizing.size_tet_mesh(project_dir, args.run_name,
+                                     target_nodes=args.target_nodes, size=args.size)
+
+
+def print_report(result) -> None:
+    """The one-line report and its detail line."""
     print(result.report_line())
     print(f"  {result.mesher} mesh for a {result.kind} run; "
           f"{result.elements_across:.1f} elements across the thinnest dimension "
           f"({result.thinnest:g} mm); stopped because: {result.note}.")
+
+
+def stop_block(exc) -> str:
+    return f"\n{'=' * 70}\nRESOURCE STOP - the mesh was NOT accepted for solving\n{'=' * 70}\n{exc}\n"
+
+
+def error_block(exc) -> str:
+    return f"\n{'=' * 70}\nPIPELINE ERROR\n{'=' * 70}\n{exc}\n"
+
+
+def run(argv: list[str] | None = None) -> int:
+    """Parse, build, print the one-line report; raises on refusal."""
+    args = build_parser().parse_args(argv)
+    check_values(args)
+    project_dir = args.project_dir
+    if not project_dir.is_dir():
+        raise PipelineError(f"Project directory does not exist: {project_dir}")
+
+    from core import run_layout
+    from meshing import mesh_sizing
+    run_layout.require_existing_run(project_dir.resolve(), args.run_name, mesh_sizing.MISSING_RUN_HINT)
+    print_report(build_mesh(args, project_dir))
     return 0
 
 
@@ -88,13 +116,79 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run(argv)
     except ResourceStop as exc:
-        print(f"\n{'=' * 70}\nRESOURCE STOP - the mesh was NOT accepted for solving\n{'=' * 70}\n{exc}\n",
-              file=sys.stderr)
+        print(stop_block(exc), file=sys.stderr)
         return EXIT_CODE_RESOURCE_STOP
     except PipelineError as exc:
-        print(f"\n{'=' * 70}\nPIPELINE ERROR\n{'=' * 70}\n{exc}\n", file=sys.stderr)
+        print(error_block(exc), file=sys.stderr)
         return 1
 
 
+def json_body(argv: list[str]) -> dict:
+    """The body of one `--json` request (argv WITHOUT the word --json), built with
+    core.mesh_json.build_body. Called only by json_process(), after stdout was moved away, so every
+    print below lands on stderr.
+
+    Every status is set from what THIS call established: the parser's answer (usage_error), the
+    folder check (unknown_project), require_existing_run (unknown_run), the exception the sizing
+    call raised (resource_stop, error) or the result it returned (ok). The stop object is a copy of
+    the exception (its reason, text, detail and the attributes before_build / record_written that
+    mesh_sizing sets on it); mesh_state.json is not opened, read or compared here on any path."""
+    from core import json_stdout, mesh_json, run_layout
+
+    build = mesh_json.build_body
+    setup_logging()
+    args, said = json_stdout.parse(build_parser(), argv)
+    if args is None:
+        return build(mesh_json.USAGE_ERROR, 2, said)
+    project_dir = args.project_dir
+    if not project_dir.is_dir():
+        fault = PipelineError(f"Project directory does not exist: {project_dir}")
+        print(error_block(fault), file=sys.stderr)
+        return build(mesh_json.UNKNOWN_PROJECT, 1, str(fault))
+    project = project_dir.resolve().name
+    from meshing import mesh_sizing
+    try:
+        run_dir = run_layout.require_existing_run(project_dir.resolve(), args.run_name,
+                                                  mesh_sizing.MISSING_RUN_HINT)
+    except PipelineError as exc:
+        print(error_block(exc), file=sys.stderr)
+        return build(mesh_json.UNKNOWN_RUN, 1, str(exc), project=project)
+    known = {"project": project, "run": args.run_name, "run_folder": str(run_dir)}
+    try:
+        check_values(args)
+        result = build_mesh(args, project_dir)
+    except ResourceStop as exc:
+        print(stop_block(exc), file=sys.stderr)
+        stop = mesh_json.stop_fields(exc)
+        # The path is built from the layout, and only when the exception says the record of this
+        # stop was stored; the file is not looked at.
+        state = str(run_layout.mesh_state_file(run_dir)) if stop["record_written"] is True else None
+        return build(mesh_json.RESOURCE_STOP, EXIT_CODE_RESOURCE_STOP, stop["message"],
+                     mesh_state_path=state, stop=stop, **known)
+    except PipelineError as exc:
+        print(error_block(exc), file=sys.stderr)
+        return build(mesh_json.ERROR, 1, str(exc), **known)
+    print_report(result)
+    return build(mesh_json.OK, 0, "", mesh_path=str(run_layout.mesh_file(run_dir)),
+                 mesh_state_path=str(run_layout.mesh_state_file(run_dir)),
+                 mesh=mesh_json.mesh_fields(result), **known)
+
+
+def json_process(argv: list[str]) -> int:
+    """The whole `--json` process (core.json_stdout.run_process): ONE JSON object on stdout on every
+    ending, everything else on stderr. Only for the process entry below: it moves descriptor 1 for
+    the rest of the process, so main() and run() called in process never come here."""
+    from core import json_stdout, mesh_json
+
+    return json_stdout.run_process(
+        lambda: json_body(json_stdout.without_flag(argv)),
+        lambda message: mesh_json.build_body(mesh_json.ERROR, 1, message),
+        mesh_json.dumps)
+
+
 if __name__ == "__main__":
+    from core import json_stdout as _json_stdout
+
+    if _json_stdout.requested(sys.argv[1:]):
+        sys.exit(json_process(sys.argv[1:]))
     sys.exit(main())

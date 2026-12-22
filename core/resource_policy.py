@@ -204,6 +204,13 @@ class ResourceStop(PipelineError):
         self.detail = detail or {}
         """Machine-readable numbers of the stop (nodes, estimate_bytes, budget_bytes,
         ram_bytes, ceiling, mesher, kind), used by the menu's question."""
+        self.before_build = None
+        self.record_written = None
+        """Two facts of a MESH request (GM.1.2.e), None = not established. They are set only by
+        meshing.mesh_sizing.size_tet_mesh / size_hex_mesh, on the stop they re-raise:
+        before_build = the stop came before this request's mesh was built; record_written = the
+        record of THIS stop was stored in the run's mesh_state.json (True only after
+        mesh_run_state.set_stop returned in that call). A stop raised anywhere else keeps None."""
 
 
 # --------------------------------------------------------------------------- #

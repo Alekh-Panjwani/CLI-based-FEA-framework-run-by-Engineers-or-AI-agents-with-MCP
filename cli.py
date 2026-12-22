@@ -55,7 +55,7 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import prompts, run_json, run_layout, tagging_json, workspace
+from core import mesh_json, prompts, run_json, run_layout, tagging_json, workspace
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 from tagging import run_record
@@ -286,6 +286,78 @@ def tag_json_command(words: list[str]) -> int:
     return execute_module("tagging.pick", [project_path(project), *remainder, "--json"])
 
 
+def _emit_mesh_json(body: dict) -> int:
+    """Write one `fea mesh ... --json` body in the text form of core/mesh_json.py; returns its exit code."""
+    _write_stdout(mesh_json.dumps(body).encode("ascii"))
+    return body["exit_code"]
+
+
+def _relay_mesh_json(command: list[str], printable: str) -> int:
+    """The safety net of `fea mesh <project> [run] ... --json` (GM.1.2.e): start tools.mesh_cli with
+    its stdout captured (its stderr passes through live) and write ONE JSON object on stdout whatever
+    the child did. No banner is printed.
+
+    When the child's stdout is exactly one body of core/mesh_json.build_body whose exit_code is the
+    child's return code (mesh_json.read_child_body), those bytes are passed on unchanged and that code
+    is returned. Anything else (nothing, stray text, a body that does not match the return code, a
+    child ended by a signal): what the child wrote goes to stderr, and the net writes its own body,
+    ALWAYS status "error" with exit code 1 and child_exit_code = the child's raw return code. The
+    net never writes ok or resource_stop: the return code alone (3, 0) establishes nothing about
+    the mesh, and no file is read here."""
+    done = subprocess.run(command, cwd=str(PROJECT_ROOT), stdout=subprocess.PIPE)
+    data = done.stdout if isinstance(done.stdout, bytes) else b""
+    if mesh_json.read_child_body(data, done.returncode) is not None:
+        _write_stdout(data)
+        return done.returncode
+    if data:
+        sys.stderr.write(data.decode("utf-8", errors="replace"))
+        sys.stderr.flush()
+    # WINDOWS-UNTESTED [W-060]: a negative return code means "ended by that signal" on POSIX only; on Windows a killed child gives a positive code and the message then says "ended with exit code" | RISK: LOW | VERIFY: a Windows run that ends the tools.mesh_cli child of `fea mesh ... --json` must still give ONE body with status error, exit code 1 and the child's raw code in child_exit_code
+    how = (f"was ended by signal {-done.returncode}" if done.returncode < 0
+           else f"ended with exit code {done.returncode}")
+    return _emit_mesh_json(mesh_json.build_body(
+        mesh_json.ERROR, 1,
+        f"tools.mesh_cli {how} without writing exactly one JSON body that matches it "
+        f"(child_exit_code {done.returncode}); this body says nothing about the mesh: the run's "
+        f"mesh may or may not have been replaced. Whatever tools.mesh_cli wrote on stdout was passed "
+        f"to stderr. Command: {printable}",
+        child_exit_code=done.returncode))
+
+
+def mesh_json_command(words: list[str]) -> int:
+    """`fea mesh <project> [run] [flags] --json` (GM.1.2.e): words = what stands after `mesh` with the
+    exact word --json taken out (it may stand anywhere). ONE JSON object on stdout on every path, in
+    the body of core/mesh_json.build_body (command "mesh"), with the exit codes of the form without
+    --json.
+
+    No project word, an unknown project or several matches: status unknown_project, exit 1. No run
+    named and not exactly one run: status ambiguous_run, exit 1. Otherwise tools.mesh_cli is started
+    with --json behind the safety net (execute_module -> _relay_mesh_json)."""
+    build = mesh_json.build_body
+    typed = words[0] if words and not words[0].startswith("-") else ""
+    reason = None if typed else "no project was given. Try:  fea list"
+    project = None
+    if typed:
+        try:
+            project = resolve_project(typed)
+        except SystemExit as exc:
+            reason = str(exc.code)
+    if reason is not None:
+        return _emit_mesh_json(build(mesh_json.UNKNOWN_PROJECT, 1, reason))
+    remainder = words[1:]
+    run = None
+    if remainder and not remainder[0].startswith("-"):
+        run, remainder = remainder[0], remainder[1:]
+    if run is None:
+        runs = list_runs(project)
+        if len(runs) != 1:
+            return _emit_mesh_json(build(
+                mesh_json.AMBIGUOUS_RUN, 1,
+                f"Which run? {project} has: {', '.join(runs) or 'none'}", project=project))
+        run = runs[0]
+    return execute_module("tools.mesh_cli", [project_path(project), run, *remainder, "--json"])
+
+
 def execute_module(module: str, arguments: list[str]) -> int:
     command = [sys.executable, "-m", module, *arguments]
     printable = " ".join(["python", "-m", module, *map(_shown, arguments)])
@@ -294,6 +366,10 @@ def execute_module(module: str, arguments: list[str]) -> int:
     # safety net (_relay_pick_json), as `fea run ... --json` does in execute(). GM.1.2.d.
     if module == "tagging.pick" and "--json" in arguments:
         return _relay_pick_json(command, printable)
+    # `fea mesh ... --json` (tools.mesh_cli with the exact word --json): the same promise and the same
+    # treatment, through _relay_mesh_json. GM.1.2.e. (tools.convergence with --json keeps its banner.)
+    if module == "tools.mesh_cli" and "--json" in arguments:
+        return _relay_mesh_json(command, printable)
     # `fea reaction ... --json` promises PURE JSON on stdout (it is piped into a parser), so this one
     # command prints no banner when --json is given. Every other command keeps its banner as before.
     # `fea presolve-check <unknown project> <run>` hands the resolver's message to the tool with the internal
@@ -4181,6 +4257,13 @@ def main(argv: list[str]) -> int:
         # so the refusals cli.py makes itself are JSON too, and without a list flag the Gmsh click
         # tool is never started. The word --json may stand anywhere after `tag`.
         return tag_json_command([a for a in rest if a != "--json"])
+
+    if command == "mesh" and "--json" in rest:
+        # `fea mesh <project> [run] ... --json` (GM.1.2.e): ONE JSON object on every path, so the
+        # refusals cli.py makes itself (project, "Which run?") are JSON too. The word --json may stand
+        # anywhere after `mesh`: it is taken out before the run name is split off and handed to
+        # tools.mesh_cli again where the child is started.
+        return mesh_json_command([a for a in rest if a != "--json"])
 
     if not rest:
         print(f"Which project? Try:  fea list\n{USAGE}")

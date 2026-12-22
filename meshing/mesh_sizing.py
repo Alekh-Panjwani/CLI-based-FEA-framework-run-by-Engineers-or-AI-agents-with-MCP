@@ -325,6 +325,11 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
              "(every element size, including --size, is checked)"],
             step=policy.STEP_MESH),
         reason="thickness",
+        # The numbers of this stop as computed, for `fea mesh --json` (GM.1.2.e); the text above
+        # and the stop record on disk are unchanged. elements_across is thinnest / size, unrounded.
+        detail={"size": float(size), "thinnest": float(thinnest), "elements_across": float(across),
+                "needed_size": float(needed_size), "needed_nodes": int(needed_nodes),
+                "ceiling": int(ceiling), "kind": kind, "mesher": mesher},
     )
 
 
@@ -388,19 +393,23 @@ RECORDED_RESOURCE_REASONS = ("memory_budget", "node_ceiling")
 
 
 def _record_resource_stop(project_dir: Path, run_name: str, exc: "policy.ResourceStop",
-                          before_build: bool) -> None:
+                          before_build: bool) -> bool:
     """Store a memory_budget / node_ceiling stop (predicted or measured, tet or hex) in the
     run's mesh_state.json, so an older mesh on disk is refused until a later build passes
     (G2.23.2.a, decision D-r-20261217-2152-s06-01). A run with no mesh state has no mesh to
     refuse; for it a stop-only mesh_state.json is created (round 2, decision
     D-r-20261217-2152-s06-04), so `fea run` can quote the stored numbers. before_build says the
     stop came before this request's mesh was built. A failing write is raised, never ignored
-    (hard rule 13)."""
+    (hard rule 13).
+
+    Returns whether the record of this stop was stored: True only after set_stop returned, False
+    for a reason that is not recorded (nothing is written then)."""
     if exc.reason not in RECORDED_RESOURCE_REASONS:
-        return
+        return False
     run_dir = run_layout.require_existing_run(project_dir, run_name, MISSING_RUN_HINT)
     mesh_run_state.set_stop(run_dir, exc.reason, str(exc).split("\n  Exit code 3")[0],
                             before_build=before_build, create=True)
+    return True
 
 
 def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = None,
@@ -458,6 +467,8 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                          "use a coarser element size (`fea mesh --size <larger>`)"],
                         step=policy.STEP_MESH),
                     reason="node_ceiling",
+                    # nodes is the FORECAST as computed (a float, not rounded): no mesh exists.
+                    detail={"mesher": "tet", "kind": kind, "nodes": predicted, "ceiling": ceiling},
                 )
             nodes = build(round(size, 6))
             history = [(1, size, nodes)]
@@ -481,11 +492,17 @@ def size_tet_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                             mesher="tet", thinnest=measure.thinnest, volume=measure.volume,
                             elements_across=measure.thinnest / final_size, history=history, note=note)
     except policy.ResourceStop as exc:
+        # The two facts `fea mesh --json` reports go out ON the exception (GM.1.2.e): they are
+        # known only here, and no reader has to work them out from mesh_state.json afterwards.
+        exc.before_build = not built
+        exc.record_written = False
         if built and exc.reason in ("thickness", "target_unreachable"):
             mesh_run_state.set_stop(gated_run_dir, exc.reason,
                                     str(exc).split("\n  Exit code 3")[0])
+            exc.record_written = True
         else:
-            _record_resource_stop(project_dir, run_name, exc, before_build=not built)
+            exc.record_written = _record_resource_stop(project_dir, run_name, exc,
+                                                       before_build=not built)
         raise
 
 
@@ -566,6 +583,9 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                          "use a coarser element size (`fea mesh --size <larger>`)"],
                         step=policy.STEP_MESH),
                     reason="node_ceiling",
+                    # nodes is the exact count the divisions of this size would give (not built).
+                    detail={"mesher": "hex", "kind": kind, "nodes": int(nodes_for(size)),
+                            "ceiling": ceiling},
                 )
             final_size, history, note = size, [(1, size, nodes_for(size))], "size given by the caller"
         else:
@@ -581,7 +601,10 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                            step=policy.STEP_MESH, size_given=size is not None)
         thickness_stop(measure.volume, thinnest, final_size, kind, "hex")
     except policy.ResourceStop as exc:
-        _record_resource_stop(project_dir, run_name, exc, before_build=True)
+        # A hex stop always comes before the build (GM.1.2.e: the two facts go out on the exception).
+        exc.before_build = True
+        exc.record_written = False
+        exc.record_written = _record_resource_stop(project_dir, run_name, exc, before_build=True)
         raise
 
     stats = build_hex(divisions[0], divisions[1], divisions[2],
