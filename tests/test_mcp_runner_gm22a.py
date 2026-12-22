@@ -245,7 +245,7 @@ class TableN(_Rows):
                 self.assert_error(self.outcome(command, text_of(body), 0), 0)
 
 
-MODULES = ("envelope", "coverage")
+MODULES = ("envelope", "coverage", "names_guard")
 
 
 class TableI(unittest.TestCase):
@@ -286,6 +286,120 @@ class TableI(unittest.TestCase):
                 coverage.load(Path(tmp) / "absent.json")
             extended = dict(json.loads(json.dumps(good)), commands_without_tool={"view": {"excluded": "a window"}})
             self.assertEqual(coverage.load(self._written(tmp, extended)), coverage.load())
+
+
+def _touch_run(project: Path, ref: str) -> Path:
+    """A run-shaped folder (it holds the run configuration file) at the layout's own place."""
+    from core import run_layout
+    folder = run_layout.run_root(project, ref)
+    folder.mkdir(parents=True)
+    run_layout.config_file(folder).write_text("# fake\n", encoding="utf-8")
+    return folder
+
+
+def _touch_project(folder: Path) -> Path:
+    from core import project_files
+    folder.mkdir(parents=True)
+    (folder / project_files.PROJECT_CONFIG_NAME).write_text("# fake\n", encoding="utf-8")
+    return folder
+
+
+def fake_workspace(tmp) -> Path:
+    """A workspace of name-only projects (no geometry): mbeam with runs r1, t2, h1, h2, s1 and the
+    study child r1/5mm; zeta with run x; "mbe" WITHOUT a project configuration; and three links that
+    point outside: project "lnk", run "lnkrun", study child "r1/9mm". <tmp>/wslink links to it."""
+    from core import run_layout
+    base = Path(tmp).resolve()
+    workspace = base / "ws"
+    projects = workspace / "projects"
+    mbeam = _touch_project(projects / "mbeam")
+    zeta = _touch_project(projects / "zeta")
+    (projects / "mbe").mkdir()
+    for ref in ("r1", "t2", "h1", "h2", "s1", "r1/5mm"):
+        _touch_run(mbeam, ref)
+    _touch_run(zeta, "x")
+    outside = base / "outside"
+    _touch_run(_touch_project(outside / "proj"), "r1")
+    os.symlink(outside / "proj", projects / "lnk")
+    for name, link in (("run", run_layout.runs_dir(mbeam) / "lnkrun"),
+                       ("child", run_layout.run_root(mbeam, "r1/9mm"))):
+        (outside / name).mkdir()
+        run_layout.config_file(outside / name).write_text("# fake\n", encoding="utf-8")
+        os.symlink(outside / name, link)
+    os.symlink(workspace, base / "wslink")
+    return workspace
+
+
+G3_WORDS = ("<ABS>", "../mbeam", "a/b", "..", ".", "", "-x", "--json", "zet", "et", "MBEAM", "nosuch", "lnk", "mbe")
+G4_WORDS = ("r1//abs/dir", "r1/../h1", "r1/../../../zeta/runs/x", "..", "", "/abs/run", "-x", "--hex", "nope",
+            "R1", "r1/7mm", "r1/5mm/x", "lnkrun", "r1/9mm")
+
+
+class _Fake(unittest.TestCase):
+    """The name-only workspace, made once per class."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tmp.cleanup)
+        cls.base = Path(cls._tmp.name).resolve()
+        cls.workspace = fake_workspace(cls.base)
+        cls.projects = cls.workspace / "projects"
+        cls.env = {k: v for k, v in os.environ.items() if k != "FEA_WORKSPACE"}
+        cls.env["FEA_WORKSPACE"] = str(cls.workspace)
+
+    def project_word(self, word: str) -> str:
+        return str(self.projects / "mbeam") if word == "<ABS>" else word
+
+
+class TableG(_Fake):
+    def test_g3_the_guard_itself_refuses_every_project_word(self):
+        from mcp_server import names_guard
+        for word in G3_WORDS:
+            with self.subTest(word=word), self.assertRaises(names_guard.Refusal):
+                names_guard.project_folder(self.project_word(word), self.env)
+        for word in (5, None, ["mbeam"], True):
+            with self.subTest(word=word), self.assertRaises(names_guard.Refusal):
+                names_guard.project_folder(word, self.env)
+
+    def test_g3_the_links_and_the_bare_folder_exist_and_only_the_guard_stops_them(self):
+        from core import run_layout
+        from mcp_server import names_guard
+        self.assertEqual(names_guard.listed_projects(self.projects), ["lnk", "mbeam", "zeta"])
+        self.assertTrue((self.projects / "mbe").is_dir())
+        mbeam = self.projects / "mbeam"
+        self.assertIn("lnkrun", run_layout.list_runs(mbeam))
+        self.assertEqual(run_layout.study_sizes(run_layout.run_root(mbeam, "r1")), ["5mm", "9mm"])
+
+    def test_g4_the_guard_itself_refuses_every_run_word(self):
+        from mcp_server import names_guard
+        mbeam = names_guard.project_folder("mbeam", self.env)
+        for word in G4_WORDS + (7, None):
+            with self.subTest(word=word), self.assertRaises(names_guard.Refusal):
+                names_guard.run_folder(mbeam, word)
+
+    def test_g5_the_guard_itself_accepts_listed_names(self):
+        from core import run_layout
+        from mcp_server import names_guard
+        mbeam = names_guard.project_folder("mbeam", self.env)
+        self.assertEqual(mbeam, self.projects / "mbeam")
+        for ref in ("r1", "t2", "h1", "h2", "s1", "r1/5mm"):
+            self.assertEqual(names_guard.run_folder(mbeam, ref), run_layout.run_root(mbeam, ref))
+        linked = dict(self.env, FEA_WORKSPACE=str(self.base / "wslink"))
+        through_link = names_guard.project_folder("mbeam", linked)
+        self.assertEqual(through_link, self.base / "wslink" / "projects" / "mbeam")
+        self.assertEqual(names_guard.run_folder(through_link, "r1/5mm"), run_layout.run_root(through_link, "r1/5mm"))
+
+    def test_g6_the_guard_itself_refuses_a_relative_or_empty_workspace(self):
+        from mcp_server import names_guard
+        (self.base / "noprojects").mkdir(exist_ok=True)
+        for value in ("rel/ws", str(self.base / "noprojects"), str(self.base / "absent")):
+            env = dict(self.env, FEA_WORKSPACE=value)
+            with self.subTest(value=value):
+                with self.assertRaises(names_guard.Refusal):
+                    names_guard.workspace_folder(env)
+                with self.assertRaises(names_guard.Refusal):
+                    names_guard.project_folder("mbeam", env)
 
 
 if __name__ == "__main__":
