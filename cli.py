@@ -211,6 +211,7 @@ def _relay_run_json(command: list[str], printable: str) -> int:
     if data:
         sys.stderr.write(data.decode("utf-8", errors="replace"))
         sys.stderr.flush()
+    # WINDOWS-UNTESTED [W-056]: a negative return code means "ended by that signal" on POSIX only; on Windows a killed child gives a positive code and the message then says "ended with exit code" | RISK: LOW | VERIFY: a Windows run that ends the run.py child of `fea run ... --json` must still give ONE body with status error, exit code 1 and the child's raw code in child_exit_code
     how = (f"was ended by signal {-done.returncode}" if done.returncode < 0
            else f"ended with exit code {done.returncode}")
     return _emit_run_json(run_json.build_body(

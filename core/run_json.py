@@ -34,11 +34,12 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                check_id: str | None = None, child_exit_code: int | None = None) -> dict:
     """The body of `fea run <project> [run] --json` for one outcome. This docstring is the schema.
 
-    `fea run <project> [run] --json` (also `python run.py <project_dir> <run> --json`) writes exactly
-    ONE JSON object and one newline to stdout and nothing else. All human text (progress, banners,
-    the stop or error block) goes to stderr, unchanged. The word --json may stand anywhere after
-    `run`; only the exact word selects it. The command is NOT read-only: it solves and writes into
-    the run folder.
+    `fea run <project> [run] --json` (also `python run.py <project_dir> <run> --json`) writes ONE
+    JSON object and one newline to stdout and nothing else, on every ending that has a status word
+    below; the endings with NO body are listed further down. The human text of run.py (progress,
+    banners, the stop or error block) goes to stderr, unchanged. The word --json may stand anywhere
+    after `run`; only the exact word selects it. The command is NOT read-only: it solves and writes
+    into the run folder.
 
     Keys on EVERY body
         command        "run"
@@ -79,11 +80,35 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         check_id            with error, only when a named pre-solve check refused the run
         child_exit_code     with error, only in a body written by the safety net in cli.py: run.py
                             did not deliver one body that matches its exit code; this is its raw
-                            return code (negative = ended by that signal). Such a body says nothing
+                            return code (negative = ended by that signal, on POSIX only; Windows
+                            reports a killed process with a positive code). Such a body says nothing
                             about the run.
 
     No result numbers are in the body (they stay in the run folder). The text form (dumps) is strict
     JSON, ASCII only.
+
+    No body is written (stdout is then NOT one JSON object) when
+        - the command is interrupted (Ctrl-C): cli.py prints an empty line on stdout, exit code 130;
+        - FEA_WORKSPACE is set to a path that is not absolute: cli.py ends while it starts, with a
+          text on stderr, exit code 1, stdout empty;
+        - the `fea` wrapper finds no virtual environment: a text on stderr, exit code 1, stdout empty;
+        - run.py is started directly (not through `fea`) and ends outside its own handlers (an
+          interrupt, a failure while the program is loaded): no net stands around it then.
+    So a reader first checks that stdout is one JSON object and takes anything else as a failure of
+    the command, whatever the exit code.
+
+    What a body does NOT say
+        - Status ok says nothing about the HTML report. A report that could not be written leaves
+          status ok, exit code 0 and an empty message; the note "HTML report NOT written: ..." is
+          the last line of the run_summary.txt at summary_path.
+        - The refusals cli.py makes itself, before run.py is started (unknown_project,
+          ambiguous_run), put NO human text on stderr: their text is in message only. With --json
+          the line `$ python run.py ...` that the human command prints first is not printed at all.
+        - Read the summary of THIS command only at the body's summary_path. When summary_path is
+          null, a run_summary.txt on disk in the run folder is not this command's: it can be the
+          record of an earlier run and still say "COMPLETED - result trusted" (also after a body
+          from the net, for example when run.py was killed). `fea summary <project> <run> --json`
+          returns the file on disk, whichever command wrote it.
 
     Raises ValueError for anything outside the schema: an unknown status word, an exit code that does
     not belong to the status, a message with ok or none without it, an extra key with the wrong status

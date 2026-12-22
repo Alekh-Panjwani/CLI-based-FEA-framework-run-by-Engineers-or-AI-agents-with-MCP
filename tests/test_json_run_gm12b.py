@@ -201,6 +201,11 @@ class BodyFunctionTests(unittest.TestCase):
         self.assertIn("build_body()", run_json.__doc__)
         for word in ("untrusted_reasons", "summary_path", "ambiguous_run"):
             self.assertNotIn(word, run_json.__doc__)
+        # the limits stand there too: the endings with no body, and what a body does not say
+        for limit in ("No body is written", "Ctrl-C", "FEA_WORKSPACE", "virtual environment",
+                      "says nothing about the HTML report", "POSIX only",
+                      "Read the summary of THIS command only at the body's summary_path"):
+            self.assertIn(limit, doc)
 
     def test_every_status_gives_the_whole_key_set(self):
         extra = {"untrusted": dict(untrusted_reasons=["r"]), "resource_stop": dict(stop_reason="node_ceiling")}
@@ -825,6 +830,22 @@ class RealProcessTests(unittest.TestCase):
     def test_u15_a_typed_prefix_gives_the_full_project_name(self):
         done, body, err = self.fea_json("beamc", "nomesh", "--json")
         self.assertEqual((body["status"], body["project"], body["run"]), ("error", "beamcopy", "nomesh"))
+
+    def test_status_ok_says_nothing_about_a_report_that_was_not_written(self):
+        # The report is asked for (the default) but its input, the VTU, is switched off: no report.
+        done, body, err = self.fea_json("beamcopy", "human", "--json", "--no-vtu")
+        self.assertEqual((body["status"], done.returncode, body["message"]), ("ok", 0, ""))
+        self.assert_started(body, "human")
+        self.assertFalse(run_layout.report_file(self.run_dir("human"), "human").exists())
+        last = Path(body["summary_path"]).read_text(encoding="utf-8").splitlines()[-1]
+        self.assertTrue(last.startswith("HTML report NOT written: "), last)
+
+    def test_a_workspace_that_is_not_absolute_ends_cli_with_no_body(self):
+        """One of the endings with NO body named in the schema: stdout is empty, the text is on stderr."""
+        done = cases.fea(self.workspace, ["run", "beamcopy", "nomesh", "--json"],
+                         extra_env={"FEA_WORKSPACE": "not/absolute"})
+        self.assertEqual((done.returncode, done.stdout), (1, b""))
+        self.assertIn("FEA_WORKSPACE must be an absolute path", done.stderr.decode("utf-8"))
 
     def test_without_json_a_solved_run_still_prints_on_stdout(self):
         done = cases.fea(self.workspace, ["run", "beamcopy", "human", "--no-report", "--no-vtu"])
