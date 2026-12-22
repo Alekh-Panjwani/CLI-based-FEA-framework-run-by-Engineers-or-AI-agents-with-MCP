@@ -152,7 +152,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                            stop text still prints the tet number on hex: a known defect, queued),
                            ceiling, kind, mesher. The words "elements across" in the text of a hex
                            stop are the ratio thinnest / size, not a count of elements of a hex
-                           mesh (a hex mesh has 4 or more across each side of the cross-section)
+                           mesh (the hex mesh THIS command builds has 4 or more elements across each
+                           side of the cross-section)
                          - node_ceiling, predicted, tet (--size refused before any build): mesher,
                            kind, ceiling, nodes. Here nodes is a FORECAST from the volume and the
                            size (volume x C^3 / size^3), a number with decimals; no mesh exists
