@@ -756,5 +756,203 @@ class TableP(_Fake):
         self.assertEqual(_gone_within(pids, 5), [])
 
 
+def _close(value, expected, relative=1e-6) -> bool:
+    return abs(value - expected) <= relative * abs(expected)
+
+
+class TableR(_Rows):
+    """The REAL pipeline (the shipped cli.py and tagging.resolve of this tree), tet AND hex, no solve.
+    Parity: the envelope's data against the body of the direct command on the same workspace."""
+
+    TWIN_KEYS = ("run", "run_folder", "mesh_path", "mesh_state_path")
+    RUNS = ("r1", "r1twin", "t2", "t2twin", "h1", "h1twin", "h2", "h2twin", "s1")
+
+    @classmethod
+    def setUpClass(cls):
+        from tests import _gm12d_cases
+        from tests import _project_builder as beam
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tmp.cleanup)
+        cls.workspace = _gm12d_cases.new_workspace(cls._tmp.name)
+        cls.projects = cls.workspace / "projects"
+        cls.mbeam = beam.make_project(cls.projects, "mbeam")
+        for run in cls.RUNS + ("r1/5mm",):
+            beam.write_run(cls.mbeam, run)
+        beam.make_project(cls.projects, "zeta")
+        cls.empty = Path(cls._tmp.name).resolve() / "empty" / "ws"
+        (cls.empty / "projects").mkdir(parents=True)
+        cls.env = {k: v for k, v in os.environ.items() if k != "FEA_WORKSPACE"}
+        cls.env["FEA_WORKSPACE"] = str(cls.workspace)
+
+    def through(self, command, params, status, code, env=None):
+        """The envelope of the real command through the runner, and the argv it started."""
+        real_popen = subprocess.Popen
+        launches = []
+
+        def spy(*args, **kwargs):
+            launches.append(args[0])
+            return real_popen(*args, **kwargs)
+
+        with mock.patch.object(runner.subprocess, "Popen", spy):
+            result = runner.run_command(command, params, environ=self.env if env is None else env)
+        self.check_shape(result)
+        self.assertEqual((result["status"], result["exit_code"]), (status, code),
+                         result["summary"] + "\n" + result["stdout_tail"][-1500:])
+        self.assertEqual(len(launches), 1)
+        return result, launches[0]
+
+    def direct(self, words, module=None, env=None):
+        """(exit code, body) of the direct command: no runner, no envelope."""
+        environ = dict(self.env if env is None else env, FEA_NO_GUI="1", PYTHONIOENCODING="utf-8")
+        head = [sys.executable, "-m", module] if module else [sys.executable, str(ROOT / "cli.py")]
+        done = subprocess.run([*head, *words], cwd=str(ROOT), env=environ, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=1800)
+        return done.returncode, json.loads(done.stdout.decode("utf-8"))
+
+    def assert_same(self, result, words, module=None, env=None):
+        code, body = self.direct(words, module=module, env=env)
+        self.assertEqual(result["exit_code"], code)
+        self.assertEqual(result["data"], body)
+
+    def assert_twin(self, result, words, run, twin):
+        """Parity of a building command: the direct command on a twin run made alike; every key
+        except TWIN_KEYS, texts after the twin's name is replaced by the run's."""
+        code, body = self.direct(words)
+        self.assertEqual(result["exit_code"], code)
+        data = result["data"]
+        self.assertEqual(sorted(data), sorted(body))
+        self.assertEqual((data["run"], body["run"]), (run, twin))
+        renamed = json.loads(json.dumps(body).replace(twin, run))
+        for key in data:
+            if key not in self.TWIN_KEYS:
+                self.assertEqual(data[key], renamed[key], key)
+
+    def test_r1_tet_mesh_is_ok_with_the_files_node_count(self):
+        from tests._gm12e_cases import read_msh, solid_elements
+        result, argv = self.through("mesh", {"project": "mbeam", "run": "r1", "size": 10}, "ok", 0)
+        data = result["data"]
+        read = read_msh(Path(data["mesh_path"]))
+        self.assertEqual(data["nodes"], read["nodes"])
+        self.assertEqual(data["mesher"], "tet")
+        self.assertIsNone(data["divisions"])
+        self.assertTrue(_close(data["elements_across"], 2.0), data["elements_across"])
+        self.assertEqual(list(solid_elements(read)), [11])
+        self.assertEqual(result["paths"], {key: data[key] for key in ("run_folder", "mesh_path", "mesh_state_path")})
+        self.assertEqual(argv[2:], ["mesh", "mbeam", "r1", "--size", "10", "--json"])
+        self.assert_twin(result, ["mesh", "mbeam", "r1twin", "--size", "10", "--json"], "r1", "r1twin")
+
+    def test_r2_hex_mesh_is_ok_with_the_brick_formula_and_the_files_node_count(self):
+        from tests._gm12e_cases import read_msh, solid_elements
+        result, argv = self.through("mesh", {"project": "mbeam", "run": "h1", "hex": True, "size": 10}, "ok", 0)
+        data = result["data"]
+        self.assertEqual(data["mesher"], "hex")
+        a, b, c = data["divisions"]
+        self.assertGreaterEqual(b, 4)
+        self.assertGreaterEqual(c, 4)
+        formula = ((a + 1) * (b + 1) * (c + 1) + a * (b + 1) * (c + 1) + (a + 1) * b * (c + 1)
+                   + (a + 1) * (b + 1) * c)
+        read = read_msh(Path(data["mesh_path"]))
+        self.assertEqual(data["nodes"], formula)
+        self.assertEqual(data["nodes"], read["nodes"])
+        self.assertEqual(solid_elements(read), {17: a * b * c})
+        self.assertEqual(argv[2:], ["mesh", "mbeam", "h1", "--hex", "--size", "10", "--json"])
+        self.assert_twin(result, ["mesh", "mbeam", "h1twin", "--hex", "--size", "10", "--json"], "h1", "h1twin")
+
+    def test_r3_tet_thickness_stop_is_resource_stop(self):
+        result, _ = self.through("mesh", {"project": "mbeam", "run": "t2", "size": 15}, "resource_stop", 3)
+        data = result["data"]
+        self.assertFalse(result["ok"])
+        self.assertIn("do not retry", result["next"].lower())
+        self.assertEqual((data["status"], data["stop_reason"]), ("resource_stop", "thickness"))
+        self.assertIs(data["stop"]["before_build"], False)
+        self.assertTrue(_close(data["stop"]["detail"]["elements_across"], 20 / 15), data["stop"]["detail"])
+        self.assertTrue(_close(data["stop"]["detail"]["needed_size"], 10, 1e-5), data["stop"]["detail"])
+        self.assert_twin(result, ["mesh", "mbeam", "t2twin", "--size", "15", "--json"], "t2", "t2twin")
+
+    def test_r4_hex_node_ceiling_stop_is_resource_stop_and_builds_nothing(self):
+        result, _ = self.through("mesh", {"project": "mbeam", "run": "h2", "hex": True, "size": 1},
+                                 "resource_stop", 3)
+        data = result["data"]
+        self.assertFalse(result["ok"])
+        self.assertIn("do not retry", result["next"].lower())
+        self.assertEqual(data["stop_reason"], "node_ceiling")
+        self.assertIs(data["stop"]["before_build"], True)
+        self.assertIsNone(data["mesh_path"])
+        self.assertNotIn("mesh_path", result["paths"])
+        self.assertGreater(data["stop"]["detail"]["nodes"], data["stop"]["detail"]["ceiling"])
+        self.assert_twin(result, ["mesh", "mbeam", "h2twin", "--hex", "--size", "1", "--json"], "h2", "h2twin")
+
+    def test_r5_tag_lists_six_faces_and_twelve_edges(self):
+        result, _ = self.through("tag", {"project": "mbeam"}, "ok", 0)
+        data = result["data"]
+        sizes = sorted(face["size"] for face in data["faces"])
+        self.assertEqual(len(sizes), 6)
+        self.assertTrue(all(_close(got, want) for got, want in zip(sizes, [400, 400, 8000, 8000, 8000, 8000])), sizes)
+        self.assertIsNone(data["edges"])
+        self.assert_same(result, ["tag", "mbeam", "--list", "--json"])
+        result, _ = self.through("tag", {"project": "mbeam", "list_edges": True}, "ok", 0)
+        lengths = sorted(edge["size"] for edge in result["data"]["edges"])
+        self.assertEqual(len(lengths), 12)
+        self.assertTrue(all(_close(got, want) for got, want in zip(lengths, [20] * 8 + [400] * 4)), lengths)
+        self.assert_same(result, ["tag", "mbeam", "--list", "--list-edges", "--json"])
+
+    def test_r6_list_and_summary(self):
+        result, _ = self.through("list", {}, "ok", 0)
+        listed = {project["name"]: [run["name"] for run in project["runs"]] for project in result["data"]["projects"]}
+        self.assertEqual(listed, {"mbeam": sorted(self.RUNS), "zeta": []})
+        self.assertEqual(sorted(listed), sorted(p.name for p in self.projects.iterdir()))
+        self.assertEqual(result["paths"], {"projects_dir": str(self.projects)})
+        self.assert_same(result, ["list", "--json"])
+        empty = dict(self.env, FEA_WORKSPACE=str(self.empty))
+        result, _ = self.through("list", {}, "error", 1, env=empty)
+        self.assertEqual(result["data"]["status"], "no_projects")
+        self.assert_same(result, ["list", "--json"], env=empty)
+        result, _ = self.through("summary", {"project": "mbeam", "run": "s1"}, "error", 1)
+        self.assertEqual(result["data"]["status"], "no_summary")
+        self.assert_same(result, ["summary", "mbeam", "s1", "--json"])
+        text = "Summary of s1: \u00e9tat \u2013 not a real run\n"
+        target = Path(result["data"]["summary_path"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(text.encode("utf-8"))
+        result, _ = self.through("summary", {"project": "mbeam", "run": "s1"}, "ok", 0)
+        self.assertEqual(result["data"]["summary_text"], text)
+        self.assertEqual(result["paths"], {"summary_path": str(target)})
+        self.assert_same(result, ["summary", "mbeam", "s1", "--json"])
+
+    def test_r7_resolve_one_several_and_no_face(self):
+        rows = (({"normal": [1, 0, 0], "tolerance_deg": 1, "size_max": 500}, "ok", 0, "ok"),
+                ({"size_min": 7000}, "error", 1, "ambiguous"),
+                ({"size_min": 9000}, "error", 1, "no_match"))
+        for criteria, status, code, word in rows:
+            with self.subTest(criteria=criteria):
+                result, argv = self.through("tagging.resolve",
+                                            {"project": "mbeam", "dim": "face", "criteria": criteria}, status, code)
+                data = result["data"]
+                self.assertEqual((data["status"], data["checked"]), (word, 6))
+                if word == "ok":
+                    self.assertTrue(_close(data["match"]["size"], 400), data["match"])
+                self.assertEqual(len(data["candidates"]), {"ok": 1, "ambiguous": 4, "no_match": 0}[word])
+                self.assertEqual(argv[1:4], ["-m", "tagging.resolve", str(self.mbeam)])
+                self.assert_same(result, [str(self.mbeam), "--dim", "face", "--criteria", json.dumps(criteria),
+                                          "--json"], module="tagging.resolve")
+
+    def test_r8_reaction_with_a_negative_reference_point_reaches_the_probe(self):
+        params = {"project": "mbeam", "run": "s1", "tag": "FIXED_END", "about": [-1, 0, 0]}
+        result, argv = self.through("reaction", params, "error", 1)
+        self.assertEqual((result["data"]["status"], result["data"]["reason"]), ("refused", "no_results"))
+        self.assertEqual(argv[2:], ["reaction", "mbeam", "s1", "FIXED_END", "--about=-1.0,0.0,0.0", "--json"])
+        self.assert_same(result, argv[2:])
+
+    def test_r9_presolve_check_on_a_tet_and_a_hex_run(self):
+        for run in ("r1", "h1"):
+            with self.subTest(run=run):
+                result = runner.run_command("presolve-check", {"project": "mbeam", "run": run}, environ=self.env)
+                self.check_shape(result)
+                word = result["data"]["status"]
+                code, status = A_ROWS["presolve-check"][1][word]
+                self.assertEqual((result["status"], result["exit_code"]), (status, code), result["summary"])
+                self.assert_same(result, ["presolve-check", "mbeam", run, "--json"])
+
+
 if __name__ == "__main__":
     unittest.main()
