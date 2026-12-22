@@ -55,7 +55,7 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import prompts, run_layout, workspace
+from core import prompts, run_json, run_layout, workspace
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 from tagging import run_record
@@ -161,11 +161,64 @@ def _shown(argument: str) -> str:
 
 
 def execute(script: str, arguments: list[str]) -> int:
-    """Run one of the pipeline scripts, echoing the equivalent command first."""
+    """Run one of the pipeline scripts, echoing the equivalent command first.
+
+    `fea run ... --json` (run.py with the exact word --json among its arguments) promises ONE JSON
+    object on stdout: for that one case no banner is printed and the child's stdout goes through the
+    safety net (_relay_run_json). Every other call keeps its banner and its inherited stdout."""
     command = [sys.executable, str(PROJECT_ROOT / script), *arguments]
     printable = " ".join(["python", script, *map(_shown, arguments)])
+    if script == "run.py" and "--json" in arguments:
+        return _relay_run_json(command, printable)
     print(f"\n  $ {printable}\n", flush=True)  # flushed: the child's output must not come first
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
+
+
+def _write_stdout(data: bytes) -> None:
+    """Bytes to stdout exactly as given (no newline translation). A stdout that is text only (a test
+    double) gets the decoded text."""
+    sys.stdout.flush()
+    raw = getattr(sys.stdout, "buffer", None)
+    if raw is None:
+        sys.stdout.write(data.decode("utf-8"))
+    else:
+        raw.write(data)
+    sys.stdout.flush()
+
+
+def _emit_run_json(body: dict) -> int:
+    """Write one `fea run --json` body in the text form of core/run_json.py; returns its exit code."""
+    _write_stdout(run_json.dumps(body).encode("ascii"))
+    return body["exit_code"]
+
+
+def _relay_run_json(command: list[str], printable: str) -> int:
+    """The safety net of `fea run ... --json` (GM.1.2.b): start run.py with its stdout captured (its
+    stderr passes through live) and write ONE JSON object on stdout whatever the child did.
+
+    When the child's stdout is exactly one body of core/run_json.py whose exit_code is the child's
+    return code (run_json.read_child_body), those bytes are passed on unchanged and that code is
+    returned. Anything else (nothing, stray text, a body that does not match the return code, a child
+    ended by a signal): what the child wrote goes to stderr, and the net writes its own body, which is
+    ALWAYS status "error" with exit code 1 and child_exit_code = the child's raw return code
+    (negative = ended by that signal). The net never writes ok, untrusted or resource_stop, and it
+    names no project or run: it only knows that run.py did not deliver."""
+    done = subprocess.run(command, cwd=str(PROJECT_ROOT), stdout=subprocess.PIPE)
+    data = done.stdout if isinstance(done.stdout, bytes) else b""
+    if run_json.read_child_body(data, done.returncode) is not None:
+        _write_stdout(data)
+        return done.returncode
+    if data:
+        sys.stderr.write(data.decode("utf-8", errors="replace"))
+        sys.stderr.flush()
+    how = (f"was ended by signal {-done.returncode}" if done.returncode < 0
+           else f"ended with exit code {done.returncode}")
+    return _emit_run_json(run_json.build_body(
+        run_json.ERROR, 1,
+        f"run.py {how} without writing exactly one JSON body that matches it "
+        f"(child_exit_code {done.returncode}); this body says nothing about the run. "
+        f"Whatever run.py wrote on stdout was passed to stderr. Command: {printable}",
+        child_exit_code=done.returncode))
 
 
 def execute_module(module: str, arguments: list[str]) -> int:
@@ -307,7 +360,11 @@ def list_json() -> tuple[dict, int]:
 
 
 def _json_refusal(command: str, status: str, code: int, message: str, **fields) -> int:
-    """One JSON error object for the --json form of summary / check; returns the exit code."""
+    """One JSON error object for the --json form of summary / check / run; returns the exit code.
+    A `run` refusal is built by the one body function of core/run_json.py (its keys, not the
+    summary / check ones)."""
+    if command == "run":
+        return _emit_run_json(run_json.build_body(status, code, message, **fields))
     body = {"command": command, "status": status, "exit_code": code, "project": None, "run": None}
     if command == "summary":
         body["read_only"] = True
@@ -3941,6 +3998,7 @@ def main(argv: list[str]) -> int:
     command = argv[0].lower()
     rest = argv[1:]
     json_summary = False
+    json_run = False
 
     if command in ("-h", "--help", "help"):
         print(USAGE)
@@ -4026,13 +4084,18 @@ def main(argv: list[str]) -> int:
                                   [Path(typed).name, typed_run, "--project-error", reason,
                                    *(["--json"] if "--json" in rest else [])])
 
-    if command in ("summary", "check") and "--json" in rest:
+    if command in ("summary", "check", "run") and "--json" in rest:
         # --json promises ONE JSON object on every path, so an unknown / ambiguous / missing project
         # is reported here as JSON (resolve_project's SystemExit text would leave stdout empty).
         # For summary the word --json may stand anywhere (it takes no other option).
+        # For run it may stand anywhere too (GM.1.2.b): it is taken out here, before the run name is
+        # split off, and handed to run.py again where the child is started.
         if command == "summary":
             rest = [a for a in rest if a != "--json"]
             json_summary = True
+        if command == "run":
+            rest = [a for a in rest if a != "--json"]
+            json_run = True
         typed = rest[0] if rest and not rest[0].startswith("-") else ""
         reason = "no project was given. Try:  fea list" if not typed else None
         if typed:
@@ -4096,10 +4159,15 @@ def main(argv: list[str]) -> int:
         if run is None:
             runs = list_runs(project)
             if len(runs) != 1:
+                if json_run:
+                    return _json_refusal("run", "ambiguous_run", 1,
+                                         f"Which run? {project} has: {', '.join(runs) or 'none'}",
+                                         project=project)
                 print(f"Which run? {project} has: {', '.join(runs) or 'none'}")
                 return 1
             run = runs[0]
-        return execute("run.py", [project_path(project), run, *remainder])
+        return execute("run.py", [project_path(project), run, *remainder,
+                                  *(["--json"] if json_run else [])])
 
     if command == "view":
         arguments = [project_path(project)]
