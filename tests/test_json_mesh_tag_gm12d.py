@@ -10,7 +10,10 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -252,6 +255,17 @@ class PickJsonTests(_Case):
                 self.assertIn("nosuch", body["error"])
                 self.assertIsNone(body["project_dir"])
                 self.same_exit_without_json(door, words)
+        body = self.pick(run(cases.FEA, ["tag", "--list", "--json"]), "unknown_project")
+        self.assertIn("no project was given", body["error"])
+
+    def test_help_with_json_is_usage_error_with_the_help_on_stderr(self):
+        done = run(cases.PICK, ["--help", "--json"])
+        self.pick(done, "usage_error")
+        self.assertIn(b"usage: ", done.stderr)
+        self.assertNotIn(b"--json", done.stderr.split(b"\n\n")[0])     # not in the usage line
+        done = run(cases.RESOLVE, ["--help", "--json"])
+        self.resolve(done, "usage_error")
+        self.assertIn(b"usage: ", done.stderr)
 
     def test_t4_no_step_file_is_error_and_an_unknown_flag_is_usage_error(self):
         body = self.pick(run(cases.PICK, ["<Q>", "--list", "--json"]), "error")
@@ -356,6 +370,54 @@ class PickNetTests(unittest.TestCase):
                 self.assertIsNone(body["faces"])
                 self.assertEqual(body["error"], body["message"])
                 self.assertEqual(err, stdout.decode("ascii"))
+
+
+class ProcessHelperTests(unittest.TestCase):
+    """core/json_stdout.run_process in a REAL process with a stand-in body builder: whatever the
+    process writes to descriptor 1 lands on stderr, and every ending is one status-error body."""
+
+    HEAD = ("import os, sys\n"
+            "from core import json_stdout, tagging_json as tj\n"
+            "err = lambda m: tj.build_pick_body('error', 1, m)\n"
+            "bad = {'tag': 1, 'centroid': [float('nan'), 0.0, 0.0], 'size': 1.0, 'direction': [1.0, 0.0, 0.0]}\n")
+
+    def child(self, make_body: str):
+        code = self.HEAD + make_body + "\nsys.exit(json_stdout.run_process(make, err, tj.dumps))\n"
+        env = dict(os.environ, FEA_NO_GUI="1", PYTHONDONTWRITEBYTECODE="1")
+        done = subprocess.run([sys.executable, "-c", code], cwd=str(cases.ROOT), env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        text = done.stdout.decode("utf-8")
+        body = json.loads(text)
+        self.assertEqual(text, json.dumps(body, indent=2) + "\n")
+        self.assertEqual(set(body), PICK_KEYS)
+        self.assertEqual(body["exit_code"], done.returncode)
+        return body, done.stderr.decode("utf-8")
+
+    def test_python_and_descriptor_level_text_goes_to_stderr(self):
+        body, err = self.child(
+            "def make():\n"
+            "    print('python text')\n"
+            "    sys.stdout.flush()\n"
+            "    os.write(1, b'descriptor text\\n')\n"
+            "    return err('refused')\n")
+        self.assertEqual((body["status"], body["exit_code"], body["message"]), ("error", 1, "refused"))
+        self.assertIn("python text", err)
+        self.assertIn("descriptor text", err)
+
+    def test_an_unforeseen_failure_is_one_error_body_and_a_traceback_on_stderr(self):
+        body, err = self.child("def make():\n    return 1 / 0\n")
+        self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
+        self.assertIn("INTERNAL ERROR", body["message"])
+        self.assertIn("ZeroDivisionError", body["message"])
+        self.assertIn("Traceback", err)
+
+    def test_a_number_that_is_not_finite_ends_as_status_error(self):
+        body, _ = self.child(
+            "def make():\n"
+            "    return tj.build_pick_body('ok', 0, '', project_dir='/p', geometry_file='g.step', faces=[bad])\n")
+        self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
+        self.assertIn("not finite", body["message"])
+        self.assertIsNone(body["faces"])
 
 
 class ResolveJsonTests(_Case):
