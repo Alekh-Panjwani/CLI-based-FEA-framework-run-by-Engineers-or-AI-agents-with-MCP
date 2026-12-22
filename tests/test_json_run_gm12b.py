@@ -568,6 +568,13 @@ class RunRecordTests(unittest.TestCase):
         words = body["message"]
         body, _ = self.body(self.argv(), run=mock.Mock(side_effect=PipelineError(words)))
         self.assertEqual((body["status"], body["message"]), ("error", words))
+        # a project folder that is not there is not an unknown RUN of a project: no project is named
+        missing = self.project.parent / "nosuchfolder"
+        body, err = self.body([str(missing), "r1", "--json"])
+        self.assertEqual((body["status"], body["exit_code"], body["project"], body["run"]),
+                         ("unknown_project", 1, None, None))
+        self.assertIn("PIPELINE ERROR", err)
+        self.assertFalse(missing.exists())
 
     def test_an_unexpected_exception_is_an_error_body(self):
         body, err = self.body(self.argv(), run=mock.Mock(side_effect=RuntimeError("boom")))
@@ -745,6 +752,28 @@ class RealProcessTests(unittest.TestCase):
         check_schema(self, body, direct.returncode)
         _, through_cli, _ = self.fea_json("beamcopy", "nomesh", "--json")
         self.assertEqual(body, through_cli)
+
+    def test_run_py_started_directly_on_a_folder_that_is_not_there_is_unknown_project(self):
+        missing = self.workspace / "projects" / "nosuchfolder"
+
+        def direct(*flags):
+            return subprocess.run([sys.executable, str(ROOT / "run.py"), str(missing), "r1", *flags],
+                                  cwd=str(ROOT), stdin=subprocess.DEVNULL, capture_output=True, timeout=600,
+                                  env=dict(os.environ, FEA_NO_GUI="1", FEA_WORKSPACE=str(self.workspace)))
+
+        done = direct("--json")
+        body = one_body(self, done.stdout)
+        check_schema(self, body, done.returncode)
+        self.assertEqual((body["status"], done.returncode), ("unknown_project", 1))
+        # no project was established: the body does not name a folder that is not there as the project
+        self.assertEqual([body[k] for k in ("project", "run", "run_folder", "summary_path")], [None] * 4)
+        self.assertIn(f"No project folder at {missing} (not a directory).", body["message"])
+        self.assertFalse(missing.exists())               # nothing was created
+        # the human text and the exit code are the ones of the same command without --json
+        human = direct()
+        self.assertEqual((human.returncode, human.stdout), (1, b""))
+        self.assertEqual(done.stderr, human.stderr)
+        self.assertTrue(human.stderr.decode("utf-8").startswith(ERROR_BLOCK + "Run 'r1' does not exist"))
 
     def test_a_bad_flag_value_is_usage_error_not_untrusted_and_touches_no_summary(self):
         # The run was REALLY solved once: its real summary (trusted, exit code 0) is on disk before the

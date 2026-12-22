@@ -1026,8 +1026,13 @@ def _outcome_body(record: dict, at: dict, code: int, exc: BaseException | None) 
     from postprocessing import run_summary
 
     if exc is not None and at["stage"] == "existence" and isinstance(exc, PipelineError):
-        return run_json.build_body(run_json.UNKNOWN_RUN, code, str(exc) or type(exc).__name__,
-                                   project=at["project"])
+        text = str(exc) or type(exc).__name__
+        if at["project"] is None:
+            # The project folder itself is not there: no project was established, so the body names
+            # none. The human text on stderr and the exit code are the ones of the missing run.
+            return run_json.build_body(run_json.UNKNOWN_PROJECT, code,
+                                       f"No project folder at {at['folder']} (not a directory). {text}")
+        return run_json.build_body(run_json.UNKNOWN_RUN, code, text, project=at["project"])
     facts = _record_facts(record, at)
     phrase = record.get("status")
     if phrase is not None:
@@ -1062,15 +1067,19 @@ def json_body(argv: list[str]) -> dict:
 
     This function does not move stdout (json_process does that for the process); it returns the body."""
     record: dict = {}
-    at = {"stage": "parse", "project": None}
+    at = {"stage": "parse", "project": None, "folder": None}
     parser = build_parser(json_flag=False)
 
     def call() -> int:
         args = parser.parse_args([word for word in argv if word != JSON_FLAG])
         project_dir = Path(args.project_dir).resolve()
-        at.update(stage="existence", project=project_dir.name)
+        # A project is established only when its folder is there (run.py started directly takes any
+        # path; through `fea` the project was resolved before): otherwise "project" stays null.
+        at.update(stage="existence", folder=str(project_dir),
+                  project=project_dir.name if project_dir.is_dir() else None)
         # The existence test run() itself makes first, made here too so that "no such run" is known
-        # as a fact of its own (status unknown_run) and is never read out of a message text.
+        # as a fact of its own (status unknown_run; unknown_project when the project folder is not
+        # there) and is never read out of a message text.
         run_layout.require_existing_run(project_dir, args.run_name)
         at["stage"] = "run"
         return run(**_run_keywords(args), record=record)

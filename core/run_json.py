@@ -67,8 +67,9 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         unknown_run      (1)  the project has no such run; nothing was started
         usage_error      (2)  the command line of run.py was not accepted (also --help with --json:
                               the usage text is on stderr); nothing was started
-        unknown_project  (1)  no project word, no such project, or several match; nothing was
-                              started
+        unknown_project  (1)  no project word, no such project, or several match; with run.py
+                              started directly: the project folder is not a directory; nothing
+                              was started
         ambiguous_run    (1)  no run was named and the project has none or several; nothing was
                               started
 
