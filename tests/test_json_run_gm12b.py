@@ -27,6 +27,7 @@ import inspect
 import io
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -133,11 +134,13 @@ def solve_once(workspace: Path, project: str, run: str) -> bytes:
 
 
 class HumanOutputUnchangedTests(unittest.TestCase):
-    """Without --json: stdout, stderr and exit code byte-identical to the captures of 4a88400."""
+    """Without --json: stdout, stderr and exit code byte-identical to the captures of 4a88400. The
+    golden file is a fixed record of that commit (the helper cannot write it again)."""
 
     def test_the_golden_file_is_consistent_with_itself(self):
         self.assertEqual(GOLDEN["captured_at_commit"], "4a88400")
         self.assertEqual(sorted(GOLDEN["cases"]), sorted(cases.CASES))
+        self.assertLess(set(cases.ARGPARSE_CASES), set(cases.CASES))
         for name, case in GOLDEN["cases"].items():
             self.assertEqual(cases.digest(case["stdout"]), case["stdout_sha256"], name)
             self.assertEqual(cases.digest(case["stderr"]), case["stderr_sha256"], name)
@@ -145,12 +148,21 @@ class HumanOutputUnchangedTests(unittest.TestCase):
     def test_every_saved_human_case_of_fea_run(self):
         got = cases.human_cases()
         self.assertEqual(sorted(got), sorted(GOLDEN["cases"]))
-        note = f"golden taken with Python {GOLDEN['python']}, this is {sys.version.split()[0]}"
         for name, case in got.items():
             with self.subTest(name):
-                self.assertEqual(case["code"], GOLDEN["cases"][name]["code"], note)
-                self.assertEqual(case["stdout"], GOLDEN["cases"][name]["stdout"], note)
-                self.assertEqual(case["stderr"], GOLDEN["cases"][name]["stderr"], note)
+                saved = GOLDEN["cases"][name]
+                self.assertEqual(case["code"], saved["code"])
+                if name in cases.ARGPARSE_CASES and not cases.same_python(GOLDEN):
+                    self.skipTest(f"{name}: its text is argparse's own; the golden was taken with Python "
+                                  f"{GOLDEN['python']}, this is {platform.python_version()} (exit code compared)")
+                if name == "run_no_project":
+                    # The usage text is taken from cli.USAGE (pinned by the goldens of GM.1.2.a), not from
+                    # the copy of 4a88400 in this golden: a later edit of USAGE needs no new capture here.
+                    self.assertTrue(saved["stdout"].startswith("Which project? Try:  fea list\n"))
+                    self.assertEqual(case["stdout"], f"Which project? Try:  fea list\n{cli.USAGE}\n")
+                else:
+                    self.assertEqual(case["stdout"], saved["stdout"])
+                self.assertEqual(case["stderr"], saved["stderr"])
 
     def test_the_flag_is_in_no_usage_line_and_no_help_of_run_py(self):
         with_flag, without = run_module.build_parser(), run_module.build_parser(json_flag=False)
@@ -736,7 +748,10 @@ class RealProcessTests(unittest.TestCase):
         self.assertEqual((body["status"], done.returncode), ("usage_error", 2))     # exit 2: not untrusted, not ok
         self.assertEqual([body[k] for k in ("project", "run", "run_folder", "summary_path")], [None] * 4)
         self.assertEqual(summary.read_bytes(), old)
-        self.assertEqual(err, GOLDEN["cases"]["run_bad_flag_value"]["stderr"])       # argparse's own text
+        if cases.same_python(GOLDEN):
+            self.assertEqual(err, GOLDEN["cases"]["run_bad_flag_value"]["stderr"])   # argparse's own text
+        else:
+            self.assertIn("usage: ", err)                # worded by another Python: not compared as text
         # an abbreviation of the flag is a usage error as before, and --help runs nothing
         done, body, err = self.fea_json("beamcopy", "usage", "--json", "--js")
         self.assertEqual((body["status"], body["message"]), ("usage_error", "unrecognized arguments: --js"))

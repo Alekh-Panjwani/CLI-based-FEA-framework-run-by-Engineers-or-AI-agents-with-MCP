@@ -6,17 +6,20 @@ stderr with the workspace's projects folder replaced by <PROJ>. tests/golden_gm1
 those outputs (text and sha256) as captured at commit 4a88400, BEFORE any --json code for `fea run`
 existed; tests/test_json_run_gm12b.py compares against it.
 
+The golden file is a fixed record of 4a88400 and this helper cannot write it again: a capture made on
+any later tree would put that tree's output under the label of the old commit. (It was written once,
+at 4a88400, from human_cases(); the same cases run on a copy of 4a88400 give it again.)
+
 The argparse texts (usage line, help, error line) depend on the Python version and on the terminal
-width, so the child runs with COLUMNS=80 and the golden records the Python version it was taken with.
+width, so the child runs with COLUMNS=80 and the golden records the Python version it was taken with;
+the cases of ARGPARSE_CASES are compared as text only under that version (same_python).
 A temp folder whose path holds a space would put the echoed path in quotes and not match.
 
-    python -m tests._gm12b_cases --write   rewrite the golden next to this file (only on a tree whose
-                                           human output is the reference)
-    python -m tests._gm12b_cases DIR       write the plain text of every case into DIR
+    python -m tests._gm12b_cases DIR       write the plain text of every case, as THIS tree gives it,
+                                           into DIR (to read or to compare by hand)
 """
 
 import hashlib
-import json
 import os
 import platform
 import subprocess
@@ -28,7 +31,6 @@ from tests import _project_builder as beam
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLDEN_FILE = Path(__file__).resolve().parent / "golden_gm12b_human.json"
-CAPTURED_AT = "4a88400"
 
 # name -> the words after `fea`. Order matters only for run_no_mesh (it writes into alpha/r1), kept last.
 CASES = {
@@ -41,6 +43,15 @@ CASES = {
     "run_unknown_run": ["run", "alpha", "nosuch"],
     "run_no_mesh": ["run", "alpha", "r1"],
 }
+
+# The cases whose stdout or stderr is argparse's own text (usage line, error line, help).
+ARGPARSE_CASES = ("run_bad_flag_value", "run_abbreviated_flag", "run_help")
+
+
+def same_python(golden: dict) -> bool:
+    """Whether this Python is the version the golden was taken with (argparse words its texts
+    differently from version to version, so those texts are compared only then)."""
+    return platform.python_version() == golden["python"]
 
 
 def new_workspace(tmp) -> Path:
@@ -85,18 +96,9 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def golden_record(cases: dict) -> dict:
-    return {"captured_at_commit": CAPTURED_AT, "python": platform.python_version(), "columns": 80,
-            "cases": {name: {**c, "stdout_sha256": digest(c["stdout"]), "stderr_sha256": digest(c["stderr"])}
-                      for name, c in cases.items()}}
-
-
 if __name__ == "__main__":
-    cases = human_cases()
-    if sys.argv[1:] == ["--write"]:
-        GOLDEN_FILE.write_text(json.dumps(golden_record(cases), indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"wrote {len(cases)} cases to {GOLDEN_FILE}")
-    elif len(sys.argv) == 2:
+    if len(sys.argv) == 2 and not sys.argv[1].startswith("-"):
+        cases = human_cases()
         target = Path(sys.argv[1])
         target.mkdir(parents=True, exist_ok=True)
         for name, c in cases.items():
