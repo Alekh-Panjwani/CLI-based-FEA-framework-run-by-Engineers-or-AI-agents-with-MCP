@@ -217,7 +217,7 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         if stop["message"] != message:
             raise ValueError("stop.message is the body's message")
         for key in ("before_build", "record_written"):
-            if stop[key] not in (True, False, None) or type(stop[key]) is int:
+            if not any(stop[key] is allowed for allowed in (True, False, None)):   # 1 and 0.0 are refused
                 raise ValueError(f"stop.{key} is true, false or null, not {stop[key]!r}")
         if not isinstance(stop["detail"], dict):
             raise ValueError("stop.detail is an object")

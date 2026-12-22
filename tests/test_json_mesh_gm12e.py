@@ -703,6 +703,8 @@ class SchemaTests(unittest.TestCase):
             lambda: build("resource_stop", 3, "other", stop=stop, **run),
             lambda: build("resource_stop", 3, "m", stop=dict(stop, detail={"x": float("nan")}), **run),
             lambda: build("resource_stop", 3, "m", stop=dict(stop, extra=1), **run),
+            lambda: build("resource_stop", 3, "m", stop=dict(stop, before_build=0.0), **run),
+            lambda: build("resource_stop", 3, "m", stop=dict(stop, record_written=0.0), **run),
             lambda: build("unknown_project", 1, "m", project="p"),
             lambda: build("unknown_run", 1, "m"),
             lambda: build("ambiguous_run", 1, "m", **run),
