@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -65,6 +66,8 @@ EXTRA_KEYS = {"untrusted": {"untrusted_reasons"}, "resource_stop": {"stop_reason
 PHRASE_WORD = {"COMPLETED - result trusted": "ok", "COMPLETED - RESULT NOT TRUSTED": "untrusted",
                "RESOURCE STOP - run NOT completed": "resource_stop", "ERROR - run NOT completed": "error"}
 STATUS_PREFIX = "Status      : "
+EXIT_PREFIX = "Exit code   : "
+TRUSTED = "COMPLETED - result trusted"
 ERROR_BLOCK = "\n" + "=" * 70 + "\nPIPELINE ERROR\n" + "=" * 70 + "\n"
 
 
@@ -96,12 +99,37 @@ def check_schema(case, body: dict, returncode: int, extra=()) -> None:
         case.assertEqual(body["error"], body["message"])
 
 
+def summary_line(path, prefix: str) -> str:
+    """What stands after a label of a run_summary.txt (the file itself is read; the label stands once)."""
+    lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines() if line.startswith(prefix)]
+    if len(lines) != 1:
+        raise AssertionError(f"{path}: {len(lines)} lines start with {prefix!r}")
+    return lines[0][len(prefix):]
+
+
 def summary_status_word(path) -> str:
-    """The status word of the Status line of a run_summary.txt (the file itself is read)."""
-    lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines()
-             if line.startswith(STATUS_PREFIX)]
-    assert len(lines) == 1, lines
-    return PHRASE_WORD[lines[0][len(STATUS_PREFIX):]]
+    """The status word of the Status line of a run_summary.txt."""
+    return PHRASE_WORD[summary_line(path, STATUS_PREFIX)]
+
+
+def assert_trusted_summary(path) -> None:
+    """The file on disk is the summary of a TRUSTED result with exit code 0: the record that a later
+    command of the stale-record cases could wrongly report as its own."""
+    found = (summary_line(path, STATUS_PREFIX), summary_line(path, EXIT_PREFIX))
+    if found != (TRUSTED, "0"):
+        raise AssertionError(f"{path}: expected a trusted summary with exit code 0, found {found}")
+
+
+def solve_once(workspace: Path, project: str, run: str) -> bytes:
+    """The run is REALLY solved once, by the command itself as a real process with the real solver, so
+    that the real summary of a trusted result (exit code 0) is on disk. Returns the bytes of that
+    summary: what a later command that does not finish this run must neither report nor touch."""
+    done = cases.fea(workspace, ["run", project, run, "--json", "--no-report", "--no-vtu"])
+    body = json.loads(done.stdout.decode("utf-8"))
+    if (body["status"], body["exit_code"], done.returncode) != ("ok", 0, 0):
+        raise AssertionError(f"fixture: {project}/{run} was not solved: {body}\n{done.stderr.decode('utf-8', 'replace')}")
+    assert_trusted_summary(body["summary_path"])
+    return Path(body["summary_path"]).read_bytes()
 
 
 class HumanOutputUnchangedTests(unittest.TestCase):
@@ -340,18 +368,42 @@ class CliChildArgumentTests(CliFixtureMixin, unittest.TestCase):
 
 class SafetyNetTests(CliFixtureMixin, unittest.TestCase):
     """U9: the child is faked. Whatever it does, cli.py writes ONE body, and a body of its own is
-    always status error with exit code 1 and the child's raw return code beside it."""
+    always status error with exit code 1 and the child's raw return code beside it.
 
-    ARGV = ["run", "alpha", "r1", "--json"]
+    The run the command names was REALLY solved once before (setUpClass): the real summary of a trusted
+    result, exit code 0, is on disk in that run folder. A net that read the record on disk when the
+    child delivers nothing would find "ok" there; it must answer error and leave the file alone."""
+
+    ARGV = ["run", "solved", "r1", "--json"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls._class_tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._class_tmp.cleanup)
+        cls.workspace = cases.new_workspace(cls._class_tmp.name)
+        cls.solved = beam.make_project(cls.workspace / "projects", "solved")
+        with contextlib.redirect_stdout(io.StringIO()):
+            beam.write_run(cls.solved, "r1", loads=GENTLE)
+            mesh_menu.build_run_mesh(cls.solved, "r1", "tet", 10.0)
+        cls.summary = run_layout.summary_file(run_layout.run_root(cls.solved, "r1"))
+        cls.summary_bytes = solve_once(cls.workspace, "solved", "r1")
+
+    def setUp(self):
+        # not the alpha fixture of the mixin: the workspace with the solved run, shared by the class
+        # (the child is faked in every test here, so nothing writes into it)
+        self.projects = self.workspace / "projects"
 
     def net(self, returncode, stdout=b""):
-        code, out, err, _ = self.call(self.ARGV, child=(returncode, stdout))
+        assert_trusted_summary(self.summary)             # the ok record is on disk before the faked child
+        code, out, err, calls = self.call(self.ARGV, child=(returncode, stdout))
+        self.assertEqual([c[0][1:] for c in calls], [[str(self.solved), "r1", "--json"]])    # that very run
         body = one_body(self, out)
         check_schema(self, body, code, extra={"child_exit_code"})
         self.assertEqual((code, body["status"], body["exit_code"]), (1, "error", 1))
         self.assertEqual(body["child_exit_code"], returncode)
         self.assertIn(f"child_exit_code {returncode}", body["message"])
         self.assertEqual([body[k] for k in ("project", "run", "run_folder", "summary_path")], [None] * 4)
+        self.assertEqual(self.summary.read_bytes(), self.summary_bytes)      # and it is left as it was
         return body, err
 
     def test_a_child_without_a_body_for_return_codes_2_3_0_and_a_signal(self):
@@ -362,8 +414,27 @@ class SafetyNetTests(CliFixtureMixin, unittest.TestCase):
         self.assertIn("ended by signal 9", self.net(-9)[0]["message"])
         self.assertIn("exit code 3", self.net(3)[0]["message"])
 
+    def test_the_check_of_this_class_fails_on_a_net_that_reads_the_record_on_disk(self):
+        """Proof that the cases of this class can fail. A net that answers from the run_summary.txt on
+        disk when the child delivers nothing (put in place in memory, for this test only) finds the
+        trusted record of the earlier solve and says ok, exit 0; the check of net() refuses that."""
+        def reading_net(command, printable):
+            subprocess.run(command, cwd=str(ROOT), stdout=subprocess.PIPE)
+            summary = run_layout.summary_file(run_layout.run_root(Path(command[2]), command[3]))
+            word = summary_status_word(summary)
+            return cli._emit_run_json(run_json.build_body(
+                word, EXIT_OF[word], "", project=Path(command[2]).name, run=command[3],
+                run_folder=str(summary.parent), summary_path=str(summary)))
+
+        with mock.patch.object(cli, "_relay_run_json", reading_net):
+            code, out, _, _ = self.call(self.ARGV, child=(2, b""))
+            self.assertEqual((code, json.loads(out)["status"]), (0, "ok"))
+            with self.assertRaises(AssertionError):
+                self.net(2)
+        self.net(2)                                      # the real net: error, exit 1
+
     def test_stray_text_around_a_body_goes_to_stderr_and_the_net_answers(self):
-        good = run_json.dumps(run_json.build_body("ok", 0, "", project="alpha", run="r1")).encode()
+        good = run_json.dumps(run_json.build_body("ok", 0, "", project="solved", run="r1")).encode()
         for label, data in (("before", b"Solving...\n" + good), ("after", good + b"late line\n"),
                             ("only text", b"no json at all\n"), ("two bodies", good + good)):
             with self.subTest(label):
@@ -371,7 +442,7 @@ class SafetyNetTests(CliFixtureMixin, unittest.TestCase):
                 self.assertEqual(err, data.decode())                # nothing the child wrote is lost
 
     def test_a_body_that_does_not_match_the_return_code_is_never_passed_on(self):
-        ok = run_json.dumps(run_json.build_body("ok", 0, "", project="alpha", run="r1")).encode()
+        ok = run_json.dumps(run_json.build_body("ok", 0, "", project="solved", run="r1")).encode()
         untrusted = run_json.dumps(run_json.build_body("untrusted", 2, "m", untrusted_reasons=["r"])).encode()
         stop = run_json.dumps(run_json.build_body("resource_stop", 3, "m", stop_reason="x")).encode()
         for label, returncode, data in (("ok body, killed child", -9, ok), ("ok body, exit 1", 1, ok),
@@ -387,9 +458,10 @@ class SafetyNetTests(CliFixtureMixin, unittest.TestCase):
                                     ("usage_error", 2, {})):
             with self.subTest(status):
                 data = run_json.dumps(run_json.build_body(status, code, "" if status == "ok" else "caf\u00e9",
-                                                          project="alpha", **extra)).encode()
+                                                          project="solved", **extra)).encode()
                 got_code, out, err, _ = self.call(self.ARGV, child=(code, data))
                 self.assertEqual((got_code, out, err), (code, data, ""))
+        self.assertEqual(self.summary.read_bytes(), self.summary_bytes)
 
 
 class RunRecordTests(unittest.TestCase):
@@ -450,13 +522,23 @@ class RunRecordTests(unittest.TestCase):
         self.assertEqual(record, {"stale": 1})       # refused before the record of this call exists
 
     def test_u12_a_failed_summary_write_is_never_reported_as_written(self):
-        self.summary.write_text("OLD SUMMARY of an earlier run\n", encoding="utf-8")
+        # The run is REALLY solved once (here in process): a real trusted summary, exit code 0, is on disk.
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            mesh_menu.build_run_mesh(self.project, "r1", "tet", 10.0)
+            self.assertEqual(run_module.run(self.project, "r1", export_vtu=False, quiet=True), 0)
+        assert_trusted_summary(self.summary)
+        old = self.summary.read_bytes()
+        # Then its configuration is changed so that the next command ends in an error of its own (a
+        # pre-solve refusal), and the summary of THAT command cannot be written.
+        run_layout.config_file(self.run_dir).write_text(PRESOLVE_TEXT, encoding="utf-8")
         with mock.patch.object(run_summary, "write_run_summary", side_effect=OSError("disk full")):
             body, err = self.body(self.argv())
         self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
         self.assertIsNone(body["summary_path"])                      # the old file is on disk all the same
         self.assertEqual(body["run_folder"], str(self.run_dir))
-        self.assertEqual(self.summary.read_text(encoding="utf-8"), "OLD SUMMARY of an earlier run\n")
+        self.assertIn(ERROR_BLOCK + body["message"] + "\n\n", err)   # the message is this run's own error text
+        self.assertEqual(body["check_id"], "SYMMETRY_PLANE_INVALID")
+        self.assertEqual(self.summary.read_bytes(), old)             # still the trusted summary of the earlier run
         self.assertIn("run_summary.txt could not be written: disk full", err)
 
     def test_unknown_run_is_decided_by_the_existence_test_not_by_the_message(self):
@@ -530,7 +612,7 @@ class RealProcessTests(unittest.TestCase):
         cls.project = beam.make_project(cls.workspace / "projects")              # named "beamcopy"
         with contextlib.redirect_stdout(io.StringIO()):
             for run, loads in (("ok_default", GENTLE), ("ok_verbose", GENTLE), ("over", OVERLOAD),
-                               ("human", GENTLE)):
+                               ("human", GENTLE), ("usage", GENTLE), ("nowrite", GENTLE)):
                 beam.write_run(cls.project, run, loads=loads)
                 mesh_menu.build_run_mesh(cls.project, run, "tet", 10.0)
             beam.write_run(cls.project, "ok_hex", loads=GENTLE)
@@ -542,8 +624,7 @@ class RealProcessTests(unittest.TestCase):
                 pass                                   # the rejected 15 mm mesh stays as the run's mesh
             else:
                 raise AssertionError("fixture: the 15 mm tet mesh was not stopped")
-        for run in ("nomesh", "usage", "nowrite"):
-            beam.write_run(cls.project, run, loads=GENTLE)
+        beam.write_run(cls.project, "nomesh", loads=GENTLE)
         beam.write_run_text(cls.project, "presolve", PRESOLVE_TEXT)
         beam.write_run_text(cls.project, "boom", BOOM_TEXT)
 
@@ -551,17 +632,24 @@ class RealProcessTests(unittest.TestCase):
         return run_layout.run_root(self.project, run)
 
     def fea_json(self, *argv, extra=()):
+        self.started_ns = time.time_ns()                 # taken before the process is started
         done = cases.fea(self.workspace, ["run", *argv])
         body = one_body(self, done.stdout)
         check_schema(self, body, done.returncode, extra)
         return done, body, done.stderr.decode("utf-8")
 
     def assert_started(self, body, run):
-        """The facts of a run THIS command started and whose summary it wrote."""
+        """The facts of a run THIS command (the last fea_json) started and whose summary it wrote. The
+        file at summary_path is opened here: its Status line maps to the body's status, its Exit code
+        line equals the body's exit_code, and it was written after the command was started (several
+        commands start the same run in this class: the file must not be an earlier command's)."""
         self.assertEqual((body["project"], body["run"]), ("beamcopy", run))
         self.assertEqual(body["run_folder"], str(self.run_dir(run)))
         self.assertEqual(body["summary_path"], str(run_layout.summary_file(self.run_dir(run))))
         self.assertEqual(summary_status_word(body["summary_path"]), body["status"])
+        self.assertEqual(summary_line(body["summary_path"], EXIT_PREFIX), str(body["exit_code"]))
+        # WINDOWS-UNTESTED [W-057]: a file's modification time has sub-second resolution and is never earlier than a time.time_ns() read before the write | RISK: LOW | VERIFY: a Windows run of RealProcessTests passes this comparison on every case (a file system with 1 or 2 second stamps would fail it wrongly)
+        self.assertGreaterEqual(os.stat(body["summary_path"]).st_mtime_ns, self.started_ns)
 
     def test_u1_the_default_command_on_a_tet_mesh_is_ok(self):
         done, body, err = self.fea_json("beamcopy", "ok_default", "--json")
@@ -595,11 +683,16 @@ class RealProcessTests(unittest.TestCase):
         done, body, err = self.fea_json("beamcopy", "over", "--json", "--no-report", "--no-vtu")
         self.assertEqual((body["status"], done.returncode), ("untrusted", 2))
         self.assert_started(body, "over")
-        self.assertTrue([r for r in body["untrusted_reasons"] if "yield" in r.lower()], body["untrusted_reasons"])
+        self.assertEqual(len(body["untrusted_reasons"]), 1, body["untrusted_reasons"])     # exactly one reason
+        self.assertIn("yield", body["untrusted_reasons"][0].lower())
         summary = Path(body["summary_path"]).read_text(encoding="utf-8")
         written = [line[len("Not trusted : "):] for line in summary.splitlines() if line.startswith("Not trusted : ")]
         self.assertEqual(body["untrusted_reasons"], written)        # as the pipeline wrote them
         self.assertIn("EXIT CODE 2 - RESULT NOT TRUSTED", err)
+        # the same command without --json ends with the same exit code, and its text is on stdout
+        human = cases.fea(self.workspace, ["run", "beamcopy", "over", "--no-report", "--no-vtu"])
+        self.assertEqual(human.returncode, done.returncode)
+        self.assertIn("EXIT CODE 2 - RESULT NOT TRUSTED", human.stdout.decode("utf-8"))
 
     def test_a_rejected_mesh_is_a_resource_stop_with_the_token_of_the_stop_record(self):
         done, body, err = self.fea_json("beamcopy", "stopped", "--json")
@@ -610,6 +703,12 @@ class RealProcessTests(unittest.TestCase):
         self.assertEqual(body["stop_reason"], "mesh_stopped")
         self.assertIn("RESOURCE STOP - the run was NOT completed", err)
         self.assertIn("MESH STOPPED", body["message"])
+        # the same command without --json ends with the same exit code and the same stop block
+        human = cases.fea(self.workspace, ["run", "beamcopy", "stopped"])
+        self.assertEqual(human.returncode, done.returncode)
+        stop_block = "\n" + "=" * 70 + "\nRESOURCE STOP - the run was NOT completed\n" + "=" * 70 + "\n"
+        self.assertEqual(human.stderr.decode("utf-8"), stop_block + body["message"] + "\n\n")
+        self.assertTrue(err.endswith(human.stderr.decode("utf-8")))
 
     def test_u4_no_mesh_is_an_error_and_stderr_is_the_human_block(self):
         done, body, err = self.fea_json("beamcopy", "nomesh", "--json")
@@ -629,12 +728,14 @@ class RealProcessTests(unittest.TestCase):
         self.assertEqual(body, through_cli)
 
     def test_a_bad_flag_value_is_usage_error_not_untrusted_and_touches_no_summary(self):
+        # The run was REALLY solved once: its real summary (trusted, exit code 0) is on disk before the
+        # command that is not accepted. That command must report neither that record nor its path.
+        old = solve_once(self.workspace, "beamcopy", "usage")
         summary = run_layout.summary_file(self.run_dir("usage"))
-        summary.write_bytes(b"OLD SUMMARY of an earlier run\n")
         done, body, err = self.fea_json("beamcopy", "usage", "--accept-resource-risk", "bogus", "--json")
-        self.assertEqual((body["status"], done.returncode), ("usage_error", 2))     # exit 2, and not untrusted
+        self.assertEqual((body["status"], done.returncode), ("usage_error", 2))     # exit 2: not untrusted, not ok
         self.assertEqual([body[k] for k in ("project", "run", "run_folder", "summary_path")], [None] * 4)
-        self.assertEqual(summary.read_bytes(), b"OLD SUMMARY of an earlier run\n")
+        self.assertEqual(summary.read_bytes(), old)
         self.assertEqual(err, GOLDEN["cases"]["run_bad_flag_value"]["stderr"])       # argparse's own text
         # an abbreviation of the flag is a usage error as before, and --help runs nothing
         done, body, err = self.fea_json("beamcopy", "usage", "--json", "--js")
@@ -642,7 +743,8 @@ class RealProcessTests(unittest.TestCase):
         done, body, err = self.fea_json("beamcopy", "usage", "--json", "--help")
         self.assertEqual((body["status"], done.returncode), ("usage_error", 2))
         self.assertIn("show this help message", err)
-        self.assertEqual(summary.read_bytes(), b"OLD SUMMARY of an earlier run\n")
+        self.assertEqual(summary.read_bytes(), old)
+        assert_trusted_summary(summary)
 
     def test_unknown_project_and_run_left_out_are_answered_by_cli_alone(self):
         for argv, status in ((["nosuch", "r1", "--json"], "unknown_project"), (["--json"], "unknown_project"),
@@ -672,15 +774,22 @@ class RealProcessTests(unittest.TestCase):
     @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0,
                      "needs a user for whom a read-only file refuses a write")
     def test_u12_a_failed_summary_write_leaves_the_old_file_and_reports_no_path(self):
+        # The run was REALLY solved once: its real summary (trusted, exit code 0) is on disk. Then its
+        # configuration is changed so that the next command ends in an error of its own (a pre-solve
+        # refusal), and the summary of THAT command cannot be written (the file is read-only).
+        old = solve_once(self.workspace, "beamcopy", "nowrite")
         summary = run_layout.summary_file(self.run_dir("nowrite"))
-        summary.write_bytes(b"OLD SUMMARY of an earlier run\n")
+        run_layout.config_file(self.run_dir("nowrite")).write_text(PRESOLVE_TEXT, encoding="utf-8")
         summary.chmod(0o444)
         self.addCleanup(summary.chmod, 0o644)
-        done, body, err = self.fea_json("beamcopy", "nowrite", "--json")
+        done, body, err = self.fea_json("beamcopy", "nowrite", "--json", extra={"check_id"})
         self.assertEqual((body["status"], done.returncode), ("error", 1))
         self.assertIsNone(body["summary_path"])
         self.assertEqual(body["run_folder"], str(self.run_dir("nowrite")))
-        self.assertEqual(summary.read_bytes(), b"OLD SUMMARY of an earlier run\n")
+        self.assertIn(ERROR_BLOCK + body["message"] + "\n\n", err)   # the message is this run's own error text
+        self.assertEqual(body["check_id"], "SYMMETRY_PLANE_INVALID")
+        self.assertEqual(summary.read_bytes(), old)
+        assert_trusted_summary(summary)                  # on disk: still the trusted record of the earlier run
         self.assertIn("(run_summary.txt could not be written:", err)
 
     def test_u13_a_presolve_refusal_carries_the_check_id_of_the_stderr_line(self):
