@@ -1,0 +1,127 @@
+"""Loader of mcp_server/coverage.json: the ONE place of the per-command table of the MCP door.
+
+Only the section "runner" is read and checked here (argv template, typed parameters, body keys,
+status words with their exit code and envelope word, path keys, timeout, writes). Sections this
+loader does not know are ignored (GM.5.2.a extends the file). A file that is not JSON, or whose
+"runner" section is malformed, raises CoverageError: there is never a default table.
+
+The file is RUN-TIME data of runner.py: an edit of it changes what the server executes.
+Standard library only; importing this module prints nothing.
+"""
+import json
+from pathlib import Path
+
+COVERAGE_FILE_NAME = "coverage.json"
+SECTION = "runner"
+
+ENTRIES = ("cli", "module")
+PARAMETER_TYPES = ("project", "run", "flag", "positive_int", "positive_number", "choice", "tag_name",
+                   "vector3", "json_object")
+ENVELOPE_WORDS = ("ok", "error", "untrusted", "resource_stop")   # "refused" never comes from a body
+REQUIRED_FIELDS = ("tool", "entry", "module", "argv", "parameters", "exclusive", "body", "statuses",
+                   "path_keys", "timeout_s", "writes")
+TEMPLATE_FORMS = (("value",), ("flag", "word"), ("option", "value"), ("joined", "value"), ("project_dir",))
+
+
+class CoverageError(ValueError):
+    """coverage.json cannot be used as the runner's table."""
+
+
+def default_file() -> Path:
+    """The coverage file that ships beside this module."""
+    return Path(__file__).resolve().with_name(COVERAGE_FILE_NAME)
+
+
+def _fail(where: str, what: str):
+    raise CoverageError(f"coverage file: {where}: {what}")
+
+
+def _is_int(value) -> bool:
+    return type(value) is int
+
+
+def _check_template(name: str, argv, parameters: dict) -> None:
+    if type(argv) is not list:
+        _fail(name, "'argv' is not a list")
+    for item in argv:
+        if type(item) is str:
+            continue
+        if type(item) is not dict or tuple(sorted(item)) not in {tuple(sorted(f)) for f in TEMPLATE_FORMS}:
+            _fail(name, f"argv item {item!r} is not a word or a known template form")
+        referred = item.get("value", item.get("flag", item.get("project_dir")))
+        if referred not in parameters:
+            _fail(name, f"argv item {item!r} names a parameter that is not declared")
+        if any(type(text) is not str for text in item.values()):
+            _fail(name, f"argv item {item!r} holds a value that is not a text")
+
+
+def _check_command(name: str, entry) -> None:
+    if type(entry) is not dict:
+        _fail(name, "the entry is not an object")
+    for field in REQUIRED_FIELDS:
+        if field not in entry:
+            _fail(name, f"required field '{field}' is missing")
+    if entry["tool"] is not None and type(entry["tool"]) is not str:
+        _fail(name, "'tool' is neither null nor a text")
+    if entry["entry"] not in ENTRIES:
+        _fail(name, f"'entry' is not one of {ENTRIES}")
+    if entry["entry"] == "module" and (type(entry["module"]) is not str or not entry["module"]):
+        _fail(name, "'module' must name the module of a module entry")
+    parameters = entry["parameters"]
+    if type(parameters) is not dict:
+        _fail(name, "'parameters' is not an object")
+    for key, spec in parameters.items():
+        if type(spec) is not dict or spec.get("type") not in PARAMETER_TYPES or type(spec.get("required")) is not bool:
+            _fail(name, f"parameter '{key}' needs a known 'type' and a true / false 'required'")
+        if spec["type"] == "choice":
+            choices = spec.get("choices")
+            if type(choices) is not list or not choices or any(type(c) is not str for c in choices):
+                _fail(name, f"parameter '{key}' needs a non-empty list of 'choices'")
+    _check_template(name, entry["argv"], parameters)
+    exclusive = entry["exclusive"]
+    if type(exclusive) is not list or any(
+            type(group) is not list or any(key not in parameters for key in group) for group in exclusive):
+        _fail(name, "'exclusive' is not a list of lists of declared parameters")
+    body = entry["body"]
+    if type(body) is not dict or set(body) != {"command", "status_key", "exit_code_key"}:
+        _fail(name, "'body' must hold exactly command, status_key and exit_code_key")
+    if body["command"] is not None and type(body["command"]) is not str:
+        _fail(name, "'body.command' is neither null nor a text")
+    if type(body["status_key"]) is not str:
+        _fail(name, "'body.status_key' is not a text")
+    if body["exit_code_key"] is not None and type(body["exit_code_key"]) is not str:
+        _fail(name, "'body.exit_code_key' is neither null nor a text")
+    statuses = entry["statuses"]
+    if type(statuses) is not dict or not statuses:
+        _fail(name, "'statuses' is not a non-empty object")
+    for word, spec in statuses.items():
+        if (type(spec) is not dict or set(spec) != {"exit_code", "envelope"} or not _is_int(spec["exit_code"])
+                or spec["envelope"] not in ENVELOPE_WORDS):
+            _fail(name, f"status '{word}' needs a whole-number 'exit_code' and an 'envelope' of {ENVELOPE_WORDS}")
+    if type(entry["path_keys"]) is not list or any(type(key) is not str for key in entry["path_keys"]):
+        _fail(name, "'path_keys' is not a list of texts")
+    timeout = entry["timeout_s"]
+    if type(timeout) not in (int, float) or not timeout > 0:
+        _fail(name, "'timeout_s' is not a positive number")
+    if type(entry["writes"]) is not bool:
+        _fail(name, "'writes' is not true / false")
+
+
+def load(path=None) -> dict:
+    """The commands of the "runner" section: {command id: entry}. Raises CoverageError when the
+    file cannot be read, is not JSON, or its "runner" section is not of the checked shape."""
+    source = default_file() if path is None else Path(path)
+    try:
+        document = json.loads(source.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise CoverageError(f"coverage file {source} cannot be read: {error}") from None
+    except ValueError as error:
+        raise CoverageError(f"coverage file {source} is not JSON: {error}") from None
+    if type(document) is not dict or type(document.get(SECTION)) is not dict:
+        _fail(str(source), f"no section '{SECTION}'")
+    commands = document[SECTION].get("commands")
+    if type(commands) is not dict or not commands:
+        _fail(SECTION, "no 'commands' object")
+    for name, entry in commands.items():
+        _check_command(name, entry)
+    return commands

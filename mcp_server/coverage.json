@@ -1,0 +1,190 @@
+{
+  "schema": 1,
+  "note": "Per-command table of the MCP door. The section 'runner' is RUN-TIME data of mcp_server/runner.py (argv, timeout, writes, status mapping): an edit here changes what the server executes. Other sections are ignored by the runner's loader (GM.5.2.a adds them).",
+  "runner": {
+    "commands": {
+      "list": {
+        "tool": null,
+        "entry": "cli",
+        "module": null,
+        "argv": ["list", "--json"],
+        "parameters": {},
+        "exclusive": [],
+        "body": {"command": "list", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "no_projects": {"exit_code": 1, "envelope": "error"}
+        },
+        "path_keys": ["projects_dir"],
+        "timeout_s": 120,
+        "writes": false
+      },
+      "summary": {
+        "tool": null,
+        "entry": "cli",
+        "module": null,
+        "argv": ["summary", {"value": "project"}, {"value": "run"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": false}
+        },
+        "exclusive": [],
+        "body": {"command": "summary", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "no_summary": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "ambiguous_run": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": ["summary_path"],
+        "timeout_s": 120,
+        "writes": false
+      },
+      "run": {
+        "tool": null,
+        "entry": "cli",
+        "module": null,
+        "argv": ["run", {"value": "project"}, {"value": "run"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "run", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "untrusted": {"exit_code": 2, "envelope": "untrusted"},
+          "resource_stop": {"exit_code": 3, "envelope": "resource_stop"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "ambiguous_run": {"exit_code": 1, "envelope": "error"}
+        },
+        "path_keys": ["run_folder", "summary_path"],
+        "timeout_s": 3600,
+        "writes": true
+      },
+      "mesh": {
+        "tool": null,
+        "entry": "cli",
+        "module": null,
+        "argv": ["mesh", {"value": "project"}, {"value": "run"}, {"flag": "hex", "word": "--hex"},
+                 {"option": "--size", "value": "size"}, {"option": "--target-nodes", "value": "target_nodes"},
+                 "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "hex": {"type": "flag", "required": false},
+          "size": {"type": "positive_number", "required": false},
+          "target_nodes": {"type": "positive_int", "required": false}
+        },
+        "exclusive": [["size", "target_nodes"]],
+        "body": {"command": "mesh", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "resource_stop": {"exit_code": 3, "envelope": "resource_stop"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "ambiguous_run": {"exit_code": 1, "envelope": "error"}
+        },
+        "path_keys": ["run_folder", "mesh_path", "mesh_state_path"],
+        "timeout_s": 3600,
+        "writes": true
+      },
+      "tag": {
+        "tool": null,
+        "entry": "cli",
+        "module": null,
+        "argv": ["tag", {"value": "project"}, "--list", {"flag": "list_edges", "word": "--list-edges"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "list_edges": {"type": "flag", "required": false}
+        },
+        "exclusive": [],
+        "body": {"command": "tagging.pick", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": ["project_dir"],
+        "timeout_s": 120,
+        "writes": false
+      },
+      "reaction": {
+        "tool": null,
+        "entry": "cli",
+        "module": null,
+        "argv": ["reaction", {"value": "project"}, {"value": "run"}, {"value": "tag"},
+                 {"joined": "--about=", "value": "about"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "tag": {"type": "tag_name", "required": true},
+          "about": {"type": "vector3", "required": false}
+        },
+        "exclusive": [],
+        "body": {"command": null, "status_key": "status", "exit_code_key": null},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "refused": {"exit_code": 1, "envelope": "error"}
+        },
+        "path_keys": [],
+        "timeout_s": 120,
+        "writes": false
+      },
+      "presolve-check": {
+        "tool": null,
+        "entry": "cli",
+        "module": null,
+        "argv": ["presolve-check", {"value": "project"}, {"value": "run"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "presolve-check", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "PRESOLVE_CHECKS_PASSED": {"exit_code": 0, "envelope": "ok"},
+          "PRESOLVE_CHECKS_FAILED": {"exit_code": 1, "envelope": "error"},
+          "CONFIG_LOAD_ERROR": {"exit_code": 3, "envelope": "error"},
+          "INTERNAL_ERROR": {"exit_code": 4, "envelope": "error"}
+        },
+        "path_keys": [],
+        "timeout_s": 120,
+        "writes": false
+      },
+      "tagging.resolve": {
+        "tool": null,
+        "entry": "module",
+        "module": "tagging.resolve",
+        "argv": [{"project_dir": "project"}, "--dim", {"value": "dim"}, "--criteria", {"value": "criteria"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "dim": {"type": "choice", "required": true, "choices": ["face", "edge"]},
+          "criteria": {"type": "json_object", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "tagging.resolve", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "ambiguous": {"exit_code": 1, "envelope": "error"},
+          "no_match": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": ["project_dir"],
+        "timeout_s": 120,
+        "writes": false
+      }
+    }
+  }
+}
