@@ -14,12 +14,95 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from mcp_server import coverage, envelope
+from mcp_server import coverage, envelope, runner
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# The fake child: a script the test writes as <fake root>/cli.py and <fake root>/tagging/resolve.py.
+# It does what the plan file (env GM22A_PLAN) says and writes a marker with its argv, its
+# environment, the bytes it read from stdin and its pid. Every fake child is a REAL process.
+FAKE_CHILD = r'''
+import json, os, signal, subprocess, sys, time
+plan = json.loads(open(os.environ["GM22A_PLAN"], encoding="utf-8").read())
+seen = {"argv": sys.argv, "env": dict(os.environ), "pid": os.getpid(), "cwd": os.getcwd()}
+if plan.get("read_stdin"):
+    seen["stdin_bytes"] = len(sys.stdin.buffer.read())
+if plan.get("grandchild"):
+    grandchild = subprocess.Popen([sys.executable, "-c", plan["grandchild"]])
+    seen["grandchild_pid"] = grandchild.pid
+    if plan.get("wait_grandchild"):
+        grandchild.wait()
+with open(plan["marker"], "w", encoding="utf-8") as handle:
+    json.dump(seen, handle)
+sys.stdout.buffer.write(plan.get("stdout", "").encode("utf-8") * plan.get("stdout_times", 1))
+sys.stdout.buffer.write(plan.get("stdout_end", "").encode("utf-8"))
+sys.stdout.flush()
+sys.stderr.buffer.write(plan.get("stderr", "").encode("utf-8") * plan.get("stderr_times", 1))
+sys.stderr.buffer.write(plan.get("stderr_end", "").encode("utf-8"))
+sys.stderr.flush()
+if plan.get("sleep"):
+    time.sleep(plan["sleep"])
+if plan.get("kill_self"):
+    os.kill(os.getpid(), signal.SIGKILL)
+sys.exit(plan.get("code", 0))
+'''
+
+PARAMS = {
+    "list": {},
+    "summary": {"project": "mbeam", "run": "r1"},
+    "run": {"project": "mbeam", "run": "r1"},
+    "mesh": {"project": "mbeam", "run": "r1"},
+    "tag": {"project": "mbeam"},
+    "reaction": {"project": "mbeam", "run": "r1", "tag": "FIXED"},
+    "presolve-check": {"project": "mbeam", "run": "r1"},
+    "tagging.resolve": {"project": "mbeam", "dim": "face", "criteria": {"size_min": 1}},
+}
+
+
+class FX:
+    """The module's fixture (setUpModule): the fake root and the name-only workspace."""
+    count = 0
+
+
+def setUpModule():
+    FX.tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(FX.tmp.cleanup)
+    FX.base = Path(FX.tmp.name).resolve()
+    FX.root = FX.base / "root"
+    (FX.root / "tagging").mkdir(parents=True)
+    (FX.root / "cli.py").write_text(FAKE_CHILD, encoding="utf-8")
+    (FX.root / "tagging" / "__init__.py").write_text("", encoding="utf-8")
+    (FX.root / "tagging" / "resolve.py").write_text(FAKE_CHILD, encoding="utf-8")
+    FX.workspace = fake_workspace(FX.base / "fake")
+    FX.env = {k: v for k, v in os.environ.items() if k != "FEA_WORKSPACE"}
+    FX.env["FEA_WORKSPACE"] = str(FX.workspace)
+
+
+def call(command, params, plan=None, env=None, **options):
+    """runner.run_command on the fake root. Returns (envelope, the launch calls a spy saw, what the
+    fake child wrote to its marker or None when no child ran)."""
+    FX.count += 1
+    marker = FX.base / f"marker_{FX.count}.json"
+    plan_file = FX.base / f"plan_{FX.count}.json"
+    plan_file.write_text(json.dumps(dict(plan or {}, marker=str(marker))), encoding="utf-8")
+    child_env = dict(FX.env if env is None else env, GM22A_PLAN=str(plan_file))
+    real_popen = subprocess.Popen
+    launches = []
+
+    def spy(*args, **kwargs):
+        launches.append((args, kwargs))
+        return real_popen(*args, **kwargs)
+
+    options.setdefault("root", FX.root)
+    with mock.patch.object(runner.subprocess, "Popen", spy):
+        result = runner.run_command(command, params, environ=child_env, **options)
+    seen = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else None
+    return result, launches, seen
 
 PASSED, FAILED = "PRESOLVE_CHECKS_PASSED", "PRESOLVE_CHECKS_FAILED"
 CONFIG_LOAD_ERROR, INTERNAL_ERROR = "CONFIG_LOAD_ERROR", "INTERNAL_ERROR"
@@ -68,8 +151,22 @@ class _Rows(unittest.TestCase):
     def outcome(self, command, stdout, code, stderr="", kill_self=False) -> dict:
         """The envelope of a child of `command` that printed stdout / stderr and ended with code
         (kill_self: it then ended itself with SIGKILL)."""
-        result = envelope.interpret(command, coverage.load()[command], -9 if kill_self else code, stdout, stderr)
+        result, launches, seen = call(command, PARAMS[command],
+                                      {"stdout": stdout, "stderr": stderr, "code": code, "kill_self": kill_self})
+        self.assertEqual(len(launches), 1)
+        self.assertIsNotNone(seen, "the fake child did not run")
         self.check_shape(result)
+        return result
+
+    def assert_refused(self, command, params, env=None) -> dict:
+        """Refused, and NO process: the launch spy counts 0 and the child's marker is absent."""
+        result, launches, seen = call(command, params, {"stdout": "{}"}, env=env)
+        self.check_shape(result)
+        self.assertEqual((result["status"], result["ok"], result["exit_code"]), ("refused", False, None), result)
+        self.assertEqual(launches, [])
+        self.assertIsNone(seen)
+        self.assertEqual((result["data"], result["paths"], result["stdout_tail"]), ({}, {}, ""))
+        self.assertIn("no process was started", result["next"])
         return result
 
     def check_shape(self, result) -> None:
@@ -234,6 +331,15 @@ class TableN(_Rows):
         self.assert_error(result, -9)
         self.assertNotIn("run folder may hold", result["next"])
 
+    def test_n5c_a_launch_failure_is_an_envelope_and_raises_nothing(self):
+        result, launches, seen = call("run", PARAMS["run"], {}, python=str(FX.base / "no_such_python"))
+        self.check_shape(result)
+        self.assert_error(result, None)
+        self.assertEqual(len(launches), 1)
+        self.assertIsNone(seen)
+        self.assertIn("could not be started", result["summary"])
+        self.assertEqual(result["data"], {})
+
     def test_n6_the_types_of_exit_code_and_status_are_exact(self):
         rows = (("run", {"command": "run", "status": "ok", "exit_code": False}),
                 ("run", {"command": "run", "status": "ok", "exit_code": 0.0}),
@@ -245,7 +351,7 @@ class TableN(_Rows):
                 self.assert_error(self.outcome(command, text_of(body), 0), 0)
 
 
-MODULES = ("envelope", "coverage", "names_guard")
+MODULES = ("envelope", "coverage", "names_guard", "runner")
 
 
 class TableI(unittest.TestCase):
@@ -335,18 +441,15 @@ G4_WORDS = ("r1//abs/dir", "r1/../h1", "r1/../../../zeta/runs/x", "..", "", "/ab
             "R1", "r1/7mm", "r1/5mm/x", "lnkrun", "r1/9mm")
 
 
-class _Fake(unittest.TestCase):
-    """The name-only workspace, made once per class."""
+class _Fake(_Rows):
+    """The name-only workspace of the module's fixture."""
 
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls._tmp.cleanup)
-        cls.base = Path(cls._tmp.name).resolve()
-        cls.workspace = fake_workspace(cls.base)
+        cls.base = FX.base / "fake"
+        cls.workspace = FX.workspace
         cls.projects = cls.workspace / "projects"
-        cls.env = {k: v for k, v in os.environ.items() if k != "FEA_WORKSPACE"}
-        cls.env["FEA_WORKSPACE"] = str(cls.workspace)
+        cls.env = dict(FX.env)
 
     def project_word(self, word: str) -> str:
         return str(self.projects / "mbeam") if word == "<ABS>" else word
@@ -400,6 +503,257 @@ class TableG(_Fake):
                     names_guard.workspace_folder(env)
                 with self.assertRaises(names_guard.Refusal):
                     names_guard.project_folder("mbeam", env)
+
+    # ---- the same rows through the runner: refused, exit_code null, NO process
+    def test_g1_unknown_commands_and_parameters_outside_the_set_are_refused(self):
+        for command in ("frobnicate", "check", "converge", "delete-run", "", None, 5):
+            with self.subTest(command=command):
+                self.assert_refused(command, {})
+        rows = (("run", {"accept_resource_risk": "node_ceiling"}), ("mesh", {"extra": ["--accept-resource-risk"]}),
+                ("tag", {"tag": "A=1"}), ("summary", {"args": "--json"}))
+        for command, extra in rows:
+            with self.subTest(command=command, extra=extra):
+                self.assert_refused(command, dict(PARAMS[command], **extra))
+        for command in PARAMS:
+            for name in ("workspace", "cwd"):
+                with self.subTest(command=command, name=name):
+                    self.assert_refused(command, dict(PARAMS[command], **{name: str(self.base)}))
+        self.assert_refused("run", ["mbeam", "r1"])
+        self.assert_refused("run", "mbeam r1 --accept-resource-risk node_ceiling")
+
+    def test_g2_a_wrong_type_or_a_missing_parameter_is_refused(self):
+        nan, inf = float("nan"), float("inf")
+        rows = (("run", {"project": 5}),
+                ("mesh", {"size": "10"}), ("mesh", {"size": True}), ("mesh", {"target_nodes": 9000.5}),
+                ("mesh", {"hex": "yes"}), ("mesh", {"size": nan}), ("mesh", {"size": inf}), ("mesh", {"size": 0}),
+                ("mesh", {"size": -5}), ("mesh", {"target_nodes": 0}), ("mesh", {"target_nodes": True}),
+                ("mesh", {"hex": 1}), ("mesh", {"size": 10, "target_nodes": 9000}),
+                ("tag", {"list_edges": "true"}),
+                ("tagging.resolve", {"dim": "volume"}), ("tagging.resolve", {"criteria": "{}"}),
+                ("tagging.resolve", {"criteria": {"size_min": nan}}),
+                ("reaction", {"about": [1, 2]}), ("reaction", {"about": "1,2,3"}), ("reaction", {"about": [1, 2, nan]}),
+                ("reaction", {"about": [1, 2, True]}), ("reaction", {"tag": "--about"}), ("reaction", {"tag": "A=1"}),
+                ("reaction", {"tag": ""}), ("reaction", {"tag": "-x"}), ("summary", {"run": None}))
+        for command, change in rows:
+            with self.subTest(command=command, change=change):
+                self.assert_refused(command, dict(PARAMS[command], **change))
+        for command, params in PARAMS.items():
+            for name in params:
+                if (command, name) == ("summary", "run"):
+                    continue        # the one optional parameter of PARAMS
+                with self.subTest(command=command, missing=name):
+                    self.assert_refused(command, {k: v for k, v in params.items() if k != name})
+
+    def test_g3_every_project_word_is_refused_on_every_command_that_takes_a_project(self):
+        commands = [command for command, params in PARAMS.items() if "project" in params]
+        self.assertEqual(len(commands), 7)
+        for command in commands:
+            for word in G3_WORDS:
+                with self.subTest(command=command, word=word):
+                    self.assert_refused(command, dict(PARAMS[command], project=self.project_word(word)))
+
+    def test_g4_every_run_word_is_refused_on_every_command_that_takes_a_run(self):
+        commands = [command for command, params in PARAMS.items() if "run" in params]
+        self.assertEqual(commands, ["summary", "run", "mesh", "reaction", "presolve-check"])
+        for command in commands:
+            for word in G4_WORDS:
+                with self.subTest(command=command, word=word):
+                    self.assert_refused(command, dict(PARAMS[command], run=word))
+
+    def ok_call(self, command, params, env=None):
+        """An ok twin: exactly one process, started from a list of text words that holds --json."""
+        plan = {"stdout": text_of(body_of(command, OK_WORD[command]))}
+        result, launches, seen = call(command, params, plan, env=env)
+        self.check_shape(result)
+        self.assertEqual((result["status"], result["ok"], result["exit_code"]), ("ok", True, 0), result)
+        self.assertEqual(len(launches), 1)
+        args, kwargs = launches[0]
+        self.assertIs(type(args[0]), list)
+        self.assertTrue(all(type(word) is str for word in args[0]))
+        self.assertIn("--json", args[0])
+        self.assertFalse(kwargs.get("shell", False))
+        self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["cwd"], str(FX.root))
+        return args[0], seen
+
+    def test_g5_listed_names_run_exactly_one_process_with_the_tables_argv(self):
+        mbeam = {"project": "mbeam"}
+        rows = (
+            ("list", {}, ["list", "--json"]),
+            ("summary", mbeam, ["summary", "mbeam", "--json"]),
+            ("summary", dict(mbeam, run="r1"), ["summary", "mbeam", "r1", "--json"]),
+            ("run", dict(mbeam, run="r1"), ["run", "mbeam", "r1", "--json"]),
+            ("run", dict(mbeam, run="r1/5mm"), ["run", "mbeam", "r1/5mm", "--json"]),
+            ("mesh", dict(mbeam, run="h1", hex=True, size=10), ["mesh", "mbeam", "h1", "--hex", "--size", "10", "--json"]),
+            ("mesh", dict(mbeam, run="r1", hex=False, size=2.5), ["mesh", "mbeam", "r1", "--size", "2.5", "--json"]),
+            ("mesh", dict(mbeam, run="r1", target_nodes=9000), ["mesh", "mbeam", "r1", "--target-nodes", "9000", "--json"]),
+            ("tag", mbeam, ["tag", "mbeam", "--list", "--json"]),
+            ("tag", dict(mbeam, list_edges=True), ["tag", "mbeam", "--list", "--list-edges", "--json"]),
+            ("reaction", dict(mbeam, run="s1", tag="FIXED"), ["reaction", "mbeam", "s1", "FIXED", "--json"]),
+            ("reaction", dict(mbeam, run="s1", tag="FIXED", about=[-1, 0, 0.5]),
+             ["reaction", "mbeam", "s1", "FIXED", "--about=-1.0,0.0,0.5", "--json"]),
+            ("presolve-check", dict(mbeam, run="r1"), ["presolve-check", "mbeam", "r1", "--json"]),
+        )
+        for command, params, words in rows:
+            with self.subTest(words=words):
+                argv, seen = self.ok_call(command, params)
+                self.assertEqual(argv, [sys.executable, str(FX.root / "cli.py"), *words])
+                self.assertEqual(seen["argv"][1:], words)
+        criteria = {"normal": [1, 0, 0], "tolerance_deg": 1, "size_max": 500}
+        argv, seen = self.ok_call("tagging.resolve", dict(mbeam, dim="face", criteria=criteria))
+        self.assertEqual(argv[:7] + argv[8:], [sys.executable, "-m", "tagging.resolve", str(self.projects / "mbeam"),
+                                               "--dim", "face", "--criteria", "--json"])
+        self.assertEqual(json.loads(argv[7]), criteria)
+        self.assertEqual(seen["argv"][1:], argv[3:])
+        self.assertEqual(os.path.realpath(seen["cwd"]), os.path.realpath(FX.root))
+
+    def test_g5_a_workspace_reached_through_a_link_is_accepted(self):
+        linked = str(self.base / "wslink")
+        self.assertNotEqual(os.path.realpath(linked), linked)
+        argv, seen = self.ok_call("run", {"project": "mbeam", "run": "r1/5mm"}, env=dict(self.env, FEA_WORKSPACE=linked))
+        self.assertEqual(seen["env"]["FEA_WORKSPACE"], linked)
+
+    def test_g6_a_relative_or_empty_workspace_is_refused_on_every_command(self):
+        (self.base / "noprojects2").mkdir(exist_ok=True)
+        for value in ("rel/ws", str(self.base / "noprojects2")):
+            for command, params in PARAMS.items():
+                with self.subTest(value=value, command=command):
+                    self.assert_refused(command, params, env=dict(self.env, FEA_WORKSPACE=value))
+
+    def test_a_malformed_coverage_file_is_refused_and_starts_nothing(self):
+        broken = self.base / "broken_coverage.json"
+        broken.write_text("{not json", encoding="utf-8")
+        result, launches, seen = call("list", {}, {"stdout": "{}"}, coverage_file=broken)
+        self.assertEqual((result["status"], result["exit_code"], launches, seen), ("refused", None, [], None))
+
+
+def _running(pid: int) -> bool:
+    """Whether the process still runs (a zombie that only waits to be reaped counts as ended)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def _end_quietly(pids) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
+def _gone_within(pids, seconds: float) -> list:
+    """The pids still running after polling for at most `seconds`."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and any(_running(pid) for pid in pids):
+        time.sleep(0.1)
+    return [pid for pid in pids if _running(pid)]
+
+
+@unittest.skipUnless(os.name == "posix", "process groups and descriptors: POSIX only (W-MCP-002)")
+class TableP(_Fake):
+    OK_LIST = text_of(body_of("list", "ok"))
+
+    def test_p1_the_child_gets_no_stdin(self):
+        read_end, write_end = os.pipe()
+        os.write(write_end, b"12345678")
+        os.close(write_end)
+        saved = os.dup(0)
+        os.dup2(read_end, 0)
+        try:
+            started = time.monotonic()
+            result, _, seen = call("list", {}, {"stdout": self.OK_LIST, "read_stdin": True}, timeout_s=30)
+            elapsed = time.monotonic() - started
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
+        try:
+            self.check_shape(result)
+            self.assertEqual((result["status"], result["exit_code"]), ("ok", 0), result)
+            self.assertEqual(seen["stdin_bytes"], 0)
+            self.assertLess(elapsed, 5)
+            self.assertEqual(os.read(read_end, 100), b"12345678")
+        finally:
+            os.close(read_end)
+
+    def test_p2_fea_no_gui_is_forced_and_the_workspace_is_the_one_the_guard_checked(self):
+        for label, value in (("unset", None), ("0", "0"), ("empty", "")):
+            env = {k: v for k, v in self.env.items() if k != "FEA_NO_GUI"}
+            if value is not None:
+                env["FEA_NO_GUI"] = value
+            before = dict(env)
+            with self.subTest(caller=label):
+                result, launches, seen = call("run", PARAMS["run"], {"stdout": text_of(body_of("run", "ok"))}, env=env)
+                self.check_shape(result)
+                self.assertEqual((result["status"], result["exit_code"]), ("ok", 0), result)
+                self.assertEqual(seen["env"]["FEA_NO_GUI"], "1")
+                self.assertEqual(seen["env"]["FEA_WORKSPACE"], str(self.workspace))
+                self.assertEqual(seen["env"]["PYTHONIOENCODING"], "utf-8")
+                self.assertEqual(env, before, "the caller's mapping was changed")
+
+    def test_p3_large_output_on_both_pipes_returns_and_never_reaches_descriptor_1(self):
+        grandchild = "import sys; sys.stderr.write('grandchild-line\\n')"
+        for label, plan, status in (
+                ("text", {"stdout": "x" * 1024, "stdout_times": 1024, "stdout_end": "END-OF-STDOUT"}, "error"),
+                ("body", {"stdout": self.OK_LIST}, "ok")):
+            plan = dict(plan, stderr="e" * 1024, stderr_times=1024, stderr_end="END-OF-STDERR",
+                        grandchild=grandchild, wait_grandchild=True)
+            with self.subTest(stdout=label), tempfile.TemporaryFile() as sink:
+                sys.stdout.flush()
+                saved = os.dup(1)
+                os.dup2(sink.fileno(), 1)
+                try:
+                    result, _, seen = call("list", {}, plan, timeout_s=60)
+                finally:
+                    sys.stdout.flush()
+                    os.dup2(saved, 1)
+                    os.close(saved)
+                self.assertEqual(os.fstat(sink.fileno()).st_size, 0)
+                self.check_shape(result)
+                self.assertEqual((result["status"], result["exit_code"]), (status, 0), result["summary"])
+                tail = result["stdout_tail"]
+                self.assertLessEqual(len(tail), 4000)
+                self.assertTrue(tail.endswith("END-OF-STDERR"), tail[-40:])
+                if label == "text":
+                    self.assertIn("xxxxEND-OF-STDOUT\neeee", tail)
+                    self.assertEqual(result["data"], {})
+                else:
+                    self.assertEqual(len(tail), 4000)
+                    self.assertEqual(result["data"], json.loads(self.OK_LIST))
+
+    def test_p4_a_time_limit_ends_the_child_and_its_grandchild(self):
+        plan = {"grandchild": "import time; time.sleep(60)", "sleep": 60}
+        started = time.monotonic()
+        result, _, seen = call("run", PARAMS["run"], plan, timeout_s=2)
+        elapsed = time.monotonic() - started
+        pids = [seen["pid"], seen["grandchild_pid"]]
+        self.addCleanup(_end_quietly, pids)
+        self.check_shape(result)
+        self.assert_error(result, None)
+        self.assertLess(elapsed, 10)
+        self.assertIn("timed out after 2 s", result["summary"])
+        self.assertIn("process group was ended", result["summary"])
+        self.assertIn("run folder may hold", result["next"])
+        self.assertEqual(_gone_within(pids, 5), [])
+
+    def test_p4_a_reading_command_that_times_out_keeps_the_plain_error_text(self):
+        result, _, seen = call("summary", PARAMS["summary"], {"sleep": 60}, timeout_s=1)
+        self.addCleanup(_end_quietly, [seen["pid"]])
+        self.assert_error(result, None)
+        self.assertNotIn("run folder may hold", result["next"])
+
+    def test_p5_the_group_is_ended_on_a_normal_return_too(self):
+        grandchild = "import os, time; os.close(1); os.close(2); time.sleep(60)"
+        result, _, seen = call("list", {}, {"stdout": self.OK_LIST, "grandchild": grandchild}, timeout_s=30)
+        pids = [seen["pid"], seen["grandchild_pid"]]
+        self.addCleanup(_end_quietly, pids)
+        self.assertEqual((result["status"], result["exit_code"]), ("ok", 0), result)
+        self.assertEqual(_gone_within(pids, 5), [])
 
 
 if __name__ == "__main__":
