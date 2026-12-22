@@ -691,9 +691,9 @@ class TableP(_Fake):
                 result, launches, seen = call("run", PARAMS["run"], {"stdout": text_of(body_of("run", "ok"))}, env=env)
                 self.check_shape(result)
                 self.assertEqual((result["status"], result["exit_code"]), ("ok", 0), result)
-                self.assertEqual(seen["env"]["FEA_NO_GUI"], "1")
-                self.assertEqual(seen["env"]["FEA_WORKSPACE"], str(self.workspace))
-                self.assertEqual(seen["env"]["PYTHONIOENCODING"], "utf-8")
+                self.assertEqual(seen["env"].get("FEA_NO_GUI"), "1")
+                self.assertEqual(seen["env"].get("FEA_WORKSPACE"), str(self.workspace))
+                self.assertEqual(seen["env"].get("PYTHONIOENCODING"), "utf-8")
                 self.assertEqual(env, before, "the caller's mapping was changed")
 
     def test_p3_large_output_on_both_pipes_returns_and_never_reaches_descriptor_1(self):
@@ -901,6 +901,11 @@ class TableR(_Rows):
         listed = {project["name"]: [run["name"] for run in project["runs"]] for project in result["data"]["projects"]}
         self.assertEqual(listed, {"mbeam": sorted(self.RUNS), "zeta": []})
         self.assertEqual(sorted(listed), sorted(p.name for p in self.projects.iterdir()))
+        # The guard's listing is the door's listing (projects, runs; the study child is in neither).
+        from core import run_layout
+        from mcp_server import names_guard
+        self.assertEqual(names_guard.listed_projects(self.projects), sorted(listed))
+        self.assertEqual(run_layout.list_runs(self.mbeam), listed["mbeam"])
         self.assertEqual(result["paths"], {"projects_dir": str(self.projects)})
         self.assert_same(result, ["list", "--json"])
         empty = dict(self.env, FEA_WORKSPACE=str(self.empty))
