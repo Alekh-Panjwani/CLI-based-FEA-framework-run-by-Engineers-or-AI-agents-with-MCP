@@ -3,9 +3,22 @@
 run_command(command, params) builds the argv ONLY from the typed parameters of that command's
 entry in coverage.json, lets names_guard check every project and run word, starts the command as
 ONE real process (a list of words, no shell; stdin is the null device; stdout and stderr are
-captured; FEA_NO_GUI=1 forced) and returns the envelope of envelope.py. It prints nothing and
-raises nothing for a bad request: a request that is not in the table, or a name the guard does
-not list, is the envelope "refused", and NO process is started.
+captured; FEA_NO_GUI=1 forced) and returns the envelope of envelope.py. It prints nothing.
+
+What is returned, and what can still be raised:
+  - EVERY fault that comes before the launch is the envelope "refused", exit_code null, and NO
+    process is started; nothing is raised there (one net around all the checks). A fault of the
+    request (a command that is not in the table, a name the guard does not list, a value that
+    cannot be written as a word, a bad timeout_s) keeps the plain `next` text. A fault of the
+    SERVER's set-up (the coverage file, the workspace, a pipeline module that cannot be imported,
+    a folder that cannot be listed, any other exception) has data.reason = the class name of the
+    fault and a `next` text that says the client cannot mend it.
+  - The launch call itself: OSError and ValueError are the envelope "error" ("could not be
+    started"). Another exception class from the launch call (a caller's `environ` that holds a
+    value that is not a text: TypeError) is NOT caught and leaves this call.
+  - After the start: a time limit, and any exception from the wait, are the envelope "error",
+    exit_code null; the summary says that the process WAS started and that its group was ended.
+  - KeyboardInterrupt and SystemExit are never caught (the group is still ended on the way out).
 
 Contract for callers:
   - The call BLOCKS until the child ends or its time limit passes: call it from a worker thread,
@@ -31,6 +44,14 @@ TAG_NAME = re.compile(r"[A-Za-z0-9_]+")
 ENV_NO_GUI = "FEA_NO_GUI"
 ENV_WORKSPACE = "FEA_WORKSPACE"
 ENV_ENCODING = "PYTHONIOENCODING"
+# Exceptions of the checks before the launch that a value of the REQUEST causes (a whole number too
+# long to be written as text, an object nested too deep to be written as JSON). Every other class
+# that is not a Refusal is taken as a fault of the server's set-up.
+REQUEST_FAULTS = (ValueError, RecursionError)
+
+
+class WaitFailed(Exception):
+    """The child WAS started and the wait for it raised; its process group has been ended."""
 
 
 def default_root() -> Path:
@@ -147,6 +168,34 @@ def _words(command: str, entry: dict, params, environ) -> list:
     return words
 
 
+def _time_limit(entry: dict, timeout_s):
+    """The time limit of this call in seconds: the table's, or the caller's own when it is a finite
+    number above 0 (not a bool, not a text); a Refusal otherwise, BEFORE any process."""
+    if timeout_s is None:
+        return entry["timeout_s"]
+    if not _finite(timeout_s) or timeout_s <= 0:
+        _refuse(f"timeout_s must be a finite number above 0, not {type(timeout_s).__name__} {timeout_s!r:.40}")
+    return timeout_s
+
+
+def _refused_before_launch(label: str, error: Exception) -> dict:
+    """The envelope of ANY exception of the checks before the launch (nothing was started). The
+    guard's and the loader's own sentences are kept as they are; the text of another exception is
+    put on one line and cut to 300 characters."""
+    kind = type(error).__name__
+    if isinstance(error, names_guard.SetupFault):
+        return envelope.refused(f"{label}{error}", error.fault)
+    if isinstance(error, names_guard.Refusal):
+        return envelope.refused(f"{label}{error}")
+    if isinstance(error, coverage.CoverageError):
+        return envelope.refused(f"{label}{error}", kind)
+    reason = " ".join(str(error).split())[:300]
+    if isinstance(error, REQUEST_FAULTS):
+        return envelope.refused(f"{label}a value of the request cannot be written as a word of the "
+                                f"command ({kind}: {reason})")
+    return envelope.refused(f"{label}the server could not check the request ({kind}: {reason})", kind)
+
+
 def _end_group(process) -> None:
     """End the child's whole process group (the child, and whatever it started in that group)."""
     # WINDOWS-UNTESTED [W-MCP-002]: no process group on Windows, only the first child is ended there | RISK: HIGH | VERIFY: a Windows run of TableP P4 must show the grandchild ended (a job object may be needed)
@@ -163,7 +212,9 @@ def _end_group(process) -> None:
 
 
 def _start_and_wait(argv: list, cwd: str, env: dict, limit: float):
-    """(return code, or None when the time limit ended it; stdout bytes; stderr bytes)."""
+    """(return code, or None when the time limit ended it; stdout bytes; stderr bytes). An exception
+    of the launch call itself leaves as it is (nothing was started); an exception that comes after
+    the start leaves as WaitFailed, after the group was ended."""
     options = {"start_new_session": True} if os.name == "posix" else {}
     process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, **options)
@@ -178,6 +229,8 @@ def _start_and_wait(argv: list, cwd: str, env: dict, limit: float):
             except subprocess.TimeoutExpired as late:
                 out, err = late.stdout, late.stderr
             return None, out or b"", err or b""
+    except Exception as error:
+        raise WaitFailed(f"{type(error).__name__}: {' '.join(str(error).split())[:300]}") from error
     finally:
         _end_group(process)
         for stream in (process.stdout, process.stderr):
@@ -204,35 +257,39 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
                    to the workspace folder the guard checked
     root, python   the pipeline folder and the interpreter (defaults: the parent of mcp_server/,
                    sys.executable)
-    timeout_s      overrides the command's time limit of coverage.json for this call
+    timeout_s      overrides the command's time limit of coverage.json for this call: a finite
+                   number above 0 (not a bool, not a text), else refused before any process
     coverage_file  another coverage file (tests); a malformed one is refused, never replaced
+
+    Never fill environ, root, python, timeout_s or coverage_file from a client's text.
     """
+    label = ""
     try:
         table = coverage.load(coverage_file)
-    except coverage.CoverageError as error:
-        return envelope.refused(str(error))
-    if type(command) is not str or command not in table:
-        return envelope.refused(f"unknown command {command!r}; the commands are: {sorted(table)}")
-    entry = table[command]
-    source = os.environ if environ is None else environ
-    try:
+        if type(command) is not str or command not in table:
+            _refuse(f"unknown command {command!r:.80}; the commands are: {sorted(table)}")
+        label = f"{command}: "
+        entry = table[command]
+        source = os.environ if environ is None else environ
         words = _words(command, entry, {} if params is None else params, source)
         workspace = names_guard.workspace_folder(source)
-    except names_guard.Refusal as refusal:
-        return envelope.refused(f"{command}: {refusal}")
-    folder = default_root() if root is None else Path(root)
-    program = sys.executable if python is None else str(python)
-    if entry["entry"] == "module":
-        argv = [program, "-m", entry["module"], *words]
-    else:
-        argv = [program, str(folder.joinpath(CLI_SCRIPT_NAME)), *words]
-    child_env = dict(source)
-    child_env[ENV_NO_GUI] = "1"
-    child_env[ENV_ENCODING] = "utf-8"
-    child_env[ENV_WORKSPACE] = str(workspace)
-    limit = entry["timeout_s"] if timeout_s is None else timeout_s
+        limit = _time_limit(entry, timeout_s)
+        folder = default_root() if root is None else Path(root)
+        program = sys.executable if python is None else str(python)
+        if entry["entry"] == "module":
+            argv = [program, "-m", entry["module"], *words]
+        else:
+            argv = [program, str(folder.joinpath(CLI_SCRIPT_NAME)), *words]
+        child_env = dict(source)
+        child_env[ENV_NO_GUI] = "1"
+        child_env[ENV_ENCODING] = "utf-8"
+        child_env[ENV_WORKSPACE] = str(workspace)
+    except Exception as error:      # the ONE net of the checks before the launch: nothing was started
+        return _refused_before_launch(label, error)
     try:
         returncode, out, err = _start_and_wait(argv, str(folder), child_env, limit)
+    except WaitFailed as failure:
+        return envelope.wait_failure(command, entry, failure)
     except (OSError, ValueError) as error:
         return envelope.launch_failure(command, entry, error)
     stdout = out.decode("utf-8", errors="replace")

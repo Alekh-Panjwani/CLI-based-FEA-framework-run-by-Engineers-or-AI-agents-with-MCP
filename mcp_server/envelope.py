@@ -31,6 +31,10 @@ NEXT = {
     REFUSED: "The request was refused before anything ran: no process was started. Correct the command "
              "name or the parameters named in summary, then call again.",
 }
+NEXT_SERVER_SETUP = (
+    "The request was refused before anything ran: no process was started. The fault is in the SERVER's "
+    "set-up (summary says what, data.reason names its class), not in the request: the client cannot mend "
+    "it by changing the request. Do not retry; report it to whoever runs the server.")
 NEXT_WRITER_INTERRUPTED = (
     "The command was ended before it finished (time limit or signal) while it may have been writing. "
     "The run folder may hold a refused mesh or an older summary: read no result from it before the "
@@ -48,18 +52,22 @@ def build(status, exit_code, summary, data=None, paths=None, stdout_tail="", nex
                      error          anything that is not one of the other four: the command's own
                                     error words, no JSON body, another command's body, an unknown
                                     word, a mismatch of body and return code, a signal, a timeout,
-                                    a launch failure
+                                    a launch failure, a wait that failed after the start
                      untrusted      `run` only: the run finished, its result is not trusted
                      resource_stop  `run` and `mesh`: a resource limit stopped the command
-                     refused        the guard refused the request; NO process was started
+                     refused        the request was refused before the launch; NO process was started
+                                    (a fault of the request, or a fault of the server's set-up)
         summary      one line of text for a person
-        data         the parsed JSON body of the command, unchanged; {} when there was none
+        data         the parsed JSON body of the command, unchanged; {} when there was none; for a
+                     refusal caused by the server's set-up {"reason": <class name of the fault>}
         paths        the non-null path values of the body ({} when there was no body)
         stdout_tail  at most 4,000 characters: the END of the child's stderr when a body was read,
-                     else the end of stdout (2,000), a line break, the end of stderr (2,000)
+                     else the end of stdout, a line break, the end of stderr (2,000 each at most;
+                     when both are that long: 1,999 of stdout, the line break, 2,000 of stderr)
         next         what to do now, one fixed text per status ("untrusted" and "resource_stop"
-                     say "do not retry"; a writing command ended by a time limit or a signal says
-                     that the run folder must be checked first)
+                     say "do not retry"; a writing command ended by a time limit, a signal or a
+                     failed wait says that the run folder must be checked first; a refusal caused
+                     by the server's set-up says that the client cannot mend it)
     """
     if status not in STATUSES:
         raise ValueError(f"envelope status {status!r} is not one of {STATUSES}")
@@ -77,13 +85,20 @@ def build(status, exit_code, summary, data=None, paths=None, stdout_tail="", nex
     }
 
 
-def refused(summary) -> dict:
-    """The guard refused the request: no process was started."""
-    return build(REFUSED, None, summary)
+def refused(summary, setup_fault=None) -> dict:
+    """The request was refused before the launch: no process was started. setup_fault = the class
+    name of a fault of the SERVER's set-up (the coverage file, the workspace, the pipeline modules,
+    a folder that cannot be listed): it goes to data.reason and `next` says the client cannot mend
+    it. None = a fault of the request itself."""
+    if setup_fault is None:
+        return build(REFUSED, None, summary)
+    return build(REFUSED, None, summary, {"reason": str(setup_fault)}, None, "", NEXT_SERVER_SETUP)
 
 
 def tail_without_body(stdout: str, stderr: str) -> str:
-    """The end of stdout, a line break, the end of stderr (2,000 characters each at most)."""
+    """The end of stdout, a line break, the end of stderr (2,000 characters each at most: 4,001 in
+    all when both are that long). build() keeps the LAST 4,000 characters, so the envelope then
+    holds 1,999 of stdout, the line break and 2,000 of stderr."""
     return stdout[-HALF_TAIL:] + "\n" + stderr[-HALF_TAIL:]
 
 
@@ -94,6 +109,14 @@ def _interrupted_next(entry: dict):
 def launch_failure(command: str, entry: dict, reason) -> dict:
     """The program could not be started: error, exit_code null."""
     return build(ERROR, None, f"{command}: the process could not be started: {reason}")
+
+
+def wait_failure(command: str, entry: dict, reason) -> dict:
+    """The process WAS started and the wait for it then failed; its process group was ended: error,
+    exit_code null (no return code was read). A writing command gets the interrupted-writer text."""
+    return build(ERROR, None, f"{command}: the process was started, then the wait for it failed "
+                              f"({reason}); the process group was ended",
+                 {}, {}, "", _interrupted_next(entry))
 
 
 def timed_out(command: str, entry: dict, seconds, stdout: str, stderr: str) -> dict:

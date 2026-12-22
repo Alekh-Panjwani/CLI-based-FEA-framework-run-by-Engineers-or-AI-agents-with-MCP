@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -83,9 +84,10 @@ def setUpModule():
     FX.env["FEA_WORKSPACE"] = str(FX.workspace)
 
 
-def call(command, params, plan=None, env=None, **options):
+def call(command, params, plan=None, env=None, started=None, **options):
     """runner.run_command on the fake root. Returns (envelope, the launch calls a spy saw, what the
-    fake child wrote to its marker or None when no child ran)."""
+    fake child wrote to its marker or None when no child ran). started(process) is called with
+    each process the runner started, before the runner waits for it."""
     FX.count += 1
     marker = FX.base / f"marker_{FX.count}.json"
     plan_file = FX.base / f"plan_{FX.count}.json"
@@ -96,7 +98,10 @@ def call(command, params, plan=None, env=None, **options):
 
     def spy(*args, **kwargs):
         launches.append((args, kwargs))
-        return real_popen(*args, **kwargs)
+        process = real_popen(*args, **kwargs)
+        if started is not None:
+            started(process)
+        return process
 
     options.setdefault("root", FX.root)
     with mock.patch.object(runner.subprocess, "Popen", spy):
@@ -158,15 +163,26 @@ class _Rows(unittest.TestCase):
         self.check_shape(result)
         return result
 
-    def assert_refused(self, command, params, env=None) -> dict:
-        """Refused, and NO process: the launch spy counts 0 and the child's marker is absent."""
-        result, launches, seen = call(command, params, {"stdout": "{}"}, env=env)
+    def assert_refused(self, command, params, env=None, plan=None, setup=None, **options) -> dict:
+        """Refused, and NO process: the launch spy counts 0 and the child's marker is absent. A raise
+        is a FAILED row (nothing may be raised). setup = the class name expected in data.reason when
+        the server's set-up is at fault (round 2), None for a fault of the request."""
+        try:
+            result, launches, seen = call(command, params, plan or {"stdout": "{}"}, env=env, **options)
+        except Exception as error:
+            self.fail(f"run_command raised {type(error).__name__}: {str(error)[:200]}")
         self.check_shape(result)
         self.assertEqual((result["status"], result["ok"], result["exit_code"]), ("refused", False, None), result)
         self.assertEqual(launches, [])
         self.assertIsNone(seen)
-        self.assertEqual((result["data"], result["paths"], result["stdout_tail"]), ({}, {}, ""))
+        self.assertEqual((result["paths"], result["stdout_tail"]), ({}, ""))
         self.assertIn("no process was started", result["next"])
+        if setup is None:
+            self.assertEqual(result["data"], {})
+            self.assertEqual(result["next"], envelope.NEXT["refused"])
+        else:
+            self.assertEqual(result["data"], {"reason": setup})
+            self.assertEqual(result["next"], envelope.NEXT_SERVER_SETUP)
         return result
 
     def check_shape(self, result) -> None:
@@ -615,10 +631,11 @@ class TableG(_Fake):
 
     def test_g6_a_relative_or_empty_workspace_is_refused_on_every_command(self):
         (self.base / "noprojects2").mkdir(exist_ok=True)
-        for value in ("rel/ws", str(self.base / "noprojects2")):
+        # Round 2: the workspace is the server's set-up, so data.reason names the class of the fault.
+        for value, fault in (("rel/ws", "WorkspaceError"), (str(self.base / "noprojects2"), "SetupFault")):
             for command, params in PARAMS.items():
                 with self.subTest(value=value, command=command):
-                    self.assert_refused(command, params, env=dict(self.env, FEA_WORKSPACE=value))
+                    self.assert_refused(command, params, env=dict(self.env, FEA_WORKSPACE=value), setup=fault)
 
     def test_a_malformed_coverage_file_is_refused_and_starts_nothing(self):
         broken = self.base / "broken_coverage.json"
@@ -754,6 +771,166 @@ class TableP(_Fake):
         self.addCleanup(_end_quietly, pids)
         self.assertEqual((result["status"], result["exit_code"]), ("ok", 0), result)
         self.assertEqual(_gone_within(pids, 5), [])
+
+
+E3_CODE = r'''
+import json, sys
+from mcp_server import runner
+launches = []
+def spy(*args, **kwargs):
+    launches.append(1)
+    raise OSError("no launch in this row")
+runner.subprocess.Popen = spy
+rows = {}
+for name, params in (("summary", {"project": "mbeam"}), ("list", {})):
+    try:
+        rows[name] = runner.run_command(name, params, environ={"FEA_WORKSPACE": sys.argv[1]})
+    except Exception as error:
+        rows[name] = {"raised": type(error).__name__}
+print(json.dumps({"rows": rows, "launches": len(launches), "core": "core" in sys.modules}))
+'''
+
+
+class TableE(_Fake):
+    """Round 2 (rows E1-E7): no fault that comes before the launch is raised; timeout_s is checked
+    before the launch; a wait that fails AFTER the start is an error that says so; the guard's
+    project listing equals the listing of the real door."""
+
+    REQUEST_NEXT = "Correct the command name or the parameters"
+
+    def test_e1_a_whole_number_too_long_to_be_written_is_refused(self):
+        result = self.assert_refused("mesh", dict(PARAMS["mesh"], target_nodes=10 ** 4301))
+        self.assertIn(self.REQUEST_NEXT, result["next"])
+        self.assertIn("ValueError", result["summary"])
+
+    def test_e2_a_criteria_object_nested_5000_deep_raises_nothing(self):
+        # Row E2 as planned expects "refused". MEASURED on this interpreter (Python 3.12.14): json.dumps
+        # WRITES an object nested 5,000 deep (35,002 characters), so no exception arises and the request
+        # is accepted. What holds on every interpreter is asserted here: nothing is raised, and
+        # "refused" goes with no process. The net on a RecursionError: the next test.
+        criteria = {}
+        for _ in range(5000):
+            criteria = {"a": criteria}
+        try:
+            result, launches, seen = call("tagging.resolve", dict(PARAMS["tagging.resolve"], criteria=criteria),
+                                          {"stdout": "{}"})
+        except Exception as error:
+            self.fail(f"run_command raised {type(error).__name__}")
+        self.check_shape(result)
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["status"] == "refused", launches == [], result["summary"][:200])
+        self.assertEqual(result["status"] == "refused", seen is None)
+
+    def test_e2n_a_recursion_error_while_the_criteria_is_written_is_refused(self):
+        def too_deep(*args, **kwargs):
+            raise RecursionError("maximum recursion depth exceeded while encoding a JSON object")
+
+        with mock.patch.object(runner, "json", types.SimpleNamespace(dumps=too_deep)):
+            result = self.assert_refused("tagging.resolve", PARAMS["tagging.resolve"])
+        self.assertIn(self.REQUEST_NEXT, result["next"])
+        self.assertIn("RecursionError", result["summary"])
+
+    def test_e3_without_the_pipeline_modules_every_request_is_refused_and_nothing_is_raised(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / "mcp_server", Path(tmp) / "mcp_server",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            done = subprocess.run([sys.executable, "-c", E3_CODE, str(self.workspace)], cwd=tmp, env=env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        seen = json.loads(done.stdout.decode("utf-8"))
+        self.assertEqual((seen["launches"], seen["core"]), (0, False))
+        for name in ("summary", "list"):
+            row = seen["rows"][name]
+            with self.subTest(command=name):
+                self.assertNotIn("raised", row)
+                self.assertEqual(tuple(row), envelope.KEYS)
+                self.assertEqual((row["status"], row["ok"], row["exit_code"]), ("refused", False, None), row)
+                self.assertEqual(row["next"], envelope.NEXT_SERVER_SETUP)
+                self.assertIn("SERVER's set-up", row["next"])
+                self.assertIn("cannot mend", row["next"])
+                self.assertIn(row["data"]["reason"], ("ImportError", "ModuleNotFoundError"))
+
+    @unittest.skipUnless(os.name == "posix", "permission bits: POSIX only")
+    def test_e4_a_projects_folder_that_cannot_be_listed_is_refused(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can list a folder without permission bits")
+        workspace = self.base / "e4" / "ws"
+        projects = workspace / "projects"
+        _touch_run(_touch_project(projects / "mbeam"), "r1")
+        os.chmod(projects, 0)
+        self.addCleanup(os.chmod, projects, 0o700)
+        result = self.assert_refused("summary", PARAMS["summary"],
+                                     env=dict(self.env, FEA_WORKSPACE=str(workspace)), setup="PermissionError")
+        self.assertIn("PermissionError", result["summary"])
+
+    def test_e5_a_timeout_that_is_not_a_finite_number_above_0_is_refused_before_the_launch(self):
+        for value in ("5", [5], float("nan"), 0, -1, True):
+            with self.subTest(timeout_s=repr(value)):
+                result = self.assert_refused("summary", PARAMS["summary"], plan={"sleep": 60}, timeout_s=value)
+                self.assertIn("timeout_s", result["summary"])
+
+    def test_e5_a_finite_timeout_above_0_is_accepted(self):
+        for value in (30, 30.5):
+            result, launches, _ = call("list", {}, {"stdout": text_of(body_of("list", "ok"))}, timeout_s=value)
+            self.assertEqual((result["status"], len(launches)), ("ok", 1), result)
+
+    @unittest.skipUnless(os.name == "posix", "process groups: POSIX only (W-MCP-002)")
+    def test_e6_a_wait_that_fails_after_the_start_is_an_error_that_says_the_process_was_started(self):
+        for command, writer in (("summary", False), ("mesh", True)):
+            at_raise = {}
+
+            def started(process, at_raise=at_raise):
+                # Only the runner's own child (the first process): while the launch call is spied,
+                # no helper of this test may start a process of its own (ps), so the child's state
+                # is read with poll(), not with _running().
+                if at_raise:
+                    return
+                at_raise["pid"] = process.pid
+                real = process.communicate
+
+                def communicate(*args, **kwargs):
+                    process.communicate = real          # the wait raises ONCE
+                    at_raise["running"] = process.poll() is None
+                    raise OSError("the wait broke (made by the test)")
+
+                process.communicate = communicate
+
+            with self.subTest(command=command):
+                try:
+                    result, launches, _ = call(command, PARAMS[command], {"sleep": 60}, started=started,
+                                               timeout_s=30)
+                except Exception as error:
+                    self.fail(f"run_command raised {type(error).__name__}: {str(error)[:200]}")
+                self.addCleanup(_end_quietly, [at_raise["pid"]])
+                self.check_shape(result)
+                self.assert_error(result, None)
+                self.assertEqual(len(launches), 1)
+                self.assertIs(at_raise["running"], True, "the child did not run when the wait raised")
+                self.assertIn("was started", result["summary"])
+                self.assertIn("process group was ended", result["summary"])
+                self.assertIn("OSError", result["summary"])
+                self.assertNotIn("could not be started", result["summary"])
+                self.assertEqual(_gone_within([at_raise["pid"]], 5), [])
+                self.assertIs("run folder may hold" in result["next"], writer)
+
+    def test_e7_the_real_door_lists_the_project_names_the_guard_lists(self):
+        from mcp_server import names_guard
+        env = dict(self.env, FEA_NO_GUI="1", PYTHONIOENCODING="utf-8")
+        done = subprocess.run([sys.executable, str(ROOT / "cli.py"), "list", "--json"], cwd=str(ROOT), env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
+        door = sorted(project["name"] for project in json.loads(done.stdout.decode("utf-8"))["projects"])
+        self.assertEqual(door, names_guard.listed_projects(self.projects))
+        self.assertTrue((self.projects / "mbe").is_dir())
+        self.assertTrue((self.projects / "lnk").is_symlink())
+        self.assertNotIn("mbe", door)
+
+    def test_a_malformed_coverage_file_is_a_fault_of_the_servers_set_up(self):
+        broken = self.base / "broken_coverage_e.json"
+        broken.write_text("{not json", encoding="utf-8")
+        self.assert_refused("list", {}, coverage_file=broken, setup="CoverageError")
 
 
 def _close(value, expected, relative=1e-6) -> bool:
