@@ -24,7 +24,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from core import run_layout
+from core import json_stdout, run_layout, tagging_json
+from core import pipeline_config as cfg
 from core.logging_setup import PipelineError, get_logger, setup_logging
 from meshing import gmsh_import
 from tagging import fingerprint
@@ -133,7 +134,7 @@ def record_tags(project_dir: Path, run_dir: Path, tag_args: list[str],
     return manifest_path
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Identify and fingerprint geometry faces.")
     parser.add_argument("project_dir", type=Path, help="Path to the project directory.")
     parser.add_argument("--list", action="store_true", help="List every face and exit.")
@@ -160,7 +161,11 @@ def main(argv: list[str] | None = None) -> int:
         help="The run whose tags are recorded. Required with --tag and --tag-edge; the run "
              "must exist (it has a run_config.py). Not needed for --list.",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
 
     setup_logging()
 
@@ -219,7 +224,59 @@ def main(argv: list[str] | None = None) -> int:
         gmsh_import.finalize_gmsh()
 
 
+def json_body(argv: list[str]) -> dict:
+    """The body of `python -m tagging.pick <project_dir> --list [--list-edges] --json` (the schema
+    is the docstring of core/tagging_json.build_pick_body). Read-only by construction: this function
+    lists and returns, and no line of it reaches a manifest writer. The writing forms are refused on
+    the PARSED arguments (args.tag / args.tag_edge), so every spelling argparse accepts is refused."""
+    build = tagging_json.build_pick_body
+    args, refused = json_stdout.parse(build_parser(), json_stdout.without_flag(argv))
+    if refused is not None:
+        return build(tagging_json.USAGE_ERROR, 2, refused)
+    if args.tag or args.tag_edge:
+        return build(tagging_json.USAGE_ERROR, 2,
+                     "--json only lists the geometry (read-only): it is refused together with --tag "
+                     "or --tag-edge. Nothing was read and nothing was written. Record tags without "
+                     "--json.")
+    if not (args.list or args.list_edges):
+        return build(tagging_json.USAGE_ERROR, 2,
+                     "--json needs --list or --list-edges: it only lists the geometry. Nothing was "
+                     "read and nothing was written.")
+    project_dir = args.project_dir.resolve()
+    if not project_dir.is_dir():
+        return build(tagging_json.UNKNOWN_PROJECT, 1,
+                     f"Project directory does not exist: {project_dir}")
+    facts = {"project_dir": str(project_dir), "geometry_file": None}
+    if cfg.OCC_TARGET_UNIT.upper() != tagging_json.UNITS.upper():
+        return build(tagging_json.ERROR, 1,
+                     f"The geometry is imported in {cfg.OCC_TARGET_UNIT} but the --json body states "
+                     f"{tagging_json.UNITS}: the numbers are not written under a wrong unit.", **facts)
+    setup_logging()
+    try:
+        step_path = _find_step_file(project_dir)
+        facts["geometry_file"] = step_path.name
+        gmsh = gmsh_import.import_step(step_path)
+        try:
+            faces = fingerprint.list_faces(gmsh) if args.list else None
+            edges = fingerprint.list_edges(gmsh) if args.list_edges else None
+        finally:
+            gmsh_import.finalize_gmsh()
+    except PipelineError as exc:
+        return build(tagging_json.ERROR, 1, str(exc), **facts)
+    return build(tagging_json.OK, 0, "", faces=faces, edges=edges, **facts)
+
+
+def json_process(argv: list[str]) -> int:
+    """The whole `python -m tagging.pick ... --json` process (stdout is one JSON object)."""
+    return json_stdout.run_process(
+        lambda: json_body(argv),
+        lambda message: tagging_json.build_pick_body(tagging_json.ERROR, 1, message),
+        tagging_json.dumps)
+
+
 if __name__ == "__main__":
+    if json_stdout.requested(sys.argv[1:]):
+        sys.exit(json_process(sys.argv[1:]))
     try:
         sys.exit(main())
     except PipelineError as exc:

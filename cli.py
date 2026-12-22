@@ -55,7 +55,7 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import prompts, run_json, run_layout, workspace
+from core import prompts, run_json, run_layout, tagging_json, workspace
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 from tagging import run_record
@@ -222,9 +222,78 @@ def _relay_run_json(command: list[str], printable: str) -> int:
         child_exit_code=done.returncode))
 
 
+def _emit_pick_json(body: dict) -> int:
+    """Write one `fea tag ... --json` body in the text form of core/tagging_json.py; returns its exit code."""
+    _write_stdout(tagging_json.dumps(body).encode("ascii"))
+    return body["exit_code"]
+
+
+def _relay_pick_json(command: list[str], printable: str) -> int:
+    """The safety net of `fea tag <project> --list ... --json` (GM.1.2.d): start tagging.pick with its
+    stdout captured (its stderr passes through live) and write ONE JSON object on stdout whatever the
+    child did. No banner is printed.
+
+    When the child's stdout is exactly one body of core/tagging_json.build_pick_body whose exit_code
+    is the child's return code (tagging_json.read_child_pick_body), those bytes are passed on
+    unchanged and that code is returned. Anything else: what the child wrote goes to stderr, and the
+    net writes its own body, ALWAYS status "error" with exit code 1 and child_exit_code = the child's
+    raw return code. The net never writes ok and says nothing about the geometry."""
+    done = subprocess.run(command, cwd=str(PROJECT_ROOT), stdout=subprocess.PIPE)
+    data = done.stdout if isinstance(done.stdout, bytes) else b""
+    if tagging_json.read_child_pick_body(data, done.returncode) is not None:
+        _write_stdout(data)
+        return done.returncode
+    if data:
+        sys.stderr.write(data.decode("utf-8", errors="replace"))
+        sys.stderr.flush()
+    # WINDOWS-UNTESTED [W-059]: a negative return code means "ended by that signal" on POSIX only; on Windows a killed child gives a positive code and the message then says "ended with exit code" | RISK: LOW | VERIFY: a Windows run that ends the tagging.pick child of `fea tag ... --list --json` must still give ONE body with status error, exit code 1 and the child's raw code in child_exit_code
+    how = (f"was ended by signal {-done.returncode}" if done.returncode < 0
+           else f"ended with exit code {done.returncode}")
+    return _emit_pick_json(tagging_json.build_pick_body(
+        tagging_json.ERROR, 1,
+        f"tagging.pick {how} without writing exactly one JSON body that matches it "
+        f"(child_exit_code {done.returncode}); this body says nothing about the geometry. "
+        f"Whatever tagging.pick wrote on stdout was passed to stderr. Command: {printable}",
+        child_exit_code=done.returncode))
+
+
+def tag_json_command(words: list[str]) -> int:
+    """`fea tag <project> --list [--list-edges] --json` (GM.1.2.d): words = what stands after `tag`
+    with the exact word --json taken out. ONE JSON object on stdout on every path, in the body of
+    core/tagging_json.build_pick_body (command "tagging.pick").
+
+    No project word, an unknown project or several matches: status unknown_project, exit 1 (as the
+    run sibling). Without one of the exact words --list / --list-edges: status usage_error, exit 2,
+    and the Gmsh click tool (tagging.interactive) is NOT started. Otherwise tagging.pick is started
+    with --json behind the safety net (execute_module -> _relay_pick_json)."""
+    build = tagging_json.build_pick_body
+    typed = words[0] if words and not words[0].startswith("-") else ""
+    reason = None if typed else "no project was given. Try:  fea list"
+    project = None
+    if typed:
+        try:
+            project = resolve_project(typed)
+        except SystemExit as exc:
+            reason = str(exc.code)
+    if reason is not None:
+        return _emit_pick_json(build(tagging_json.UNKNOWN_PROJECT, 1, reason))
+    remainder = words[1:]
+    if not any(word in ("--list", "--list-edges") for word in remainder):
+        return _emit_pick_json(build(
+            tagging_json.USAGE_ERROR, 2,
+            "fea tag <project> --json needs --list or --list-edges (the exact words): --json only "
+            "lists the geometry. The Gmsh click tool was not started and nothing was written."))
+    return execute_module("tagging.pick", [project_path(project), *remainder, "--json"])
+
+
 def execute_module(module: str, arguments: list[str]) -> int:
     command = [sys.executable, "-m", module, *arguments]
     printable = " ".join(["python", "-m", module, *map(_shown, arguments)])
+    # `fea tag <project> --list ... --json` (tagging.pick with the exact word --json) promises ONE JSON
+    # object on stdout: for that one case no banner is printed and the child's stdout goes through the
+    # safety net (_relay_pick_json), as `fea run ... --json` does in execute(). GM.1.2.d.
+    if module == "tagging.pick" and "--json" in arguments:
+        return _relay_pick_json(command, printable)
     # `fea reaction ... --json` promises PURE JSON on stdout (it is piped into a parser), so this one
     # command prints no banner when --json is given. Every other command keeps its banner as before.
     # `fea presolve-check <unknown project> <run>` hands the resolver's message to the tool with the internal
@@ -4106,6 +4175,12 @@ def main(argv: list[str]) -> int:
                 reason = str(exc.code)
         if reason is not None:
             return _json_refusal(command, "unknown_project", 1, reason)
+
+    if command == "tag" and "--json" in rest:
+        # `fea tag <project> --list [--list-edges] --json` (GM.1.2.d): ONE JSON object on every path,
+        # so the refusals cli.py makes itself are JSON too, and without a list flag the Gmsh click
+        # tool is never started. The word --json may stand anywhere after `tag`.
+        return tag_json_command([a for a in rest if a != "--json"])
 
     if not rest:
         print(f"Which project? Try:  fea list\n{USAGE}")

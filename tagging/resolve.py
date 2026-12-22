@@ -58,12 +58,14 @@ current topology rather than trust a stored tag number.
 """
 
 import argparse
+import json
 import math
 import sys
 from pathlib import Path
 from typing import Any
 
-from core import run_layout
+from core import json_stdout, run_layout, tagging_json
+from core import pipeline_config as cfg
 from core.logging_setup import PipelineError, get_logger, setup_logging
 from meshing import gmsh_import
 from tagging import fingerprint
@@ -248,6 +250,57 @@ def _direction_key(dim: int) -> str:
     return "normal" if dim == fingerprint.DIM_FACE else "direction"
 
 
+_COMMON_CRITERIA_KEYS = ("tolerance_deg", "size_min", "size_max", "centroid_near", "radius")
+_VECTOR_KEYS = ("normal", "direction", "centroid_near")
+
+
+def criteria_keys(dim: int) -> tuple[str, ...]:
+    """Every criteria key the matcher below reads for this dim (_matches_direction, _matches_size,
+    _matches_centroid_near): the direction key of the dim and the five common ones. A key outside
+    this set is dropped silently by the matcher; check_criteria() refuses it."""
+    return (_direction_key(dim), *_COMMON_CRITERIA_KEYS)
+
+
+def check_criteria(dim: int, criteria: dict[str, Any]) -> None:
+    """The strict reading of a criteria object, used by the --json form (the human form is left as
+    it was). Raises PipelineError for: a key that is not a criterion of this dim (the matcher would
+    ignore it, and "direction" on a face would then be answered as if it had been met); a vector
+    that is not a list of exactly 3 numbers (the matcher would shorten it silently); a value that is
+    not a finite number; a key given without its companion, in either direction."""
+    name = fingerprint._DIM_NAMES[dim]
+    allowed = criteria_keys(dim)
+    for key in criteria:
+        if key not in allowed:
+            raise PipelineError(
+                f"'{key}' is not a criterion for a {name}; it would be ignored, so it is refused. "
+                f"The criteria of a {name} are: {', '.join(allowed)}."
+            )
+
+    def is_number(value) -> bool:
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value))
+
+    for key, value in criteria.items():
+        if key in _VECTOR_KEYS:
+            if not isinstance(value, list) or len(value) != 3 or not all(map(is_number, value)):
+                raise PipelineError(
+                    f"Criteria key '{key}' must be a list of exactly 3 finite numbers [x, y, z], "
+                    f"got {value!r}."
+                )
+        elif not is_number(value):
+            raise PipelineError(f"Criteria key '{key}' must be a finite number, got {value!r}.")
+
+    direction = _direction_key(dim)
+    for key, companion in ((direction, "tolerance_deg"), ("centroid_near", "radius")):
+        if key in criteria and companion not in criteria:
+            raise PipelineError(f"Criteria key '{key}' requires '{companion}' alongside it.")
+        if companion in criteria and key not in criteria:
+            raise PipelineError(
+                f"Criteria key '{companion}' has no effect without '{key}'; it is refused rather "
+                f"than ignored."
+            )
+
+
 def _entity_matches(
     entity: dict[str, Any], dim: int, criteria: dict[str, Any], signed: bool = False
 ) -> bool:
@@ -271,6 +324,89 @@ def _format_candidate(entity: dict[str, Any]) -> str:
         f"tag={entity['tag']}  centroid={[round(v, 4) for v in entity['centroid']]}  "
         f"size={entity['size']:.4f}  direction={[round(v, 4) + 0.0 for v in direction]}"
     )
+
+
+def find_candidates(project_dir: Path, dim: int, criteria: dict[str, Any]) -> dict[str, Any]:
+    """The matching itself, as data: every live entity of this dim that meets ALL the criteria.
+    Reads the geometry and writes nothing. Raises PipelineError only when the search cannot be
+    made (wrong dim, no criteria, no geometry, a criterion without its companion, an outward
+    direction that cannot be established): zero or several matches are NOT an error here.
+
+    Returns {"geometry_file": the STEP file's name, "checked": how many entities were looked at,
+    "matches": the entities that meet every criterion (faces carry "outward_normal" when the
+    criteria hold "normal"), "signed_faces": whether the signed face normal was compared,
+    "axis_matches": the entities that met everything with the normal compared as an axis only}."""
+    if dim not in (fingerprint.DIM_FACE, fingerprint.DIM_EDGE):
+        raise PipelineError(
+            f"Only faces (dim {fingerprint.DIM_FACE}) and edges "
+            f"(dim {fingerprint.DIM_EDGE}) can be resolved, got dim {dim}."
+        )
+    if not criteria:
+        raise PipelineError(
+            "No criteria given. At least one of 'normal'/'direction', "
+            "'size_min'/'size_max', or 'centroid_near' is required."
+        )
+
+    project_dir = Path(project_dir)
+    step_path = _find_step_file(project_dir)
+    gmsh = gmsh_import.import_step(step_path)
+    signed_faces = dim == fingerprint.DIM_FACE and "normal" in criteria
+    try:
+        entities = (
+            fingerprint.list_faces(gmsh) if dim == fingerprint.DIM_FACE
+            else fingerprint.list_edges(gmsh)
+        )
+        # First pass: axis only (unsigned) plus every other criterion. This is
+        # a superset of the final answer, so it can only shrink the set of
+        # faces that need the more expensive outward-normal probe.
+        axis_matches = [e for e in entities if _entity_matches(e, dim, criteria)]
+        if signed_faces:
+            _add_outward_normals(gmsh, axis_matches)
+    finally:
+        gmsh_import.finalize_gmsh()
+
+    if signed_faces:
+        matches = [
+            e for e in axis_matches if _entity_matches(e, dim, criteria, signed=True)
+        ]
+    else:
+        matches = axis_matches
+    return {"geometry_file": step_path.name, "checked": len(entities), "matches": matches,
+            "signed_faces": signed_faces, "axis_matches": axis_matches}
+
+
+def _no_match_message(found: dict[str, Any], dim: int, criteria: dict[str, Any]) -> str:
+    """The text for zero matches (the one wording, for the human error and the --json message)."""
+    message = (
+        f"No {fingerprint._DIM_NAMES[dim]} matched criteria {criteria}.\n"
+        f"{found['checked']} {fingerprint._DIM_NAMES[dim]}(s) were checked "
+        f"in {found['geometry_file']} and none satisfied every given criterion."
+    )
+    if found["signed_faces"] and found["axis_matches"]:
+        lines = [
+            f"  {_format_candidate(entity)}" for entity in found["axis_matches"]
+        ]
+        message += (
+            f"\n{len(found['axis_matches'])} face(s) satisfy every other criterion and "
+            f"lie along the requested axis, but their OUTWARD normal points "
+            f"the opposite way (a 'normal' criterion is signed for faces). "
+            f"If the opposite side was intended, negate the vector:\n"
+            + "\n".join(lines)
+        )
+    return message
+
+
+def _ambiguous_message(matches: list[dict[str, Any]], dim: int, criteria: dict[str, Any]) -> str:
+    """The text for several matches (the one wording, for the human error and the --json message)."""
+    lines = [
+        f"{len(matches)} {fingerprint._DIM_NAMES[dim]}(s) matched criteria "
+        f"{criteria} - refusing to guess which one is correct. Add tighter "
+        f"criteria, or tag the specific entity directly by its topological "
+        f"tag (see tagging/pick.py) using the tag number shown below.",
+        "",
+    ]
+    lines.extend(f"  {_format_candidate(entity)}" for entity in matches)
+    return "\n".join(lines)
 
 
 def resolve_by_criteria(
@@ -308,72 +444,12 @@ def resolve_by_criteria(
             message lists full fingerprint data for every candidate), or if
             a criterion is given without its required companion.
     """
-    if dim not in (fingerprint.DIM_FACE, fingerprint.DIM_EDGE):
-        raise PipelineError(
-            f"Only faces (dim {fingerprint.DIM_FACE}) and edges "
-            f"(dim {fingerprint.DIM_EDGE}) can be resolved, got dim {dim}."
-        )
-    if not criteria:
-        raise PipelineError(
-            "No criteria given. At least one of 'normal'/'direction', "
-            "'size_min'/'size_max', or 'centroid_near' is required."
-        )
-
-    project_dir = Path(project_dir)
-    step_path = _find_step_file(project_dir)
-    gmsh = gmsh_import.import_step(step_path)
-    signed_faces = dim == fingerprint.DIM_FACE and "normal" in criteria
-    try:
-        entities = (
-            fingerprint.list_faces(gmsh) if dim == fingerprint.DIM_FACE
-            else fingerprint.list_edges(gmsh)
-        )
-        # First pass: axis only (unsigned) plus every other criterion. This is
-        # a superset of the final answer, so it can only shrink the set of
-        # faces that need the more expensive outward-normal probe.
-        axis_matches = [e for e in entities if _entity_matches(e, dim, criteria)]
-        if signed_faces:
-            _add_outward_normals(gmsh, axis_matches)
-    finally:
-        gmsh_import.finalize_gmsh()
-
-    if signed_faces:
-        matches = [
-            e for e in axis_matches if _entity_matches(e, dim, criteria, signed=True)
-        ]
-    else:
-        matches = axis_matches
-
+    found = find_candidates(project_dir, dim, criteria)
+    matches = found["matches"]
     if not matches:
-        message = (
-            f"No {fingerprint._DIM_NAMES[dim]} matched criteria {criteria}.\n"
-            f"{len(entities)} {fingerprint._DIM_NAMES[dim]}(s) were checked "
-            f"in {step_path.name} and none satisfied every given criterion."
-        )
-        if signed_faces and axis_matches:
-            lines = [
-                f"  {_format_candidate(entity)}" for entity in axis_matches
-            ]
-            message += (
-                f"\n{len(axis_matches)} face(s) satisfy every other criterion and "
-                f"lie along the requested axis, but their OUTWARD normal points "
-                f"the opposite way (a 'normal' criterion is signed for faces). "
-                f"If the opposite side was intended, negate the vector:\n"
-                + "\n".join(lines)
-            )
-        raise PipelineError(message)
-
+        raise PipelineError(_no_match_message(found, dim, criteria))
     if len(matches) > 1:
-        lines = [
-            f"{len(matches)} {fingerprint._DIM_NAMES[dim]}(s) matched criteria "
-            f"{criteria} - refusing to guess which one is correct. Add tighter "
-            f"criteria, or tag the specific entity directly by its topological "
-            f"tag (see tagging/pick.py) using the tag number shown below.",
-            "",
-        ]
-        lines.extend(f"  {_format_candidate(entity)}" for entity in matches)
-        raise PipelineError("\n".join(lines))
-
+        raise PipelineError(_ambiguous_message(matches, dim, criteria))
     return matches[0]
 
 
@@ -418,9 +494,7 @@ def tag_by_criteria(project_dir: Path, run_dir: Path, name: str, dim: int,
     )
 
 
-def main(argv: list[str] | None = None) -> int:
-    import json
-
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Tag a geometric entity by criteria instead of clicking or an ID."
     )
@@ -445,7 +519,11 @@ def main(argv: list[str] | None = None) -> int:
         help="The run whose manifest --tag adds to. Required with --tag; the run must exist "
              "(it has a run_config.py).",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
 
     setup_logging()
 
@@ -471,7 +549,70 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def json_body(argv: list[str]) -> dict:
+    """The body of `python -m tagging.resolve <project_dir> --dim face|edge --criteria JSON --json`
+    (the schema is the docstring of core/tagging_json.build_resolve_body). Read-only by
+    construction: it calls find_candidates() and returns; no line of it reaches tag_by_criteria or a
+    manifest writer. --tag is refused on the PARSED argument (args.tag), so every spelling argparse
+    accepts is refused. ok / ambiguous / no_match come from the number of candidates."""
+    build = tagging_json.build_resolve_body
+    args, refused = json_stdout.parse(build_parser(), json_stdout.without_flag(argv))
+    if refused is not None:
+        return build(tagging_json.USAGE_ERROR, 2, refused)
+    if args.tag is not None:
+        return build(tagging_json.USAGE_ERROR, 2,
+                     "--json only searches the geometry (read-only): it is refused together with "
+                     "--tag. Nothing was read and nothing was written. Record the tag without "
+                     "--json.")
+    project_dir = args.project_dir.resolve()
+    if not project_dir.is_dir():
+        return build(tagging_json.UNKNOWN_PROJECT, 1,
+                     f"Project directory does not exist: {project_dir}", dim=args.dim)
+    facts = {"project_dir": str(project_dir), "dim": args.dim}
+
+    def error(message: str) -> dict:
+        return build(tagging_json.ERROR, 1, message, **facts)
+
+    if cfg.OCC_TARGET_UNIT.upper() != tagging_json.UNITS.upper():
+        return error(f"The geometry is imported in {cfg.OCC_TARGET_UNIT} but the --json body states "
+                     f"{tagging_json.UNITS}: the numbers are not written under a wrong unit.")
+    try:
+        criteria = json.loads(args.criteria)
+    except ValueError as exc:
+        return error(f"--criteria is not valid JSON: {exc}")
+    if not isinstance(criteria, dict):
+        return error(f"--criteria must be a JSON object such as "
+                     f"{{\"normal\": [0,0,1], \"tolerance_deg\": 5}}, got {criteria!r}.")
+    dim = fingerprint.DIM_FACE if args.dim == "face" else fingerprint.DIM_EDGE
+    facts["criteria"] = criteria
+    setup_logging()
+    try:
+        check_criteria(dim, criteria)
+        facts["geometry_file"] = _find_step_file(project_dir).name
+        found = find_candidates(project_dir, dim, criteria)
+    except PipelineError as exc:
+        return error(str(exc))
+
+    matches = found["matches"]
+    facts.update(candidates=matches, checked=found["checked"])
+    if len(matches) == 1:
+        return build(tagging_json.OK, 0, "", match=matches[0], **facts)
+    if not matches:
+        return build(tagging_json.NO_MATCH, 1, _no_match_message(found, dim, criteria), **facts)
+    return build(tagging_json.AMBIGUOUS, 1, _ambiguous_message(matches, dim, criteria), **facts)
+
+
+def json_process(argv: list[str]) -> int:
+    """The whole `python -m tagging.resolve ... --json` process (stdout is one JSON object)."""
+    return json_stdout.run_process(
+        lambda: json_body(argv),
+        lambda message: tagging_json.build_resolve_body(tagging_json.ERROR, 1, message),
+        tagging_json.dumps)
+
+
 if __name__ == "__main__":
+    if json_stdout.requested(sys.argv[1:]):
+        sys.exit(json_process(sys.argv[1:]))
     try:
         sys.exit(main())
     except PipelineError as exc:
