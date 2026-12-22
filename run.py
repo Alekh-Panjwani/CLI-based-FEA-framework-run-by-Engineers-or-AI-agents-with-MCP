@@ -26,11 +26,14 @@ Usage
 -----
     python run.py projects/beam_cantilever run_01
     python run.py projects/beam_cantilever run_01 --verbose
+    python run.py projects/beam_cantilever run_01 --json     (ONE JSON object on stdout, all human
+                                                              text on stderr; schema: core/run_json.py)
 """
 
 import argparse
 import json
 import logging
+import os
 import subprocess
 import sys
 import traceback
@@ -40,7 +43,7 @@ PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import pipeline_config as cfg, run_layout  # noqa: E402
+from core import pipeline_config as cfg, run_json, run_layout  # noqa: E402
 from core.config_loader import load_config_module  # noqa: E402,F401  (the one loader)
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from core import resource_policy  # noqa: E402
@@ -180,6 +183,7 @@ def run(
     quiet: bool = False,
     report: bool = False,
     accept_resource_risk: tuple = (),
+    record: dict | None = None,
 ) -> int:
     """Run one analysis end to end and ALWAYS leave run_summary.txt in the run folder.
 
@@ -190,6 +194,13 @@ def run(
     never persisted, recorded in the summary. With report=True the HTML report is then written by
     the same code the menu uses (view.py --report) WITHOUT opening a browser; a
     failure there is recorded in the summary and never changes the exit code.
+
+    record: an optional dict the caller hands in to hold the facts of THIS call on return and on a
+    raise alike (the --json body is built from it, never from a file read back). It is emptied first,
+    so it never carries facts of an earlier call. Two marks in it are set only by this call:
+    "_run_folder" (the run was started: the run exists and its record was created) and
+    "_summary_path" (set only AFTER the summary write returned; absent when the write failed or was
+    skipped, whatever file an earlier run left on disk).
     """
     from postprocessing import run_summary
 
@@ -197,8 +208,10 @@ def run(
     run_layout.require_existing_run(project_dir, run_name)       # before anything is created
     run_dir = run_layout.run_root(project_dir, run_name)
     collector = _WarningCollector()
-    rec: dict = {"project": project_dir.name, "run": run_name, "_collector": collector,
-                 "_accepted": tuple(accept_resource_risk)}
+    rec: dict = {} if record is None else record
+    rec.clear()
+    rec.update({"project": project_dir.name, "run": run_name, "_collector": collector,
+                "_accepted": tuple(accept_resource_risk), "_run_folder": str(run_dir)})
     stop_file = run_layout.resource_stop_file(run_dir)
     stop_file.unlink(missing_ok=True)                       # a stale stop record must never be read
     logging.getLogger().addHandler(collector)
@@ -245,7 +258,8 @@ def run(
         rec["warnings"] = collector.messages
         try:
             if run_dir.is_dir():
-                run_summary.write_run_summary(rec, run_dir)
+                written = run_summary.write_run_summary(rec, run_dir)
+                rec["_summary_path"] = str(written)      # the mark: only after the write returned
         except Exception as exc:  # noqa: BLE001 - never mask the run's own outcome
             print(f"  (run_summary.txt could not be written: {exc})", file=sys.stderr)
 
@@ -873,8 +887,29 @@ def _run_core(
     return exit_code
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run one FEA analysis end to end.")
+JSON_FLAG = "--json"
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse's own parser (same usage line, help, error text and exit code) that also keeps the
+    text of its last usage error, for the --json body."""
+
+    usage_error_text: str | None = None
+
+    def error(self, message):
+        self.usage_error_text = message
+        super().error(message)
+
+
+def build_parser(json_flag: bool = True) -> argparse.ArgumentParser:
+    """The command line of run.py.
+
+    --json is registered HIDDEN: it is in neither the usage line nor the help, so the human texts
+    are the ones from before the flag existed, and a reader of the flags still finds it among the
+    parser's actions. run.py itself never parses with it: argparse would take an abbreviation such as
+    --js for it, which was and stays a usage error. The exact word is found by json_requested() and
+    the command line is parsed without it by build_parser(json_flag=False), the parser of before."""
+    parser = _Parser(description="Run one FEA analysis end to end.")
     parser.add_argument("project_dir", type=Path, help="Path to the project directory.")
     parser.add_argument("run_name", type=str, help="Run subdirectory name, e.g. run_01.")
     parser.add_argument("--no-vtu", action="store_true",
@@ -894,9 +929,19 @@ def main(argv: list[str] | None = None) -> int:
                              "Risk: the Mac may swap, slow down or crash. The override is "
                              "recorded in run_summary.txt and printed. The RAM minimum, the "
                              "time limit and the memory watchdog still apply.")
-    args = parser.parse_args(argv)
+    if json_flag:
+        parser.add_argument(JSON_FLAG, action="store_true", help=argparse.SUPPRESS)
+    return parser
 
-    return run(
+
+def json_requested(argv: list[str]) -> bool:
+    """Whether --json was asked for: the exact word only (as for fea list / summary / check)."""
+    return JSON_FLAG in argv
+
+
+def _run_keywords(args: argparse.Namespace) -> dict:
+    """The keywords run() is called with for a parsed command line."""
+    return dict(
         project_dir=args.project_dir,
         run_name=args.run_name,
         export_vtu=not args.no_vtu,
@@ -906,22 +951,40 @@ def main(argv: list[str] | None = None) -> int:
     )
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
+    """The human command line: parse it, then run(). A stop or an error escapes to the caller (the
+    process entry below prints it). --json is not served here: it needs the stdout of the whole
+    process, so it belongs to the process entry (json_process) and is refused in an in-process call."""
+    words = sys.argv[1:] if argv is None else list(argv)
+    if json_requested(words):
+        raise PipelineError(
+            "--json is served by the run.py process itself (`python run.py ... --json` or "
+            "`fea run ... --json`), which owns the process's stdout. main() called in process "
+            "writes no JSON body.")
+    args = build_parser(json_flag=False).parse_args(words)
+    return run(**_run_keywords(args))
+
+
+def _handled(call) -> tuple[int, BaseException | None]:
+    """call() under the three handlers of the run.py process. Returns (its exit code, None) when it
+    returns, or (the exit code, the exception) after the human text of a stop or an error was printed
+    on stderr. Text and exit codes are the ones the process always gave; with --json they are printed
+    all the same. A SystemExit (argparse) is not caught here."""
     try:
-        sys.exit(main())
+        return call(), None
     except ResourceStop as exc:
         # A clean stop by the resource policy: nothing is wrong with the model,
         # but the run was not (or could not be) completed within the limits.
         print(f"\n{'=' * 70}\nRESOURCE STOP - the run was NOT completed\n{'=' * 70}\n{exc}\n",
               file=sys.stderr)
-        sys.exit(EXIT_CODE_RESOURCE_STOP)
+        return EXIT_CODE_RESOURCE_STOP, exc
     except PipelineError as exc:
         print(f"\n{'=' * 70}\nPIPELINE ERROR\n{'=' * 70}\n{exc}\n", file=sys.stderr)
         # A named pre-solve check (O3.1): the message above is unchanged; the id is one extra line.
         if getattr(exc, "check_id", None):
             print(f"Check id: {exc.check_id}", file=sys.stderr)
-        sys.exit(1)
-    except Exception:  # noqa: BLE001
+        return 1, exc
+    except Exception as exc:  # noqa: BLE001
         # The full traceback always goes to the log file (if one was opened
         # by this point); it is only ALSO printed to the terminal in verbose
         # mode - a hard failure must always be visible with at least a short
@@ -934,4 +997,131 @@ if __name__ == "__main__":
         else:
             print("See the run's own log file for the full traceback, or "
                   "re-run with --verbose.", file=sys.stderr)
-        sys.exit(1)
+        return 1, exc
+
+
+# --------------------------------------------------------------------------- #
+# --json (GM.1.2.b): ONE JSON object on stdout; the schema is core/run_json.py
+# --------------------------------------------------------------------------- #
+
+def _record_facts(record: dict, at: dict) -> dict:
+    """project, run, run_folder and summary_path as THIS call established them (see run(): the two
+    marks are set by run() alone; nothing is taken from a path or from a file being present)."""
+    return dict(project=record.get("project") or at["project"], run=record.get("run"),
+                run_folder=record.get("_run_folder"), summary_path=record.get("_summary_path"))
+
+
+def _outcome_body(record: dict, at: dict, code: int, exc: BaseException | None) -> dict:
+    """The body for an outcome that came back through _handled: code is the exit code it gave, exc
+    the exception it caught (None when run() returned).
+
+    The status word belongs to the human phrase run() put in the record (the one table,
+    postprocessing/run_summary.STATUS_WORD). It is never taken from the exit number. Only when the
+    exception came before run() could set a phrase does the handler that caught it decide."""
+    from postprocessing import run_summary
+
+    if exc is not None and at["stage"] == "existence" and isinstance(exc, PipelineError):
+        return run_json.build_body(run_json.UNKNOWN_RUN, code, str(exc) or type(exc).__name__,
+                                   project=at["project"])
+    facts = _record_facts(record, at)
+    phrase = record.get("status")
+    if phrase is not None:
+        word = run_summary.STATUS_WORD[phrase]
+    else:
+        word = run_json.RESOURCE_STOP if isinstance(exc, ResourceStop) else run_json.ERROR
+    if exc is None:
+        if word == run_json.OK:
+            return run_json.build_body(word, code, "", **facts)
+        reasons = [str(reason) for reason in record.get("untrusted") or []]
+        return run_json.build_body(word, code, f"{phrase}: {'; '.join(reasons)}",
+                                   untrusted_reasons=reasons, **facts)
+    if word == run_json.RESOURCE_STOP:
+        return run_json.build_body(word, code, str(exc) or type(exc).__name__,
+                                   stop_reason=exc.reason, **facts)
+    if isinstance(exc, PipelineError):
+        message = str(exc) or type(exc).__name__
+    else:
+        message = f"UNEXPECTED ERROR: {type(exc).__name__}: {exc}"
+    return run_json.build_body(word, code, message,
+                               check_id=getattr(exc, "check_id", None) or None, **facts)
+
+
+def json_body(argv: list[str]) -> dict:
+    """The ONE body of `run.py <argv>` with --json, for every way the command ends short of an
+    interrupt (Ctrl-C: no body is promised).
+
+    Parses the command line, checks that the run exists, runs the analysis through run() with a
+    record of THIS call, lets _handled print the human text of a stop or an error on stderr as without
+    --json, and builds the body from that record and from the exception that was caught. No file is
+    read back, so a summary left by an earlier run is never reported.
+
+    This function does not move stdout (json_process does that for the process); it returns the body."""
+    record: dict = {}
+    at = {"stage": "parse", "project": None}
+    parser = build_parser(json_flag=False)
+
+    def call() -> int:
+        args = parser.parse_args([word for word in argv if word != JSON_FLAG])
+        project_dir = Path(args.project_dir).resolve()
+        at.update(stage="existence", project=project_dir.name)
+        # The existence test run() itself makes first, made here too so that "no such run" is known
+        # as a fact of its own (status unknown_run) and is never read out of a message text.
+        run_layout.require_existing_run(project_dir, args.run_name)
+        at["stage"] = "run"
+        return run(**_run_keywords(args), record=record)
+
+    try:
+        try:
+            code, exc = _handled(call)
+        except SystemExit as stop:
+            if at["stage"] != "parse":
+                return run_json.build_body(
+                    run_json.ERROR, 1,
+                    f"The run was ended by SystemExit({stop.code!r}) raised inside the pipeline.",
+                    **_record_facts(record, at))
+            # argparse: a usage error (its usage and error lines are on stderr) or --help
+            return run_json.build_body(
+                run_json.USAGE_ERROR, 2,
+                parser.usage_error_text or "--help was given together with --json: the usage text "
+                                           "was printed on stderr and nothing was run.")
+        return _outcome_body(record, at, code, exc)
+    except Exception as fault:  # noqa: BLE001 - the schema refused the body: say so, never guess a status
+        return run_json.build_body(
+            run_json.ERROR, 1,
+            f"INTERNAL ERROR while building the --json body ({type(fault).__name__}: {fault}). "
+            f"What the run itself did is in its run_summary.txt and on stderr, not in this body.",
+            **_record_facts(record, at))
+
+
+def _take_stdout():
+    """For --json: keep a private copy of the real stdout and point descriptor 1 at stderr for the
+    rest of the process. Returns the private copy (binary); only the JSON body is written to it.
+
+    The move is made on the DESCRIPTOR, not only on sys.stdout: Python prints, the logging console
+    handler, the solve ticker, child processes (the solver) and Gmsh's own C-level output with
+    --verbose all write to descriptor 1, and all of it then lands on stderr."""
+    # WINDOWS-UNTESTED [W-055]: os.dup/os.dup2 on descriptors 1 and 2 behave as on POSIX and a child process inherits the diverted descriptor 1 | RISK: MEDIUM | VERIFY: a Windows run of the real-process cases of tests/test_json_run_gm12b.py must show stdout == one JSON object and the solver text on stderr
+    sys.stdout.flush()
+    private = os.dup(1)                 # os.dup results are not inherited by child processes
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr             # one Python stream, so the human text keeps its order
+    return os.fdopen(private, "wb", closefd=True)
+
+
+def json_process(argv: list[str]) -> int:
+    """The whole `run.py ... --json` process: move stdout away first, run, and write the ONE body
+    and a newline to the real stdout as the last act. Returns the exit code, which is the body's."""
+    real_stdout = _take_stdout()
+    body = json_body(argv)
+    data = run_json.dumps(body).encode("ascii")
+    sys.stderr.flush()
+    real_stdout.write(data)
+    real_stdout.flush()
+    real_stdout.close()
+    return body["exit_code"]
+
+
+if __name__ == "__main__":
+    if json_requested(sys.argv[1:]):
+        sys.exit(json_process(sys.argv[1:]))
+    sys.exit(_handled(main)[0])

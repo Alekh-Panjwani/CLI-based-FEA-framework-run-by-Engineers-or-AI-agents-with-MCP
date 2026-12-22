@@ -16,13 +16,23 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from core import run_layout
+from core import run_json, run_layout
 
 
 STATUS_TRUSTED = "COMPLETED - result trusted"
 STATUS_UNTRUSTED = "COMPLETED - RESULT NOT TRUSTED"
 STATUS_STOP = "RESOURCE STOP - run NOT completed"
 STATUS_ERROR = "ERROR - run NOT completed"
+
+STATUS_WORD = {
+    STATUS_TRUSTED: run_json.OK,
+    STATUS_UNTRUSTED: run_json.UNTRUSTED,
+    STATUS_STOP: run_json.RESOURCE_STOP,
+    STATUS_ERROR: run_json.ERROR,
+}
+"""The machine status word of `fea run --json` (core/run_json.py) for each human phrase above: the ONE
+table, phrase <-> word. run.py sets the phrase where the outcome is decided and reads the word from
+here, so the word of a run is never worked out from an exit number (exit 2 is also a usage error)."""
 
 
 def _solver_facts(results_dir: Path) -> dict[str, str]:
