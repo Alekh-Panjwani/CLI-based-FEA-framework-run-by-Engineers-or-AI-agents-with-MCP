@@ -1,52 +1,10 @@
-"""The ONE JSON body of `fea run <project> [run] --json` (GM.1.2.b). This docstring is the schema.
+"""The ONE JSON body of `fea run <project> [run] --json` (GM.1.2.b).
 
 run.py (the process that runs the analysis) and cli.py (the refusals it makes before a child exists,
-and the safety net around the child) all build their body with build_body() below. Nothing in this
-module prints, reads a file or imports another pipeline module.
-
-`fea run <project> [run] --json` writes exactly ONE JSON object and one newline to stdout and nothing
-else. All human text (progress, banners, the stop or error block) goes to stderr, unchanged. The word
---json may stand anywhere after `run`; only the exact word selects it. The command is NOT read-only:
-it solves and writes into the run folder.
-
-Keys on EVERY body
-    command        "run"
-    status         one of the eight words below: the verdict. It is set where the outcome is decided
-                   and is never worked out from the exit number.
-    exit_code      the process exit code; fixed per status (EXIT_CODES), so exit 2 alone is ambiguous
-                   (untrusted and usage_error): read status
-    read_only      false
-    project        the project folder name, in full also when a prefix was typed; null when no project
-                   was established (usage_error, unknown_project, a body from the net)
-    run            the run name; null when no existing run was established (usage_error,
-                   unknown_project, ambiguous_run, unknown_run, a body from the net)
-    run_folder     the run folder, only when THIS command started the run; else null
-    summary_path   the run_summary.txt THIS command wrote; null when it wrote none (also when the write
-                   failed: a file left by an earlier run is never reported)
-    message        narrative text; "" when status is ok
-    error          null when status is ok; otherwise equal to message
-
-Status words (exit code)
-    ok               (0)  completed, every check passed
-    untrusted        (2)  completed and results written, but the result is NOT trusted
-    resource_stop    (3)  the resource policy refused to solve or stopped the solver; run incomplete
-    error            (1)  a refusal or an error; no trusted result
-    unknown_run      (1)  the project has no such run; nothing was started
-    usage_error      (2)  the command line of run.py was not accepted (also --help with --json:
-                          the usage text is on stderr); nothing was started
-    unknown_project  (1)  no project word, no such project, or several match; nothing was started
-    ambiguous_run    (1)  no run was named and the project has none or several; nothing was started
-
-Extra keys (present only as said; no other key exists)
-    untrusted_reasons   with untrusted: the reasons, in the pipeline's own words (a list of strings)
-    stop_reason         with resource_stop: the reason token of the stop (node_ceiling, memory_budget,
-                        mesh_stopped, time_limit, memory_exceeded, ram_minimum, ...)
-    check_id            with error, only when a named pre-solve check refused the run
-    child_exit_code     with error, only in a body written by the safety net in cli.py: run.py did not
-                        deliver one body that matches its exit code; this is its raw return code
-                        (negative = ended by that signal). Such a body says nothing about the run.
-
-No result numbers are in the body (they stay in the run folder). The text form is strict JSON, ASCII only.
+and the safety net around the child) all build their body with build_body() below. The schema (the
+flag, every key, the eight status words and their exit codes) is the docstring of build_body(): it
+stands there and nowhere else. Nothing in this module prints, reads a file or imports another
+pipeline module.
 """
 
 import json
@@ -74,7 +32,58 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                run: str | None = None, run_folder: str | None = None, summary_path: str | None = None,
                untrusted_reasons: list | None = None, stop_reason: str | None = None,
                check_id: str | None = None, child_exit_code: int | None = None) -> dict:
-    """The body for one outcome (see the module docstring for every key).
+    """The body of `fea run <project> [run] --json` for one outcome. This docstring is the schema.
+
+    `fea run <project> [run] --json` (also `python run.py <project_dir> <run> --json`) writes exactly
+    ONE JSON object and one newline to stdout and nothing else. All human text (progress, banners,
+    the stop or error block) goes to stderr, unchanged. The word --json may stand anywhere after
+    `run`; only the exact word selects it. The command is NOT read-only: it solves and writes into
+    the run folder.
+
+    Keys on EVERY body
+        command        "run"
+        status         one of the eight words below: the verdict. It is set where the outcome is
+                       decided and is never worked out from the exit number.
+        exit_code      the process exit code; fixed per status (EXIT_CODES), so exit 2 alone is
+                       ambiguous (untrusted and usage_error): read status
+        read_only      false
+        project        the project folder name, in full also when a prefix was typed; null when no
+                       project was established (usage_error, unknown_project, a body from the net)
+        run            the run name; null when no existing run was established (usage_error,
+                       unknown_project, ambiguous_run, unknown_run, a body from the net)
+        run_folder     the run folder, only when THIS command started the run; else null
+        summary_path   the run_summary.txt THIS command wrote; null when it wrote none (also when
+                       the write failed: a file left by an earlier run is never reported)
+        message        narrative text; "" when status is ok
+        error          null when status is ok; otherwise equal to message
+
+    Status words (exit code)
+        ok               (0)  completed, every check passed
+        untrusted        (2)  completed and results written, but the result is NOT trusted
+        resource_stop    (3)  the resource policy refused to solve or stopped the solver; run
+                              incomplete
+        error            (1)  a refusal or an error; no trusted result
+        unknown_run      (1)  the project has no such run; nothing was started
+        usage_error      (2)  the command line of run.py was not accepted (also --help with --json:
+                              the usage text is on stderr); nothing was started
+        unknown_project  (1)  no project word, no such project, or several match; nothing was
+                              started
+        ambiguous_run    (1)  no run was named and the project has none or several; nothing was
+                              started
+
+    Extra keys (present only as said; no other key exists)
+        untrusted_reasons   with untrusted: the reasons, in the pipeline's own words (a list of
+                            strings)
+        stop_reason         with resource_stop: the reason token of the stop (node_ceiling,
+                            memory_budget, mesh_stopped, time_limit, memory_exceeded, ram_minimum, ...)
+        check_id            with error, only when a named pre-solve check refused the run
+        child_exit_code     with error, only in a body written by the safety net in cli.py: run.py
+                            did not deliver one body that matches its exit code; this is its raw
+                            return code (negative = ended by that signal). Such a body says nothing
+                            about the run.
+
+    No result numbers are in the body (they stay in the run folder). The text form (dumps) is strict
+    JSON, ASCII only.
 
     Raises ValueError for anything outside the schema: an unknown status word, an exit code that does
     not belong to the status, a message with ok or none without it, an extra key with the wrong status

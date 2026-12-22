@@ -1,8 +1,9 @@
 """
 GM.1.2.b: pure --json on `fea run`.
 
-`fea run <project> [run] --json` must write exactly ONE JSON object (schema: core/run_json.py) on
-stdout and keep all human text on stderr, on every way the command ends that is tested here.
+`fea run <project> [run] --json` must write exactly ONE JSON object (schema: the docstring of
+core.run_json.build_body) on stdout and keep all human text on stderr, on every way the command ends
+that is tested here.
 
 Three kinds of test:
   - REAL processes: `cli.py run ... --json` started as a process on a throw-away workspace, stdout and
@@ -26,6 +27,7 @@ import inspect
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -140,10 +142,25 @@ class BodyFunctionTests(unittest.TestCase):
         self.assertEqual(sorted(run_json.STATUS_WORDS), sorted(EXIT_OF))
         self.assertEqual(run_summary.STATUS_WORD, PHRASE_WORD)
 
-    def test_the_docstring_names_every_status_word_and_every_key(self):
-        for word in [*EXIT_OF, *BASE_KEYS, "untrusted_reasons", "stop_reason", "check_id", "child_exit_code"]:
-            self.assertIn(word, run_json.__doc__)
-        self.assertIn("NOT read-only", run_json.__doc__)
+    def test_the_docstring_of_the_body_function_is_the_schema(self):
+        """The schema stands in the docstring of the FUNCTION that builds the body: the flag, the 8
+        status words (each with its exit code) and the 14 key names, each as an entry of its table."""
+        doc = run_json.build_body.__doc__
+        self.assertIn("--json", doc)
+        self.assertIn("NOT read-only", doc)
+        self.assertEqual(len(EXIT_OF), 8)
+        for word, code in EXIT_OF.items():
+            with self.subTest(word):
+                self.assertEqual(len(re.findall(rf"^ +{word} +\({code}\) ", doc, re.MULTILINE)), 1)
+        keys = [*sorted(BASE_KEYS), "untrusted_reasons", "stop_reason", "check_id", "child_exit_code"]
+        self.assertEqual(len(keys), 14)
+        for key in keys:
+            with self.subTest(key):
+                self.assertEqual(len(re.findall(rf"^ +{key}  +[^\s(]", doc, re.MULTILINE)), 1)
+        # one copy: the module docstring points to the function and holds no second table
+        self.assertIn("build_body()", run_json.__doc__)
+        for word in ("untrusted_reasons", "summary_path", "ambiguous_run"):
+            self.assertNotIn(word, run_json.__doc__)
 
     def test_every_status_gives_the_whole_key_set(self):
         extra = {"untrusted": dict(untrusted_reasons=["r"]), "resource_stop": dict(stop_reason="node_ceiling")}

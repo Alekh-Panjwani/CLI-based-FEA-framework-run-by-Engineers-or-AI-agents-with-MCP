@@ -27,7 +27,8 @@ Usage
     python run.py projects/beam_cantilever run_01
     python run.py projects/beam_cantilever run_01 --verbose
     python run.py projects/beam_cantilever run_01 --json     (ONE JSON object on stdout, all human
-                                                              text on stderr; schema: core/run_json.py)
+                                                              text on stderr; schema: the docstring
+                                                              of core.run_json.build_body)
 """
 
 import argparse
@@ -1001,7 +1002,8 @@ def _handled(call) -> tuple[int, BaseException | None]:
 
 
 # --------------------------------------------------------------------------- #
-# --json (GM.1.2.b): ONE JSON object on stdout; the schema is core/run_json.py
+# --json (GM.1.2.b): ONE JSON object on stdout; the schema is the docstring of
+# core.run_json.build_body
 # --------------------------------------------------------------------------- #
 
 def _record_facts(record: dict, at: dict) -> dict:
