@@ -135,14 +135,24 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                          command may have replaced the run's mesh and left a "sizing_unfinished"
                          record in mesh_state.json, and `fea run` then refuses that mesh. Only
                          before_build true together with record_written false says that this command
-                         changed neither the mesh nor mesh_state.json
-        detail           the numbers the stop carries, not rounded; {} when it carries none. By the
-                         place that raised the stop:
-                         - thickness (fewer than two elements across; tet: after the build, hex:
+                         changed neither the mesh nor mesh_state.json: nothing was written, and an
+                         older accepted mesh of the run stays accepted (a hex thickness stop). With
+                         record_written true and before_build true (a predicted stop: this command
+                         built no mesh, but stored the record) an OLDER accepted mesh of the run is
+                         refused by `fea run` from then on, until a later build passes
+        detail           the numbers the stop carries, not rounded; {} when it carries none.
+                         `ceiling`, wherever it appears, is the node ceiling for the run's kind, a
+                         PROVISIONAL constant of the pipeline. By the place that raised the stop:
+                         - thickness (thinnest / size is below two; tet: after the build, hex:
                            before it): size, thinnest, elements_across (thinnest / size),
-                           needed_size (the size that gives two across, cut to 6 digits),
-                           needed_nodes (a forecast for needed_size, cut to a whole number as the
-                           text prints it), ceiling, kind, mesher
+                           needed_size (the size that gives a ratio of two, cut to 6 digits),
+                           needed_nodes (on tet: the forecast of the tet relation
+                           volume x C^3 / needed_size^3 for needed_size, cut to a whole number as
+                           the text prints it; null on hex, where no forecast is established. The
+                           stop text still prints the tet number on hex: a known defect, queued),
+                           ceiling, kind, mesher. The words "elements across" in the text of a hex
+                           stop are the ratio thinnest / size, not a count of elements of a hex
+                           mesh (a hex mesh has 4 or more across each side of the cross-section)
                          - node_ceiling, predicted, tet (--size refused before any build): mesher,
                            kind, ceiling, nodes. Here nodes is a FORECAST from the volume and the
                            size (volume x C^3 / size^3), a number with decimals; no mesh exists

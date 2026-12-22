@@ -333,6 +333,13 @@ class _Case(unittest.TestCase):
         self.assertFalse(close(detail["elements_across"], 1.3333), "a rounded value")
         self.assertEqual((detail["mesher"], detail["kind"], detail["ceiling"]),
                          (mesher, "linear", 100000))
+        # Round 2 (B1): needed_nodes is a forecast of the TET relation. On hex no forecast is
+        # established and the key is null; on tet it is the pipeline's whole number (not gated).
+        if mesher == "hex":
+            self.assertIsNone(detail["needed_nodes"])
+        else:
+            self.assertIs(type(detail["needed_nodes"]), int)
+            self.assertGreater(detail["needed_nodes"], 0)
         self.assertIn("1.33 elements across", stop["message"])
         self.assertIn("--size 10", stop["message"])
 
@@ -677,6 +684,28 @@ class SchemaTests(unittest.TestCase):
         self.assertIn("sizing_unfinished", flat)
         for wrong in ("elements across the mesh", "count of the built mesh", "elements_across is the number"):
             self.assertNotIn(wrong, flat)
+
+    def test_the_docstring_says_what_needed_nodes_a_hex_stop_text_and_an_older_mesh_are(self):
+        """Round 2 (B1, B2): the words this test looks for are "needed_nodes", "null on hex",
+        "PROVISIONAL" and "older", each inside the sentence that carries it."""
+        from core import mesh_json
+        text = mesh_json.build_body.__doc__
+        flat = " ".join(text.split())
+        detail = " ".join(text.split("        detail ")[1].split("Status words")[0].split())
+        for words in ("needed_nodes", "null on hex", "PROVISIONAL", "older"):
+            self.assertIn(words, flat, words)
+        # B1: needed_nodes is the forecast of the tet relation on tet and null on hex.
+        self.assertIn("needed_nodes (on tet: the forecast of the tet relation", detail)
+        self.assertIn("null on hex, where no forecast is established", detail)
+        self.assertIn("The stop text still prints the tet number on hex", detail)
+        # B2 (a): what a stored and a not stored predicted stop do to an OLDER accepted mesh.
+        self.assertIn("an older accepted mesh of the run stays accepted", flat)
+        self.assertIn("an OLDER accepted mesh of the run is refused by `fea run` from then on, "
+                      "until a later build passes", flat)
+        # B2 (b): "elements across" in a hex stop text is a ratio, not a count of the hex mesh.
+        self.assertIn("are the ratio thinnest / size, not a count of elements of a hex mesh", detail)
+        # B2 (c): the ceiling is a PROVISIONAL constant.
+        self.assertIn("a PROVISIONAL constant of the pipeline", detail)
 
     def test_a_body_cannot_contradict_itself(self):
         from core import mesh_json

@@ -327,8 +327,13 @@ def thickness_stop(volume: float, thinnest: float, size: float, kind: str, meshe
         reason="thickness",
         # The numbers of this stop as computed, for `fea mesh --json` (GM.1.2.e); the text above
         # and the stop record on disk are unchanged. elements_across is thinnest / size, unrounded.
+        # needed_nodes is the forecast of the TET relation (policy.predicted_nodes_from_size): on
+        # hex it is not the node count of the hex mesh of needed_size, so the machine key is None
+        # there (not established). The TEXT above still prints the tet number on hex (known
+        # defect, queued; the human text is not changed in GM.1.2.e).
         detail={"size": float(size), "thinnest": float(thinnest), "elements_across": float(across),
-                "needed_size": float(needed_size), "needed_nodes": int(needed_nodes),
+                "needed_size": float(needed_size),
+                "needed_nodes": None if mesher == "hex" else int(needed_nodes),
                 "ceiling": int(ceiling), "kind": kind, "mesher": mesher},
     )
 
