@@ -1,0 +1,224 @@
+{
+ "commit": "8b8050e259420e22de98974cbf1cef4264a27776",
+ "python": "3.12.14",
+ "columns": 80,
+ "cases": {
+  "no_project_word": {
+   "door": "fea",
+   "words": [
+    "mesh"
+   ],
+   "code": 1,
+   "stdout": "Which project? Try:  fea list\n\nfea - FEA pipeline\n\n  fea                          interactive menu, nothing to memorise\n  fea list                     show projects and runs\n  fea new <n> [--step PATH]    create an empty project, ready for a STEP file;\n                               with --step PATH copy that STEP file in, no window\n                               (works under FEA_NO_GUI); nothing is created on a\n                               refusal. Exit 0 = ok, 1 = no name / name unusable\n                               (without --step), 2 = no picker possible (without\n                               --step), 4 = path missing, 5 = not .step/.stp,\n                               6 = path is a folder, 7 = project name exists,\n                               8 = project already has a STEP file, 9 = bad\n                               --step usage, 10 = project name unusable,\n                               11 = copy failed (project made, geometry empty)\n  fea run <project> [run]      solve and validate (the run must already have a\n                               built mesh - use \"fea mesh\" below or the interactive\n                               menu's own \"Mesh (Create/Edit)\" entry to build one)\n  fea view <project> [run]     view geometry, mesh or results\n                               (fea view <project> <run> --tags shows that run's tags)\n  fea tag <project> --run R    click faces and edges in Gmsh to tag run R (a terminal)\n  fea tag <project> --list     list the faces and edges (the coordinate table route);\n                               record with: fea tag <project> --run R --tag NAME=<n>\n  fea untag <project> [NAME] --run R\n                               remove a tag of run R, or list them if no name given\n  fea setup <project> [run]    build a run configuration by answering questions\n  fea setup <project> <run> --config FILE.json\n                               no questions: write the run from a JSON file; every\n                               missing field is listed at once, nothing is defaulted;\n                               its \"tags\" setting gives the run's tags (\"replicate\" or new\n                               ones as entity numbers), so a first run needs no window\n  fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]\n                               headless mesh of a run (sizing procedure, tet by\n                               default); prints one line; exit 3 = resource stop\n  fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes\n  fea check <project> [run]    solver determinism self-test\n  fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run\n                               Summary shows); exit 0 = shown, 1 = none / unknown\n                               run / run not named, 2 = usage\n  fea open-report <project> [run]\n                               open the run's saved HTML report in the browser without\n                               regenerating it; exit 0 = opened, 1 = none / unknown run /\n                               browser did not open (path printed), 2 = usage\n  fea copy-run <project> <source_run> <new_name> [--keep-mesh | --new-mesh]\n               [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]\n               [--nlgeom on|off] [--validation-force VALUE]\n                               copy a run under a new name with the menu's edits as options;\n                               the mesh is kept when the source has one (--new-mesh: none, build\n                               it via Mesh); a refused edit writes nothing. exit 0 = created,\n                               1 = refused / not found, 2 = usage\n  fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]\n               [--nlgeom on|off] [--validation-force VALUE] [--allow-stale-results]\n                               edit a run's values IN PLACE (the menu's Edit run values, same\n                               option grammar as copy-run); VALIDATION is not synced; a run with\n                               results/ needs --allow-stale-results (results then belong to the\n                               OLD values), a run with convergence children is refused; atomic\n                               write, a no-op writes nothing; exit 0 = edited / no change,\n                               1 = refused / not found, 2 = usage\n  fea rename-run <project> <run> <new_name>\n                               rename one run (the run screen's Rename run): moves the run\n                               folder, renames the solver/log/report files inside it (and in\n                               its convergence-study children) that carry the run name, and\n                               updates the study manifest. No prompt. Solver output text and\n                               old written reports keep the old name. A study child is refused\n                               (rename its base run). Exit 0 = renamed, 1 = refused (nothing\n                               changed), 2 = usage\n  fea rename-project <project> <new_name>\n                               rename a whole project (the project screen's Rename project):\n                               the project folder, the solver files of every run (job name\n                               starts with the project name) and PROJECT_NAME in\n                               project_config.py. No prompt. Written reports and solver output\n                               text keep the old name. exit 0 = renamed, 1 = refused (nothing\n                               changed), 2 = usage\n  fea delete-run <project> <run> [--yes]\n                               DELETE one run folder (the menu's Delete a run). Without --yes\n                               it is a dry run: prints the path, file count and size, deletes\n                               nothing; with --yes it deletes. A run with convergence children\n                               is refused (use the menu's Delete study first), so is a runs/\n                               folder that is a symbolic link. exit 0 = deleted / dry run of a\n                               deletable run, 1 = refused / not found / failed, 2 = usage\n  fea delete-study <project> <run> [--yes]\n                               DELETE the convergence study of a run (the menu's Delete study).\n                               A study has no name of its own: it is addressed by its BASE RUN,\n                               and the base run itself is NOT deleted. Without --yes it is a dry\n                               run: prints the folder, file count and size, deletes nothing; with\n                               --yes it deletes the whole studies/convergence folder (manifest,\n                               plots and every size folder, also a failed size kept on disk).\n                               Refused: no manifest (as the menu), a manifest that names anything\n                               but <run>/<size>mm inside the study, a link as the run, studies/ or\n                               studies/convergence, a runs/ folder that is a link. exit 0 =\n                               deleted / dry run, 1 = refused / not found / failed, 2 = usage\n  fea delete-project <project> [--yes] [--confirm-name NAME]\n                               DELETE a WHOLE project folder (the menu's Delete this project;\n                               geometry, tags and every run, no undo). Dry run by default: prints\n                               the path, file / link / folder counts, size, the runs and the\n                               convergence-study size runs inside, deletes nothing. Deleting needs\n                               --yes AND --confirm-name equal to the exact full project name\n                               (the menu's typed-name bar). The name must match the folder\n                               exactly (no prefix or substring), be one plain name that is a\n                               direct child of projects/; a link as projects/ or as the project\n                               folder, and a folder without project_config.py, are refused. A run\n                               in progress cannot be detected (accepted limit). No --json yet\n                               (INCOMPLETE). exit 0 = deleted / dry run, 1 = refused / not found /\n                               failed, 2 = usage\n  fea reaction <project> <run> <TAG> [--about x,y,z] [--json]\n                               force and moment of a tag's reaction in a SOLVED run\n                               (a tag that holds DOFs; RF = the force the support exerts on\n                               the body; the moment is about the tag's bounding-box centre\n                               unless --about is given; exit 0 = ok, 1 = refused, 2 = usage)\n  fea presolve-check <project> <run> [--json]\n                               the pre-solve checks (O3.1) of one run, every failed check with\n                               its id; solves nothing, writes nothing; a pass says only that\n                               mesh, tags, element types and solver were NOT checked (this is\n                               not `fea check`). exit 0 = checks passed, 1 = checks failed,\n                               2 = usage, 3 = config could not be loaded or the project is\n                               unknown / ambiguous / left out, 4 = internal error\n\nAnything after the project and run is passed straight through, so the\nunderlying options still work:\n\n  fea run beam run_01 --verbose\n  fea view le10 run_01 --results --field U\n  fea view le10 run_01 --tags\n\n",
+   "stderr": "",
+   "stdout_sha256": "f6d36a733822c29ed7eeb2f9485f4af0884b1a63dba334acb0e14b7217860a44",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "unknown_project": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "nosuch",
+    "r1"
+   ],
+   "code": 1,
+   "stdout": "",
+   "stderr": "No project named 'nosuch'.\nAvailable: mbeam\n",
+   "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "stderr_sha256": "0bd2348c7c46c3378ad7312ff54f3f05c3fa040b23147ac9e634506f01ed55a7"
+  },
+  "m8_unknown_run": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "nope"
+   ],
+   "code": 1,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam nope\n\n",
+   "stderr": "\n======================================================================\nPIPELINE ERROR\n======================================================================\nRun 'nope' does not exist as a complete run (no run_config.py in <PROJ>/mbeam/runs/nope).\nRuns of mbeam: h1, h2, r1, s1, t2.\nWrite the run configuration first (fea setup <project> <run> --config <file>); the mesher never invents physical inputs.\n\n",
+   "stdout_sha256": "d3cc1c1d7bf6c3dbb626986a82812735edae5a0539802ef4436b9484c87e879f",
+   "stderr_sha256": "dba1b97f592850bd062cda485e746ebe0844edbef0de3011c7b8aca212137095"
+  },
+  "m9_which_run": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam"
+   ],
+   "code": 1,
+   "stdout": "Which run? mbeam has: h1, h2, r1, s1, t2\n",
+   "stderr": "",
+   "stdout_sha256": "c9ce2f2ac1fa490d05fe627e2843dffe0cc7f45e40ccc4174e7615b736d4e541",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "m1_tet_10": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "r1",
+    "--size",
+    "10"
+   ],
+   "code": 0,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam r1 --size 10\n\nMesh: element size 10 mm, 1,839 nodes, 1 iteration(s).\n  tet mesh for a linear run; 2.0 elements across the thinnest dimension (20 mm); stopped because: size given by the caller.\n",
+   "stderr": "",
+   "stdout_sha256": "e46349508c52db8ce43cd6a4c2f66c12a870c038dd4768af79fc5b0b0c27c768",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "m3_tet_15": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "r1",
+    "--size",
+    "15"
+   ],
+   "code": 3,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam r1 --size 15\n\n",
+   "stderr": "\n======================================================================\nRESOURCE STOP - the mesh was NOT accepted for solving\n======================================================================\nTHICKNESS CHECK FAILED: too few elements across the thinnest dimension (20 mm) at an element size of 15 mm. The mesh is NOT accepted for solving.\n  Measured : 1.33 elements across\n  Limit    : at least 2 elements across (element size 10 mm or finer)\n  Options for the user:\n    (a) mesh finer with `fea mesh --size 10` (or smaller): about 1,439 nodes would be needed, which fits within the 100,000-node ceiling for a linear run\n    (b) no setting or flag of `fea mesh` accepts a mesh that fails this check (every element size, including --size, is checked)\n  Exit code 3: mesh NOT accepted. The choice is the user's.\n\n",
+   "stdout_sha256": "d4861423a8c790fc199629785a4e685946e38ec57df6f8bf6289fe25d614371b",
+   "stderr_sha256": "91b544047ba82e7456685d455f9986d831cb258184341e0027d528f861d419c8"
+  },
+  "m5_size_and_target": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "r1",
+    "--size",
+    "10",
+    "--target-nodes",
+    "9000"
+   ],
+   "code": 1,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam r1 --size 10 --target-nodes 9000\n\n",
+   "stderr": "\n======================================================================\nPIPELINE ERROR\n======================================================================\nGive either --size or --target-nodes, not both: --size fixes the element size and bypasses the sizing loop that --target-nodes steers.\n\n",
+   "stdout_sha256": "d3b24ca943dfe34f0190de38f60dac0ccabeb296ced45f5bc42932b0d89f9600",
+   "stderr_sha256": "74f0ffd7f22e0dc6e467ccd6fa8af6348399cd09e88c3078385a74339bc0709e"
+  },
+  "m6_size_abc": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "r1",
+    "--size",
+    "abc"
+   ],
+   "code": 2,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam r1 --size abc\n\n",
+   "stderr": "usage: fea mesh [-h] [--hex] [--target-nodes N] [--size S]\n                project_dir run_name\nfea mesh: error: argument --size: invalid float value: 'abc'\n",
+   "stdout_sha256": "e050e073cddf3da5938d105a082df69ec9dc49ef1ee1b9bc65c46a9e9c705595",
+   "stderr_sha256": "5bd9bf301fd9b65b85ba69b962cf12b6f1ffc8af79a76e1ee3608e2c78d72b60"
+  },
+  "m13_hex_15_on_tet_stop": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "r1",
+    "--hex",
+    "--size",
+    "15"
+   ],
+   "code": 3,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam r1 --hex --size 15\n\n",
+   "stderr": "\n======================================================================\nRESOURCE STOP - the mesh was NOT accepted for solving\n======================================================================\nTHICKNESS CHECK FAILED: too few elements across the thinnest dimension (20 mm) at an element size of 15 mm. The mesh is NOT accepted for solving.\n  Measured : 1.33 elements across\n  Limit    : at least 2 elements across (element size 10 mm or finer)\n  Options for the user:\n    (a) mesh finer with `fea mesh --size 10` (or smaller): about 1,439 nodes would be needed, which fits within the 100,000-node ceiling for a linear run\n    (b) no setting or flag of `fea mesh` accepts a mesh that fails this check (every element size, including --size, is checked)\n  Exit code 3: mesh NOT accepted. The choice is the user's.\n\n",
+   "stdout_sha256": "5ed453a061ee7c3546d8c34e63d0a857cf39ea58fdd89cf66869d3de61e1501b",
+   "stderr_sha256": "91b544047ba82e7456685d455f9986d831cb258184341e0027d528f861d419c8"
+  },
+  "m2_hex_10": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "h1",
+    "--hex",
+    "--size",
+    "10"
+   ],
+   "code": 0,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam h1 --hex --size 10\n\nMesh (hex): element size 10 mm, 3,665 nodes, 1 iteration(s) (40 x 4 x 4 divisions).\n  hex mesh for a linear run; 2.0 elements across the thinnest dimension (20 mm); stopped because: size given by the caller.\n",
+   "stderr": "",
+   "stdout_sha256": "09b79fb756e46b9339b00593db7db6e70eabed859658738b95e5948278c5abd2",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "m4_hex_1": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "h1",
+    "--hex",
+    "--size",
+    "1"
+   ],
+   "code": 3,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam h1 --hex --size 1\n\n",
+   "stderr": "\n======================================================================\nRESOURCE STOP - the mesh was NOT accepted for solving\n======================================================================\nNODE CEILING EXCEEDED (predicted). An element size of 1 mm was NOT meshed.\n  Measured : 690,081 hex nodes (linear run)\n  Limit    : 100,000-node ceiling (provisional)\n  Options for the user:\n    (a) the node ceiling is fixed in the pipeline (provisional); no setting or flag of `fea mesh` raises it\n    (b) use a coarser element size (`fea mesh --size <larger>`)\n  Exit code 3: mesh NOT accepted. The choice is the user's.\n\n",
+   "stdout_sha256": "16306a8ccc374812c81989a8b023dbddbf956feb5dac2c6c2039f68f9818ba90",
+   "stderr_sha256": "a84062873185ffa4dcfbec73f43652a869ffa4c40102db2ca0614b7790adf656"
+  },
+  "m12_prep_hex_10": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "h2",
+    "--hex",
+    "--size",
+    "10"
+   ],
+   "code": 0,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam h2 --hex --size 10\n\nMesh (hex): element size 10 mm, 3,665 nodes, 1 iteration(s) (40 x 4 x 4 divisions).\n  hex mesh for a linear run; 2.0 elements across the thinnest dimension (20 mm); stopped because: size given by the caller.\n",
+   "stderr": "",
+   "stdout_sha256": "9fb7bb46d2d3adcbb402c38ad8425ed05b65c74a10840a3c7af8e0790b0e8cbd",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "m12_hex_15": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "h2",
+    "--hex",
+    "--size",
+    "15"
+   ],
+   "code": 3,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam h2 --hex --size 15\n\n",
+   "stderr": "\n======================================================================\nRESOURCE STOP - the mesh was NOT accepted for solving\n======================================================================\nTHICKNESS CHECK FAILED: too few elements across the thinnest dimension (20 mm) at an element size of 15 mm. The mesh is NOT accepted for solving.\n  Measured : 1.33 elements across\n  Limit    : at least 2 elements across (element size 10 mm or finer)\n  Options for the user:\n    (a) mesh finer with `fea mesh --size 10` (or smaller): about 1,439 nodes would be needed, which fits within the 100,000-node ceiling for a linear run\n    (b) no setting or flag of `fea mesh` accepts a mesh that fails this check (every element size, including --size, is checked)\n  Exit code 3: mesh NOT accepted. The choice is the user's.\n\n",
+   "stdout_sha256": "0e8b7b33554e075e5b1367702001148cc850f44f7c09cc849816706940f3036c",
+   "stderr_sha256": "91b544047ba82e7456685d455f9986d831cb258184341e0027d528f861d419c8"
+  },
+  "m14_tet_1": {
+   "door": "fea",
+   "words": [
+    "mesh",
+    "mbeam",
+    "t2",
+    "--size",
+    "1"
+   ],
+   "code": 3,
+   "stdout": "\n  $ python -m tools.mesh_cli <PROJ>/mbeam t2 --size 1\n\n",
+   "stderr": "\n======================================================================\nRESOURCE STOP - the mesh was NOT accepted for solving\n======================================================================\nNODE CEILING EXCEEDED (predicted). An element size of 1 mm was NOT meshed.\n  Measured : about 1,439,826 nodes predicted (tet, linear run)\n  Limit    : 100,000-node ceiling (provisional)\n  Options for the user:\n    (a) the node ceiling is fixed in the pipeline (provisional); no setting or flag of `fea mesh` raises it\n    (b) use a coarser element size (`fea mesh --size <larger>`)\n  Exit code 3: mesh NOT accepted. The choice is the user's.\n\n",
+   "stdout_sha256": "82f717dd72fa7dbffd6f22317c4ce6626f869d05ffd061051cbf570bf51d4d27",
+   "stderr_sha256": "79ccc467ad28c426f8e6704db1987b7a4bba896c22abe09ef28715871592b0c8"
+  },
+  "mesh_cli_help": {
+   "door": "tools.mesh_cli",
+   "words": [
+    "--help"
+   ],
+   "code": 0,
+   "stdout": "usage: fea mesh [-h] [--hex] [--target-nodes N] [--size S]\n                project_dir run_name\n\nBuild the mesh of a run with the sizing procedure.\n\npositional arguments:\n  project_dir\n  run_name\n\noptions:\n  -h, --help        show this help message and exit\n  --hex             Hexahedral mesh (rectangular prisms only). Default:\n                    tetrahedra.\n  --target-nodes N\n  --size S          Element size in mm (bypasses the sizing loop, not the\n                    guard).\n",
+   "stderr": "",
+   "stdout_sha256": "9d81e21c369a62fbdbebdb4f0476da1584fa5ae052cd183417af35fa8c56ce9d",
+   "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+ }
+}
