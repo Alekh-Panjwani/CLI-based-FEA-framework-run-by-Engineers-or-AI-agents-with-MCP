@@ -533,10 +533,12 @@ class RunRecordTests(unittest.TestCase):
         self.assertTrue(self.summary.is_file())
 
     def test_a_missing_run_leaves_the_record_empty(self):
-        record = {"stale": 1}
+        # one dict reused by a caller: it holds the facts of an earlier, trusted call
+        record = {"status": "COMPLETED - result trusted", "_summary_path": "/old/run_summary.txt", "stale": 1}
         with self.assertRaises(PipelineError):
             run_module.run(self.project, "nosuch", record=record)
-        self.assertEqual(record, {"stale": 1})       # refused before the record of this call exists
+        self.assertEqual(record, {})                 # emptied first, also when the call is refused
+        self.assertFalse(run_layout.run_root(self.project, "nosuch").exists())
 
     def test_u12_a_failed_summary_write_is_never_reported_as_written(self):
         # The run is REALLY solved once (here in process): a real trusted summary, exit code 0, is on disk.

@@ -197,20 +197,23 @@ def run(
     failure there is recorded in the summary and never changes the exit code.
 
     record: an optional dict the caller hands in to hold the facts of THIS call on return and on a
-    raise alike (the --json body is built from it, never from a file read back). It is emptied first,
-    so it never carries facts of an earlier call. Two marks in it are set only by this call:
+    raise alike (the --json body is built from it, never from a file read back). It is emptied as
+    the FIRST act of the call, before the run is even looked for, so it never carries facts of an
+    earlier call (a call refused because the run does not exist leaves it empty). Two marks in it
+    are set only by this call:
     "_run_folder" (the run was started: the run exists and its record was created) and
     "_summary_path" (set only AFTER the summary write returned; absent when the write failed or was
     skipped, whatever file an earlier run left on disk).
     """
+    rec: dict = {} if record is None else record
+    rec.clear()                    # first: a caller that reuses one dict never keeps an earlier call's facts
+
     from postprocessing import run_summary
 
     project_dir = Path(project_dir).resolve()
     run_layout.require_existing_run(project_dir, run_name)       # before anything is created
     run_dir = run_layout.run_root(project_dir, run_name)
     collector = _WarningCollector()
-    rec: dict = {} if record is None else record
-    rec.clear()
     rec.update({"project": project_dir.name, "run": run_name, "_collector": collector,
                 "_accepted": tuple(accept_resource_risk), "_run_folder": str(run_dir)})
     stop_file = run_layout.resource_stop_file(run_dir)
