@@ -1,25 +1,37 @@
 """GM.2.2.b: six read-only MCP tools over the runner (list_projects, list_geometry, find_entity,
 presolve_check, run_summary, reaction).
 
-Classes: ToolTable (rows T: the table, the schemas, the faults of the table, the result form, the
-worker thread), DoorInProcess (rows S, K, F through the server object's own call_tool) and
-DoorStdio (the same rows through a real `python -m mcp_server` stdio session). One test per row,
-named test_<row id in lower case> (a row with two inputs: _a, _b).
+Classes: ToolTable (rows T: the table, the schemas, the faults of the table, the worker thread, one
+call at a time), DoorInProcess (the rows through the server object's own call_tool, door (i)) and
+DoorStdio (the same rows through a real `python -m mcp_server` stdio session, door (ii)). One test
+per row, named test_<row id in lower case> (a row with two inputs: _a, _b). The rows both doors
+run are written once, in _Rows.
+
+On EVERY call of a row: the walk of the workspace's projects folder is equal before and after
+(manifest), and the protocol result has ONE text block that parses to the structured content, the
+eight envelope keys, and isError true exactly when the status is not "ok" (row T5).
 
 Run with:
     python -m unittest tests.test_mcp_tools_gm22b -v
 """
 
+import asyncio
 import contextlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from mcp_server import coverage, envelope, runner, tools
+from mcp_server.server import build_server
+from tests import _gm22b_fixture as fixture
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 60.0
@@ -28,6 +40,7 @@ LIMIT = 60.0
 TOOL_COMMANDS = (("list_projects", "list"), ("list_geometry", "tag"), ("find_entity", "tagging.resolve"),
                  ("presolve_check", "presolve-check"), ("run_summary", "summary"), ("reaction", "reaction"))
 SIX = [tool for tool, _ in TOOL_COMMANDS]
+LISTED = ["server_info", *SIX]
 
 STRING = {"type": "string"}
 SCHEMAS = {
@@ -48,6 +61,19 @@ SCHEMAS = {
                                           "minItems": 3, "maxItems": 3}},
                  "required": ["project", "run", "tag"], "additionalProperties": False},
 }
+
+
+class FX:
+    """The module's fixture (setUpModule): fixture W and a scratch folder."""
+
+
+def setUpModule():
+    FX.tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(FX.tmp.cleanup)
+    built = fixture.build(FX.tmp.name, solve=False)
+    FX.workspace, FX.projects, FX.empty = built["workspace"], built["projects"], built["empty"]
+    FX.scratch = Path(FX.tmp.name).resolve() / "scratch"
+    FX.scratch.mkdir()
 
 
 @contextlib.contextmanager
@@ -85,38 +111,46 @@ TABLE_FAULTS = {
 }
 
 
-class _Base(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls._scratch = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls._scratch.cleanup)
-        cls.scratch = Path(cls._scratch.name).resolve()
+def faulty_document(edit) -> str:
+    """The text of the shipped coverage file with one edit of its commands."""
+    document = json.loads(coverage.default_file().read_text(encoding="utf-8"))
+    edit(document["runner"]["commands"])
+    return json.dumps(document, indent=1)
 
-    def faulty_file(self, name, edit) -> Path:
-        """A copy of the shipped coverage file with one edit of its commands."""
-        document = json.loads(coverage.default_file().read_text(encoding="utf-8"))
-        edit(document["runner"]["commands"])
-        target = self.scratch / f"coverage_{name}.json"
-        target.write_text(json.dumps(document, indent=1), encoding="utf-8")
-        return target
 
-    def check_shape(self, result) -> None:
-        self.assertEqual(tuple(result), envelope.KEYS)
-        self.assertIs(result["ok"], result["status"] == "ok")
-        self.assertNotIn("Traceback", json.dumps(result))
+def info_of(result) -> dict:
+    """The dict server_info returned, from FastMCP's own result form (in process: content blocks,
+    or blocks and structured content; over the protocol: a CallToolResult)."""
+    blocks = getattr(result, "content", None)
+    if blocks is None:
+        blocks = result[0] if isinstance(result, tuple) else result
+    return json.loads(list(blocks)[0].text)
 
-    def assert_refused_envelope(self, result, words=(), setup=None) -> None:
+
+class _Checks(unittest.TestCase):
+    def check_shape(self, answer) -> None:
+        self.assertEqual(tuple(answer), envelope.KEYS)
+        self.assertIs(answer["ok"], answer["status"] == "ok")
+        self.assertNotIn("Traceback", json.dumps(answer))
+
+    def assert_refused_envelope(self, answer, words=(), setup=None) -> None:
         """Refused, no exit code, data {} (or data.reason for a fault of the set-up) and a summary
         that holds every word of `words`."""
-        self.check_shape(result)
-        self.assertEqual((result["status"], result["ok"], result["exit_code"]), ("refused", False, None), result)
-        self.assertEqual(result["data"], {} if setup is None else {"reason": setup}, result)
-        self.assertEqual((result["paths"], result["stdout_tail"]), ({}, ""))
+        self.check_shape(answer)
+        self.assertEqual((answer["status"], answer["ok"], answer["exit_code"]), ("refused", False, None), answer)
+        self.assertEqual(answer["data"], {} if setup is None else {"reason": setup}, answer)
+        self.assertEqual((answer["paths"], answer["stdout_tail"]), ({}, ""))
+        self.assertEqual(answer["next"], envelope.NEXT["refused"] if setup is None else envelope.NEXT_SERVER_SETUP)
         for word in words:
-            self.assertIn(word, result["summary"])
+            self.assertIn(word, answer["summary"])
 
 
-class ToolTable(_Base):
+class ToolTable(_Checks):
+    def faulty_file(self, name, edit) -> Path:
+        target = FX.scratch / f"coverage_{name}.json"
+        target.write_text(faulty_document(edit), encoding="utf-8")
+        return target
+
     def test_t1_table(self):
         table = tools.tool_table()
         self.assertEqual([(name, entry["command"]) for name, entry in table.items()], list(TOOL_COMMANDS))
@@ -146,18 +180,18 @@ class ToolTable(_Base):
     def assert_table_fault(self, fault: str) -> None:
         edit, words = TABLE_FAULTS[fault]
         path = self.faulty_file(fault, edit)
-        with self.assertRaises(tools.ToolTableError) as raised:
-            tools.tool_table(coverage_file=path)
-        sentence = str(raised.exception)
-        for word in words:
-            self.assertIn(word, sentence)
-        self.assertNotIn("\n", sentence)
-        self.assertNotIsInstance(raised.exception, coverage.CoverageError)
+        for build in (tools.tool_table, build_server):
+            with self.assertRaises(tools.ToolTableError) as raised:
+                build(coverage_file=path)
+            sentence = str(raised.exception)
+            for word in words:
+                self.assertIn(word, sentence)
+            self.assertNotIn("\n", sentence)
+            self.assertNotIsInstance(raised.exception, coverage.CoverageError)
         for tool in SIX:
             with self.subTest(tool=tool), launch_spy() as launches:
-                result = tools.call(tool, {}, coverage_file=path)
-                self.assert_refused_envelope(result, words, setup="ToolTableError")
-                self.assertEqual(result["next"], envelope.NEXT_SERVER_SETUP)
+                answer = tools.call(tool, {}, coverage_file=path)
+                self.assert_refused_envelope(answer, words, setup="ToolTableError")
                 self.assertEqual(launches, [])
 
     def test_t3_a(self):
@@ -173,21 +207,127 @@ class ToolTable(_Base):
         self.assert_table_fault("d")
 
     def test_t3_e(self):
-        path = self.scratch / "coverage_e.json"
+        path = FX.scratch / "coverage_e.json"
         path.write_text("{ this is not JSON", encoding="utf-8")
-        with self.assertRaises(coverage.CoverageError) as raised:
-            tools.tool_table(coverage_file=path)
-        self.assertNotIsInstance(raised.exception, tools.ToolTableError)
+        for build in (tools.tool_table, build_server):
+            with self.assertRaises(coverage.CoverageError) as raised:
+                build(coverage_file=path)
+            self.assertNotIsInstance(raised.exception, tools.ToolTableError)
         with launch_spy() as launches:
-            result = tools.call("list_projects", {}, coverage_file=path)
-        self.assert_refused_envelope(result, ("is not JSON",), setup="CoverageError")
+            answer = tools.call("list_projects", {}, coverage_file=path)
+        self.assert_refused_envelope(answer, ("is not JSON",), setup="CoverageError")
         self.assertEqual(launches, [])
+
+    def test_t3_f(self):
+        """The REAL door on a copy of mcp_server/ whose table has fault (a): no start."""
+        copy = FX.scratch / "copy_fault_a"
+        shutil.copytree(ROOT / "mcp_server", copy / "mcp_server", ignore=shutil.ignore_patterns("__pycache__"))
+        table_file = copy / "mcp_server" / coverage.COVERAGE_FILE_NAME
+        table_file.write_text(faulty_document(TABLE_FAULTS["a"][0]), encoding="utf-8")
+        with self.assertRaises(tools.ToolTableError) as raised:
+            tools.tool_table(coverage_file=table_file)
+        sentence = str(raised.exception)
+        done = subprocess.run([sys.executable, "-m", "mcp_server"], cwd=str(copy), stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=LIMIT, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.stdout, b"")
+        lines = [line for line in done.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+        self.assertTrue(lines, "nothing on stderr")
+        self.assertIn(sentence, lines[-1])
+        self.assertIn("ToolTableError", lines[-1])
+
+    def slow_server(self, seconds: float):
+        """(server, state): run_command is replaced by a function that waits and counts."""
+        state = {"now": 0, "peak": 0, "calls": 0, "threads": []}
+        lock = threading.Lock()
+
+        def slow(command, params=None, **options):
+            with lock:
+                state["now"] += 1
+                state["calls"] += 1
+                state["peak"] = max(state["peak"], state["now"])
+                state["threads"].append(threading.get_ident())
+            time.sleep(seconds)
+            with lock:
+                state["now"] -= 1
+            return envelope.build("ok", 0, f"slow {command}")
+
+        return build_server(), state, mock.patch.object(runner, "run_command", slow)
+
+    def test_t4(self):
+        """Worker thread: server_info, started AFTER the tool call, answers BEFORE it."""
+        server, state, patch = self.slow_server(1.0)
+        order = []
+
+        async def tool_call():
+            result = await server.call_tool("list_projects", {})
+            order.append("tool")
+            return result
+
+        async def info_call():
+            await asyncio.sleep(0.2)
+            started = time.monotonic()
+            result = await server.call_tool("server_info", {})
+            order.append("info")
+            return result, time.monotonic() - started
+
+        async def scenario():
+            return threading.get_ident(), await asyncio.gather(tool_call(), info_call())
+
+        with patch:
+            loop_thread, (tool_result, (info, took)) = asyncio.run(asyncio.wait_for(scenario(), LIMIT))
+        self.assertEqual(order, ["info", "tool"])
+        self.assertEqual(len(state["threads"]), 1)
+        self.assertNotEqual(state["threads"][0], loop_thread)
+        self.assertLess(took, 0.5)
+        self.assertEqual(info_of(info)["status"], "ok")
+        self.assertEqual(tool_result.structuredContent["summary"], "slow list")
+
+    def test_t8(self):
+        """One pipeline call at a time: three calls started together never overlap."""
+        server, state, patch = self.slow_server(0.4)
+
+        async def info_call():
+            await asyncio.sleep(0.1)
+            started = time.monotonic()
+            result = await server.call_tool("server_info", {})
+            return result, time.monotonic() - started, state["calls"]
+
+        async def scenario():
+            return await asyncio.gather(server.call_tool("list_projects", {}),
+                                        server.call_tool("list_geometry", {"project": "mbeam"}),
+                                        server.call_tool("run_summary", {"project": "mbeam"}), info_call())
+
+        with patch:
+            started = time.monotonic()
+            first, second, third, (info, took, calls_then) = asyncio.run(asyncio.wait_for(scenario(), LIMIT))
+            whole = time.monotonic() - started
+        self.assertEqual((state["peak"], state["calls"], state["now"]), (1, 3, 0))
+        self.assertEqual([r.structuredContent["summary"] for r in (first, second, third)],
+                         ["slow list", "slow tag", "slow summary"])
+        self.assertGreaterEqual(whole, 1.2)
+        self.assertLess(took, 0.3)
+        self.assertLess(calls_then, 3)
+        self.assertEqual(info_of(info)["status"], "ok")
+
+    def test_t9(self):
+        """A tool added with FastMCP's own decorator is still listed (first) and callable."""
+        server = build_server()
+
+        @server.tool()
+        def noisy() -> dict:
+            """Test-only tool."""
+            return {"status": "ok", "noisy": 7}
+
+        names = [tool.name for tool in asyncio.run(server.list_tools())]
+        self.assertEqual(names, ["server_info", "noisy", *SIX])
+        self.assertEqual(info_of(asyncio.run(server.call_tool("noisy", {})))["noisy"], 7)
 
     def test_t6(self):
         for name in ("nosuch_tool", "list", "run", "mesh", "server_info", "", None, 7):
             with self.subTest(name=name), launch_spy() as launches:
-                result = tools.call(name, {})
-                self.assert_refused_envelope(result, ("unknown tool",))
+                answer = tools.call(name, {})
+                self.assert_refused_envelope(answer, ("unknown tool",))
                 self.assertEqual(launches, [])
 
     def test_t7_import(self):
@@ -197,6 +337,199 @@ class ToolTable(_Base):
         done = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True,
                               timeout=LIMIT)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def test_t7_copy_alone(self):
+        """`python -m mcp_server` from a copy of mcp_server/ ALONE starts and lists the seven tools."""
+        copy = FX.scratch / "copy_alone"
+        shutil.copytree(ROOT / "mcp_server", copy / "mcp_server", ignore=shutil.ignore_patterns("__pycache__"))
+        session = fixture.StdioSession(FX.workspace, FX.scratch / "copy_alone_stderr.txt", cwd=copy)
+        try:
+            names = [tool.name for tool in session.list_tools()]
+        finally:
+            session.close()
+        self.assertEqual(names, LISTED)
+
+
+class _Rows(_Checks):
+    """The rows both doors run. A door gives send(name, arguments, empty) -> (the protocol result,
+    the launch calls a spy saw or None when the door cannot count them), listing() -> the tools as
+    (name, description, input schema), server_info() -> its dict, and server_stderr() -> text."""
+
+    def tool(self, name, arguments, empty=False):
+        """(envelope, launches) of one call, with the manifest and the result form checked."""
+        projects = (FX.empty if empty else FX.workspace) / "projects"
+        before = fixture.manifest(projects)
+        result, launches = self.send(name, arguments, empty)
+        after = fixture.manifest(projects)
+        self.assertEqual(before, after, f"{name}: the projects folder changed")
+        return self.whole(result), launches
+
+    def whole(self, result) -> dict:
+        """The envelope of a protocol result (row T5 on every call)."""
+        self.assertEqual(len(result.content), 1)
+        self.assertEqual(result.content[0].type, "text")
+        answer = result.structuredContent
+        self.assertEqual(json.loads(result.content[0].text), answer)
+        self.check_shape(answer)
+        self.assertIs(result.isError, answer["status"] != "ok")
+        return answer
+
+    def refused(self, name, arguments, *words) -> dict:
+        """Refused before any process, data {} exactly, the summary names the row's own word."""
+        answer, launches = self.tool(name, arguments)
+        self.assert_refused_envelope(answer, words)
+        if launches is not None:
+            self.assertEqual(launches, [])
+        self.assertNotIn("Traceback", self.server_stderr())
+        return answer
+
+    # ---- rows T (the ones both doors run) ----
+    def test_t1(self):
+        listed = self.listing()
+        self.assertEqual([name for name, _, _ in listed], LISTED)
+        for name, description, schema in listed[1:]:
+            with self.subTest(tool=name):
+                self.assertEqual(description, tools.DESCRIPTIONS[name])
+                self.assertEqual(schema, SCHEMAS[name])
+
+    def test_t5(self):
+        rows = (("list_projects", {}, "ok", False),
+                ("list_projects", {"workspace": str(FX.workspace)}, "refused", True),
+                ("run_summary", {"project": "mbeam", "run": "r0"}, "error", True))
+        for name, arguments, status, is_error in rows:
+            with self.subTest(status=status):
+                result, _ = self.send(name, arguments, False)
+                self.assertIs(result.isError, is_error)
+                self.assertEqual(len(result.content), 1)
+                whole = json.loads(result.content[0].text)
+                self.assertEqual(whole, result.structuredContent)
+                self.assertEqual(tuple(whole), envelope.KEYS)
+                self.assertEqual(whole["status"], status)
+        self.assertEqual(self.server_info()["status"], "ok")
+
+    # ---- rows F: refused, no process ----
+    def test_f1_a(self):
+        self.refused("list_projects", {"workspace": str(FX.workspace)}, "unknown parameter", "'workspace'")
+
+    def test_f1_b(self):
+        self.refused("list_projects", {"timeout_s": 1}, "unknown parameter", "'timeout_s'")
+
+    def test_f3_a(self):
+        self.refused("list_geometry", {"project": "../mbeam"}, "'../mbeam'")
+
+    def test_f3_b(self):
+        self.refused("list_geometry", {"project": "nosuch"}, "'nosuch'")
+
+    def test_f4_a(self):
+        self.refused("find_entity", {"project": "mbeam", "dim": "volume", "criteria": {"size_min": 1}}, "'dim'")
+
+    def test_f4_b(self):
+        self.refused("find_entity", {"project": "mbeam", "dim": "face", "criteria": {"normal": [[1, 0, 0]]}},
+                     "the criteria is nested too deep")
+
+    def test_f5(self):
+        self.refused("presolve_check", {"project": "mbeam", "run": "nope"}, "'nope'")
+
+    def test_f6_a(self):
+        self.refused("run_summary", {"project": "mbeam", "run": "r1/../h1"}, "'r1'", "is not a run")
+
+    def test_f6_b(self):
+        self.refused("run_summary", {"project": "mbeam", "run": "nope"}, "'nope'")
+
+    def test_f6_c(self):
+        self.refused("run_summary", {"project": "mbeam", "run": "rt/../rh"}, "'rt/../rh'")
+
+    def test_f7_a(self):
+        self.refused("reaction", {"project": "mbeam", "run": "rt", "tag": "--about"}, "'tag'")
+
+    def test_f7_b(self):
+        self.refused("reaction", {"project": "mbeam", "run": "rt", "tag": "FIXED_END", "about": [0, 10]}, "'about'")
+
+    def test_f9(self):
+        self.refused("list_geometry", {"project": "mbeam", "list_edges": "true"}, "'list_edges'", "true or false")
+
+    def test_f10(self):
+        self.refused("reaction", {"project": "mbeam", "run": "rt", "tag": "FIXED_END", "about": "[0,10,10]"},
+                     "'about'", "three finite numbers")
+
+    def test_f11(self):
+        self.refused("find_entity", {"project": "mbeam", "dim": "face", "criteria": '{"normal":[1,0,0]}'},
+                     "'criteria'", "JSON object")
+
+    def test_f12(self):
+        self.refused("presolve_check", {"project": "mbeam"}, "'run'", "missing")
+
+
+class DoorInProcess(_Rows):
+    """Door (i): the server object's own call_tool and list_tools; the runner's launch call is
+    counted by a spy."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = build_server()
+
+    def send(self, name, arguments, empty):
+        workspace = FX.empty if empty else FX.workspace
+        as_sent = json.loads(json.dumps(arguments))      # what the protocol would hand over
+        with mock.patch.dict(os.environ, {"FEA_WORKSPACE": str(workspace)}), launch_spy() as launches:
+            result = asyncio.run(asyncio.wait_for(self.server.call_tool(name, as_sent), fixture.CALL_LIMIT))
+        return result, launches
+
+    def listing(self):
+        return [(tool.name, tool.description, tool.inputSchema) for tool in asyncio.run(self.server.list_tools())]
+
+    def server_info(self) -> dict:
+        return info_of(asyncio.run(self.server.call_tool("server_info", {})))
+
+    def server_stderr(self) -> str:
+        return ""
+
+    def test_f13_a(self):
+        with launch_spy() as launches:
+            answer = tools.call("list_projects", ["mbeam"])
+        self.assert_refused_envelope(answer, ("arguments", "JSON object", "list"))
+        self.assertEqual(launches, [])
+
+    def test_f13_b(self):
+        for arguments in ('{"project": "mbeam"}', None, 7, ("mbeam",)):
+            with self.subTest(arguments=arguments), launch_spy() as launches:
+                answer = tools.call("list_geometry", arguments)
+                self.assert_refused_envelope(answer, ("arguments", "JSON object", type(arguments).__name__))
+                self.assertEqual(launches, [])
+
+
+class DoorStdio(_Rows):
+    """Door (ii): a real `python -m mcp_server` process and the SDK client, FEA_WORKSPACE = the
+    fixture workspace. The launch count cannot be seen here: a refused row asserts the status, the
+    null exit code and the manifest."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.session = fixture.StdioSession(FX.workspace, FX.scratch / "door_stdio_stderr.txt")
+        cls.addClassCleanup(cls.session.close)
+
+    def send(self, name, arguments, empty):
+        if not empty:
+            return self.session.call(name, arguments), None
+        session = fixture.StdioSession(FX.empty, FX.scratch / "door_stdio_empty_stderr.txt")
+        try:
+            return session.call(name, arguments), None
+        finally:
+            self.assertNotIn("Traceback", session.close())
+
+    def listing(self):
+        return [(tool.name, tool.description, tool.inputSchema) for tool in self.session.list_tools()]
+
+    def server_info(self) -> dict:
+        result = self.session.call("server_info", {})
+        self.assertFalse(result.isError)
+        return info_of(result)
+
+    def server_stderr(self) -> str:
+        return self.session.stderr()
+
+
+del _Rows       # the rows run only through a door
 
 
 if __name__ == "__main__":

@@ -167,7 +167,8 @@ class T1ClientRoundTrip(unittest.TestCase):
                     return tools, res
         tools, res = asyncio.run(asyncio.wait_for(run(), LIMIT * 2))
         self.assertIn("server_info", tools)
-        self.assertEqual(tools, ["server_info"])  # v1: exactly one tool, no pipeline command
+        self.assertEqual(tools, ["server_info", "list_projects", "list_geometry", "find_entity", "presolve_check",
+                                 "run_summary", "reaction"])  # GM.2.2.b: server_info, then the six read-only tools
         self.assertFalse(res.isError)
         info = json.loads(res.content[0].text)
         self.assertEqual(info["status"], "ok")
@@ -204,7 +205,8 @@ class T2StdoutHygiene(unittest.TestCase):
 
     def test_responses_arrive(self):
         names = [t["name"] for t in self.listing["result"]["tools"]]
-        self.assertEqual(sorted(names), ["noisy", "server_info"])
+        self.assertEqual(sorted(names), sorted(["noisy", "server_info", "list_projects", "list_geometry",
+                                                "find_entity", "presolve_check", "run_summary", "reaction"]))
         self.assertFalse(self.call["result"].get("isError"), self.call)
         self.assertEqual(json.loads(self.call["result"]["content"][0]["text"])["child_rc"], 0)
 
@@ -288,7 +290,9 @@ class P8ShippedMain(unittest.TestCase):
 
     def test_stdout_only_jsonrpc_and_clean_exit(self):
         self.assertEqual(_nonjsonrpc(self.out), [])
-        self.assertEqual([t["name"] for t in self.listing["result"]["tools"]], ["server_info"])
+        self.assertEqual([t["name"] for t in self.listing["result"]["tools"]],
+                         ["server_info", "list_projects", "list_geometry", "find_entity", "presolve_check",
+                          "run_summary", "reaction"])
         self.assertEqual(self.rc, 0)
 
 
