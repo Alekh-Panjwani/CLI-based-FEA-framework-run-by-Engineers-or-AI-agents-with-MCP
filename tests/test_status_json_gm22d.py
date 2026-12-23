@@ -9,6 +9,8 @@ each run, never a listing. Rows that change a file work on their own copy of the
 Every row reads the command's stdout through ONE helper (one_object), which FAILS BY ASSERTION when
 the text is not exactly one JSON object, and the exit code is asserted BEFORE the body is read.
 "exit N" in a row means: the process code is N AND the body's exit_code is N.
+The manifest of the WHOLE workspace (path, size, sha256, mtime_ns) is taken around every status call
+(the helper `status`, and test_x2 which reads the raw stdout): a status call is a read in every row.
 """
 
 import asyncio
@@ -44,6 +46,11 @@ ENVELOPE_KEYS = ["ok", "exit_code", "status", "summary", "data", "paths", "stdou
 TOOLS_BEFORE = ["server_info", "list_projects", "list_geometry", "find_entity", "presolve_check",
                 "run_summary", "reaction"]
 STATE_WORDS = ("NO_STATE", "FILE_MISSING", "STALE", "CANNOT_CHECK", "CURRENT", "STOPPED")
+# The ONE schema line of the docstring of cli.status_json that lists the keys of the project entry
+# and of a run in it (row U7).
+ENTRY_LINE = "name, has_geometry, has_manifest, runs: [{name, marks}]"
+# The word a counted run_config.py writes to stderr each time the code of the file runs (rows W1 to W5).
+RC_WORD = "RC_RAN_GM22D"
 # What the fixture did to each run of mbeam (the test's own knowledge): run -> (a mesh was built, it was solved).
 DID = {"rt": (True, True), "rh": (True, True), "rm": (True, False), "r0": (False, False), "rbad": (False, False)}
 # Rows M1 to M6: (project, run) -> (mesh_state, mesh_previous).
@@ -95,9 +102,14 @@ class _Rows(unittest.TestCase):
     def status(self, workspace, words, code: int, word: str, absent: str | None = None) -> dict:
         """The body of `fea status <words>`: exit code first, then the one object, then what holds
         in EVERY body (the six keys, command, status, exit_code == the process code, read_only,
-        message and project as the status word asks)."""
+        message and project as the status word asks). The manifest of the whole workspace is taken
+        around the call and must be equal; the child's stderr is kept in self.last_stderr."""
+        before = fixture.manifest(workspace)
         got, out, err = self.start(workspace, ["status", *words])
+        after = fixture.manifest(workspace)
+        self.last_stderr = err
         self.assertEqual(got, code, f"exit code of fea status {' '.join(words)}\nstdout: {out[:800]}\nstderr: {err[-800:]}")
+        self.assertEqual(after, before, f"fea status {' '.join(words)} changed the workspace")
         if absent is not None:
             self.assertNotIn(absent, out)
         body = self.one_object(out)
@@ -159,6 +171,25 @@ class _Rows(unittest.TestCase):
         for name in DID:
             if name != changed:
                 self.assertEqual(self.run_of(body, name), self.run_of(self.w_body("mbeam"), name), name)
+
+    def tool_inproc(self, workspace, arguments: dict) -> tuple:
+        """(the protocol result, the launch calls the spy saw) of tool door (i) bound to `workspace`:
+        the server object's call_tool("project_status", arguments) in process; the manifest of the
+        whole workspace is equal around the call."""
+        server = build_server()
+        before = fixture.manifest(workspace)
+        with mock.patch.dict(os.environ, {"FEA_WORKSPACE": str(workspace)}), gm22b.launch_spy() as launches:
+            result = asyncio.run(asyncio.wait_for(server.call_tool("project_status", arguments),
+                                                  fixture.CALL_LIMIT))
+        self.assertEqual(fixture.manifest(workspace), before, "the tool call changed the workspace")
+        return result, launches
+
+    def envelope_of(self, result) -> dict:
+        answer = result.structuredContent
+        self.assertIsInstance(answer, dict)
+        self.assertEqual(list(answer), ENVELOPE_KEYS)
+        self.assertNotIn("Traceback", json.dumps(answer))
+        return answer
 
 
 class DoorD(_Rows):
@@ -340,8 +371,10 @@ class OwnCopy(_Rows):
     def test_x2(self):
         workspace, mbeam = self.copy()
         self.append_to_rm_config(mbeam, 'print("NOISE_GM22D")')
+        before = fixture.manifest(workspace)
         got, out, err = self.start(workspace, ["status", "mbeam", "--json"])
         self.assertEqual(got, 0, err[-800:])
+        self.assertEqual(fixture.manifest(workspace), before, "the command changed the workspace")
         self.assertNotIn("NOISE_GM22D", out)
         body = self.one_object(out)
         self.assertEqual((body["status"], body["exit_code"]), ("ok", 0))
@@ -364,6 +397,109 @@ class OwnCopy(_Rows):
         _, rm = self.rm_body(workspace)
         self.assertIsNone(rm["mesh_state"])
         self.assertEqual(rm["mesh_error"], "SystemExit: 7")
+
+    def tool_ok(self, workspace) -> dict:
+        """The envelope of tool door (i) for mbeam on this row's copy: launch count exactly 1, and
+        the envelope's status is asserted BEFORE its data is read by the row."""
+        result, launches = self.tool_inproc(workspace, {"project": "mbeam"})
+        self.assertEqual(len(launches), 1)
+        answer = self.envelope_of(result)
+        self.assertEqual((answer["ok"], answer["status"], answer["exit_code"]), (True, "ok", 0), answer)
+        self.assertIs(result.isError, False)
+        return answer
+
+    def test_x2_tool(self):
+        """Row X2 through tool door (i) on its own copy: data == the door-D body of that copy."""
+        workspace, mbeam = self.copy()
+        self.append_to_rm_config(mbeam, 'print("NOISE_GM22D")')
+        door_d = self.status(workspace, ["mbeam", "--json"], 0, "ok", absent="NOISE_GM22D")
+        answer = self.tool_ok(workspace)
+        self.assertEqual(answer["data"], door_d)
+        self.assertNotIn("NOISE_GM22D", json.dumps(answer["data"]))
+        # the configuration WAS executed in the tool's child (the row can fail): its print stands in
+        # the end of the child's stderr, which the envelope gives as stdout_tail when a body was read
+        self.assertIn("NOISE_GM22D", answer["stdout_tail"])
+
+    def test_x3_tool(self):
+        """Row X3 through tool door (i) on its own copy: data == the door-D body of that copy."""
+        workspace, mbeam = self.copy()
+        self.append_to_rm_config(mbeam, 'raise RuntimeError("BOOM_GM22D")')
+        door_d = self.status(workspace, ["mbeam", "--json"], 0, "ok")
+        answer = self.tool_ok(workspace)
+        self.assertEqual(answer["data"], door_d)
+        rm = self.run_of(answer["data"], "rm")
+        self.assertIsNone(rm["mesh_state"])
+        self.assertIn("RuntimeError", rm["mesh_error"])
+        self.assertIn("BOOM_GM22D", rm["mesh_error"])
+
+    # Rows W1 to W5: the facts of the manual's `writes` cell of the `status` row. How often the code
+    # of rm's run_config.py ran is COUNTED by the word that file writes to stderr, never by a file.
+
+    def counted(self, mbeam: Path) -> Path:
+        """rm's run folder, after its run_config.py gained a line that writes RC_WORD to stderr."""
+        self.append_to_rm_config(mbeam, f'__import__("sys").stderr.write("{RC_WORD}\\n")')
+        return run_layout.run_root(mbeam, "rm")
+
+    def rm_and_count(self, workspace) -> tuple:
+        """(rm in the body of `status mbeam --json`, how many times the code of rm's run_config.py ran)."""
+        _, rm = self.rm_body(workspace)
+        return rm, self.last_stderr.count(RC_WORD)
+
+    def test_w1(self):
+        """An intact mesh record: the state check is called and rm's run_config.py runs ONCE."""
+        workspace, mbeam = self.copy()
+        self.counted(mbeam)
+        rm, count = self.rm_and_count(workspace)
+        self.assertEqual((rm["mesh_state"], rm["mesh_error"]), ("CURRENT", None))
+        self.assertEqual(count, 1, self.last_stderr[-800:])
+
+    def test_w2(self):
+        """The mesh record is `{}` (a mesh file, no stop record): run_config.py runs 0 times."""
+        workspace, mbeam = self.copy()
+        run_layout.mesh_state_file(self.counted(mbeam)).write_text("{}", encoding="utf-8")
+        rm, count = self.rm_and_count(workspace)
+        self.assertEqual((rm["marks"], rm["mesh_state"], rm["mesh_error"]), (["meshed"], "CANNOT_CHECK", None))
+        self.assertEqual(count, 0, self.last_stderr[-800:])
+
+    def test_w3(self):
+        """The mesh record is `{"state_version": 1}`: mesh_state null, run_config.py runs 0 times."""
+        workspace, mbeam = self.copy()
+        run_layout.mesh_state_file(self.counted(mbeam)).write_text('{"state_version": 1}', encoding="utf-8")
+        rm, count = self.rm_and_count(workspace)
+        self.assertIsNone(rm["mesh_state"])
+        self.assertIsInstance(rm["mesh_error"], str)
+        self.assertTrue(rm["mesh_error"].startswith("TypeError"), rm["mesh_error"])
+        self.assertEqual(count, 0, self.last_stderr[-800:])
+
+    def test_w4(self):
+        """The record of the mesh's inputs is moved away: the check is called and ends before the
+        configuration is loaded: STALE, run_config.py runs 0 times."""
+        workspace, mbeam = self.copy()
+        record = run_layout.mesh_inputs_for_mesh(run_layout.mesh_file(self.counted(mbeam)))
+        self.assertTrue(record.is_file())
+        shutil.move(str(record), str(FX.scratch / "w4_mesh_inputs_moved_away.json"))
+        rm, count = self.rm_and_count(workspace)
+        self.assertEqual((rm["mesh_state"], rm["mesh_error"]), ("STALE", None))
+        self.assertIn("rebuild once to record the mesh inputs", rm["mesh_reason"])
+        self.assertEqual(count, 0, self.last_stderr[-800:])
+
+    def test_w5(self):
+        """A stop-only record WITHOUT the key before_build, written by the pipeline's own writer on
+        a run with no mesh record (the mesh file stays): STOPPED with mesh_before_build TRUE,
+        mesh_previous "", the mark "meshed", and run_config.py runs 0 times."""
+        from meshing import mesh_run_state
+        workspace, mbeam = self.copy()
+        run_dir = self.counted(mbeam)
+        state_file = run_layout.mesh_state_file(run_dir)
+        shutil.move(str(state_file), str(FX.scratch / "w5_mesh_state_moved_away.json"))
+        mesh_run_state.set_stop(run_dir, "thickness", "stop written by row W5", create=True)
+        written = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertNotIn("element_size", written)
+        self.assertEqual(sorted(written["stop"]), ["message", "reason"])
+        rm, count = self.rm_and_count(workspace)
+        self.assertEqual(rm, {"name": "rm", "marks": ["meshed"], "mesh_state": "STOPPED", "mesh_reason": "thickness",
+                              "mesh_previous": "", "mesh_before_build": True, "mesh_error": None})
+        self.assertEqual(count, 0, self.last_stderr[-800:])
 
 
 class Unit(_Rows):
@@ -398,13 +534,7 @@ class ToolDoor(_Rows):
     def inproc(self, arguments: dict) -> tuple:
         """(the protocol result, the launch calls the spy saw) of door (i); the manifest of the
         whole workspace is equal around the call."""
-        server = build_server()
-        before = fixture.manifest(FX.workspace)
-        with mock.patch.dict(os.environ, {"FEA_WORKSPACE": str(FX.workspace)}), gm22b.launch_spy() as launches:
-            result = asyncio.run(asyncio.wait_for(server.call_tool("project_status", arguments),
-                                                  fixture.CALL_LIMIT))
-        self.assertEqual(fixture.manifest(FX.workspace), before, "the tool call changed the workspace")
-        return result, launches
+        return self.tool_inproc(FX.workspace, arguments)
 
     def stdio(self, arguments: dict):
         """The protocol result of door (ii); manifest equal around the call, no traceback on the
@@ -414,13 +544,6 @@ class ToolDoor(_Rows):
         self.assertEqual(fixture.manifest(FX.workspace), before, "the tool call changed the workspace")
         self.assertNotIn("Traceback", self.session.stderr())
         return result
-
-    def envelope_of(self, result) -> dict:
-        answer = result.structuredContent
-        self.assertIsInstance(answer, dict)
-        self.assertEqual(list(answer), ENVELOPE_KEYS)
-        self.assertNotIn("Traceback", json.dumps(answer))
-        return answer
 
     def ok_row(self, result, project: str) -> None:
         answer = self.envelope_of(result)
@@ -511,8 +634,17 @@ class Surface(_Rows):
     def test_u7(self):
         import cli
         doc = cli.status_json.__doc__
-        for key in [*KEYS, *PROJECT_KEYS, *RUN_KEYS]:
-            self.assertIn(key, doc)
+        lines = [line.strip() for line in doc.splitlines()]
+        # The lines that DEFINE a key, not any occurrence of the word. The six keys of every body
+        # and the five mesh_ keys of a run: each stands at the START of exactly one schema line (the
+        # key, then at least two blanks, then its meaning).
+        for key in [*KEYS, *MESH_KEYS]:
+            own = [line for line in lines if line.startswith(key + "  ")]
+            self.assertEqual(len(own), 1, f"{len(own)} schema lines of the docstring define the key {key!r}: {own}")
+        # The keys of the project entry and of a run in it: the ONE schema line that lists them.
+        self.assertEqual(lines.count(ENTRY_LINE), 1, "the schema line of the project entry's keys")
+        for key in [*PROJECT_KEYS, "name", "marks"]:
+            self.assertIn(key, ENTRY_LINE.replace(":", ",").replace("[{", " ").replace("}]", "").replace(",", " ").split())
         for word in [*STATUS_WORDS, *STATE_WORDS, *MARK_WORDS]:
             self.assertIn(f'"{word}"', doc)
 

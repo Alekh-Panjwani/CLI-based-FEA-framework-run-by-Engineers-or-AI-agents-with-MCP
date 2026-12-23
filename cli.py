@@ -568,8 +568,7 @@ def status_json(words: list[str]) -> tuple[dict, int]:
     """`fea status <project> --json`: the body and the exit code for ONE project.
 
     words = the words after `status`. The word --json is REQUIRED (the command has no other form) and
-    may stand before or after the project word. cli.main writes the body with _emit_json as ONE JSON
-    object and returns the exit code, for every command line that starts `fea status`.
+    may stand before or after the project word.
 
     Body: the same six keys in every status.
         command    "status"
@@ -582,8 +581,11 @@ def status_json(words: list[str]) -> tuple[dict, int]:
                    tag --list and summary, which answer a MISSING project word with unknown_project
                    (exit 1): here it is usage_error (exit 2).
                    "unknown_project": the project word names no project or several; message is the
-                   text of resolve_project (a bare name, a path, a unique prefix or a unique
-                   substring is accepted, as resolve_project does it).
+                   text of resolve_project (a bare name, a unique prefix or a unique substring is
+                   accepted, as resolve_project does it; of a path only its last part is read; the
+                   folder it points to is not). A word whose last part is empty (`.`, `/`, `./`)
+                   matches every project: `ok` for the project of a one-project workspace,
+                   `unknown_project` with several.
                    "error": anything else that was raised while the body was built (an Exception or a
                    SystemExit); message is "<ExceptionType>: <text>".
         exit_code  the exit code (cli.main returns the same number)
@@ -612,31 +614,39 @@ def status_json(words: list[str]) -> tuple[dict, int]:
                    file; "report" = the run's saved HTML report is a file.
             and on each run five more keys, from ONE call of mesh_status(project, run), passed on
             unchanged (no word is mapped or reworded):
-            mesh_state         "NO_STATE" (no mesh record) | "FILE_MISSING" (a record, no mesh file) |
-                               "STALE" (the check says the mesh is out of date) | "CANNOT_CHECK" (the
-                               record or the check raised a PipelineError) | "CURRENT" | "STOPPED" (the
-                               record holds a stop: `fea run` refuses that mesh); null when the call
-                               raised anything else
+            mesh_state         "NO_STATE" (no mesh record) | "FILE_MISSING" (a record that names a
+                               mesh, no mesh file, also when that record holds a stop) | "STALE" (the
+                               check says the mesh is out of date) | "CANNOT_CHECK" (the record or the
+                               check raised a PipelineError) | "CURRENT" | "STOPPED" (the record holds
+                               a stop and names no mesh, or its mesh file exists: `fea run` refuses
+                               that mesh); null when the call raised anything else
             mesh_reason        "" or a text: for STALE the check's sentence, for CANNOT_CHECK the
                                error text, for STOPPED the stop reason word. It can hold an ABSOLUTE
                                PATH (CANNOT_CHECK names the file). null when the call raised
             mesh_previous      "" or the mesh the record names: "tet, 10 mm", "hex, 40x4x4 divisions",
                                "hex". null when the call raised
             mesh_before_build  true or false (MeshStatus.before_build); null when the call raised.
-                               With mesh_state "STOPPED" and mesh_before_build true the stop came
-                               BEFORE the request's mesh was built: mesh_previous is then "" (the run
-                               has no mesh) or names an OLDER mesh that the stop did not judge
+                               true only with STOPPED: the record holds a stop and names no mesh, or
+                               its stop carries before_build true; false in every other answer that
+                               is not null. With mesh_state "STOPPED" and mesh_before_build true the
+                               stop came BEFORE the request's mesh was built: mesh_previous is then ""
+                               (the record names no mesh) or names an OLDER mesh that the stop did not
+                               judge
             mesh_error         null, or "<ExceptionType>: <text>" when mesh_status raised an Exception
                                or a SystemExit for this run (a mesh_state.json that is JSON but no
                                object; a run_config.py that raises or exits). Then mesh_state,
                                mesh_reason, mesh_previous and mesh_before_build are null, the other
                                runs still answer and status stays "ok"
 
-    stdout guard: while the body is built, sys.stdout is redirected to sys.stderr, so what Python
-    code prints through sys.stdout (a `print` of an executed run_config.py) does not reach stdout.
-    Text written straight to the process's output by other means (file descriptor 1, a child process
-    a configuration file starts) is NOT covered. A KeyboardInterrupt is not caught: stdout is then no
-    body.
+    cli.main hands the body to _emit_json as ONE JSON object and returns the exit code, for every
+    command line whose first word is `status`. stdout guard: while the body is built, sys.stdout is
+    redirected to sys.stderr, so what Python code prints through sys.stdout (a `print` of an executed
+    run_config.py) does not reach stdout. Text written straight to the process's output by other
+    means (file descriptor 1, a child process a configuration file starts) is NOT covered. A
+    KeyboardInterrupt is not caught: stdout is then no body. No JSON object is printed when the
+    process ends before cli.main (FEA_WORKSPACE not absolute: its text on stderr, exit 1) or when
+    _emit_json raises (a character the encoding of stdout cannot carry, such as an absolute path in
+    mesh_reason: a traceback, exit 1). Other cases: not listed.
     """
     try:
         with contextlib.redirect_stdout(sys.stderr):
@@ -4161,8 +4171,9 @@ fea - FEA pipeline
                                run / run not named, 2 = usage
   fea status <project> --json  one project as ONE JSON object: each run with its marks
                                (as fea list) and its mesh state. --json is required
-                               (no other form). Writes nothing itself; it executes
-                               the run_config.py of a run whose mesh is checked.
+                               (no other form). Writes nothing itself; it can execute
+                               the run_config.py of a run whose mesh is checked, and
+                               project_config.py.
                                exit 0 = ok, 1 = unknown project / error, 2 = usage
   fea open-report <project> [run]
                                open the run's saved HTML report in the browser without
@@ -4334,9 +4345,10 @@ def main(argv: list[str]) -> int:
         return 0
 
     if command == "status":
-        # `fea status <project> --json` (the one form): ONE JSON object for every command line that
-        # starts `fea status`, so it is answered here, above the lines that print "Which project?"
-        # and above resolve_project's SystemExit text (schema and limits: status_json).
+        # `fea status <project> --json` (the one form): cli.main hands the body to _emit_json as ONE
+        # JSON object and returns the exit code, for every command line whose first word is `status`;
+        # it is answered here, above the lines that print "Which project?" and above
+        # resolve_project's SystemExit text (schema and limits: status_json).
         body, code = status_json(rest)
         _emit_json(body)
         return code
