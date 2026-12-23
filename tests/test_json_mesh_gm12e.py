@@ -773,7 +773,9 @@ class SchemaTests(unittest.TestCase):
 
 class HumanGoldenTests(unittest.TestCase):
     """The commands WITHOUT --json give what the parent commit gave, byte for byte (exit code,
-    stdout, stderr; the projects path normalised)."""
+    stdout, stderr; the projects path normalised). ONE case of the golden is not a capture of
+    8b8050e: stdout and stdout_sha256 of `no_project_word` (the case that prints cli.USAGE) were set
+    by hand when the entry `fea status` joined USAGE; the key `commit` was kept."""
 
     maxDiff = None
 

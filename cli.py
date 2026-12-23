@@ -10,6 +10,7 @@ Direct commands remain available for anyone who prefers them, and are what the
 menu prints as it goes, so the two are always learnable from each other:
 
     fea list [--json]
+    fea status <project> --json
     fea run <project> [run] [--json]
     fea view <project> [run]
     fea tag <project>
@@ -29,6 +30,7 @@ Project and run names may be given bare - `beam_cantilever` rather than
 folder (FEA_WORKSPACE, default ../fea_workspace; see core/workspace.py).
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -473,6 +475,18 @@ def _emit_json(body: dict) -> None:
     print(json.dumps(body, indent=2, ensure_ascii=False))
 
 
+def _project_entry(name: str) -> dict:
+    """One project's entry {name, has_geometry, has_manifest, runs: [{name, marks}]}. The ONE place
+    it is built: list_json (`fea list --json`) and status_json (`fea status <project> --json`) both
+    call it, so the two bodies cannot disagree on these keys."""
+    return {
+        "name": name,
+        "has_geometry": has_geometry(name),
+        "has_manifest": has_manifest(name),
+        "runs": [{"name": run, "marks": run_marks(name, run)} for run in list_runs(name)],
+    }
+
+
 def list_json() -> tuple[dict, int]:
     """`fea list --json`: the body and exit code of the same listing `fea list` prints.
 
@@ -489,20 +503,142 @@ def list_json() -> tuple[dict, int]:
     Built from the same helpers as the human listing (list_projects, has_geometry, has_manifest,
     list_runs, run_marks). Only the exact word --json selects it; any other flag is ignored as before.
     """
-    projects = []
-    for name in list_projects():
-        projects.append({
-            "name": name,
-            "has_geometry": has_geometry(name),
-            "has_manifest": has_manifest(name),
-            "runs": [{"name": run, "marks": run_marks(name, run)} for run in list_runs(name)],
-        })
+    projects = [_project_entry(name) for name in list_projects()]
     code = 0 if projects else 1
     body = {"command": "list", "status": "ok" if projects else "no_projects", "exit_code": code,
             "read_only": True, "projects_dir": str(PROJECTS_DIR), "projects": projects}
     if not projects:
         body["error"] = f"No projects in {PROJECTS_DIR}"
     return body, code
+
+
+STATUS_EXIT_CODES = {"ok": 0, "unknown_project": 1, "usage_error": 2, "error": 1}
+# Status word -> exit code of `fea status <project> --json` (status_json): the ONE table. The
+# body's exit_code and the code cli.main returns are both read from it.
+
+
+def _status_body(status: str, message: str | None, project: dict | None = None) -> dict:
+    """A body of `fea status`: the same six keys in every status (schema: status_json)."""
+    return {"command": "status", "status": status, "exit_code": STATUS_EXIT_CODES[status],
+            "read_only": True, "message": message, "project": project}
+
+
+def _status_mesh_keys(project: str, run: str) -> dict:
+    """The five mesh_ keys of one run in the body of `fea status` (schema: status_json): what
+    mesh_status(project, run) returns, passed on unchanged. When that call raises anything (an
+    Exception or a SystemExit, never a KeyboardInterrupt) nothing is guessed: mesh_error holds
+    "<ExceptionType>: <text>" and the other four keys are null."""
+    try:
+        found = mesh_status(project, run)
+    except (Exception, SystemExit) as exc:
+        return {"mesh_state": None, "mesh_reason": None, "mesh_previous": None,
+                "mesh_before_build": None, "mesh_error": f"{type(exc).__name__}: {exc}"}
+    return {"mesh_state": found.state, "mesh_reason": found.reason, "mesh_previous": found.previous,
+            "mesh_before_build": found.before_build, "mesh_error": None}
+
+
+def _status_build(words: list[str]) -> dict:
+    """The body of `fea status` for the words after `status` (schema: status_json). Called by
+    status_json only, inside its stdout guard and its net."""
+    options = [word for word in words if word.startswith("-")]
+    plain = [word for word in words if not word.startswith("-")]
+    unknown = [word for word in options if word != "--json"]
+    if unknown:
+        return _status_body("usage_error", f"unknown option {unknown[0]!r}. Usage: fea status <project> --json")
+    if not options:
+        return _status_body("usage_error", "the word --json is required (fea status has no other form). "
+                                           "Usage: fea status <project> --json")
+    if not plain or not plain[0]:
+        return _status_body("usage_error", "no project was given. Usage: fea status <project> --json")
+    if len(plain) > 1:
+        return _status_body("usage_error", f"one project word is taken, {len(plain)} were given "
+                                           f"({', '.join(repr(word) for word in plain)}). "
+                                           f"Usage: fea status <project> --json")
+    try:
+        name = resolve_project(plain[0])
+    except SystemExit as exc:
+        return _status_body("unknown_project", str(exc.code))
+    entry = _project_entry(name)
+    for run in entry["runs"]:
+        run.update(_status_mesh_keys(name, run["name"]))
+    return _status_body("ok", None, entry)
+
+
+def status_json(words: list[str]) -> tuple[dict, int]:
+    """`fea status <project> --json`: the body and the exit code for ONE project.
+
+    words = the words after `status`. The word --json is REQUIRED (the command has no other form) and
+    may stand before or after the project word. cli.main writes the body with _emit_json as ONE JSON
+    object and returns the exit code, for every command line that starts `fea status`.
+
+    Body: the same six keys in every status.
+        command    "status"
+        status     "ok" (exit 0) | "unknown_project" (exit 1) | "usage_error" (exit 2) | "error" (exit 1):
+                   the table STATUS_EXIT_CODES. "ok" means the project was found and its runs are
+                   listed; it does NOT mean that the mesh state of every run was established (a run
+                   can carry mesh_state null with mesh_error, see below).
+                   "usage_error": no project word (or an empty one), a second plain word, an option
+                   other than --json, or no --json. DIFFERENT from the --json forms of run, mesh,
+                   tag --list and summary, which answer a MISSING project word with unknown_project
+                   (exit 1): here it is usage_error (exit 2).
+                   "unknown_project": the project word names no project or several; message is the
+                   text of resolve_project (a bare name, a path, a unique prefix or a unique
+                   substring is accepted, as resolve_project does it).
+                   "error": anything else that was raised while the body was built (an Exception or a
+                   SystemExit); message is "<ExceptionType>: <text>".
+        exit_code  the exit code (cli.main returns the same number)
+        read_only  always true. It means: the code of this command creates, changes or deletes no file.
+                   It does NOT mean that no code of the project runs: for a run that has a mesh record
+                   (mesh/mesh_state.json) with a mesh file and no stop record, the state check
+                   (meshing.mesh_state.check_mesh_current) EXECUTES that run's run_config.py and, for a
+                   tet mesh, project_config.py as Python source; what an executed configuration file
+                   does is not this command's and this key says nothing about it.
+        message    null when status is ok; otherwise a text that is not empty
+        project    null unless status is ok. Then ONE OBJECT (DIFFERENT from the --json bodies of
+                   summary, run and mesh, where the key `project` is the project name as a text, or
+                   null):
+            name, has_geometry, has_manifest, runs: [{name, marks}]
+                   the entry `fea list --json` gives for this project, built by the same call
+                   (_project_entry). name is the RESOLVED project name. marks is a list of the words
+                   run_marks gives, each a test that a file exists, no file is opened:
+                   "meshed" = the run's mesh file (mesh/mesh.msh) is a file, also when that mesh is
+                   STOPPED, STALE or was never checked; "solved" = at least one results/raw/*.frd
+                   exists, also after a solve that failed; "summary" = the run's run_summary.txt is a
+                   file; "report" = the run's saved HTML report is a file.
+            and on each run five more keys, from ONE call of mesh_status(project, run), passed on
+            unchanged (no word is mapped or reworded):
+            mesh_state         "NO_STATE" (no mesh record) | "FILE_MISSING" (a record, no mesh file) |
+                               "STALE" (the check says the mesh is out of date) | "CANNOT_CHECK" (the
+                               record or the check raised a PipelineError) | "CURRENT" | "STOPPED" (the
+                               record holds a stop: `fea run` refuses that mesh); null when the call
+                               raised anything else
+            mesh_reason        "" or a text: for STALE the check's sentence, for CANNOT_CHECK the
+                               error text, for STOPPED the stop reason word. It can hold an ABSOLUTE
+                               PATH (CANNOT_CHECK names the file). null when the call raised
+            mesh_previous      "" or the mesh the record names: "tet, 10 mm", "hex, 40x4x4 divisions",
+                               "hex". null when the call raised
+            mesh_before_build  true or false (MeshStatus.before_build); null when the call raised.
+                               With mesh_state "STOPPED" and mesh_before_build true the stop came
+                               BEFORE the request's mesh was built: mesh_previous is then "" (the run
+                               has no mesh) or names an OLDER mesh that the stop did not judge
+            mesh_error         null, or "<ExceptionType>: <text>" when mesh_status raised an Exception
+                               or a SystemExit for this run (a mesh_state.json that is JSON but no
+                               object; a run_config.py that raises or exits). Then mesh_state,
+                               mesh_reason, mesh_previous and mesh_before_build are null, the other
+                               runs still answer and status stays "ok"
+
+    stdout guard: while the body is built, sys.stdout is redirected to sys.stderr, so what Python
+    code prints through sys.stdout (a `print` of an executed run_config.py) does not reach stdout.
+    Text written straight to the process's output by other means (file descriptor 1, a child process
+    a configuration file starts) is NOT covered. A KeyboardInterrupt is not caught: stdout is then no
+    body.
+    """
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            body = _status_build(words)
+    except (Exception, SystemExit) as exc:
+        body = _status_body("error", f"{type(exc).__name__}: {exc}")
+    return body, body["exit_code"]
 
 
 def _json_refusal(command: str, status: str, code: int, message: str, **fields) -> int:
@@ -4018,6 +4154,11 @@ fea - FEA pipeline
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
                                Summary shows); exit 0 = shown, 1 = none / unknown
                                run / run not named, 2 = usage
+  fea status <project> --json  one project as ONE JSON object: each run with its marks
+                               (as fea list) and its mesh state. --json is required
+                               (no other form). Writes nothing itself; it executes
+                               the run_config.py of a run whose mesh is checked.
+                               exit 0 = ok, 1 = unknown project / error, 2 = usage
   fea open-report <project> [run]
                                open the run's saved HTML report in the browser without
                                regenerating it; exit 0 = opened, 1 = none / unknown run /
@@ -4186,6 +4327,14 @@ def main(argv: list[str]) -> int:
                 print(f"      {run:<16} {', '.join(marks) or 'not run'}")
         print()
         return 0
+
+    if command == "status":
+        # `fea status <project> --json` (the one form): ONE JSON object for every command line that
+        # starts `fea status`, so it is answered here, above the lines that print "Which project?"
+        # and above resolve_project's SystemExit text (schema and limits: status_json).
+        body, code = status_json(rest)
+        _emit_json(body)
+        return code
 
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",

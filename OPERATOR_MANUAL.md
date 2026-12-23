@@ -4,7 +4,7 @@ This file is written for an AI that operates the pipeline from a terminal and ca
 It states only what was read in the code. A cell or a section that says "Not documented yet" is a gap
 of this manual: it does NOT mean "no", "none" or "allowed". A test of the suite compares with the
 code: the command words and the synopses of the command table of section 2 (the row `help` has no synopsis; the synopses of the two doors of 2b are compared with nothing), the status words with their exit codes for the
-five code tables named in section 4, and that a code object exists for every dotted name written in
+six code tables named in section 4, and that a code object exists for every dotted name written in
 backticks in a `source` cell of any table of this file and in a `--json` or `more` cell of section 2; a
 dotted name in the running text outside the tables is checked only where it follows the marker
 `source:`, and no name of this file does yet. What the cells `what it does`, `writes`, `window`, `more`
@@ -56,7 +56,7 @@ Example of step 6: `fea run bracket_v2 run_01 --json`.
 
 One row per entry of the usage text (`cli.USAGE`), plus the row `help`. The bare `fea` (no word) opens
 the interactive menu and is not a row here. For run, view, tag, untag, setup, mesh, converge, check,
-summary, open-report, copy-run, edit-run, reaction and presolve-check the project word may be a bare
+summary, status, open-report, copy-run, edit-run, reaction and presolve-check the project word may be a bare
 name, a path, a unique prefix or a unique substring (cli.resolve_project).
 
 | command | synopsis | what it does | writes | --json | window | more | source |
@@ -75,6 +75,7 @@ name, a path, a unique prefix or a unique substring (cli.resolve_project).
 | converge | `fea converge <project> [run] --sizes 5,4,3,2.5` | starts `python -m tools.convergence` as a child process with the project path, the run and the further words. With no run named, the project's only run is used (exit 1 when it has none or several) | Not documented yet | Not documented yet | Not documented yet | options of tools.convergence: Not documented yet | `cli.main`, `tools.convergence` |
 | check | `fea check <project> [run]` | starts `python -m tools.check_solver_determinism` as a child process with the project path, the run and the further words. With no run named, the project's only run that has results is used (exit 1 when it has none or several) | Not documented yet | accepted; the object that documents the body: Not documented yet. The refusals cli.py makes itself are built by `cli._json_refusal` | Not documented yet | the synopsis shows no `--json`. Options of the tool: Not documented yet | `cli.main`, `tools.check_solver_determinism` |
 | summary | `fea summary <project> [run]` | prints the run's run_summary.txt and the path of the file. With no run named, the project's only run is used | no | `cli.summary_json` | no | the synopsis shows no `--json`; the exact word `--json` is accepted anywhere. Any other extra word is a usage error (exit 2) | `cli.summary_command`, `cli.show_run_summary` |
+| status | `fea status <project> --json` | prints ONE JSON object for one project: the entry that `fea list --json` gives for that project (name, has_geometry, has_manifest, and each run with its name and marks) and, on each run, five keys from one call of `cli.mesh_status`: mesh_state, mesh_reason, mesh_previous, mesh_before_build, mesh_error. Status `ok` does not mean that the mesh state of every run was established: a run whose state check raised carries mesh_state null and the error in mesh_error. Without the word `--json` the answer is still one JSON object, with status `usage_error` and exit 2. While the body is built, what Python code prints through sys.stdout goes to stderr; text written to the process's output by other means is not kept off stdout | no: the code of this command creates, changes or deletes no file. It can execute configuration files: for a run that has a mesh record with a mesh file and no stop record it calls the mesh currency check, which executes that run's run_config.py and, for a tet mesh, project_config.py as Python source unless it ends earlier; what an executed configuration file writes is not covered by this "no" | `cli.status_json` | Not documented yet for the modules that the state check calls; the code of cli.status_json itself opens none | `--json` is required and may stand before or after the project word. A second plain word and any option other than `--json` are usage errors (exit 2). A missing project word is `usage_error` (exit 2) for this command, while the `--json` forms of run, mesh, tag --list and summary answer a missing project word with `unknown_project` (exit 1). The key `project` of the body is an object for this command, while in the `--json` bodies of summary, run and mesh it is the project name as a text, or null | `cli.main`, `cli.status_json`, `cli.STATUS_EXIT_CODES` |
 | open-report | `fea open-report <project> [run]` | opens the run's saved HTML report in the default browser without regenerating it | no | no | the default browser. When FEA_NO_GUI is set it is not opened: the path is printed, exit 1 | none: any extra word is a usage error (exit 2) | `cli.open_report_command`, `cli.open_saved_report` |
 | copy-run | `fea copy-run <project> <source_run> <new_name> [--keep-mesh \| --new-mesh] [--force TAG=VALUE] [--axis TAG=x\|y\|z] [--material NAME] [--nlgeom on\|off] [--validation-force VALUE]` | copies a run under a new name with the edits given as options. Every option is checked before the run folder is created (docstring of the source); if writing the edited configuration then fails, the removal of the new folder is attempted | yes | Not documented yet | Not documented yet | Not documented yet | `cli.copy_run_command` |
 | edit-run | `fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x\|y\|z] [--material NAME] [--nlgeom on\|off] [--validation-force VALUE] [--allow-stale-results]` | edits the values of an existing run in place. A run with results needs `--allow-stale-results`; a run with convergence children, or a "/" in the run name, is refused; a change of nothing writes nothing (docstring of the source). Further refusals: Not documented yet | yes | Not documented yet | Not documented yet | Not documented yet | `cli.edit_run_command` |
@@ -126,14 +127,14 @@ The seven values are checked before the solve and the first failed check ends th
 
 ## 4. Exit codes
 
-Complete for: the status words, with their exit codes, of the five code tables named in the source column (run, mesh, tag --list, presolve-check, python -m tagging.resolve). Not complete: every other command, every cell that says "Not documented yet" and the exit codes of the child tools; a code that is not listed here may still occur.
+Complete for: the status words, with their exit codes, of the six code tables named in the source column (run, mesh, tag --list, status, presolve-check, python -m tagging.resolve). Not complete: every other command, every cell that says "Not documented yet" and the exit codes of the child tools; a code that is not listed here may still occur.
 
 Exit code 2 of `run` means `untrusted` OR `usage_error`: read `status` of the --json body when a body came,
 never the number alone. A KeyboardInterrupt (Ctrl-C) that reaches the entry block at the end of cli.py
 prints an empty line and ends with exit 130. Where the project word is resolved by cli.resolve_project
 and no row below says otherwise, an unknown or ambiguous project ends the command through SystemExit with
 a message text (Python prints the text on stderr and exits 1). In the column `status word`, "-" means: the row has
-no word from one of the five code tables; a status word that the command's --json body carries, where one was read,
+no word from one of the six code tables; a status word that the command's --json body carries, where one was read,
 stands in `meaning`.
 
 | command | exit code | status word | meaning | source |
@@ -157,6 +158,10 @@ stands in `meaning`.
 | tag --list | 1 | `unknown_project` | no project word, an unknown project or several matches | `core.tagging_json.PICK_EXIT_CODES`, `cli.tag_json_command` |
 | tag --list | 1 | `error` | Not documented yet (same docstring) | `core.tagging_json.PICK_EXIT_CODES` |
 | tag --list | 2 | `usage_error` | one case read: `--json` without the exact word `--list` or `--list-edges`. Other cases: Not documented yet | `core.tagging_json.PICK_EXIT_CODES`, `cli.tag_json_command` |
+| status | 0 | `ok` | the project was found and the body lists its runs; it does not mean that the mesh state of every run was established (a run can carry mesh_state null with the error in mesh_error) | `cli.STATUS_EXIT_CODES`, `cli.status_json` |
+| status | 1 | `unknown_project` | the project word names no project, or matches several (the rule of cli.resolve_project); a missing project word is not this status for this command but `usage_error` | `cli.STATUS_EXIT_CODES`, `cli.status_json` |
+| status | 2 | `usage_error` | no project word or an empty one, a second plain word, an option other than `--json`, or no `--json` | `cli.STATUS_EXIT_CODES`, `cli.status_json` |
+| status | 1 | `error` | an Exception or a SystemExit was raised while the body was built, outside the state check of a single run; `message` holds the exception type and its text. A fault of one run's state check does not end as this row: it stands in that run's mesh_error under status `ok` | `cli.STATUS_EXIT_CODES`, `cli.status_json` |
 | presolve-check | 0 | `PRESOLVE_CHECKS_PASSED` | no check failed; mesh, tags, element types and solver were NOT checked | `tools.presolve_check.EXIT_CODES`, `tools.presolve_check.PASSED_NOTE` |
 | presolve-check | 1 | `PRESOLVE_CHECKS_FAILED` | one or more checks failed; one line per check with its id | `tools.presolve_check.EXIT_CODES` |
 | presolve-check | 3 | `CONFIG_LOAD_ERROR` | the run or its run_config.py could not be found, loaded or executed; also a project that is unknown, ambiguous or left out | `tools.presolve_check.EXIT_CODES`, `cli.main` |
