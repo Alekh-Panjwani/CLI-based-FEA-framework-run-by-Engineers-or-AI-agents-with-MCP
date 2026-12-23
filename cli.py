@@ -695,11 +695,13 @@ def _materials_build(words: list[str]) -> dict:
     library_dir = str(material_loader.LIBRARY_DIR)
     names = material_loader.available_materials()
     if not names:
-        # Zero names is never "ok" with an empty list. The listing gives [] for an empty folder,
-        # for a path that is missing and for a path that is no folder: the three are not told apart.
+        # Zero names is never "ok" with an empty list. library_error also when the loader lists
+        # no file at all; why none was listed (a folder with no entry named *.json, a missing
+        # path, a path that is no folder, a folder that cannot be listed) is not told apart.
         return _materials_body("library_error",
-                               f"the library folder holds no material file (*.json), or it is missing "
-                               f"or no folder: {library_dir}. No list is given.", library_dir=library_dir)
+                               f"the library folder holds no material file (*.json), or it is missing, "
+                               f"no folder or cannot be listed: {library_dir}. No list is given.",
+                               library_dir=library_dir)
     loaded, refused = [], []
     for name in names:
         try:
@@ -734,9 +736,10 @@ def materials_json(words: list[str]) -> tuple[dict, int]:
                      "library_error": no list is given: `materials` is null, never a shorter list.
                      Two cases. load_material raised an exception (the class Exception and below)
                      for at least one listed name: `refused` then holds every such name. Or
-                     available_materials() listed no name: `refused` is then []; an empty library
-                     folder, a path that is missing and a path that is no folder are NOT told apart
-                     (the listing answers each of the three with an empty list).
+                     available_materials() listed no name: `refused` is then []. library_error
+                     also when the loader lists no file at all; why none was listed (a folder with
+                     no entry named *.json, a missing path, a path that is no folder, a folder that
+                     cannot be listed) is not told apart.
                      "usage_error": a rule refuses the words. The rules, in this order: a word
                      that starts with "-" and is not --json (message "unknown option '<word>'.
                      Usage: fea materials --json"); a plain word ("no word is taken, <N> was given
@@ -751,12 +754,13 @@ def materials_json(words: list[str]) -> tuple[dict, int]:
         message      a text that is not empty, in every status. With ok: "<n> material(s) in the
                      library". With library_error: "<k> of <n> library file(s) could not be loaded:
                      <the names>. No list is given.", or, when no name was listed, "the library
-                     folder holds no material file (*.json), or it is missing or no folder:
-                     <library_dir>. No list is given."
+                     folder holds no material file (*.json), or it is missing, no folder or cannot
+                     be listed: <library_dir>. No list is given."
         unit_system  null unless status is ok. Then the text of core.pipeline_config.UNIT_SYSTEM,
                      "mm-N-MPa-t": lengths in mm, forces in N, stresses and moduli in MPa, mass in
-                     t. So youngs_modulus is in MPa and density is in t/mm3. The body carries this
-                     unit system word and the command adds no unit word per value.
+                     t. So youngs_modulus is in MPa and density is in t/mm3. With status ok, the
+                     body carries this unit system word and the command adds no unit word per
+                     value.
         library_dir  null with usage_error and error. With ok and library_error: the text of
                      material_loader.LIBRARY_DIR, the folder the loader lists and reads.
         materials    null unless status is ok. Then a list with ONE object for every name
@@ -794,22 +798,23 @@ def materials_json(words: list[str]) -> tuple[dict, int]:
                      "<ExceptionType>: <the exception's text>". The error text can hold an
                      absolute path.
 
-    cli.main hands the body to _emit_json and returns the exit code, for every command line whose
-    first word is `materials`. The stdout guard covers what Python code prints through sys.stdout
-    while the body is built; text written to the process's output by other means is not covered.
-    No body is printed by a process that ends before cli.main (FEA_WORKSPACE not absolute), by a
-    KeyboardInterrupt (Ctrl-C) raised while the body is built (the net does not take it; when
-    cli.py is the script, its entry block prints an empty line and ends with exit 130), or when
-    the print of the body itself raises (a character the encoding of stdout cannot carry; the MCP
-    door sets the encoding to utf-8). Other cases: not listed.
+    Unless a case ends it first (some are named below), cli.main hands the body to _emit_json and
+    returns the exit code, for every command line whose first word is `materials`. The stdout
+    guard covers what Python code prints through sys.stdout while the body is built; text written
+    to the process's output by other means is not covered. No body is printed by a process that
+    ends before cli.main (FEA_WORKSPACE not absolute), by a KeyboardInterrupt (Ctrl-C) raised
+    while the body is built (the net does not take it; when cli.py is the script, its entry block
+    prints an empty line and ends with exit 130), or when the print of the body itself raises (a
+    character the encoding of stdout cannot carry; the MCP door sets the encoding to utf-8).
+    Other cases: not listed.
 
-    NAMED LIMIT, not mended: a non-finite number the loader lets through (Infinity for
-    youngs_modulus; NaN for yield_strength in a file without a plasticity block) is printed as the
-    bare word Infinity or NaN, which is not strict JSON, with status ok; the tool door then answers
-    error with data {} (its own strict write, mcp_server/tools.py). A number given as a TEXT for
-    youngs_modulus or poissons_ratio that passes the loader's range check (the loader converts it
-    with float() for that check only) is passed on as the text, with status ok. Other cases: not
-    listed.
+    NAMED LIMIT, not mended: when the status is ok, a non-finite number the loader let through
+    (Infinity for youngs_modulus; NaN for yield_strength in a file without a plasticity block) is
+    printed as the bare word Infinity or NaN, which is not strict JSON; the tool door then answers
+    error with data {} (its own strict write, mcp_server/tools.py). When the status is ok, a
+    number given as a TEXT for youngs_modulus or poissons_ratio that passed the loader's range
+    check (the loader converts it with float() for that check only) is passed on as the text.
+    Other cases: not listed.
     """
     try:
         with contextlib.redirect_stdout(sys.stderr):

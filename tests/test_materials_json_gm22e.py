@@ -285,7 +285,7 @@ class _Rows(unittest.TestCase):
 
 
 class DoorD(_Rows):
-    """Rows D0, S8n, S8v, S8s, S8u, S8w, E1 (door D) and X1 to X3: the command as a real child
+    """Rows D0, S8n, S8v, S8s, S8u, S8w, E1 (door D) and X1 to X6: the command as a real child
     process on the shipped tree; nothing is changed."""
 
     def test_d0(self):
@@ -333,6 +333,22 @@ class DoorD(_Rows):
     def test_x3(self):
         body = self.door(FX.workspace, ["--jsn"], 2, "usage_error")
         self.assertIn("unknown option '--jsn'", body["message"])
+
+    def test_x4(self):
+        """A plain word AND an unknown option: the option rule answers before the plain-word rule."""
+        body = self.door(FX.workspace, ["extra", "--jsn"], 2, "usage_error")
+        self.assertIn("unknown option '--jsn'", body["message"])
+
+    def test_x5(self):
+        """`--json` given twice."""
+        body = self.door(FX.workspace, ["--json", "--json"], 0, "ok")
+        self.assertIsInstance(body["materials"], list)
+        self.assertEqual(len(body["materials"]), 6)
+
+    def test_x6(self):
+        """Two plain words: the count and the words "were given"."""
+        body = self.door(FX.workspace, ["a", "b", "--json"], 2, "usage_error")
+        self.assertIn("no word is taken, 2 were given ('a', 'b')", body["message"])
 
 
 class Unit(_Rows):
@@ -432,6 +448,49 @@ class Unit(_Rows):
         folder = self.z1_folder()
         (folder / "a_file").write_text("no folder\n", encoding="utf-8")
         self.zero_names(folder / "a_file", folder)
+
+    def test_z1d(self):
+        """A folder that HOLDS a material file (a byte copy of ss304.json) and cannot be listed
+        (mode 000). The skip is decided by a probe BEFORE cli.main is called, never by the
+        command's answer: the row is skipped only when os.listdir of the mode-000 folder does not
+        raise. The folder's manifest is taken before the mode is set to 000 and after the mode is
+        restored (the walk of a folder that cannot be listed finds nothing); the shipped library's
+        manifest is taken around the call. The mode is restored by the clean-up too, so also when
+        the test fails."""
+        from core.materials import material_loader
+        folder = self.z1_folder()
+        source = LIBRARY / "ss304.json"
+        shutil.copyfile(source, folder / "ss304.json")
+        self.assertEqual((folder / "ss304.json").read_bytes(), source.read_bytes())
+        mode = folder.stat().st_mode & 0o7777
+        folder_before = fixture.manifest(folder)
+        self.assertEqual(list(folder_before), ["ss304.json"], "the row's folder before the mode is 000")
+        self.addCleanup(os.chmod, folder, mode)
+        # WINDOWS-UNTESTED [W-053]: on Windows os.chmod(folder, 0) does not make a folder unlistable, so os.listdir does not raise and the probe below skips the row there | RISK: LOW | VERIFY: a Windows run of this test reports it as skipped with the probe's reason, not failed, and no test of this file is skipped on macOS or Linux as a user that is not root
+        os.chmod(folder, 0)
+        try:
+            os.listdir(folder)
+        except OSError:
+            pass
+        else:
+            self.skipTest("this process can still list a folder of mode 000 (root, or a system without "
+                          "these modes): the state of row Z1d cannot be made here")
+        shipped_before = fixture.manifest(LIBRARY)
+        with mock.patch.object(material_loader, "LIBRARY_DIR", folder):
+            got = self.main_call(D0_WORDS)
+        shipped_after = fixture.manifest(LIBRARY)
+        os.chmod(folder, mode)
+        folder_after = fixture.manifest(folder)
+        self.assertEqual(shipped_after, shipped_before, "the call changed the shipped library")
+        self.assertEqual(folder_after, folder_before, "the call changed the row's folder")
+        self.assertEqual(got, 1, f"stdout: {self.out[:800]}\nstderr: {self.err[-800:]}")
+        body = self.one_object(self.out)
+        self.check_body(body, 1, "library_error")
+        self.assertIsNone(body["materials"])
+        self.assertEqual(body["refused"], [])
+        self.assertIn("holds no material file", body["message"])
+        self.assertIn("cannot be listed", body["message"])
+        self.assertEqual(body["library_dir"], str(folder))
 
     def test_en(self):
         """The outer net: the loader's listing raises."""
