@@ -1,14 +1,20 @@
-"""Reader of the command words of the fea pipeline (the maintenance gate of the MCP door, part 1).
+"""Reader of the command words of the fea pipeline and their check against the coverage manifest
+(the maintenance gate of the MCP door, part 1).
 
-This module reads the command words of `fea` from the SOURCE of cli.py (command_compares,
-command_words) and lists the Python files of a tree (pipeline_files). The gate tests call it. The
-server never does: no module of mcp_server imports this one. It imports the standard library only
-(no pipeline module, no other module of mcp_server) and reads a tree from a root path with `ast`:
-nothing of the tree is imported or run, so a copy of the tree is read as the copy stands.
+mcp_server/coverage.json says for each command word of `fea` which MCP tool carries it (an id of
+`runner.commands` whose `tool` is a text) or why it has none (the section `manifest_commands`).
+This module reads the command words from the SOURCE of cli.py (command_compares, command_words),
+compares them with that document (check_commands) and lists the Python files of a tree
+(pipeline_files). The gate tests call it. The server never does: no module of mcp_server imports
+this one. It imports the standard library only (no pipeline module, no other module of
+mcp_server) and reads a tree from a root path with `ast`: nothing of the tree is imported or run,
+so a copy of the tree is read as the copy stands.
 
-MANIFEST SECTIONS (SECTIONS): the names fixed for the top-level keys of mcp_server/coverage.json,
-beside `runner`, that the parts of the maintenance gate add.
-    manifest_commands
+MANIFEST SECTIONS (SECTIONS): the names of the top-level keys of mcp_server/coverage.json, beside
+`runner`, that belong to the gate. This module reads the first. The other four names are fixed
+here for the later parts of the gate; a key stands in the file only once its part is built.
+    manifest_commands          {"excluded": {item: reason},
+                                "excluded_routes": {word: {route: reason}}}
     manifest_parser_options
     manifest_hand_options
     manifest_run_config
@@ -27,6 +33,8 @@ brackets and, where the fault has one, the line of cli.py (`line N`). Kinds (KIN
     not parseable       cli.py is not Python source that the running interpreter can parse
     no main             cli.py has no top-level function `main`
     main twice          cli.py has more than one top-level function `main`
+    manifest            check_commands only: the coverage document does not hold `runner.commands`,
+                        `manifest_commands`, its `excluded` or its `excluded_routes` as an object
     not text literals   a compare of `command` by `==`, `in` or `not in` whose other side is not
                         as said above (a name, a call, a mixed tuple, a starred item, a tuple
                         beside `==`, a text on the right of `in`)
@@ -37,6 +45,24 @@ brackets and, where the fault has one, the line of cli.py (`line N`). Kinds (KIN
     match               a `match` statement whose subject is `command` or contains it
     subscript           a subscript whose value or index is `command`
 The faults of the last six kinds are looked for inside the top-level `main` only.
+
+THE CHECK (check_commands) returns problem texts; an empty list means the gate is green. Every
+problem text begins with its word in single quotes and a colon (`'run': ...`). An ITEM is a word
+of the reader, a spelling replaced by its item (the argument `spellings`; in the gate test `-h`
+and `--help` are spellings of `help`). A TOOL WORD is an id of `runner.commands` whose `tool` is
+a text. A problem is:
+    R-a  an item that is neither a tool word nor a key of `excluded`
+    R-b  an item, or an exempt item, that is both
+    R-c  a key of `excluded`, or an id of `runner.commands`, that is neither an item nor an exempt
+         item; an exempt item that is an item, or that is neither a tool word nor a key of
+         `excluded`
+    R-d  a reason, of `excluded` or of a route, that is not a text with at least one character
+         that is not white space; an entry of `excluded_routes` that is not an object of routes
+    R-e  a never-a-tool word that is a tool word
+    R-f  a never-a-tool route whose word is a tool word and which `excluded_routes` does not hold
+         under that word
+    R-g  a key of `excluded_routes` that is no tool word, or a route there that the never-a-tool
+         routes do not name
 
 ACCEPTED limits: what this reader does not see, each a deliberate non-action. Line numbers are
 those of cli.py at commit 11f3d2b.
@@ -55,8 +81,9 @@ those of cli.py at commit 11f3d2b.
     function (cli.py:832, :835, :837, :990) is not the command word. A compare inside a function
     nested in `main` is read.
   - Hand-kept, because no code marks them: the module doors (`python -m ...`), which words open a
-    window, delete or rename, every route and every reason. They are literals written by hand,
-    never read from code.
+    window, delete or rename, every route and every reason. The exempt items, the never-a-tool
+    words and routes and the spellings are ARGUMENTS of check_commands, written as literals in
+    the gate test; the reasons are texts of coverage.json.
   - A route is a hand-kept label: the gate does not read which words a tool's argv sends, so the
     leaf that gives `view`, `new`, `setup` or `untag` a tool shows by its own test that its argv
     stays off the named route.
@@ -80,8 +107,14 @@ COMMAND_NAME = "command"
 SOURCE_SUFFIX = ".py"
 EXCLUDED_FOLDERS = (".venv", ".git", "tests", "tests_windows", "__pycache__")
 
-KINDS = ("missing", "not parseable", "no main", "main twice", "not text literals", "operator",
-         "name on the right", "chained", "match", "subscript")
+KINDS = ("missing", "not parseable", "no main", "main twice", "manifest", "not text literals",
+         "operator", "name on the right", "chained", "match", "subscript")
+
+RUNNER_SECTION = "runner"
+RUNNER_COMMANDS = "commands"
+TOOL_FIELD = "tool"
+EXCLUDED = "excluded"
+EXCLUDED_ROUTES = "excluded_routes"
 
 _OPERATORS = {ast.Eq: "==", ast.In: "in", ast.NotIn: "not in"}
 _MATCH = getattr(ast, "Match", None)     # absent below Python 3.10
@@ -215,3 +248,98 @@ def command_compares(root) -> list:
 def command_words(root) -> list:
     """The sorted distinct texts of command_compares(root)."""
     return sorted({text for text, _, _ in command_compares(root)})
+
+
+# ------------------------------------------------------------------------------ the check
+def _object_of(holder, key: str, name: str) -> dict:
+    value = holder.get(key) if type(holder) is dict else None
+    if type(value) is not dict:
+        raise SurfaceError("manifest", f"`{name}` is missing or is not an object", where="the coverage document")
+    return value
+
+
+def _is_reason(value) -> bool:
+    """A text with at least one character that is not white space."""
+    return type(value) is str and value.strip() != ""
+
+
+def check_commands(words, document, exempt, never_words, never_routes, spellings) -> list:
+    """The problems of the command words against the coverage document; [] = the gate is green.
+
+    words         the texts of command_words
+    document      the parsed coverage.json (`runner.commands` and `manifest_commands` are read)
+    exempt        the items no reader lists (module doors, the bare `fea`): hand-kept
+    never_words   the words that must never carry a tool, whatever their route: hand-kept
+    never_routes  pairs (word, route): a route that must never carry a tool: hand-kept
+    spellings     {text: item} for the texts that are spellings of one item
+
+    Each problem text begins with its word in single quotes and a colon. The rules R-a to R-g
+    stand at the head of this module; the problems come in the order of the rules, each rule's in
+    sorted order. Raises SurfaceError (manifest) when the document does not hold the objects."""
+    commands = _object_of(_object_of(document, RUNNER_SECTION, RUNNER_SECTION), RUNNER_COMMANDS,
+                          f"{RUNNER_SECTION}.{RUNNER_COMMANDS}")
+    section = _object_of(document, SECTIONS[0], SECTIONS[0])
+    excluded = _object_of(section, EXCLUDED, f"{SECTIONS[0]}.{EXCLUDED}")
+    routes = _object_of(section, EXCLUDED_ROUTES, f"{SECTIONS[0]}.{EXCLUDED_ROUTES}")
+
+    items = {spellings.get(word, word) for word in words}
+    exempt = sorted(set(exempt))
+    tooled = {name for name, entry in commands.items()
+              if type(entry) is dict and type(entry.get(TOOL_FIELD)) is str}
+    named_routes = sorted({(word, route) for word, route in never_routes})
+    problems = []
+
+    def problem(word: str, text: str) -> None:
+        problems.append(f"'{word}': {text}")
+
+    for item in sorted(items):                                                      # R-a
+        if item not in tooled and item not in excluded:
+            problem(item, f"cli.main dispatches it, and it has neither a tool in {RUNNER_SECTION}."
+                          f"{RUNNER_COMMANDS} nor a reason in {SECTIONS[0]}.{EXCLUDED}")
+    for item in sorted(items | set(exempt)):                                        # R-b
+        if item in tooled and item in excluded:
+            problem(item, f"it has a tool in {RUNNER_SECTION}.{RUNNER_COMMANDS} and a reason in "
+                          f"{SECTIONS[0]}.{EXCLUDED}: it stands in one of the two only")
+    for key in sorted(excluded):                                                    # R-c
+        if key not in items and key not in exempt:
+            problem(key, f"a key of {SECTIONS[0]}.{EXCLUDED} that cli.main does not dispatch and "
+                         "that is no exempt item")
+    for name in sorted(commands):
+        if name not in items and name not in exempt:
+            problem(name, f"an id of {RUNNER_SECTION}.{RUNNER_COMMANDS} that cli.main does not "
+                          "dispatch and that is no exempt item")
+    for item in exempt:
+        if item in items:
+            problem(item, "an exempt item that cli.main dispatches")
+        elif item not in tooled and item not in excluded:
+            problem(item, f"an exempt item that has neither a tool in {RUNNER_SECTION}."
+                          f"{RUNNER_COMMANDS} nor a reason in {SECTIONS[0]}.{EXCLUDED}")
+    for key in sorted(excluded):                                                    # R-d
+        if not _is_reason(excluded[key]):
+            problem(key, f"its reason in {SECTIONS[0]}.{EXCLUDED} is not a non-empty text")
+    for word in sorted(routes):
+        if type(routes[word]) is not dict:
+            problem(word, f"its entry in {SECTIONS[0]}.{EXCLUDED_ROUTES} is not an object of routes")
+            continue
+        for route in sorted(routes[word]):
+            if not _is_reason(routes[word][route]):
+                problem(word, f"the reason of its route '{route}' in {SECTIONS[0]}.{EXCLUDED_ROUTES} "
+                              "is not a non-empty text")
+    for word in sorted(set(never_words)):                                           # R-e
+        if word in tooled:
+            problem(word, f"a never-a-tool word that has a tool in {RUNNER_SECTION}.{RUNNER_COMMANDS}")
+    for word, route in named_routes:                                                # R-f
+        held = routes.get(word)
+        if word in tooled and not (type(held) is dict and route in held):
+            problem(word, f"it has a tool, and its never-a-tool route '{route}' is missing from "
+                          f"{SECTIONS[0]}.{EXCLUDED_ROUTES}")
+    for word in sorted(routes):                                                     # R-g
+        if word not in tooled:
+            problem(word, f"a key of {SECTIONS[0]}.{EXCLUDED_ROUTES} that has no tool in "
+                          f"{RUNNER_SECTION}.{RUNNER_COMMANDS}")
+        if type(routes[word]) is dict:
+            for route in sorted(routes[word]):
+                if (word, route) not in named_routes:
+                    problem(word, f"its route '{route}' in {SECTIONS[0]}.{EXCLUDED_ROUTES} is no "
+                                  "never-a-tool route")
+    return problems

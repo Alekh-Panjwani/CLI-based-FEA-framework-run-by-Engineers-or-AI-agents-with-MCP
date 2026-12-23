@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Per-command table of the MCP door. The section 'runner' is RUN-TIME data of mcp_server/runner.py (argv, timeout, writes, status mapping): an edit here changes what the server executes. Other sections are ignored by the runner's loader (GM.5.2.a adds them).",
+  "note": "Per-command table of the MCP door. The section 'runner' is RUN-TIME data of mcp_server/runner.py (argv, timeout, writes, status mapping): an edit here changes what the server executes. Other sections are ignored by the runner's loader (GM.5.2.a adds them). Manifest sections (read by mcp_server/surface.py and by the gate tests, never by the server, which reads `runner` only): manifest_commands, manifest_parser_options, manifest_hand_options, manifest_run_config, manifest_status.",
   "runner": {
     "commands": {
       "list": {
@@ -222,6 +222,34 @@
         "path_keys": ["library_dir"],
         "timeout_s": 120,
         "writes": false
+      }
+    }
+  },
+  "manifest_commands": {
+    "excluded": {
+      "help": "It prints the usage text.",
+      "new": "No tool is built for this word yet.",
+      "run": "No tool is built for this word yet.",
+      "view": "No tool is built for this word yet.",
+      "untag": "No tool is built for this word yet.",
+      "setup": "No tool is built for this word yet.",
+      "converge": "No tool is built for this word yet.",
+      "check": "No tool is built for this word yet.",
+      "mesh": "No tool is built for this word yet.",
+      "open-report": "It can open the saved report of a run in a web browser.",
+      "copy-run": "It can create a new run folder.",
+      "edit-run": "It can replace the run_config.py of a run.",
+      "delete-run": "It can remove a run folder.",
+      "delete-study": "It can remove the convergence study folder of a run.",
+      "delete-project": "It can remove a whole project folder.",
+      "rename-run": "It can rename a run folder.",
+      "rename-project": "It can rename a project folder.",
+      "python -m mcp_server": "It can start the MCP server.",
+      "(no word)": "It can start the interactive menu."
+    },
+    "excluded_routes": {
+      "tag": {
+        "click": "It can start the native Gmsh application."
       }
     }
   }
