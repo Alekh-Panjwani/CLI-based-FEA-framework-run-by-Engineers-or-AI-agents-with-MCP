@@ -528,8 +528,12 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging()
 
     dim = fingerprint.DIM_FACE if args.dim == "face" else fingerprint.DIM_EDGE
+    # The ONE reader of a criteria text (core/tagging_json.py): its depth rule is the first test of
+    # the value, here as under --json. A criteria nested too deep stops with the rule's own sentence.
     try:
-        criteria = json.loads(args.criteria)
+        criteria = tagging_json.read_criteria_text(args.criteria)
+    except tagging_json.CriteriaTooDeep as exc:
+        raise PipelineError(str(exc)) from exc
     except json.JSONDecodeError as exc:
         raise PipelineError(f"--criteria is not valid JSON: {exc}") from exc
 
@@ -554,7 +558,9 @@ def json_body(argv: list[str]) -> dict:
     (the schema is the docstring of core/tagging_json.build_resolve_body). Read-only by
     construction: it calls find_candidates() and returns; no line of it reaches tag_by_criteria or a
     manifest writer. --tag is refused on the PARSED argument (args.tag), so every spelling argparse
-    accepts is refused. ok / ambiguous / no_match come from the number of candidates."""
+    accepts is refused. ok / ambiguous / no_match come from the number of candidates. The criteria
+    text is read by tagging_json.read_criteria_text(): a criteria nested too deep is status error
+    with that rule's sentence and `criteria` null, so no body ever echoes such a value."""
     build = tagging_json.build_resolve_body
     args, refused = json_stdout.parse(build_parser(), json_stdout.without_flag(argv))
     if refused is not None:
@@ -577,7 +583,9 @@ def json_body(argv: list[str]) -> dict:
         return error(f"The geometry is imported in {cfg.OCC_TARGET_UNIT} but the --json body states "
                      f"{tagging_json.UNITS}: the numbers are not written under a wrong unit.")
     try:
-        criteria = json.loads(args.criteria)
+        criteria = tagging_json.read_criteria_text(args.criteria)
+    except tagging_json.CriteriaTooDeep as exc:     # a ValueError too: it stands BEFORE the next clause
+        return error(str(exc))
     except ValueError as exc:
         return error(f"--criteria is not valid JSON: {exc}")
     if not isinstance(criteria, dict):

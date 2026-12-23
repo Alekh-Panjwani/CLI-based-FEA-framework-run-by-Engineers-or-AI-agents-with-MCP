@@ -13,6 +13,8 @@ How the cases are built:
     from about 10,000 levels): the assertions compare short words and lengths.
   - The names of the rule are taken inside the tests (depth_rule), so that on a tree without the
     rule a test FAILS by an assertion and does not end in an error.
+  - The door is always a REAL child process of this tree (`python -m tagging.resolve`), on the
+    throw-away beam project of tests/_gm12d_cases.py (a box x 0..400, y 0..20, z 0..20 mm).
 
 Run with:
     python -m unittest tests.test_criteria_depth_gh202a -v
@@ -22,10 +24,13 @@ import collections
 import json
 import os
 import re
+import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from tests import _gm12d_cases as cases
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -33,6 +38,10 @@ L = "the criteria is nested too deep"       # every depth answer holds these wor
 LIMIT_NAME = "CRITERIA_MAX_DEPTH"
 RULE_NAMES = (LIMIT_NAME, "CriteriaTooDeep", "check_criteria_depth", "read_criteria_text")
 TRACE_WORDS = ("Traceback (most recent call last)", "RecursionError")
+RESOLVE_KEYS = {"command", "status", "exit_code", "read_only", "project_dir", "geometry_file",
+                "units", "dim", "criteria", "match", "candidates", "checked", "message", "error"}
+RESOLVE_EXIT = {"ok": 0, "ambiguous": 1, "no_match": 1, "unknown_project": 1, "error": 1,
+                "usage_error": 2}
 N_BE2 = 5001        # {} wrapped 5,000 times as {"a": <it>}: row E2 of GM.2.2.a
 LADDER = (995, 996, 9997, 9998, 100000)     # both sides of the interpreter's own limits
 LADDER_OBJ_ONLY = (4, 10, 900, 1000, 1100, 20000)
@@ -185,6 +194,232 @@ def read_verdict(rule, text: str) -> str:
 
 class Listed(list):
     """A list subclass: json.dumps writes it as a list, so the rule must count it as one."""
+
+
+# ---- the fixture and the door ----------------------------------------------------------------------
+
+_state: dict = {}
+
+
+def setUpModule():
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    workspace = cases.new_workspace(tmp.name)
+    projects = cases.build_fixture(workspace)
+    _state.update(base=Path(tmp.name).resolve(), workspace=workspace, projects=projects,
+                  project=projects / cases.P_NAME, bodies={})
+    unittest.addModuleCleanup(_state.clear)
+
+
+def door(dim: str, text: str, as_json: bool, project: str | None = None):
+    """`python -m tagging.resolve <project> --dim <dim> --criteria <text> [--json]` as ONE real
+    process of this tree; stdout and stderr as bytes on separate pipes."""
+    words = [project or str(_state["project"]), "--dim", dim, "--criteria", text]
+    return cases.start(_state["workspace"], cases.RESOLVE, [*words, "--json"] if as_json else words)
+
+
+def tail(text: str, length: int = 160) -> str:
+    return repr(text[-length:])
+
+
+class _Door(unittest.TestCase):
+    """What a row of the door is judged by. No assertion here prints a criteria."""
+
+    def body_of(self, done) -> dict:
+        """The body: stdout is ONE JSON object with exactly the 14 keys, its exit code is the return
+        code and belongs to its status, and stderr holds no traceback. An empty or unreadable stdout
+        is a FAILED row (an assertion), never an error of the test."""
+        text = done.stdout.decode("utf-8", errors="replace")
+        err = done.stderr.decode("utf-8", errors="replace")
+        if not text.strip():
+            self.fail(f"stdout is empty: no JSON body (return code {done.returncode}; stderr "
+                      f"ends {tail(err)})")
+        body, problem = None, None
+        try:
+            body = json.loads(text)
+        except (ValueError, RecursionError) as error:
+            problem = type(error).__name__
+        if problem is not None:
+            self.fail(f"stdout is not one JSON object ({problem}; {len(text)} characters)")
+        self.assertTrue(isinstance(body, dict), "stdout is JSON but not an object")
+        self.assertEqual(set(body), RESOLVE_KEYS)
+        self.assertEqual(body["command"], "tagging.resolve")
+        self.assertIn(body["status"], RESOLVE_EXIT)
+        self.assertIs(type(body["exit_code"]), int)
+        self.assertEqual((body["exit_code"], RESOLVE_EXIT[body["status"]]),
+                         (done.returncode, done.returncode))
+        for word in TRACE_WORDS:
+            self.assertTrue(word not in err, f"{word!r} on stderr, which ends {tail(err)}")
+        return body
+
+    def assert_exact_text(self, done, body: dict) -> None:
+        """The whole stdout is that object and ONE newline. Called only after the body is known to
+        hold no deep value."""
+        self.assertTrue(done.stdout.decode("utf-8") == json.dumps(body, indent=2) + "\n",
+                        "stdout is not the object and one newline")
+
+    def assert_over_json(self, done, dim: str) -> dict:
+        """Class OVER at the door with --json. Judged by L first, then by the sentence of this tree."""
+        body = self.body_of(done)
+        self.assertTrue(body["criteria"] is None, "criteria is not null")
+        self.assertEqual((body["status"], body["exit_code"], done.returncode), ("error", 1, 1))
+        message = body["message"]
+        self.assertTrue(isinstance(message, str) and L in message,
+                        f"L is absent from the message, which starts {str(message)[:200]!r}")
+        self.assertTrue(message == sentence(self),
+                        f"the message is not the sentence; it starts {message[:300]!r}")
+        self.assertTrue(body["error"] == message, "error is not equal to message")
+        for key in ("match", "candidates", "checked", "geometry_file"):
+            self.assertTrue(body[key] is None, f"{key} is not null")
+        self.assertEqual((body["project_dir"], body["dim"]), (str(_state["project"]), dim))
+        self.assert_exact_text(done, body)
+        return body
+
+    def assert_over_human(self, done) -> None:
+        """Class OVER at the door without --json. Judged by L first, then by the sentence."""
+        err = done.stderr.decode("utf-8", errors="replace")
+        self.assertEqual(done.returncode, 1)
+        self.assertTrue(done.stdout == b"", f"stdout holds {len(done.stdout)} bytes")
+        self.assertTrue("PIPELINE ERROR" in err, f"no PIPELINE ERROR on stderr, which ends {tail(err)}")
+        self.assertTrue(L in err, f"L is absent from stderr ({len(err)} characters), which ends {tail(err)}")
+        for word in TRACE_WORDS:
+            self.assertTrue(word not in err, f"{word!r} on stderr, which ends {tail(err)}")
+        self.assertLess(len(err), 1000)         # the criteria is not printed
+        # exactly what the __main__ block of resolve.py prints for a PipelineError: the sentence on
+        # one line after PIPELINE ERROR
+        self.assertTrue(err == f"\nPIPELINE ERROR\n{sentence(self)}\n\n",
+                        f"stderr is not PIPELINE ERROR and the sentence: {err[:300]!r}")
+
+
+class DoorOverTests(_Door):
+    """Class OVER (more than 2 levels) at the door: surfaces (a) with --json and (b) without."""
+
+    def test_be2_with_json_is_one_body_with_the_depth_answer(self):
+        # Row E2 of GM.2.2.a at the door: only names that exist before this leaf, judged by L.
+        for dim in ("face", "edge"):
+            with self.subTest(dim=dim):
+                self.assert_over_json(door(dim, obj_text(N_BE2), True), dim)
+
+    def test_be2_without_json_stops_with_pipeline_error_and_the_depth_answer(self):
+        for dim in ("face", "edge"):
+            with self.subTest(dim=dim):
+                self.assert_over_human(door(dim, obj_text(N_BE2), False))
+
+    def test_d3_d4_the_first_depths_above_the_limit(self):
+        for name, dim, text, _ in D_ROWS:
+            with self.subTest(row=name, form="--json"):
+                self.assert_over_json(door(dim, text, True), dim)
+            with self.subTest(row=name, form="human"):
+                self.assert_over_human(door(dim, text, False))
+
+    def test_lad_with_json_the_same_answer_on_both_sides_of_the_interpreters_limits(self):
+        for family, n in LADDER_ROWS:
+            with self.subTest(row=f"{family}({n})"):
+                self.assert_over_json(door("face", FAMILIES[family][0](n), True), "face")
+
+    def test_lad_without_json_the_same_answer_on_both_sides_of_the_interpreters_limits(self):
+        for family, n in LADDER_ROWS:
+            with self.subTest(row=f"{family}({n})"):
+                self.assert_over_human(door("face", FAMILIES[family][0](n), False))
+
+    def test_x1_x2_usage_and_unknown_project_come_before_the_criteria_is_read(self):
+        deep = obj_text(N_BE2)
+        done = cases.start(_state["workspace"], cases.RESOLVE,
+                           [str(_state["project"]), "--dim", "volume", "--criteria", deep, "--json"])
+        body = self.body_of(done)
+        self.assertEqual((body["status"], body["exit_code"]), ("usage_error", 2))
+        self.assertTrue(body["criteria"] is None, "criteria is not null")
+        self.assertTrue(L not in body["message"], "the depth answer on a usage error")
+        body = self.body_of(door("face", deep, True, project=str(_state["projects"] / "nosuch")))
+        self.assertEqual((body["status"], body["exit_code"]), ("unknown_project", 1))
+        self.assertTrue(body["criteria"] is None, "criteria is not null")
+        self.assertTrue(L not in body["message"], "the depth answer for a project that does not exist")
+
+
+def direct_body(case, dim: str, value) -> dict:
+    """The --json body of the door for a criteria VALUE of at most 2 levels (its text is the one the
+    MCP runner writes: json.dumps). Run once per value and kept."""
+    text = json.dumps(value, allow_nan=False)
+    if (dim, text) not in _state["bodies"]:
+        _state["bodies"][dim, text] = case.body_of(door(dim, text, True))
+    return _state["bodies"][dim, text]
+
+
+class DoorKeepTests(_Door):
+    """Class KEEP: a valid criteria (1 or 2 levels) is answered as before."""
+
+    def test_k_rows_with_json(self):
+        for name, dim, value, status, code, count, checked in K_ROWS:
+            with self.subTest(row=name):
+                body = direct_body(self, dim, value)
+                self.assertEqual((body["status"], body["exit_code"]), (status, code), body["message"][:300])
+                self.assertEqual((len(body["candidates"]), body["checked"]), (count, checked))
+                self.assertEqual(body["criteria"], value)
+                self.assertEqual(body["dim"], dim)
+                self.assertNotIn(L, body["message"])
+                if status == "ok":
+                    self.assertEqual(body["candidates"], [body["match"]])
+                    self.assertEqual([round(v) for v in body["match"]["centroid"]], [400, 10, 10])
+
+    def test_k_rows_without_json(self):
+        step = "beam_400x20x20.step"
+        for name, dim, value, status, code, count, checked in K_ROWS:
+            with self.subTest(row=name):
+                done = door(dim, json.dumps(value), False)
+                out, err = done.stdout.decode("utf-8"), done.stderr.decode("utf-8")
+                self.assertEqual(done.returncode, code, err[:300])
+                self.assertNotIn(L, out + err)
+                self.assertNotIn("Traceback", err)
+                if status == "ok":
+                    self.assertEqual(err, "")
+                    self.assertTrue(out.startswith("\nMatched: tag="), out[:200])
+                    self.assertIn("centroid=[400.0, 10.0, 10.0]", out)
+                    continue
+                self.assertEqual(out, "")
+                if status == "ambiguous":
+                    start = f"\nPIPELINE ERROR\n{count} {dim}(s) matched criteria {value} - refusing to guess"
+                else:
+                    start = (f"\nPIPELINE ERROR\nNo {dim} matched criteria {value}.\n"
+                             f"{checked} {dim}(s) were checked in {step}")
+                self.assertTrue(err.startswith(start), err[:300])
+
+
+class DoorShallowTests(_Door):
+    """Class SHALLOW: 2 levels at most and refused for ANOTHER reason: never the depth answer."""
+
+    def test_w_rows_are_refused_by_check_criteria_not_by_the_depth_rule(self):
+        for name, text, value, reason in W_ROWS:
+            with self.subTest(row=name):
+                done = door("face", text, True)
+                body = self.body_of(done)
+                message = body["message"]
+                self.assertEqual((body["status"], body["exit_code"]), ("error", 1), message[:200])
+                self.assertTrue(L not in message, "the depth answer for a criteria of 2 levels")
+                self.assertTrue(reason in message, f"{reason!r} is absent from: {message[:200]!r}")
+                self.assertTrue(body["criteria"] == value, "the criteria is not echoed as it was read")
+                self.assert_exact_text(done, body)
+
+    def test_t1_a_criteria_that_is_not_an_object(self):
+        for text, _ in T_ROWS:
+            with self.subTest(criteria=text):
+                done = door("face", text, True)
+                body = self.body_of(done)
+                self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
+                self.assertIn("must be a JSON object", body["message"])
+                self.assertNotIn(L, body["message"])
+                self.assertIsNone(body["criteria"])
+                self.assert_exact_text(done, body)
+
+    def test_u6_a_text_that_is_not_json_is_answered_as_before(self):
+        body = self.body_of(door("face", "not json", True))
+        self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
+        self.assertTrue(body["message"].startswith("--criteria is not valid JSON: "), body["message"])
+        self.assertNotIn(L, body["message"])
+        done = door("face", "not json", False)
+        self.assertEqual((done.returncode, done.stdout), (1, b""))
+        self.assertEqual(done.stderr.decode("utf-8"),
+                         "\nPIPELINE ERROR\n--criteria is not valid JSON: Expecting value: line 1 "
+                         "column 1 (char 0)\n\n")
 
 
 class FamilyTests(unittest.TestCase):
@@ -427,6 +662,14 @@ class OneBindingTests(unittest.TestCase):
         self.assertRegex(found[0][2], rf"^{LIMIT_NAME} = \d+$")
         rule = depth_rule(self)
         self.assertEqual(found[0][2], f"{LIMIT_NAME} = {getattr(rule, LIMIT_NAME)}")
+
+    def test_u3_the_door_reads_the_criteria_through_the_one_reader_and_holds_no_rule_of_its_own(self):
+        source = (ROOT / "tagging" / "resolve.py").read_text(encoding="utf-8")
+        # main() and json_body(): the two places a criteria text is read
+        self.assertEqual(source.count("tagging_json.read_criteria_text(args.criteria)"), 2)
+        self.assertNotIn("json.loads", source)
+        self.assertNotIn(LIMIT_NAME, source)
+        self.assertNotIn("check_criteria_depth", source)
 
 
 if __name__ == "__main__":
