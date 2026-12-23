@@ -9,10 +9,13 @@ What is returned, and what can still be raised:
   - EVERY fault that comes before the launch is the envelope "refused", exit_code null, and NO
     process is started; nothing is raised there (one net around all the checks). A fault of the
     request (a command that is not in the table, a name the guard does not list, a value that
-    cannot be written as a word, a bad timeout_s) keeps the plain `next` text. A fault of the
-    SERVER's set-up (the coverage file, the workspace, a pipeline module that cannot be imported,
-    a folder that cannot be listed, any other exception) has data.reason = the class name of the
-    fault and a `next` text that says the client cannot mend it.
+    cannot be passed to the command, a bad timeout_s) keeps the plain `next` text. A value that
+    cannot be passed is a whole number too long to be written as text, or a criteria nested
+    deeper than the limit of core.tagging_json (the one rule tagging.resolve reads too; refused
+    here, so no process is started for it). A fault of the SERVER's set-up (the coverage file,
+    the workspace, a pipeline module that cannot be imported, a folder that cannot be listed, any
+    other exception) has data.reason = the class name of the fault and a `next` text that says
+    the client cannot mend it.
   - The launch call itself: OSError and ValueError are the envelope "error" ("could not be
     started"). Another exception class from the launch call (a caller's `environ` that holds a
     value that is not a text: TypeError) is NOT caught and leaves this call.
@@ -44,9 +47,12 @@ TAG_NAME = re.compile(r"[A-Za-z0-9_]+")
 ENV_NO_GUI = "FEA_NO_GUI"
 ENV_WORKSPACE = "FEA_WORKSPACE"
 ENV_ENCODING = "PYTHONIOENCODING"
-# Exceptions of the checks before the launch that a value of the REQUEST causes (a whole number too
-# long to be written as text, an object nested too deep to be written as JSON). Every other class
-# that is not a Refusal is taken as a fault of the server's set-up.
+# Exceptions of the checks before the launch that a value of the REQUEST causes: a whole number too
+# long to be written as text (ValueError), and a criteria nested deeper than the limit of
+# core.tagging_json (that module's CriteriaTooDeep, a ValueError, raised in _plain_text BEFORE the
+# value is written as JSON). RecursionError stays listed for a value that cannot be written for its
+# nesting; the depth rule now refuses a criteria long before that. Every other class that is not a
+# Refusal is taken as a fault of the server's set-up.
 REQUEST_FAULTS = (ValueError, RecursionError)
 
 
@@ -77,7 +83,10 @@ def _number_text(value) -> str:
 
 
 def _plain_text(name: str, spec: dict, value):
-    """The argv text of a parameter that is not a project or a run (a flag stays true / false)."""
+    """The argv text of a parameter that is not a project or a run (a flag stays true / false).
+    A json_object nested deeper than the limit of core.tagging_json leaves this function as that
+    module's CriteriaTooDeep (a ValueError, NOT a Refusal): it is caught nowhere but by the one
+    net of run_command, which answers it as a fault of the request."""
     kind = spec["type"]
     if kind == "flag":
         if type(value) is not bool:
@@ -104,6 +113,12 @@ def _plain_text(name: str, spec: dict, value):
             _refuse(f"parameter '{name}' must be three finite numbers")
         return ",".join(repr(float(part)) for part in value)
     if kind == "json_object":
+        # The ONE depth rule of a criteria (the rule tagging.resolve reads too), FIRST and for a
+        # value of any type: a list nested too deep gets the same answer as an object. The
+        # pipeline module is imported here, never at import time. The fault of the rule is not
+        # caught here and is not turned into a Refusal.
+        from core import tagging_json
+        tagging_json.check_criteria_depth(value)
         if type(value) is not dict:
             _refuse(f"parameter '{name}' must be a JSON object, not a text")
         try:
@@ -191,8 +206,8 @@ def _refused_before_launch(label: str, error: Exception) -> dict:
         return envelope.refused(f"{label}{error}", kind)
     reason = " ".join(str(error).split())[:300]
     if isinstance(error, REQUEST_FAULTS):
-        return envelope.refused(f"{label}a value of the request cannot be written as a word of the "
-                                f"command ({kind}: {reason})")
+        return envelope.refused(f"{label}a value of the request cannot be passed to the command "
+                                f"({kind}: {reason})")
     return envelope.refused(f"{label}the server could not check the request ({kind}: {reason})", kind)
 
 
@@ -251,7 +266,8 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
     command        a command id of coverage.json ("list", "summary", "run", "mesh", "tag", "reaction",
                    "presolve-check", "tagging.resolve"); any other word is refused
     params         {name: value} of that command's typed parameters; an unknown or extra name, a
-                   missing required one or a wrong type is refused before any process
+                   missing required one, a wrong type or a criteria nested deeper than the limit of
+                   core.tagging_json is refused before any process
     environ        the environment mapping of the child AND of the guard (default os.environ); the
                    child gets a copy with FEA_NO_GUI=1, PYTHONIOENCODING=utf-8 and FEA_WORKSPACE set
                    to the workspace folder the guard checked

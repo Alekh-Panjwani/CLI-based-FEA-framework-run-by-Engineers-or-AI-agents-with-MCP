@@ -15,6 +15,9 @@ How the cases are built:
     rule a test FAILS by an assertion and does not end in an error.
   - The door is always a REAL child process of this tree (`python -m tagging.resolve`), on the
     throw-away beam project of tests/_gm12d_cases.py (a box x 0..400, y 0..20, z 0..20 mm).
+  - The MCP runner is called under a launch spy (subprocess.Popen is counted). A row that must
+    start NO process runs on a stand-in pipeline folder whose tagging.resolve only writes a marker
+    file; a row that must start exactly one runs the shipped tagging.resolve of this tree.
 
 Run with:
     python -m unittest tests.test_criteria_depth_gh202a -v
@@ -22,14 +25,17 @@ Run with:
 
 import collections
 import json
+import logging
 import os
 import re
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from mcp_server import runner
 from tests import _gm12d_cases as cases
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +48,15 @@ RESOLVE_KEYS = {"command", "status", "exit_code", "read_only", "project_dir", "g
                 "units", "dim", "criteria", "match", "candidates", "checked", "message", "error"}
 RESOLVE_EXIT = {"ok": 0, "ambiguous": 1, "no_match": 1, "unknown_project": 1, "error": 1,
                 "usage_error": 2}
+ENVELOPE_KEYS = ("ok", "exit_code", "status", "summary", "data", "paths", "stdout_tail", "next")
+COMMAND = "tagging.resolve"
+MARKER_ENV = "GH202A_MARKER"
+# The stand-in tagging.resolve: it proves that a process ran (the marker) and prints an empty object.
+FAKE_CHILD = (
+    "import os, sys\n"
+    f"with open(os.environ[{MARKER_ENV!r}], 'w', encoding='utf-8') as handle:\n"
+    "    handle.write('started')\n"
+    "sys.stdout.write('{}\\n')\n")
 N_BE2 = 5001        # {} wrapped 5,000 times as {"a": <it>}: row E2 of GM.2.2.a
 LADDER = (995, 996, 9997, 9998, 100000)     # both sides of the interpreter's own limits
 LADDER_OBJ_ONLY = (4, 10, 900, 1000, 1100, 20000)
@@ -206,8 +221,15 @@ def setUpModule():
     unittest.addModuleCleanup(tmp.cleanup)
     workspace = cases.new_workspace(tmp.name)
     projects = cases.build_fixture(workspace)
-    _state.update(base=Path(tmp.name).resolve(), workspace=workspace, projects=projects,
-                  project=projects / cases.P_NAME, bodies={})
+    base = Path(tmp.name).resolve()
+    fake_root = base / "fake_root"
+    (fake_root / "tagging").mkdir(parents=True)
+    (fake_root / "tagging" / "__init__.py").write_text("", encoding="utf-8")
+    (fake_root / "tagging" / "resolve.py").write_text(FAKE_CHILD, encoding="utf-8")
+    env = {key: value for key, value in os.environ.items() if key != "FEA_WORKSPACE"}
+    env["FEA_WORKSPACE"] = str(workspace)
+    _state.update(base=base, workspace=workspace, projects=projects, project=projects / cases.P_NAME,
+                  bodies={}, fake_root=fake_root, env=env, count=0)
     unittest.addModuleCleanup(_state.clear)
 
 
@@ -220,6 +242,37 @@ def door(dim: str, text: str, as_json: bool, project: str | None = None):
 
 def tail(text: str, length: int = 160) -> str:
     return repr(text[-length:])
+
+
+def through(case, params, real: bool = False):
+    """runner.run_command("tagging.resolve", params) under a launch spy. Returns (the envelope, how
+    often the launch call was made, whether a stand-in child wrote its marker). real=True runs the
+    shipped tagging.resolve of this tree, else the stand-in. A raise is a FAILED row (an assertion
+    that names only the class), never an error of the test."""
+    _state["count"] += 1
+    marker = _state["base"] / f"marker_{_state['count']}.txt"
+    env = dict(_state["env"], **{MARKER_ENV: str(marker)})
+    real_popen = subprocess.Popen
+    launches = []
+
+    def spy(*args, **kwargs):
+        launches.append(1)
+        return real_popen(*args, **kwargs)
+
+    options = {} if real else {"root": _state["fake_root"]}
+    result, raised = None, None
+    try:
+        with mock.patch.object(runner.subprocess, "Popen", spy):
+            result = runner.run_command(COMMAND, params, environ=env, **options)
+    except Exception as error:      # noqa: BLE001 - whatever leaves run_command is a failed row
+        raised = type(error).__name__
+    if raised is not None:
+        case.fail(f"run_command raised {raised}")
+    return result, len(launches), marker.is_file()
+
+
+def request(dim: str, value, project: str = cases.P_NAME) -> dict:
+    return {"project": project, "dim": dim, "criteria": value}
 
 
 class _Door(unittest.TestCase):
@@ -420,6 +473,232 @@ class DoorShallowTests(_Door):
         self.assertEqual(done.stderr.decode("utf-8"),
                          "\nPIPELINE ERROR\n--criteria is not valid JSON: Expecting value: line 1 "
                          "column 1 (char 0)\n\n")
+
+
+class _Runner(_Door):
+    """What a row of the MCP runner is judged by. No assertion here prints a criteria."""
+
+    def assert_envelope(self, result) -> str:
+        """Exactly the eight keys, writable as JSON, no traceback inside. Returns that JSON text."""
+        self.assertEqual(tuple(result), ENVELOPE_KEYS)
+        dumped, problem = "", None
+        try:
+            dumped = json.dumps(result)
+        except (TypeError, ValueError, RecursionError) as error:
+            problem = type(error).__name__
+        self.assertIsNone(problem, "the envelope cannot be written as JSON")
+        self.assertTrue("Traceback" not in dumped, "a traceback inside the envelope")
+        return dumped
+
+    def assert_refused(self, outcome) -> dict:
+        """Refused before any process: status refused, ok false, exit_code null, data and paths {},
+        the `next` of a refused request, the launch call never made, no marker written."""
+        result, launches, marker = outcome
+        self.assert_envelope(result)
+        self.assertEqual((result["status"], result["ok"], result["exit_code"]), ("refused", False, None),
+                         result["summary"][:300])
+        self.assertEqual((launches, marker), (0, False))
+        self.assertTrue(result["data"] == {} and result["paths"] == {}, "data or paths is not {}")
+        self.assertEqual(result["stdout_tail"], "")
+        self.assertEqual(result["next"], runner.run_command("no.such.command", {})["next"])
+        return result
+
+    def assert_over_runner(self, params) -> None:
+        """Class OVER at the runner. Judged by L first, then by the sentence of this tree."""
+        result = self.assert_refused(through(self, params))
+        summary = result["summary"]
+        self.assertTrue(L in summary, f"L is absent from the summary: {summary[:300]!r}")
+        self.assertTrue(sentence(self) in summary,
+                        f"the sentence does not stand whole in the summary: {summary[:400]!r}")
+
+
+class RunnerOverTests(_Runner):
+    """Class OVER at the MCP runner, surface (c): refused before any process, nothing raised."""
+
+    def test_be2_is_refused_before_any_process(self):
+        # Row E2 of GM.2.2.a as it was written: {} wrapped 5,000 times as {"a": <it>}, built by a
+        # loop: refused, exit_code null, the launch never called, nothing raised. Only names that
+        # exist before this leaf, judged by L.
+        for dim in ("face", "edge"):
+            with self.subTest(dim=dim):
+                self.assert_over_runner(request(dim, obj_value(N_BE2)))
+
+    def test_d3_d4_the_first_depths_above_the_limit(self):
+        for name, dim, _, value in D_ROWS:
+            with self.subTest(row=name):
+                self.assert_over_runner(request(dim, value))
+
+    def test_lad_the_same_answer_on_both_sides_of_the_interpreters_limits(self):
+        for family, n in LADDER_ROWS:
+            with self.subTest(row=f"{family}({n})"):
+                self.assert_over_runner(request("face", FAMILIES[family][1](n)))
+
+    def test_far_a_million_levels_which_no_argv_word_could_carry(self):
+        self.assert_over_runner(request("face", obj_value(1000000)))
+
+    def test_containers_that_are_subclasses_are_refused_too(self):
+        rows = (("OBJ(5,001) of OrderedDict", obj_value(N_BE2, collections.OrderedDict)),
+                ("a list subclass 3 deep under a valid key",
+                 {"normal": lst_value(3, Listed), "tolerance_deg": 5}),
+                ("a tuple 2 deep under a valid key", {"normal": ((1, 0, 0),), "tolerance_deg": 5}))
+        for name, value in rows:
+            with self.subTest(row=name):
+                self.assert_over_runner(request("face", value))
+
+    def test_str_x1_x2_are_refused_without_a_process(self):
+        deep = obj_value(N_BE2)
+        # STR: the TEXT of the object, passed as a str: refused for its type (a text has no levels)
+        result = self.assert_refused(through(self, request("face", obj_text(N_BE2))))
+        self.assertIn("must be a JSON object", result["summary"])
+        # X1: a dim outside the choices, in either order of the two parameters
+        self.assert_refused(through(self, request("volume", deep)))
+        self.assert_refused(through(self, {"criteria": deep, "dim": "volume", "project": cases.P_NAME}))
+        # X2: a project that does not exist
+        self.assert_refused(through(self, request("face", deep, project="nosuch")))
+
+
+class RunnerKeepAndShallowTests(_Runner):
+    """Classes KEEP and SHALLOW at the runner: 2 levels at most is never the depth answer."""
+
+    def test_k_rows_start_exactly_one_process_and_pass_its_body_on(self):
+        for name, dim, value, status, code, _, _ in K_ROWS:
+            with self.subTest(row=name):
+                result, launches, _ = through(self, request(dim, value), real=True)
+                self.assert_envelope(result)
+                word = "ok" if status == "ok" else "error"
+                self.assertEqual((result["status"], result["ok"], result["exit_code"]),
+                                 (word, status == "ok", code), result["summary"][:300])
+                self.assertEqual(launches, 1)
+                self.assertEqual(result["data"], direct_body(self, dim, value))
+                self.assertEqual(result["data"]["status"], status)
+                self.assertNotIn(L, result["summary"])
+
+    def test_w_rows_are_passed_on_and_refused_by_the_command_itself(self):
+        for name, _, value, reason in W_ROWS:
+            with self.subTest(row=name):
+                result, launches, _ = through(self, request("face", value), real=True)
+                dumped = self.assert_envelope(result)
+                self.assertEqual((result["status"], result["ok"], result["exit_code"]), ("error", False, 1),
+                                 result["summary"][:300])
+                self.assertEqual(launches, 1)
+                self.assertTrue(L not in dumped, "the depth answer for a criteria of 2 levels")
+                self.assertTrue(reason in result["summary"],
+                                f"{reason!r} is absent from: {result['summary'][:300]!r}")
+
+    def test_t1_a_value_that_is_not_an_object_is_refused_for_its_type(self):
+        for text, value in T_ROWS:
+            with self.subTest(criteria=text):
+                result = self.assert_refused(through(self, request("face", value)))
+                self.assertIn("must be a JSON object", result["summary"])
+                self.assertNotIn(L, result["summary"])
+
+
+class OneRuleTests(_Runner):
+    """U3: ONE rule, read by both sides: moving the one constant moves the door and the runner."""
+
+    def json_body(self, dim: str, text: str) -> dict:
+        """resolve.json_body in THIS process, so that it sees the patched constant. The logging
+        set-up of the process is put back afterwards."""
+        from tagging import resolve
+        root = logging.getLogger()
+        level, handlers = root.level, list(root.handlers)
+        try:
+            return resolve.json_body([str(_state["project"]), "--dim", dim, "--criteria", text, "--json"])
+        finally:
+            root.handlers[:] = handlers
+            root.setLevel(level)
+
+    def test_u3_with_the_limit_at_3_both_sides_let_three_levels_past(self):
+        rule = depth_rule(self)
+        three = [row for row, depth in zip(D_ROWS, D_DEPTHS) if depth == 3]
+        four = [row for row, depth in zip(D_ROWS, D_DEPTHS) if depth == 4]
+        self.assertEqual((len(three), len(four)), (5, 2))
+        with mock.patch.object(rule, LIMIT_NAME, 3):
+            for name, dim, text, value in three:
+                with self.subTest(row=name, side="door"):
+                    body = self.json_body(dim, text)
+                    self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
+                    self.assertNotIn(L, body["message"])        # refused, but not for its depth
+                with self.subTest(row=name, side="runner"):
+                    result, launches, marker = through(self, request(dim, value))
+                    dumped = self.assert_envelope(result)
+                    self.assertTrue(L not in dumped, "the depth answer for 3 levels under a limit of 3")
+                    if isinstance(value, dict):
+                        # past the rule: the launch is made, once
+                        self.assertEqual((launches, marker), (1, True))
+                        self.assertNotEqual(result["status"], "refused")
+                    else:
+                        # LST(3) is a list: refused for its type, on both sides
+                        self.assertEqual((result["status"], launches, marker), ("refused", 0, False))
+                        self.assertIn("must be a JSON object", result["summary"])
+            still = str(rule.CriteriaTooDeep())
+            self.assertRegex(still, r"\b3\b")
+            for name, dim, text, value in four:
+                with self.subTest(row=name, side="door, 4 levels"):
+                    body = self.json_body(dim, text)
+                    self.assertTrue(body["criteria"] is None, "criteria is not null")
+                    self.assertEqual(body["message"], still)
+                with self.subTest(row=name, side="runner, 4 levels"):
+                    result = self.assert_refused(through(self, request(dim, value)))
+                    self.assertIn(still, result["summary"])
+
+    def test_u3_with_the_limit_at_1_both_sides_refuse_a_valid_criteria_of_2_levels(self):
+        rule = depth_rule(self)
+        _, dim, value, *_ = K_ROWS[0]
+        _, dim5, value5, *_ = K_ROWS[4]
+        self.assertEqual((own_depth(value), own_depth(value5)), (2, 1))
+        with mock.patch.object(rule, LIMIT_NAME, 1):
+            expected = str(rule.CriteriaTooDeep())
+            self.assertRegex(expected, r"\b1\b")
+            body = self.json_body(dim, json.dumps(value))
+            self.assertEqual((body["status"], body["exit_code"], body["criteria"]), ("error", 1, None))
+            self.assertEqual(body["message"], expected)
+            result = self.assert_refused(through(self, request(dim, value)))
+            self.assertIn(expected, result["summary"])
+            # K5 has ONE level: still past the rule (the launch is made, once)
+            result, launches, marker = through(self, request(dim5, value5))
+            self.assertEqual((launches, marker), (1, True))
+            self.assertNotIn(L, result["summary"])
+
+
+class RunnerFaultClassTests(unittest.TestCase):
+    """U4 and U5: which exception leaves runner._plain_text, and for which parameter."""
+
+    def test_u4_the_depth_fault_leaves_plain_text_as_the_rules_own_value_error(self):
+        # WHY this is pinned. Criterion Q3 of GM.2.2.a needs its row E2 (this file's BE2) to depend
+        # on the ONE net of run_command: with that net narrowed to Refusal and CoverageError (its
+        # mutant R2a) the fault must LEAVE the call. That holds only while the fault is the rule's
+        # own CriteriaTooDeep, a ValueError that is caught nowhere in the runner but by that net.
+        # A later tidy-up that turns it into a Refusal inside _plain_text (`_refuse(str(error))`)
+        # would keep the row green under R2a: such a change must turn THIS test red.
+        rule = depth_rule(self)
+        from mcp_server import coverage, names_guard
+        spec = {"type": "json_object", "required": True}
+        rows = (("BE2", obj_value(N_BE2)), ("LST(3)", lst_value(3)), ("D3 valid key", D_ROWS[0][3]))
+        for name, value in rows:
+            raised = None
+            try:
+                runner._plain_text("criteria", spec, value)
+            except Exception as error:      # noqa: BLE001 - the class is what is judged
+                raised = error
+            with self.subTest(row=name):
+                self.assertTrue(raised is not None, "nothing was raised")
+                self.assertIs(type(raised), rule.CriteriaTooDeep)
+                self.assertEqual(str(raised), sentence(self))
+        self.assertTrue(issubclass(rule.CriteriaTooDeep, ValueError))
+        self.assertFalse(issubclass(rule.CriteriaTooDeep, names_guard.Refusal))
+        self.assertFalse(issubclass(rule.CriteriaTooDeep, coverage.CoverageError))
+        self.assertFalse(issubclass(names_guard.Refusal, ValueError))
+        # at the limit the text is written as before
+        self.assertEqual(runner._plain_text("criteria", spec, {"size_min": 1}), '{"size_min": 1}')
+
+    def test_u5_criteria_of_tagging_resolve_is_the_only_json_object_parameter(self):
+        from mcp_server import coverage
+        found = [(command, name) for command, entry in coverage.load().items()
+                 for name, spec in entry["parameters"].items() if spec["type"] == "json_object"]
+        self.assertEqual(found, [(COMMAND, "criteria")],
+                         "runner._plain_text applies the depth rule of a CRITERIA to every json_object "
+                         "parameter: a second parameter of that type needs its own rule")
 
 
 class FamilyTests(unittest.TestCase):
@@ -670,6 +949,19 @@ class OneBindingTests(unittest.TestCase):
         self.assertNotIn("json.loads", source)
         self.assertNotIn(LIMIT_NAME, source)
         self.assertNotIn("check_criteria_depth", source)
+
+    def test_u3_the_runner_calls_the_one_rule_and_holds_no_rule_of_its_own(self):
+        source = (ROOT / "mcp_server" / "runner.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count("tagging_json.check_criteria_depth(value)"), 1)
+        self.assertNotIn(LIMIT_NAME, source)
+        # the call stands in the json_object branch, ABOVE the test of the type
+        branch = source.index('if kind == "json_object":')
+        call = source.index("tagging_json.check_criteria_depth(value)")
+        self.assertLess(branch, call)
+        self.assertLess(call, source.index("if type(value) is not dict:"))
+        # the pipeline module is imported inside the function, and the fault is caught nowhere here
+        self.assertNotRegex(source, r"(?m)^(?:from|import) core\b")
+        self.assertNotRegex(source, r"except[^\n]*CriteriaTooDeep")
 
 
 if __name__ == "__main__":
