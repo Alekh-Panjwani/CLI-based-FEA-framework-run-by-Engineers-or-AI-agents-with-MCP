@@ -445,7 +445,21 @@ def _run_core(
                     "limit": limit},
         )
     element_size = float(mesh_state_record["element_size"])
-    rec.update(mesher=mesh_state_record.get("mesher_type", "tet"), element_size=element_size)
+    # No default for the mesher (hard rule 13): a record whose `mesher_type` is absent, null or
+    # anything other than a value of mesh_run_state.VALID_MESHER_TYPES is refused here, AFTER the
+    # mesh-stop raise above (a stop-only record has no `mesher_type` by design). Membership is
+    # tested on the tuple, so an unhashable value (a list, an object) is refused like any other.
+    _missing = object()
+    mesher_type = mesh_state_record.get("mesher_type", _missing)
+    if mesher_type is _missing or mesher_type not in mesh_run_state.VALID_MESHER_TYPES:
+        found = "missing" if mesher_type is _missing else repr(mesher_type)
+        accepted = " or ".join(f'"{word}"' for word in mesh_run_state.VALID_MESHER_TYPES)
+        raise PipelineError(
+            f"The mesh state record of {project_dir.name}/{run_name} has no usable mesher_type "
+            f"(found: {found}): the pipeline accepts {accepted} and does not guess. "
+            f"Build the mesh again: fea mesh {project_dir.name} {run_name}"
+        )
+    rec.update(mesher=mesher_type, element_size=element_size)
     mesh_stats = mesh_state_record.get("stats") or {}
     if mesh_stats.get("mesh_rung"):
         rec.update(mesh_rung=mesh_stats["mesh_rung"],
