@@ -4,7 +4,7 @@
   "runner": {
     "commands": {
       "list": {
-        "tool": null,
+        "tool": "list_projects",
         "entry": "cli",
         "module": null,
         "argv": ["list", "--json"],
@@ -20,7 +20,7 @@
         "writes": false
       },
       "summary": {
-        "tool": null,
+        "tool": "run_summary",
         "entry": "cli",
         "module": null,
         "argv": ["summary", {"value": "project"}, {"value": "run"}, "--json"],
@@ -98,7 +98,7 @@
         "writes": true
       },
       "tag": {
-        "tool": null,
+        "tool": "list_geometry",
         "entry": "cli",
         "module": null,
         "argv": ["tag", {"value": "project"}, "--list", {"flag": "list_edges", "word": "--list-edges"}, "--json"],
@@ -119,7 +119,7 @@
         "writes": false
       },
       "reaction": {
-        "tool": null,
+        "tool": "reaction",
         "entry": "cli",
         "module": null,
         "argv": ["reaction", {"value": "project"}, {"value": "run"}, {"value": "tag"},
@@ -141,7 +141,7 @@
         "writes": false
       },
       "presolve-check": {
-        "tool": null,
+        "tool": "presolve_check",
         "entry": "cli",
         "module": null,
         "argv": ["presolve-check", {"value": "project"}, {"value": "run"}, "--json"],
@@ -162,7 +162,7 @@
         "writes": false
       },
       "tagging.resolve": {
-        "tool": null,
+        "tool": "find_entity",
         "entry": "module",
         "module": "tagging.resolve",
         "argv": [{"project_dir": "project"}, "--dim", {"value": "dim"}, "--criteria", {"value": "criteria"}, "--json"],

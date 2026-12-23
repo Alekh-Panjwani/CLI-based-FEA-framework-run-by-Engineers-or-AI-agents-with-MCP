@@ -1,0 +1,180 @@
+"""The read-only tools of the MCP door: one tool = one command of the runner's coverage table.
+
+Which tool is which command is written in ONE place: the `tool` slot of the commands of
+mcp_server/coverage.json (section "runner"). This module holds the text a client reads for each
+tool (DESCRIPTIONS), makes the input schema from the command's typed parameters (input_schema) and
+hands a call to mcp_server.runner.run_command (call). It checks no argument itself: an unknown
+argument name, a missing required one and a wrong type are refused by the runner's own checks, so
+there is one rule set and no second copy here. The arguments reach the runner as the client sent
+them: no name is dropped, no text is read as JSON, no type is converted.
+
+Read-only is enforced, not assumed. A fault of the table is a ToolTableError (tool_table):
+  (a) a tool slot on a command that writes ("writes": true),
+  (b) a slot that names a tool with no description here,
+  (c) a description here that no slot names,
+  (d) one tool name in two slots.
+A coverage file that cannot be used at all stays the loader's own coverage.CoverageError. Either
+one stops the server at its start (server.build_server), and a call made after a later edit of
+the file is answered with the envelope "refused" (no process is started). Nothing is skipped.
+
+Standard library only at import time (no SDK, no pipeline module); importing this module prints
+nothing.
+"""
+from mcp_server import coverage, envelope, runner
+
+# The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
+TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction")
+
+_ENVELOPE = (
+    " The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, "
+    "next. status is 'ok' (the command delivered: data holds its JSON body), 'error' (the command ran "
+    "and did not deliver: read data.status, summary and stdout_tail) or 'refused' (the request was "
+    "refused before anything ran: summary names the argument to correct). Read-only: it changes no "
+    "file. An argument name that is not listed is refused, never ignored.")
+
+DESCRIPTIONS = {
+    "list_projects": (
+        "List every project of the workspace with its runs (command `fea list --json`). No argument. "
+        "data.projects = [{name, has_geometry, has_manifest, runs: [{name, marks}]}]; marks are the "
+        "words 'meshed', 'solved', 'summary', 'report' ([] = not run). An empty workspace is status "
+        "'error' with data.status 'no_projects'." + _ENVELOPE),
+    "list_geometry": (
+        "List the faces (and, with list_edges true, the edges) of a project's STEP geometry (command "
+        "`fea tag <project> --list [--list-edges] --json`). Arguments: project (the exact project "
+        "name), list_edges (true or false, optional). data.faces / data.edges = [{tag, centroid "
+        "[x, y, z] mm, size (mm2 for a face, mm for an edge), direction}]; data.edges is null unless "
+        "list_edges is true. A face's direction is the axis of its normal with an ARBITRARY sign; use "
+        "find_entity with 'normal' for the outward sense. Identify an entity by its centroid, not by "
+        "its tag number." + _ENVELOPE),
+    "find_entity": (
+        "Find the ONE face or edge of a project's geometry that meets all criteria (command "
+        "`python -m tagging.resolve <project folder> --dim face|edge --criteria JSON --json`). "
+        "Arguments: project, dim ('face' or 'edge'), criteria (an object). Criteria keys for a face: "
+        "normal [x, y, z] with tolerance_deg, size_min, size_max, centroid_near [x, y, z] with radius; "
+        "for an edge: direction [x, y, z] with tolerance_deg, size_min, size_max, centroid_near with "
+        "radius. At most 2 levels of objects and lists. One match is status 'ok' (data.match, "
+        "data.candidates, data.checked); several is 'error' with data.status 'ambiguous' and all "
+        "candidates listed; none is 'error' with data.status 'no_match'." + _ENVELOPE),
+    "presolve_check": (
+        "Run the pre-solve checks of one run's configuration without meshing or solving (command "
+        "`fea presolve-check <project> <run> --json`). Arguments: project, run (both exact names). "
+        "data.status is PRESOLVE_CHECKS_PASSED (status 'ok'), PRESOLVE_CHECKS_FAILED (status 'error'; "
+        "data.failed_checks lists each failed check), CONFIG_LOAD_ERROR or INTERNAL_ERROR. Passed "
+        "means only that the configuration passed: mesh, tags, element types and solver are NOT "
+        "checked." + _ENVELOPE),
+    "run_summary": (
+        "Read the summary text of a run that was solved (command `fea summary <project> [run] "
+        "--json`). Arguments: project, run (optional only when the project has exactly one run). "
+        "data.summary_text is the run_summary.txt file verbatim, data.summary_path its path. Read "
+        "the Status line inside the text before calling a result trusted. A run with no summary is "
+        "status 'error' with data.status 'no_summary'." + _ENVELOPE),
+    "reaction": (
+        "Sum the support reaction of one constrained tag of a solved linear static run (command "
+        "`fea reaction <project> <run> <tag> [--about=x,y,z] --json`). Arguments: project, run, tag "
+        "(a tag name that holds a constraint), about ([x, y, z] in mm, optional: the point the "
+        "moment is taken about). data.force [N], data.force_magnitude, data.moment [N mm], "
+        "data.reference_point, data.node_count, data.nodes_in_set. A tag that carries a load, a run "
+        "with no results and the other cases the probe does not answer are status 'error' with "
+        "data.status 'refused' and data.reason the reason word." + _ENVELOPE),
+}
+
+# Parameter type of the coverage table -> its JSON schema.
+_SCHEMA_OF = {
+    "project": {"type": "string"},
+    "run": {"type": "string"},
+    "tag_name": {"type": "string"},
+    "flag": {"type": "boolean"},
+    "positive_int": {"type": "integer"},
+    "positive_number": {"type": "number"},
+    "vector3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "json_object": {"type": "object"},
+}
+
+
+class ToolTableError(ValueError):
+    """The tool slots of the coverage file and the descriptions of this module do not agree, or a
+    tool slot stands on a command that writes: the tools cannot be offered."""
+
+
+def input_schema(entry: dict) -> dict:
+    """The JSON schema of a tool's arguments, made from the typed parameters of its command's
+    entry in the coverage table. The schema is what a client is SHOWN; the checks themselves are
+    the runner's."""
+    properties = {}
+    for name, spec in entry["parameters"].items():
+        if spec["type"] == "choice":
+            properties[name] = {"type": "string", "enum": list(spec["choices"])}
+        else:
+            properties[name] = dict(_SCHEMA_OF[spec["type"]])
+            if "items" in properties[name]:
+                properties[name]["items"] = dict(properties[name]["items"])
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": [name for name, spec in entry["parameters"].items() if spec["required"]],
+        "additionalProperties": False,
+    }
+
+
+def tool_table(coverage_file=None) -> dict:
+    """{tool name: {"name", "command", "description", "inputSchema"}} in the order of TOOL_ORDER:
+    one entry per command of the coverage table whose `tool` slot is a text.
+
+    coverage_file  another coverage file (tests only; never filled from a client's value)
+
+    Raises coverage.CoverageError when the file cannot be used at all, and ToolTableError for the
+    four faults of the table (module docstring); each sentence is one line and names the fault."""
+    commands = coverage.load(coverage_file)
+    slots = {}
+    for command, entry in commands.items():
+        tool = entry["tool"]
+        if tool is None:
+            continue
+        if entry["writes"] is not False:
+            raise ToolTableError(
+                f"tool table: the tool slot {tool!r} stands on the command {command!r}, which writes "
+                f"(\"writes\": true); only a read-only command may be offered as a tool here")
+        if tool in slots:
+            raise ToolTableError(
+                f"tool table: the tool name {tool!r} stands in two slots, on the commands "
+                f"{slots[tool]!r} and {command!r}; one tool is one command")
+        slots[tool] = command
+    for tool, command in slots.items():
+        if tool not in DESCRIPTIONS:
+            raise ToolTableError(
+                f"tool table: the slot of the command {command!r} names the tool {tool!r}, which has "
+                f"no description in mcp_server/tools.py")
+    for tool in DESCRIPTIONS:
+        if tool not in slots:
+            raise ToolTableError(
+                f"tool table: the tool {tool!r} has a description in mcp_server/tools.py and no "
+                f"command of the coverage file names it in its tool slot")
+    order = [tool for tool in TOOL_ORDER if tool in slots] + sorted(set(slots) - set(TOOL_ORDER))
+    return {tool: {"name": tool, "command": slots[tool], "description": DESCRIPTIONS[tool],
+                   "inputSchema": input_schema(commands[slots[tool]])}
+            for tool in order}
+
+
+def call(tool, arguments, coverage_file=None) -> dict:
+    """The envelope (envelope.build) of one tool call. Never raises for a fault of the request or
+    of the table: the answer is then "refused" and no process was started.
+
+    tool           a tool name of tool_table(); any other word is refused
+    arguments      the client's arguments object, handed to the runner AS IT IS; anything that is
+                   not a JSON object (a list, a text, null) is refused here
+    coverage_file  another coverage file (tests only; never filled from a client's value)
+
+    Only the command and the arguments go to runner.run_command: the time limit, the pipeline
+    folder, the interpreter and the environment are never taken from a client. The call BLOCKS
+    until the command ends: call it from a worker thread, never from the protocol loop.
+    """
+    try:
+        table = tool_table(coverage_file)
+    except (coverage.CoverageError, ToolTableError) as error:
+        return envelope.refused(str(error), type(error).__name__)
+    if type(tool) is not str or tool not in table:
+        return envelope.refused(f"unknown tool {tool!r:.80}; the tools are: {list(table)}")
+    if type(arguments) is not dict:
+        return envelope.refused(f"{tool}: the arguments must be a JSON object of named values, "
+                                f"not a {type(arguments).__name__}")
+    return runner.run_command(table[tool]["command"], arguments, coverage_file=coverage_file)

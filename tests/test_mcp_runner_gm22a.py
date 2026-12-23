@@ -219,7 +219,9 @@ class TableA(_Rows):
             self.assertEqual(entry["body"]["command"], key, command)
             built = {word: (spec["exit_code"], spec["envelope"]) for word, spec in entry["statuses"].items()}
             self.assertEqual(built, words, command)
-            self.assertIsNone(entry["tool"], command)
+            self.assertEqual(entry["tool"], {"list": "list_projects", "summary": "run_summary", "tag": "list_geometry",
+                                             "reaction": "reaction", "presolve-check": "presolve_check",
+                                             "tagging.resolve": "find_entity"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
         self.assertEqual(split, {"ok": 8, "untrusted": 1, "resource_stop": 2, "error": 29})
