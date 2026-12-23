@@ -117,10 +117,14 @@ DESCRIPTIONS = {
         "mesh_before_build true the stop came before the requested mesh was built, and "
         "mesh_previous is then empty or names an OLDER mesh that the stop did not judge. "
         "mesh_reason can hold an absolute path. Read-only means for this tool: the command's own "
-        "code creates, changes or deletes no file; for a run that has a mesh record with a mesh "
-        "file and no stop record it calls the mesh currency check, which executes that run's "
-        "run_config.py and, for a tet mesh, project_config.py as Python source unless it ends "
-        "earlier, and what an executed configuration file does is not the command's." + _ENVELOPE),
+        "code creates, changes or deletes no file. It can run configuration files: only for a run "
+        "that has a mesh record with a mesh file and no stop record can it call the mesh currency "
+        "check; unless that check ends earlier it imports that run's run_config.py by path (the "
+        "code of the file runs), and after that, unless it ends earlier, it reads "
+        "project_config.py and executes it as Python source, but only when the mesh record's "
+        "mesher type is not hex and the record of the mesh's inputs holds a curvature_elements "
+        "value that is not null. What an executed configuration file does is not the command's."
+        + _ENVELOPE),
 }
 
 # Parameter type of the coverage table -> its JSON schema.

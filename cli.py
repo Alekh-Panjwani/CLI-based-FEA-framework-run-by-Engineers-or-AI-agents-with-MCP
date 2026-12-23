@@ -588,11 +588,16 @@ def status_json(words: list[str]) -> tuple[dict, int]:
                    SystemExit); message is "<ExceptionType>: <text>".
         exit_code  the exit code (cli.main returns the same number)
         read_only  always true. It means: the code of this command creates, changes or deletes no file.
-                   It does NOT mean that no code of the project runs: for a run that has a mesh record
-                   (mesh/mesh_state.json) with a mesh file and no stop record, the state check
-                   (meshing.mesh_state.check_mesh_current) EXECUTES that run's run_config.py and, for a
-                   tet mesh, project_config.py as Python source; what an executed configuration file
-                   does is not this command's and this key says nothing about it.
+                   It does NOT mean that no code of the project runs: only for a run that has a mesh
+                   record (mesh/mesh_state.json) with a mesh file and no stop record can mesh_status
+                   call the mesh currency check (meshing.mesh_state.check_mesh_current). Unless that
+                   check ends earlier, it IMPORTS that run's run_config.py by path (the code of the
+                   file runs; core.config_loader.load_config_module). After that, unless it ends
+                   earlier, it reads project_config.py as text and EXECUTES that text as Python source,
+                   but only when the mesh record's mesher_type is not "hex" and the record of the
+                   mesh's inputs (mesh/mesh.mesh_inputs.json) holds a curvature_elements value that is
+                   not null. What an executed configuration file does is not this command's and this
+                   key says nothing about it.
         message    null when status is ok; otherwise a text that is not empty
         project    null unless status is ok. Then ONE OBJECT (DIFFERENT from the --json bodies of
                    summary, run and mesh, where the key `project` is the project name as a text, or
