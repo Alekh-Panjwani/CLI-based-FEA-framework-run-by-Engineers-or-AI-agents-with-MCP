@@ -20,19 +20,28 @@ How the rows are written:
   in or copies is taken around its call too. The shipped library is never edited: the library
   faults stand in a temporary folder (unit rows) or in the test's own copy of the pipeline folder
   (class OnACopy).
+- Tool door (i) = the tool list_materials in process through the server object's own call_tool, the
+  runner's launch calls counted by the spy of tests/test_mcp_tools_gm22b.py. Tool door (ii) = a
+  real `python -m mcp_server` stdio session (StdioSession of tests/_gm22b_fixture.py). The envelope's
+  own status is asserted BEFORE its data is read.
 """
 
+import asyncio
 import contextlib
 import io
 import json
+import os
 import shutil
-import unittest
 import tempfile
+import unittest
 from pathlib import Path
 from unittest import mock
 
+from mcp_server import coverage, tools
+from mcp_server.server import build_server
 from tests import _gm12d_cases as cases
 from tests import _gm22b_fixture as fixture
+from tests import test_mcp_tools_gm22b as gm22b    # its launch spy, used not copied
 
 ROOT = Path(__file__).resolve().parent.parent
 LIBRARY = ROOT / "core" / "materials" / "library"
@@ -63,6 +72,14 @@ NOT_UTF8 = {"not_utf8.json": b"\xff\xfe\xfd\n"}
 NOISE = "NOISEWORD_GM22E"
 # What the test's copy of the pipeline folder leaves out (class OnACopy).
 COPY_IGNORE = (".venv", ".git", "__pycache__", "tests")
+TOOL = "list_materials"
+ENVELOPE_KEYS = ["ok", "exit_code", "status", "summary", "data", "paths", "stdout_tail", "next"]
+# The tools of the server at the parent commit, in the order of a listing.
+TOOLS_BEFORE = ["server_info", "list_projects", "list_geometry", "find_entity", "presolve_check",
+                "run_summary", "reaction", "project_status"]
+NO_INPUT_SCHEMA = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+# The ONE schema line of the docstring of cli.materials_json that lists the keys of a refused entry.
+REFUSED_LINE = "{name, file, error}"
 
 
 def _not_strict(word):
@@ -450,8 +467,215 @@ class Unit(_Rows):
         self.assertIn(NOISE, self.err)
 
 
-class OnACopy(_Rows):
-    """Rows L1 and L2 as a real child process: ONE copy of the pipeline folder, made by the test
+class _ToolRows(_Rows):
+    """What the rows of the two tool doors share."""
+
+    def envelope_of(self, result) -> dict:
+        answer = getattr(result, "structuredContent", None)
+        self.assertIsInstance(answer, dict, f"the tool answered no envelope: {str(result)[:800]}")
+        self.assertEqual(list(answer), ENVELOPE_KEYS)
+        self.assertNotIn("Traceback", json.dumps(answer))
+        return answer
+
+    def inproc(self, workspace, arguments: dict) -> tuple:
+        """(the protocol result, the launch calls the spy saw) of door (i) bound to `workspace`. The
+        manifests of the whole workspace and of the shipped library are equal around the call; a
+        raise out of the call is a FAILED ASSERTION."""
+        server = build_server()
+        before = self.walks(workspace)
+        try:
+            with mock.patch.dict(os.environ, {"FEA_WORKSPACE": str(workspace)}), gm22b.launch_spy() as launches:
+                result = asyncio.run(asyncio.wait_for(server.call_tool(TOOL, arguments), fixture.CALL_LIMIT))
+        except Exception as error:
+            self.fail(f"call_tool({TOOL!r}) raised {type(error).__name__}: {error}")
+        self.assertEqual(self.walks(workspace), before, "the tool call changed a file")
+        return result, launches
+
+    def stdio(self, session, workspace, arguments: dict, library=None):
+        """The protocol result of door (ii) through the open session; the manifests are equal
+        around the call."""
+        before = self.walks(workspace, library)
+        try:
+            result = session.call(TOOL, arguments)
+        except Exception as error:
+            self.fail(f"the stdio call of {TOOL!r} raised {type(error).__name__}: {error}")
+        self.assertEqual(self.walks(workspace, library), before, "the tool call changed a file")
+        return result
+
+    def ok_data(self, result) -> dict:
+        """`data` of an envelope that must say ok / exit 0 (row T1): the envelope's own words are
+        asserted BEFORE its data is read; paths holds the library folder and nothing else."""
+        answer = self.envelope_of(result)
+        self.assertEqual((answer["ok"], answer["status"], answer["exit_code"]), (True, "ok", 0),
+                         answer["summary"] + "\n" + answer["stdout_tail"][-1500:])
+        self.assertIs(result.isError, False)
+        data = answer["data"]
+        self.assertIsInstance(data, dict)
+        self.check_body(data, 0, "ok")
+        self.assertEqual(answer["paths"], {"library_dir": data["library_dir"]})
+        return data
+
+    def refused_row(self, result, name: str) -> None:
+        """Rows F8a and F8b: refused before any process, data {} exactly, the runner's own
+        unknown-parameter sentence with the COMMAND id, and no value of the library in the answer."""
+        answer = self.envelope_of(result)
+        self.assertEqual((answer["status"], answer["ok"], answer["exit_code"]), ("refused", False, None), answer)
+        self.assertEqual(answer["data"], {})
+        self.assertIs(result.isError, True)
+        for words in (f"unknown parameter '{name}'", "materials takes: no parameter"):
+            self.assertIn(words, answer["summary"])
+        self.assertNotIn("youngs_modulus", json.dumps(answer))
+
+
+class ToolDoor(_ToolRows):
+    """Rows T1, T2, E1 (door (i)), F8a and F8b: the MCP tool list_materials on the shipped tree."""
+
+    session = None
+
+    def shared_session(self):
+        """ONE real `python -m mcp_server` stdio session on workspace W, opened by the first row
+        that needs it (not in the class set-up) and closed with the class."""
+        cls = type(self)
+        if cls.session is None:
+            cls.session = fixture.StdioSession(FX.workspace, FX.scratch / "gm22e_stdio_stderr.txt")
+            cls.addClassCleanup(cls.session.close)
+        return cls.session
+
+    def at_stdio(self, arguments: dict):
+        session = self.shared_session()
+        result = self.stdio(session, FX.workspace, arguments)
+        self.assertNotIn("Traceback", session.stderr())
+        return result
+
+    def test_t1(self):
+        result, launches = self.inproc(FX.workspace, {})
+        self.assertEqual(len(launches), 1)
+        data = self.ok_data(result)
+        self.assertEqual(data, self.d0_body())
+        for check in (self.check_s8n, self.check_s8v, self.check_s8s, self.check_s8u, self.check_s8w):
+            check(data)
+
+    def test_t2(self):
+        data = self.ok_data(self.at_stdio({}))
+        self.assertEqual(data, self.d0_body())
+        for check in (self.check_s8n, self.check_s8v, self.check_s8s, self.check_s8u, self.check_s8w):
+            check(data)
+
+    def test_e1_tool(self):
+        """The EMPTY workspace through door (i): the answer needs no project."""
+        result, launches = self.inproc(FX.empty, {})
+        self.assertEqual(len(launches), 1)
+        data = self.ok_data(result)
+        self.check_s8n(data)
+        self.check_s8v(data)
+        self.assertEqual(data, self.d0_body())
+
+    def test_f8a_inproc(self):
+        result, launches = self.inproc(FX.workspace, {"name": "ss304"})
+        self.assertEqual(len(launches), 0, "a process was started for an unknown argument")
+        self.refused_row(result, "name")
+
+    def test_f8a_stdio(self):
+        self.refused_row(self.at_stdio({"name": "ss304"}), "name")
+
+    def test_f8b_inproc(self):
+        result, launches = self.inproc(FX.workspace, {"workspace": str(FX.workspace)})
+        self.assertEqual(len(launches), 0, "a process was started for an unknown argument")
+        self.refused_row(result, "workspace")
+
+    def test_f8b_stdio(self):
+        self.refused_row(self.at_stdio({"workspace": str(FX.workspace)}), "workspace")
+
+
+class Surface(_ToolRows):
+    """Rows U2, U4, U7 and U7d: the coverage entry, the tool list at both doors, the schema
+    docstring of cli.materials_json and the tool's description."""
+
+    def test_u2(self):
+        import cli
+        table = coverage.load()
+        self.assertIn("materials", table)
+        entry = table["materials"]
+        self.assertEqual(entry["tool"], TOOL)
+        self.assertIs(entry["writes"], False)
+        self.assertEqual(entry["parameters"], {})
+        self.assertEqual(entry["argv"], ["materials", "--json"])
+        self.assertEqual((entry["entry"], entry["module"], entry["exclusive"]), ("cli", None, []))
+        self.assertEqual(entry["body"], {"command": "materials", "status_key": "status", "exit_code_key": "exit_code"})
+        self.assertEqual(entry["path_keys"], ["library_dir"])
+        self.assertEqual(entry["statuses"], {
+            "ok": {"exit_code": 0, "envelope": "ok"},
+            "library_error": {"exit_code": 1, "envelope": "error"},
+            "usage_error": {"exit_code": 2, "envelope": "error"},
+            "error": {"exit_code": 1, "envelope": "error"}})
+        codes = getattr(cli, "MATERIALS_EXIT_CODES", None)
+        self.assertIsInstance(codes, dict, "cli has no table MATERIALS_EXIT_CODES")
+        self.assertEqual({word: spec["exit_code"] for word, spec in entry["statuses"].items()}, dict(codes))
+        self.assertEqual(dict(codes), STATUS_WORDS)
+
+    def own_schema(self, listed) -> dict:
+        own = [tool for tool in listed if tool.name == TOOL]
+        self.assertEqual(len(own), 1, f"{TOOL} is listed {len(own)} times")
+        return own[0].inputSchema
+
+    def test_u4(self):
+        expected = [*TOOLS_BEFORE, TOOL]
+        listed = asyncio.run(build_server().list_tools())
+        self.assertEqual([tool.name for tool in listed], expected)
+        self.assertEqual(self.own_schema(listed), NO_INPUT_SCHEMA)
+        session = fixture.StdioSession(FX.workspace, FX.scratch / "gm22e_u4_stderr.txt")
+        try:
+            at_stdio = session.list_tools()
+        finally:
+            stderr = session.close()
+        self.assertEqual([tool.name for tool in at_stdio], expected)
+        self.assertEqual(self.own_schema(at_stdio), NO_INPUT_SCHEMA)
+        self.assertNotIn("Traceback", stderr)
+
+    def test_u7(self):
+        import cli
+        from core.materials import material_loader
+        function = getattr(cli, "materials_json", None)
+        self.assertIsNotNone(function, "cli has no function materials_json")
+        doc = function.__doc__
+        self.assertIsInstance(doc, str)
+        lines = [line.strip() for line in doc.splitlines()]
+        flat = " ".join(doc.split())
+        # The nine keys of every body: each stands at the START of exactly one schema line (the
+        # key, then at least two blanks, then its meaning).
+        for key in KEYS:
+            own = [line for line in lines if line.startswith(key + "  ")]
+            self.assertEqual(len(own), 1, f"{len(own)} schema lines of the docstring define the key {key!r}: {own}")
+        for word in STATUS_WORDS:
+            self.assertIn(f'"{word}"', doc)
+        # The three keys of a refused entry: the ONE literal line.
+        self.assertEqual(lines.count(REFUSED_LINE), 1, "the schema line of a refused entry's keys")
+        # The keys of ONE material object: the loader's required fields (each named, and the one
+        # line that lists them), density and plasticity.
+        for name in material_loader.REQUIRED_FIELDS:
+            self.assertIn(name, doc)
+        self.assertEqual(lines.count(", ".join(material_loader.REQUIRED_FIELDS)), 1,
+                         "the schema line of the keys every material object has")
+        for word in ("density", "plasticity", "in MPa", "t/mm3", "density can be absent"):
+            self.assertIn(word, flat)
+        # The meanings (a) to (e), each by words of its own.
+        for words in ("creates, changes or deletes no file",                       # (a)
+                      "does NOT say that the numbers are right",                   # (b)
+                      "The stdout guard covers what Python code prints through sys.stdout",   # (c)
+                      "Other cases: not listed",
+                      "So youngs_modulus is in MPa and density is in t/mm3",       # (d)
+                      "NAMED LIMIT, not mended"):                                  # (e)
+            self.assertIn(words, flat)
+
+    def test_u7d(self):
+        self.assertIn(TOOL, tools.DESCRIPTIONS)
+        flat = " ".join(tools.DESCRIPTIONS[TOOL].split())
+        for words in ("in MPa", "t/mm3", "density can be absent"):
+            self.assertIn(words, flat)
+
+
+class OnACopy(_ToolRows):
+    """Rows L1, L2 and K8 as real child processes: ONE copy of the pipeline folder, made by the test
     in its temporary folder (without .venv, .git, __pycache__ and tests); the child is the running
     interpreter with `cli.py materials --json` of the COPY, working directory = the copy. In a copy
     the loader takes the library beside its own file. Each test puts the copy's library into its
@@ -486,6 +710,29 @@ class OnACopy(_Rows):
 
     def test_l2(self):
         self.check_l2(self.child(ss304_copy()))
+
+    def test_k8(self):
+        """The agent's door on the copy: a `python -m mcp_server` stdio session started IN the copy
+        (working directory = the copy) serves the copy's tree, whose library holds broken_text.json."""
+        self.set_library(BROKEN_TEXT)
+        session = fixture.StdioSession(FX.workspace, FX.scratch / "gm22e_k8_stderr.txt", cwd=self.copy)
+        try:
+            result = self.stdio(session, FX.workspace, {}, library=self.library)
+        finally:
+            stderr = session.close()
+        self.assertNotIn("Traceback", stderr)
+        answer = self.envelope_of(result)
+        self.assertEqual((answer["status"], answer["ok"], answer["exit_code"]), ("error", False, 1), answer)
+        self.assertIs(result.isError, True)
+        data = answer["data"]
+        self.assertIsInstance(data, dict)
+        self.assertEqual(data.get("status"), "library_error", data)
+        self.assertIn("materials", data)
+        self.assertIsNone(data["materials"])
+        self.assertIsInstance(data.get("refused"), list)
+        self.assertEqual(len(data["refused"]), 1, data["refused"])
+        self.assertIsInstance(data["refused"][0], dict)
+        self.assertEqual(data["refused"][0].get("name"), "broken_text")
 
 
 if __name__ == "__main__":

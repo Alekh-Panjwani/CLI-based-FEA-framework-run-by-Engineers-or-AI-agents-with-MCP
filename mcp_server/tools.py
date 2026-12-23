@@ -30,7 +30,7 @@ from mcp_server import coverage, envelope, runner
 
 # The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
-              "project_status")
+              "project_status", "list_materials")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -124,6 +124,30 @@ DESCRIPTIONS = {
         "project_config.py and executes it as Python source, but only when the mesh record's "
         "mesher type is not hex and the record of the mesh's inputs holds a curvature_elements "
         "value that is not null. What an executed configuration file does is not the command's."
+        + _ENVELOPE),
+    "list_materials": (
+        "List the materials of the pipeline's material library with their values (command `fea "
+        "materials --json`). The tool takes no argument. With status 'ok', data.materials holds one "
+        "object for every material file the loader lists, each object as the loader returned it "
+        "for that file, under the file's own key names: name, unit_system, youngs_modulus and "
+        "poissons_ratio stand in every object; density can be absent from a material; the other "
+        "keys of a file (such as plasticity, yield_strength, notes) are passed on as the file has "
+        "them. data.unit_system is the pipeline's unit system word, 'mm-N-MPa-t': lengths in mm, "
+        "forces in N, stresses and moduli in MPa, mass in t, so youngs_modulus is in MPa and "
+        "density is in t/mm3; the body carries this unit system word and no unit word per value. "
+        "Status 'ok' means: at least one file was listed and every file the library lists was "
+        "loaded by the loader (load_material) without an exception; it does NOT say that the "
+        "numbers are right. When the loader raised an exception for a listed file, or listed no "
+        "file, the tool answers status 'error' with data.status 'library_error': data.materials is "
+        "then null, never a shorter list, and data.refused holds {name, file, error} for every "
+        "file whose load raised. NAMED LIMIT, not mended: a non-finite number the loader lets "
+        "through (Infinity for youngs_modulus; NaN for yield_strength in a file without a "
+        "plasticity block) is printed as the bare word Infinity or NaN, which is not strict JSON, "
+        "with status ok; the tool door then answers error with data {}. Read-only means for this "
+        "tool: the command's own code creates, changes or deletes no file; the interpreter's "
+        "byte-code cache is not the command's. The library needs no workspace, but the runner's "
+        "workspace check runs for this tool too: when that check fails (for example FEA_WORKSPACE "
+        "is not absolute, or the workspace has no projects folder) the call is refused."
         + _ENVELOPE),
 }
 

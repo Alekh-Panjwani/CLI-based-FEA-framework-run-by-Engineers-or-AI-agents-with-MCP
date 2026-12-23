@@ -204,6 +204,24 @@
         "path_keys": [],
         "timeout_s": 120,
         "writes": false
+      },
+      "materials": {
+        "tool": "list_materials",
+        "entry": "cli",
+        "module": null,
+        "argv": ["materials", "--json"],
+        "parameters": {},
+        "exclusive": [],
+        "body": {"command": "materials", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "library_error": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"}
+        },
+        "path_keys": ["library_dir"],
+        "timeout_s": 120,
+        "writes": false
       }
     }
   }

@@ -618,11 +618,13 @@ class Surface(_Rows):
         self.assertEqual(dict(cli.STATUS_EXIT_CODES), STATUS_WORDS)
 
     def test_u4(self):
-        expected = [*TOOLS_BEFORE, "project_status"]
+        expected = [*TOOLS_BEFORE, "project_status", "list_materials"]
         listed = asyncio.run(build_server().list_tools())
         self.assertEqual([tool.name for tool in listed], expected)
-        self.assertEqual(listed[-1].inputSchema, {"type": "object", "properties": {"project": {"type": "string"}},
-                                                  "required": ["project"], "additionalProperties": False})
+        own = [tool for tool in listed if tool.name == "project_status"]      # taken by name
+        self.assertEqual(len(own), 1)
+        self.assertEqual(own[0].inputSchema, {"type": "object", "properties": {"project": {"type": "string"}},
+                                              "required": ["project"], "additionalProperties": False})
         session = fixture.StdioSession(FX.workspace, FX.scratch / "gm22d_u4_stderr.txt")
         try:
             names = [tool.name for tool in session.list_tools()]

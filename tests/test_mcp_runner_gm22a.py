@@ -63,6 +63,7 @@ PARAMS = {
     "presolve-check": {"project": "mbeam", "run": "r1"},
     "tagging.resolve": {"project": "mbeam", "dim": "face", "criteria": {"size_min": 1}},
     "status": {"project": "mbeam"},
+    "materials": {},
 }
 
 
@@ -136,6 +137,8 @@ A_ROWS = {
                                             "usage_error": (2, "error")}),
     "status": ("status", {"ok": (0, "ok"), "unknown_project": (1, "error"), "usage_error": (2, "error"),
                           "error": (1, "error")}),
+    "materials": ("materials", {"ok": (0, "ok"), "library_error": (1, "error"), "usage_error": (2, "error"),
+                                "error": (1, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -211,7 +214,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 44)
+        self.assertEqual(count, 48)
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -225,10 +228,11 @@ class TableA(_Rows):
             self.assertEqual(entry["tool"], {"list": "list_projects", "summary": "run_summary", "tag": "list_geometry",
                                              "reaction": "reaction", "presolve-check": "presolve_check",
                                              "tagging.resolve": "find_entity",
-                                             "status": "project_status"}.get(command), command)
+                                             "status": "project_status",
+                                             "materials": "list_materials"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 9, "untrusted": 1, "resource_stop": 2, "error": 32})
+        self.assertEqual(split, {"ok": 10, "untrusted": 1, "resource_stop": 2, "error": 35})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json
