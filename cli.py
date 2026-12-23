@@ -808,10 +808,11 @@ def materials_json(words: list[str]) -> tuple[dict, int]:
     character the encoding of stdout cannot carry; the MCP door sets the encoding to utf-8).
     Other cases: not listed.
 
-    NAMED LIMIT, not mended: when the status is ok, a non-finite number the loader let through
-    (Infinity for youngs_modulus; NaN for yield_strength in a file without a plasticity block) is
-    printed as the bare word Infinity or NaN, which is not strict JSON; the tool door then answers
-    error with data {} (its own strict write, mcp_server/tools.py). When the status is ok, a
+    NAMED LIMIT, not mended: when the body the command builds has status ok and holds a non-finite
+    number the loader let through (for example Infinity for youngs_modulus, or NaN for
+    yield_strength in a file without a plasticity block), the text of that body, when the command
+    prints it, holds that number as a bare word (Infinity, -Infinity or NaN) and is not strict
+    JSON, and the tool door answers error with data {}. When the status is ok, a
     number given as a TEXT for youngs_modulus or poissons_ratio that passed the loader's range
     check (the loader converts it with float() for that check) is passed on as the text.
     Other cases: not listed.
