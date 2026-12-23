@@ -1,4 +1,5 @@
-"""Guard of OPERATOR_MANUAL.md: sections 2 and 4 are copies of facts of the code, kept true here.
+"""Guard of OPERATOR_MANUAL.md: sections 2 and 4 are copies of facts of the code, kept true here,
+and every code object a table of the manual names as its `source` exists.
 
 Standard library only, NO child process and NO import of pipeline code: every code fact is read
 with `ast` from the files that stand beside this test (ROOT = the folder above tests/), so a copy
@@ -18,8 +19,15 @@ Checks
       indented less than the description column. Both sides: runs of white space collapsed, a
       table-escaped pipe read as a pipe.
   (d) for the commands with a code table the dict {status word: exit code} of section 4 == the table.
-  (e) every dotted code name in a `source`, `--json` or `more` cell resolves to an existing module or
-      object; every `source` cell names at least one.
+  (e) every backticked dotted code name resolves to an existing module or object when it stands
+      in a cell of a column named `source`, in EVERY table of the file (all sections); in the
+      running text (lines that are no table row) when it stands after the marker `source:`, from
+      the first marker to the end of its paragraph; and, as before, in a `--json` or `more` cell
+      of the tables of section 2. Every `source` cell names at least one. Nothing is set aside:
+      a file name or a JSON field written as a backticked dotted name in a `source` cell is red.
+      It says that the object EXISTS, never that it is the right one. Not seen by (e): a name
+      without backticks or without a dot, a name of the running text that no marker precedes,
+      and a table whose header has no column named exactly `source` (outside sections 2 and 4).
   (f) the file holds no path of the agent system, no home path, no leaf id and no run id.
 """
 
@@ -49,6 +57,7 @@ CODE_TABLES = {
     "python -m tagging.resolve": ("core/tagging_json.py", "RESOLVE_EXIT_CODES"),
 }
 DOTTED = re.compile(r"`([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)`")
+SOURCE_MARKER = "source:"
 FORBIDDEN = ("AGENTS" + "/", "DESIGNER" + "/", "." + "claude", "/" + "Users" + "/")
 FORBIDDEN_PATTERNS = (
     re.compile(r"\bG[A-Z0-9-]*\.\d+\.\d+\.[a-z]\b"),      # a leaf id
@@ -239,6 +248,41 @@ def exit_rows() -> list:
     return [row for table in tables(sections(manual_text())[HEADINGS[3]]) for row in table]
 
 
+def source_cells(text: str) -> list:
+    """(place, cell) for every cell of a column named `source`, in every table of the text."""
+    found = []
+    for heading, lines in sections(text).items():
+        for rows in tables(lines):
+            for row in rows:
+                if "source" in row:
+                    found.append((f"{heading}, row {next(iter(row.values()))}", row["source"]))
+    return found
+
+
+def prose_source_names(text: str) -> list:
+    """(place, name) for every dotted name of the running text that follows the marker `source:`.
+
+    Running text = the lines that are no table row; a paragraph ends at a blank line or a table
+    row. Taken: the names from the first marker of a paragraph to the end of that paragraph."""
+    found, paragraph, first = [], [], 0
+    for number, line in enumerate(text.splitlines() + [""], 1):
+        if line.strip() and not line.startswith("|"):
+            if not paragraph:
+                first = number
+            paragraph.append(line)
+            continue
+        after = " ".join(paragraph).partition(SOURCE_MARKER)[2]
+        found.extend((f"running text from line {first}", name) for name in DOTTED.findall(after))
+        paragraph = []
+    return found
+
+
+def source_names(text: str) -> list:
+    """(place, name) for every dotted name the text gives as a source: check (e) resolves each."""
+    found = [(place, name) for place, cell in source_cells(text) for name in DOTTED.findall(cell)]
+    return found + prose_source_names(text)
+
+
 class OperatorManualGuard(unittest.TestCase):
 
     def test_a_headings_once_in_order_and_complete_for_lines(self):
@@ -305,11 +349,17 @@ class OperatorManualGuard(unittest.TestCase):
         for rows in groups:
             for row in rows:
                 label = next(iter(row.values()))
-                self.assertTrue(DOTTED.findall(row["source"]), f"{label}: source names no object")
-                for column in ("source", "--json", "more"):
+                self.assertIn("source", row, f"{label}: the table has no column `source`")
+                for column in ("--json", "more"):
                     for name in DOTTED.findall(row.get(column, "")):
                         self.assertTrue(resolves(name), f"{label}: {column} names {name}, "
                                                         f"which does not exist in the code")
+        text = manual_text()
+        for place, cell in source_cells(text):
+            self.assertTrue(DOTTED.findall(cell), f"{place}: source names no object")
+        for place, name in source_names(text):
+            self.assertTrue(resolves(name), f"{place}: source names {name}, "
+                                            f"which does not exist in the code")
 
     def test_f_no_agent_path_leaf_id_or_run_id(self):
         text = manual_text()
