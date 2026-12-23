@@ -20,7 +20,7 @@ How to read a row of section 2:
 - `source`: the code object the row was read from, by dotted name.
 
 Not covered yet:
-- Sections 1, 3, 5, 6, 7, 8 and 9 (see each section).
+- Section 9, and in sections 1, 3, 4, 5, 6, 7 and 8 what the `Not complete` part of the section's first line names.
 - The options of the child tools view.py, tagging.pick, tools.convergence and
   tools.check_solver_determinism, and the option grammar of copy-run and edit-run beyond the synopsis.
 - The tools that the `python -m mcp_server` door offers.
@@ -29,9 +29,22 @@ Not covered yet:
 
 ## 1. Task index
 
-Complete for: nothing yet. Not complete: everything.
+Complete for: the path by terminal commands from a STEP file to a solved run, its summary, a reaction and its report (the nine steps below). Not complete: viewing, convergence studies, the determinism check, and copying, editing, renaming and deleting (their rows are in section 2); whether step 2 opens a window; every task of the interactive menu that has no command here.
 
-Not documented yet.
+The steps stand in workflow order, the first step of a new project first. Project and run are bare names;
+quote a name that holds a space. Example of step 6: `fea run "bracket v2" run_01 --json`.
+
+| step | task | command | read next | source |
+|---|---|---|---|---|
+| 1 | make a project from a STEP file, with no window | `fea new <n> --step PATH` | the exit codes of `new` in section 4 | `cli.main`, `cli.new_project_with_step` |
+| 2 | list the faces and edges with their entity numbers | `fea tag <project> --list` | the numbers go into the key `tags` of the file of step 3 | `cli.USAGE`, `tagging.setup_config._replicable_tags` |
+| 3 | write the run (material, constraints, loads, tags) from a JSON file, with no question | `fea setup <project> <run> --config FILE.json` | section 3 for the keys; a refusal lists every problem and writes nothing | `tagging.setup_config.validate_config`, `tagging.setup_config.ConfigRefused` |
+| 4 | build the mesh of the run | `fea mesh <project> <run>` | exit code 3 is a resource stop: sections 6 and 7 | `tools.mesh_cli.main` |
+| 5 | check the run configuration without solving | `fea presolve-check <project> <run> --json` | every failed check is given with its id; a pass says only that mesh, tags, element types and solver were NOT checked | `cli.USAGE` |
+| 6 | solve and validate | `fea run <project> <run> --json` | `status` of the body, never the exit number alone; then section 7 | `core.run_json.build_body`, `run.run` |
+| 7 | read the summary of the run | `fea summary <project> <run> --json` | it returns the run_summary.txt on disk, whichever command wrote it; the summary of THIS solve is the file at `summary_path` of the body of step 6 (docstring of the source) | `core.run_json.build_body` |
+| 8 | force and moment of the reaction at a tag of a solved run | `fea reaction <project> <run> <TAG> --json` | the tag must hold DOFs; exit 1 = refused | `cli.USAGE` |
+| 9 | the HTML report | no command of its own: step 6 writes it, without opening a browser, unless `--no-report` is given | a report that could not be written leaves status `ok`; run_summary.txt then holds the note "HTML report NOT written" (docstring of the last source) | `run.run`, `run.build_parser`, `core.run_json.build_body` |
 
 ## 2. Command reference
 
@@ -78,9 +91,31 @@ Commands that are started as `python -m <module>` from the pipeline folder and a
 
 ## 3. Config schemas
 
-Complete for: nothing yet. Not complete: everything.
+Complete for: the top-level keys of the JSON file of `setup --config`, the keys inside `constraints`, `loads`, `analysis`, `gravity` and `tags`, and the seven names run.py reads from run_config.py. Not complete: the keys of a `validation` block other than `case`, the rule for two constraint entries on one tag, the rules for run names and tag names, the names of the library materials, the rules run.py applies to MATERIAL, CONSTRAINTS, LOADS, SYMMETRY_PLANE and VALIDATION, project_config.py, the pipeline's own configuration, and any name of run_config.py that a module other than run.py reads.
 
-Not documented yet.
+**The JSON file of `fea setup <project> <run> --config FILE.json`.** It is one JSON object. Every problem is collected
+and listed at once under "The run configuration was REFUSED"; nothing is then written. A top-level key that is not in
+the table is refused ("Unknown top-level key(s)"). A run name that exists is refused ("a run is never overwritten").
+Units: newtons, mm, MPa, mm/s^2 (`tagging.setup_config.validate_config`, `tagging.setup_config.ConfigRefused`).
+
+| key | needed | value | refused when | source |
+|---|---|---|---|---|
+| `material` | yes | a non-empty string, the name of a library material | the material cannot be loaded; it has a plasticity curve and `analysis` does not set `"plasticity": true` | `tagging.setup_config.validate_config`, `core.materials.material_loader.load_material` |
+| `constraints` | yes | a non-empty list of objects with `target` (a tag name), `dof` (a list of whole numbers out of 1 = x, 2 = y, 3 = z) and, optional, `value` (a prescribed displacement in mm) | a key other than these three; a tag that is not among the run's tags; a `dof` that is empty, outside 1 to 3 or not contiguous (`[1, 3]`); a `value` that is not a finite number, or is 0 | `tagging.setup_config._check_constraints`, `solving.displacement_options.value_problem` |
+| `loads` | yes; the key may be left out only when `gravity` is given | a list of objects. A force: `target`, `"type": "force"`, `vector` [fx, fy, fz] in newtons, optional `offset` [dx, dy, dz] in mm. A pressure: `target`, `"type": "pressure"`, `magnitude` in MPa (positive acts INTO the face) | `type` missing or another word; a target that is not a tagged FACE (an edge tag is refused); a `vector` or `offset` that is not three finite numbers; a zero `vector`; a `magnitude` of 0; any further key; an empty list when there is neither `gravity` nor a constraint with a `value` | `tagging.setup_config._check_loads`, `solving.gravity_options.has_any_load` |
+| `analysis` | no; absent or null = linear static | an object with only these keys: `nlgeom`, `plasticity`, `strain` (each true or false, default false), `max_increments` (a whole number from 1 to 10000, default 100) | another key; a value of the wrong type; `strain` together with `plasticity`; the combinations of section 5 | `solving.analysis_options.analysis_problem`, `solving.analysis_options.AnalysisOptions` |
+| `symmetry_plane` | no | one of `XY`, `YZ`, `XZ` (upper or lower case), or null | any other value | `tagging.setup_config.SYMMETRY_PLANES`, `tagging.setup_config.validate_config` |
+| `gravity` | no | an object: `direction` [dx, dy, dz] (needed, never defaulted) and, optional, `g` in mm/s^2 (default 9810.0, not 9.81) | null; another key; a `direction` that is missing, not three finite numbers or all zero; a `g` that is not above 0; a material that fails the density check; the combinations of section 5 | `solving.gravity_options.gravity_problem`, `core.materials.material_loader.require_density` |
+| `validation` | no | an object with `case`, one of the names in `tagging.setup_config.VALIDATION_CASES`. Its other keys: Not documented yet | a `case` outside that tuple; a case whose `analysis` setting is off (section 5, row 9). Further rules: Not documented yet | `tagging.setup_config.validate_config`, `solving.analysis_options.case_analysis_problem` |
+| `tags` | no; absent = `"replicate"` | `"replicate"`: the tags of the previous run (which run that is: Not documented yet). Or `{"new": {"faces": {"NAME": [numbers]}, "edges": {"NAME": [numbers]}}}` with the entity numbers that `fea tag <project> --list` prints; `faces` and `edges` are each optional | `"replicate"` when the project has no earlier run that has a run record and a tag manifest. With `new`: no tag at all; a name given twice (names are made upper case); the name `BODY`; a list that is empty, repeats a number or holds a number below 1; tags the coordinate route refuses ("the new tags cannot be recorded") | `tagging.setup_config._check_tag_setting`, `tagging.setup_config._replicable_tags`, `meshing.physical_groups.BODY_GROUP_NAME` |
+
+**run_config.py of a run.** run.py loads it with `core.config_loader.load_config_module` and reads seven names:
+`MATERIAL`, `CONSTRAINTS`, `LOADS`, `ANALYSIS`, `GRAVITY`, `SYMMETRY_PLANE`, `VALIDATION`. An absent `CONSTRAINTS` or
+`LOADS` is read as an empty list, any other absent name as None (`run._run_core`). `ANALYSIS` and `GRAVITY` are Python
+dictionaries (`True`, not `true`) under the rules of the rows `analysis` and `gravity` above; one function holds the
+rules of each (docstrings of `solving.analysis_options.analysis_problem`, `solving.gravity_options.gravity_problem`).
+The seven values are checked before the solve and the first failed check ends the run: section 5
+(`solving.presolve_checks.require_presolve`).
 
 ## 4. Exit codes
 
@@ -177,27 +212,91 @@ a message text (Python prints the text on stderr and exits 1).
 
 ## 5. Refusals
 
-Complete for: nothing yet. Not complete: everything.
+Complete for: the combinations of analysis setting, load, gravity, prescribed displacement and material in rows 1 to 9, the mesh preconditions run.py checks before a solve, the option values tools.mesh_cli checks, and the file picker of `fea new`. Not complete: the other check ids of solving.presolve_checks.CHECKS (their rules were not read), the refusals of the mesh sizing procedure (among them `--hex` on a part that is not a rectangular prism), of tagging, of view, of copy-run, edit-run, the rename and delete commands and of every child tool; a combination that is not listed here may still be refused.
 
-Not documented yet.
+Rows 1 to 9 are refused in two places. `fea setup ... --config` puts the message into its problem list and writes
+nothing; of rows 1 to 6 it lists only the first that applies (`tagging.setup_config.validate_config`,
+`solving.analysis_options.refuse_unsupported`). `fea run` refuses before the solve: status `error`, exit 1, the check id
+in `check_id` of the body and after "Check id:" on stderr (`run._run_core`, `run._handled`, `core.run_json.build_body`).
+
+| no. | refused | command | key words of the message | check id or status | source |
+|---|---|---|---|---|---|
+| 1 | a constraint with a `value` together with nlgeom, plasticity, gravity, any load or a symmetry plane | setup --config, run | "A prescribed displacement ... is not supported together with" | DISPLACEMENT_COMBINATION | `solving.displacement_options.combination_problems`, `solving.presolve_checks.CHECKS` |
+| 2 | gravity with nlgeom or plasticity on | setup --config, run | "GRAVITY is not supported together with" | GRAVITY_WITH_NLGEOM_OR_PLASTICITY | `solving.analysis_options.unsupported_problems` |
+| 3 | gravity with a pressure load | setup --config, run | "GRAVITY together with a pressure load is not supported yet" | GRAVITY_WITH_PRESSURE_LOAD | `solving.analysis_options.unsupported_problems` |
+| 4 | a force with a non-zero `offset` together with a pressure load | run; setup --config only when the file holds `analysis`, `gravity` or a constraint with a `value` (without them it does not call the check and writes the run) | "An offset (eccentric) force load together with a pressure load" | ECCENTRIC_FORCE_WITH_PRESSURE_LOAD | `solving.analysis_options.unsupported_problems` |
+| 5 | nlgeom on, with a pressure load, a force with a non-zero `offset` or a symmetry plane | setup --config, run | "Large-deflection analysis does not yet support" | NLGEOM_UNSUPPORTED_FEATURES | `solving.analysis_options.unsupported_problems` |
+| 6 | plasticity on and nlgeom off, with one of the same three | setup --config, run | "Plasticity analysis does not yet support" | PLASTICITY_UNSUPPORTED_FEATURES | `solving.analysis_options.unsupported_problems` |
+| 7 | `strain` on together with `plasticity` on | setup --config, run | "'strain' is not supported together with plasticity" | ANALYSIS_STRAIN_WITH_PLASTICITY | `solving.analysis_options.analysis_problem` |
+| 8 | a material with a plasticity curve while plasticity is off; plasticity on while the material has no curve | setup --config, run | "has a plasticity curve"; "no plasticity curve" | MATERIAL_PLASTIC_ANALYSIS_ELASTIC; ANALYSIS_PLASTIC_MATERIAL_ELASTIC | `solving.analysis_options.material_analysis_problem`, `solving.presolve_checks.CHECKS` |
+| 9 | a validation case without its analysis setting: `cantilever_large_deflection` needs nlgeom, `bar_bilinear_plastic` and `cantilever_plastic_increment` need plasticity, `bar_plastic_finite_strain` needs both | setup --config, run | "is only meaningful with" | VALIDATION_CASE_NEEDS_ANALYSIS | `solving.analysis_options.CASE_ANALYSIS_REQUIREMENTS`, `solving.analysis_options.case_analysis_problem` |
+| 10 | a solve of a run that has no mesh, whose mesh file is missing, or whose mesh is out of date (comment in the source: geometry, tag manifest, element size or required tags changed since the build; a change of load, material or ANALYSIS does not count) | run | "No mesh has been built for"; "is missing"; "is out of date" | status `error`, exit 1 | `run._run_core`, `meshing.mesh_state.check_mesh_current` |
+| 11 | a solve of a mesh that a sizing check rejected and that was not replaced, or after a mesh request that stopped | run | "MESH STOPPED"; "no setting or flag of `fea run` accepts this mesh" | status `resource_stop`, `stop_reason` `mesh_stopped`, exit 3 | `run._run_core`, `core.resource_policy.REASON_MESH_STOPPED` |
+| 12 | `--accept-resource-risk` with a word other than `memory_budget` or `node_ceiling` | run | the usage text of the argument parser | status `usage_error`, exit 2 | `run.build_parser`, `core.resource_policy.OVERRIDABLE_REASONS` |
+| 13 | `--size` together with `--target-nodes`; a `--size` or `--target-nodes` that is not above 0 | mesh | "Give either --size or --target-nodes, not both"; "must be positive" | exit 1 | `tools.mesh_cli.check_values` |
+| 14 | a mesh of a run that does not exist | mesh | "Write the run configuration first" | exit 1 | `tools.mesh_cli.run`, `meshing.mesh_sizing.MISSING_RUN_HINT` |
+| 15 | `fea new <n>` without `--step` while FEA_NO_GUI is set or standard input is not a terminal | new | "A file picker is needed" | exit 2, nothing created | `cli.step_picker_refusal`, `cli.main` |
+| 16 | a JSON file that breaks a rule of section 3; a run name that exists | setup --config | "The run configuration was REFUSED"; "a run is never overwritten" | nothing written | `tagging.setup_config.validate_config`, `tagging.setup_config.ConfigRefused` |
 
 ## 6. Limits
 
-Complete for: nothing yet. Not complete: everything.
+Complete for: the numbers held in core.resource_policy, where run.py and the solve apply them, which stop `fea run` can accept, and the range of `max_increments`. Not complete: how the mesh sizing procedure applies its constants and raises its stops (meshing.mesh_sizing was not read), the limits of convergence studies, the solver thread settings, and every limit held outside core.resource_policy; a limit that is not listed here may still exist.
 
-Not documented yet.
+Every number of the table is marked PROVISIONAL in the code. A stop by one of them ends `run` and `mesh` with exit
+code 3 (`core.resource_policy.EXIT_CODE_RESOURCE_STOP`). A run is "nonlinear" when `nlgeom` or `plasticity` is on, and
+"linear" otherwise (`core.resource_policy.analysis_kind`).
+
+| limit | number | applied | stop reason | can it be accepted | source |
+|---|---|---|---|---|---|
+| installed RAM, minimum | 8 GiB; the machine's value is compared with 0.9 of it | first, in every node check | `ram_minimum` | no: "no setting or flag of any command lowers it" | `core.resource_policy.solver_budget_bytes`, `core.resource_policy.MINIMUM_RAM_BYTES`, `core.resource_policy.RAM_MINIMUM_TOLERANCE` |
+| node ceiling | 100,000 nodes linear; 300,000 nodes nonlinear | by `fea run` before the solve, on the node count of the built mesh; by `fea mesh` (docstring of tools.mesh_cli) | `node_ceiling` | only by `fea run ... --accept-resource-risk node_ceiling`, for that one run | `core.resource_policy.check_nodes`, `core.resource_policy.preflight_for_run`, `core.resource_policy.node_ceiling` |
+| memory budget | 0.7 of the installed RAM; the estimate compared with it is 0.25 GiB plus 30 KiB per node (tet) or 50 KiB per node (hex) | as the node ceiling | `memory_budget` | only by `fea run ... --accept-resource-risk memory_budget`, for that one run | `core.resource_policy.check_nodes`, `core.resource_policy.memory_estimate_bytes`, `core.resource_policy.BUDGET_FRACTION` |
+| time of one solve | 300 s linear; 1800 s nonlinear | during the solve: the solver is stopped, the run is INCOMPLETE | `time_limit` | no: "no setting or flag of `fea run` raises it" | `core.resource_policy.time_limit_seconds`, `solving.solve_runner.solve` |
+| memory of the solver while it solves | the memory budget of the row above is handed to the solve as its memory limit; the stop text gives the resident memory against it | during the solve: the solver is stopped, the run is INCOMPLETE | `memory_exceeded` | no | `run._run_core`, `solving.solve_runner.solve` |
+| mesh sizing | node target 20,000 linear, 10,000 nonlinear (`--target-nodes N` replaces it); a mesh within 0.30 of the target is accepted; at most 5 sizing iterations; never finer than the thinnest dimension / 8; at least 2 elements across the thinnest dimension | by `fea mesh`; how: Not documented yet | recorded for the run as `thickness`, `target_unreachable`, `memory_budget`, `node_ceiling` or `sizing_unfinished` | no: `fea run` then stops with `mesh_stopped` (section 5, row 11) | `core.resource_policy.target_nodes`, `core.resource_policy.ACCEPT_WINDOW`, `core.resource_policy.MAX_ITERATIONS`, `core.resource_policy.FLOOR_DIVISOR`, `core.resource_policy.MIN_ELEMENTS_ACROSS`, `meshing.mesh_run_state.STOP_REASONS_RECORDED` |
+| solver increments | `max_increments` from 1 to 10000, default 100 | when the configuration is read | none: a refusal (section 3) | no | `solving.analysis_options.MAX_INCREMENTS_LIMIT`, `solving.analysis_options.DEFAULT_MAX_INCREMENTS` |
+
+`--accept-resource-risk REASON` is an option of `fea run`; it takes `memory_budget` or `node_ceiling` and may be repeated.
+`fea mesh` has no such option (`tools.mesh_cli.build_parser`); the options of the other commands were not read. It skips
+that one check for that one run; when the limit is in fact exceeded the run prints and records "RESOURCE LIMIT OVERRIDDEN
+BY USER"; the RAM minimum, the time limit and the memory stop still apply (`run.build_parser`, `run._run_core`,
+`core.resource_policy.check_nodes`, `core.resource_policy.OVERRIDABLE_REASONS`). Who may give it: section 8.
 
 ## 7. Recovery
 
-Complete for: nothing yet. Not complete: everything.
+Complete for: the status words `resource_stop`, `untrusted` and `error` of `fea run` as far as the rows below name them, the resource stop of `fea mesh`, and a refused `setup --config`. Not complete: a remedy for an untrusted result, the messages of a solver failure, a failure of any other command, an interrupted copy, rename or delete, and a stop of a convergence study; a failure that is not listed here has no documented remedy.
 
-Not documented yet.
+Every row gives only steps the code itself names. `fea run` always leaves a run_summary.txt in the run folder, on a
+pass, an untrusted result, a stop and an error alike (docstring of `run.run`).
+
+| no. | what happened | how it shows | what the code offers | source |
+|---|---|---|---|---|
+| 1 | `run` stopped by the node ceiling or the memory budget | status `resource_stop`, exit 3, `stop_reason` `node_ceiling` or `memory_budget`; a record of the stop (reason and numbers) is written beside run_summary.txt | the stop text names two options: a coarser mesh or a smaller model (build the mesh again with `fea mesh`, then run again), or to solve anyway for this one run with `--accept-resource-risk <reason>` (section 8) | `core.resource_policy.check_nodes`, `core.resource_policy.override_command`, `run.run`, `core.run_layout.resource_stop_file` |
+| 2 | `run` refused the mesh | `stop_reason` `mesh_stopped` | build the mesh again: `fea mesh <project> <run>`; the stop text repeats option (a) of the mesh command's own stop when it can read it. No option of `fea run` accepts the mesh | `run.mesh_stop_remedy`, `run._run_core` |
+| 3 | the solver was stopped while solving | `stop_reason` `time_limit` or `memory_exceeded`; the run is INCOMPLETE and its results must not be used | mesh coarser (`fea mesh --size <larger>`) or solve a smaller model, then run again; for memory also a machine with more RAM. No option raises either limit | `solving.solve_runner.solve` |
+| 4 | the machine has too little RAM | `stop_reason` `ram_minimum` | a machine with enough memory; nothing else | `core.resource_policy.solver_budget_bytes` |
+| 5 | `mesh` stopped | exit 3; with `--json` status `resource_stop` and the object `stop` | for the reasons `node_ceiling` and `memory_budget` the stop text names the next command: `fea mesh --target-nodes <lower>` when the pipeline chose the size, `fea mesh --size <larger>` when `--size` was given or the mesh is hex. For `thickness` and `target_unreachable`: Not documented yet. Until a mesh build passes, `fea run` refuses the run (row 2) | `core.resource_policy.check_nodes`, `core.mesh_json.stop_fields`, `run._run_core` |
+| 6 | a mesh build was ended from outside during its sizing checks | the record `sizing_unfinished` stays with the run and the mesh stays refused (docstring of the first source); `fea run` then ends as in row 2 | `fea mesh <project> <run>` again | `meshing.mesh_run_state.STOP_PENDING`, `run.mesh_stop_remedy` |
+| 7 | the result is not trusted | status `untrusted`, exit 2, the reasons in `untrusted_reasons`: the equilibrium check failed, the declared symmetry was not respected, the peak stress exceeds the yield strength of an elastic material, or a validation or plastic-result check failed. The results are written | the code says only that the result "must not be relied on". A remedy: Not documented yet | `run._run_core`, `run.run` |
+| 8 | a pre-solve check refused the run | status `error`, exit 1, `check_id` | the message of the check names its own remedy (for example "Remove GRAVITY, or turn ... off"). `fea presolve-check <project> <run> --json` gives every failed check without solving | `solving.analysis_options.unsupported_problems`, `run._handled`, `cli.USAGE` |
+| 9 | the run has no mesh, or its mesh is missing or out of date | status `error`, the key words of section 5, row 10 | the message names the menu entry "Mesh (Create/Edit)"; the usage text names `fea mesh` for the same step | `run._run_core`, `cli.USAGE` |
+| 10 | run.py was killed, or stdout is not one JSON object | an `error` body with `child_exit_code` (it says nothing about the run), or no body at all; `summary_path` is null, and a run_summary.txt on disk can then be the record of an earlier run | take it as a failure whatever the exit code (docstring of the first source). A new `fea run` first removes the earlier stop record and the earlier solve-failed marker | `core.run_json.build_body`, `run.run`, `run._run_core` |
+| 11 | `setup --config` was refused | "The run configuration was REFUSED (n problems); nothing was written", every problem numbered | nothing was written, so the same command can be given again once the listed problems are corrected in the JSON file (the text names no command) | `tagging.setup_config.ConfigRefused` |
 
 ## 8. Needs a human
 
-Complete for: nothing yet. Not complete: everything.
+Complete for: the bare `fea` menu, `fea new` without `--step`, the click route of `fea tag`, the guided `fea setup`, and the acceptance of a resource stop. Not complete: the windows of `fea view` and `fea open-report` beyond their rows in section 2, every command whose `window` cell in section 2 says "Not documented yet", and whether the menu refuses to start without a terminal; a command that is not listed here may still open a window or wait for an answer.
 
-Not documented yet.
+FEA_NO_GUI counts as set when it holds any non-empty value (`viewing.native_gmsh.gui_disabled`).
+
+| step | what it needs | with FEA_NO_GUI set, or without a terminal | way without a person | source |
+|---|---|---|---|---|
+| bare `fea` | a person who answers the questions of the interactive menu | Not documented yet | the commands of section 2 (the menu says it prints every command it runs) | `cli.main`, `cli.interactive` |
+| `fea new <n>` without `--step` | the native file picker for the STEP file | refused before anything is created, exit 2 | `fea new <n> --step PATH`; the refusal text names a second way: copy the STEP file into the project's geometry folder | `cli.step_picker_refusal`, `cli.main` |
+| `fea tag <project> --run R` (the click route) | clicks on faces and edges in a Gmsh window, from a terminal | the row `tag --run` of section 2 | give the tags as entity numbers in the key `tags` of the `setup --config` file ("so a first run needs no window"), with the numbers of `fea tag <project> --list` | `cli.USAGE`, `tagging.setup_config._check_tag_setting` |
+| `fea setup <project> [run]` without `--config` | answers to its questions; by the module docstring of the source it also opens a Gmsh window | Not documented yet | `fea setup <project> <run> --config FILE.json` (section 3) | `tagging.setup_config.write_run_from_config_file`, `cli.USAGE` |
+| `fea run ... --accept-resource-risk REASON` | the user's decision: every stop text ends "The choice is the user's.", and the code calls the printed override "the command a USER types" | the flag opens nothing | without the user's word, the other option of the same stop text: a coarser mesh or a smaller model (section 7, row 1) | `core.resource_policy.stop_message`, `core.resource_policy.override_command` |
+| `fea view`, `fea open-report` | a window or the browser: the column `window` of section 2 | the same column | the HTML report is written by `fea run` without a browser (section 1, step 9) | `run.run` |
 
 ## 9. Feature entries
 
