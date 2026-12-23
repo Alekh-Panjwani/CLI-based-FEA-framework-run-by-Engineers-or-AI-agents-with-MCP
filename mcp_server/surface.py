@@ -150,9 +150,8 @@ numbers are those of cli.py at commit 11f3d2b.
     window, delete or rename, every route and every reason. The exempt items, the never-a-tool
     words and routes and the spellings are ARGUMENTS of check_commands, written as literals in
     the gate test; the reasons are texts of coverage.json.
-  - A route is a hand-kept label: the gate does not read which words a tool's argv sends, so the
-    leaf that gives `view`, `new`, `setup` or `untag` a tool shows by its own test that its argv
-    stays off the named route.
+  - A route is a hand-kept label: the leaf that gives `view`, `new`, `setup` or `untag` a tool
+    shows by its own test that its argv stays off the named route.
 
 ACCEPTED limits of the option reader and of its check, each a deliberate non-action. Line numbers
 are those of commit e29799c.
