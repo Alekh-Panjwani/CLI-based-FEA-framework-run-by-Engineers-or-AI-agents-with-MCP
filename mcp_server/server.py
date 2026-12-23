@@ -32,9 +32,14 @@ from mcp.server.stdio import stdio_server
 from mcp_server import envelope, tools
 
 SERVER_NAME = "fea-pipeline"
-# Pipeline calls in flight at a time. 1 on grounds of machine safety: each call is a child process
-# that may load Gmsh and a STEP file, and its memory was not measured. A higher value is a later
-# decision that needs that measurement.
+# Pipeline calls in flight at a time PER SERVER PROCESS (the limiter is one object of one server;
+# every host that starts its own server over stdio has its own: N servers, N calls). 1 on grounds
+# of machine safety: each call is a child process that may load Gmsh and a STEP file. A higher
+# value is a later decision that needs a measurement of that memory on the largest geometry.
+# A call that is CANCELLED IN FLIGHT keeps its slot: the worker thread is waited for (anyio's
+# to_thread.run_sync does not abandon it), so the next call waits until that call's child ends or
+# its time limit of the coverage file passes (120 s for each of the six read-only commands), with
+# no word to the client meanwhile. A call cancelled while it still waits for the slot starts nothing.
 CALLS_AT_A_TIME = 1
 
 
@@ -88,8 +93,10 @@ class FeaServer(FastMCP):
 
     async def call_tool(self, name: str, arguments):
         """A pipeline tool: the arguments go to tools.call as the client sent them, in a worker
-        thread (the call blocks until the command ends), one call at a time; a call that is
-        cancelled still waits for its command. Every other name: FastMCP's own call."""
+        thread (the call blocks until the command ends), one call at a time per server process; a
+        call that is cancelled in flight still waits for its command and keeps its slot until the
+        command ends or its time limit passes (CALLS_AT_A_TIME). Every other name: FastMCP's own
+        call."""
         if name not in self.fea_tools:
             return await super().call_tool(name, arguments)
         if any(tool.name == name for tool in await super().list_tools()):

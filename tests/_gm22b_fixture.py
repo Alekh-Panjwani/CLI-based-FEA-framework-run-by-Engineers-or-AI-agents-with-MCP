@@ -86,8 +86,9 @@ def build(tmp, solve: bool = True) -> dict:
 
 
 def manifest(projects: Path) -> dict:
-    """The walk of a projects folder: every entry (hidden files and __pycache__ included) with its
-    relative path, size, sha256 and mtime_ns (a folder: its mtime_ns; a link: its target)."""
+    """The walk of a folder (the rows hand over the WHOLE workspace folder, not only its projects
+    folder): every entry (hidden files and __pycache__ included) with its relative path, size,
+    sha256 and mtime_ns (a folder: its mtime_ns; a link: its target)."""
     entries = {}
     for folder, dirs, files in os.walk(projects):
         for name in dirs + files:
@@ -105,12 +106,14 @@ def manifest(projects: Path) -> dict:
 
 
 class StdioSession:
-    """One real `python -m mcp_server` process and one SDK client session, kept open by a thread
-    that owns its event loop; call() and list_tools() are plain blocking calls. The server's
-    stderr is appended to the file errlog_path (the caller's scratch folder)."""
+    """One real `python -m mcp_server` process (or `python <args>`: a launcher of the test's own)
+    and one SDK client session, kept open by a thread that owns its event loop; call() and
+    list_tools() are plain blocking calls. The server's stderr is appended to the file errlog_path
+    (the caller's scratch folder)."""
 
-    def __init__(self, workspace: Path, errlog_path: Path, cwd: Path = ROOT):
+    def __init__(self, workspace: Path, errlog_path: Path, cwd: Path = ROOT, args=("-m", "mcp_server")):
         self.workspace, self.cwd = Path(workspace), Path(cwd)
+        self.args = list(args)
         self.errlog_path = Path(errlog_path)
         self.errlog = open(self.errlog_path, "a", encoding="utf-8")
         self.loop = asyncio.new_event_loop()
@@ -131,7 +134,7 @@ class StdioSession:
     async def _hold(self):
         self.stop = asyncio.Event()
         env = dict(os.environ, FEA_WORKSPACE=str(self.workspace), FEA_NO_GUI="1")
-        params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"], cwd=str(self.cwd), env=env)
+        params = StdioServerParameters(command=sys.executable, args=self.args, cwd=str(self.cwd), env=env)
         try:
             async with stdio_client(params, errlog=self.errlog) as (read, write):
                 async with ClientSession(read, write) as session:

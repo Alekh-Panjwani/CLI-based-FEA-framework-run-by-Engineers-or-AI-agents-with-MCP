@@ -7,9 +7,11 @@ DoorStdio (the same rows through a real `python -m mcp_server` stdio session, do
 per row, named test_<row id in lower case> (a row with two inputs: _a, _b). The rows both doors
 run are written once, in _Rows.
 
-On EVERY call of a row: the walk of the workspace's projects folder is equal before and after
-(manifest), and the protocol result has ONE text block that parses to the structured content, the
-eight envelope keys, and isError true exactly when the status is not "ok" (row T5).
+On EVERY call of a row S, F, K and O: the walk of the WHOLE workspace folder is equal before and
+after (manifest), and the protocol result has ONE text block that a STRICT JSON reader parses to
+the structured content, the eight envelope keys, and isError true exactly when the status is not
+"ok" (row T5). Rows N1-N4 (an answer that is not finite) run with run_command replaced by the
+stand-in of tests/_gm22b_notfinite.py, at door (ii) inside a real stdio server.
 
 Run with:
     python -m unittest tests.test_mcp_tools_gm22b -v
@@ -33,6 +35,7 @@ from unittest import mock
 from mcp_server import coverage, envelope, runner, tools
 from mcp_server.server import build_server
 from tests import _gm22b_fixture as fixture
+from tests import _gm22b_notfinite as notfinite
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seconds before a test gives up
@@ -103,10 +106,18 @@ def _two_slots(commands):
     commands["summary"]["tool"] = "list_projects"
 
 
+def _moved_onto_run(commands):
+    """ONE fault: the DESCRIBED tool list_projects stands on the writing command `run` and the
+    slot of `list` is null. Every description still has a slot and no name stands twice, so only
+    the `writes` check can refuse this table."""
+    commands["run"]["tool"] = "list_projects"
+    commands["list"]["tool"] = None
+
+
 # Row T3: fault id -> (the edit of the commands of a copy of the shipped coverage file, the words
 # the sentence of the fault must hold).
 TABLE_FAULTS = {
-    "a": (_slot("run", "run_analysis"), ("writes", "'run'", "'run_analysis'")),
+    "a": (_moved_onto_run, ("writes", "'run'", "'list_projects'")),
     "b": (_slot("list", "all_projects"), ("no description", "'all_projects'")),
     "c": (_slot("list", None), ("'list_projects'", "tool slot")),
     "d": (_two_slots, ("two slots", "'list_projects'", "'summary'")),
@@ -118,6 +129,14 @@ def faulty_document(edit) -> str:
     document = json.loads(coverage.default_file().read_text(encoding="utf-8"))
     edit(document["runner"]["commands"])
     return json.dumps(document, indent=1)
+
+
+def strict_json(text: str):
+    """The object of a text read as STRICT JSON: the words NaN, Infinity and -Infinity, which
+    Python's reader accepts by default, raise a ValueError here."""
+    def not_strict(word):
+        raise ValueError(f"not strict JSON: the constant {word}")
+    return json.loads(text, parse_constant=not_strict)
 
 
 def info_of(result) -> dict:
@@ -229,6 +248,7 @@ class ToolTable(_Checks):
         with self.assertRaises(tools.ToolTableError) as raised:
             tools.tool_table(coverage_file=table_file)
         sentence = str(raised.exception)
+        self.assertIn("writes", sentence)
         done = subprocess.run([sys.executable, "-m", "mcp_server"], cwd=str(copy), stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=LIMIT, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         self.assertNotEqual(done.returncode, 0)
@@ -237,6 +257,39 @@ class ToolTable(_Checks):
         self.assertTrue(lines, "nothing on stderr")
         self.assertIn(sentence, lines[-1])
         self.assertIn("ToolTableError", lines[-1])
+
+    def test_t10(self):
+        """A server that STARTED on a good table (a copy); the copy is THEN edited to the fault of
+        T3 (a): every pipeline tool is answered refused with data.reason, no process is started,
+        and the listing stays the one of the start."""
+        path = FX.scratch / "coverage_t10.json"
+        shutil.copyfile(coverage.default_file(), path)
+        server = build_server(coverage_file=path)
+
+        def send(name, arguments):
+            with mock.patch.dict(os.environ, {"FEA_WORKSPACE": str(FX.workspace)}), launch_spy() as launches:
+                result = asyncio.run(asyncio.wait_for(server.call_tool(name, arguments), fixture.CALL_LIMIT))
+            return result, launches
+
+        result, launches = send("list_projects", {})
+        self.assertEqual(result.structuredContent["status"], "ok", result.structuredContent)
+        self.assertEqual(len(launches), 1)
+        edit, _ = TABLE_FAULTS["a"]
+        path.write_text(faulty_document(edit), encoding="utf-8")
+        calls = (("list_projects", {}),
+                 ("list_geometry", {"project": "mbeam"}),
+                 ("find_entity", {"project": "mbeam", "dim": "face", "criteria": {"normal": [1, 0, 0]}}),
+                 ("presolve_check", {"project": "mbeam", "run": "rt"}),
+                 ("run_summary", {"project": "mbeam", "run": "rt"}),
+                 ("reaction", {"project": "mbeam", "run": "rt", "tag": "FIXED_END"}))
+        self.assertEqual([name for name, _ in calls], SIX)
+        for name, arguments in calls:
+            with self.subTest(tool=name):
+                result, launches = send(name, arguments)
+                self.assertEqual(launches, [])
+                self.assert_refused_envelope(result.structuredContent, ("writes",), setup="ToolTableError")
+                self.assertIs(result.isError, True)
+        self.assertEqual([tool.name for tool in asyncio.run(server.list_tools())], LISTED)
 
     def slow_server(self, seconds: float):
         """(server, state): run_command is replaced by a function that waits and counts."""
@@ -375,11 +428,11 @@ class _Rows(_Checks):
 
     def tool(self, name, arguments, empty=False):
         """(envelope, launches) of one call, with the manifest and the result form checked."""
-        projects = (FX.empty if empty else FX.workspace) / "projects"
-        before = fixture.manifest(projects)
+        workspace = FX.empty if empty else FX.workspace      # the WHOLE folder, not only projects/
+        before = fixture.manifest(workspace)
         result, launches = self.send(name, arguments, empty)
-        after = fixture.manifest(projects)
-        self.assertEqual(before, after, f"{name}: the projects folder changed")
+        after = fixture.manifest(workspace)
+        self.assertEqual(before, after, f"{name}: the workspace folder changed")
         return self.whole(result), launches
 
     def whole(self, result) -> dict:
@@ -387,7 +440,11 @@ class _Rows(_Checks):
         self.assertEqual(len(result.content), 1)
         self.assertEqual(result.content[0].type, "text")
         answer = result.structuredContent
-        self.assertEqual(json.loads(result.content[0].text), answer)
+        try:
+            read = strict_json(result.content[0].text)
+        except ValueError as error:
+            self.fail(f"the text block is not strict JSON: {error}")
+        self.assertEqual(read, answer)
         self.check_shape(answer)
         self.assertIs(result.isError, answer["status"] != "ok")
         return answer
@@ -569,6 +626,98 @@ class _Rows(_Checks):
         data = self.failed("list_projects", {}, empty=True)
         self.assertEqual(data["status"], "no_projects")
 
+    # ---- rows O: a tool WITHOUT its optional argument, a real process ----
+    def test_o1(self):
+        data = self.delivered("list_geometry", {"project": "mbeam"})
+        self.assertEqual(len(data["faces"]), 6)
+        self.assertIn("edges", data)
+        self.assertIsNone(data["edges"])
+
+    def test_o2(self):
+        data = self.failed("run_summary", {"project": "zeta"})
+        self.assertEqual(data["status"], "no_summary")
+        self.assertEqual(data["run"], "z1")
+
+    def test_o3(self):
+        data = self.failed("run_summary", {"project": "mbeam"})
+        self.assertEqual(data["status"], "ambiguous_run")
+        self.assertEqual(len(data["runs"]), 5)
+        self.assertEqual(set(data["runs"]), set(fixture.RUNS))
+
+    def reaction_without_about(self, run):
+        """Statics about the point p the answer itself names: the reaction (0, +200, 0) N acts at
+        the centroid c = (0, 10, 10) with the moment (0, 0, 80,000) N mm about c, so about p it is
+        (-200 x (10 - pz), 0, 80,000 - 200 x px)."""
+        data = self.delivered("reaction", {"project": "mbeam", "run": run, "tag": "FIXED_END"})
+        self.assertEqual(len(data["force"]), 3)
+        for got, wanted in zip(data["force"], (0, 200, 0)):
+            self.assertLessEqual(abs(got - wanted), 0.2, data["force"])
+        point = data["reference_point"]
+        self.assertEqual(len(point), 3)
+        for value in point:
+            self.assertIn(type(value), (int, float), point)
+        px, _, pz = point
+        expected = (-200.0 * (10.0 - pz), 0.0, 80000.0 - 200.0 * px)
+        self.assertEqual(len(data["moment"]), 3)
+        for got, wanted in zip(data["moment"], expected):
+            self.assertLessEqual(abs(got - wanted), 80, (data["moment"], expected))
+
+    def test_o4_a(self):
+        self.reaction_without_about("rt")
+
+    def test_o4_b(self):
+        self.reaction_without_about("rh")
+
+    # ---- rows N: an answer that is not finite is not passed on (run_command = the stand-in) ----
+    def not_finite_row(self, name, arguments):
+        """The assertions stand in THIS order, so that a server that passes the answer on gives a
+        failed assertion (on the status), never an error of the test."""
+        try:
+            result = self.send_stand_in(name, arguments)
+        except Exception as error:      # noqa: BLE001  (a raise out of the door is a red row)
+            self.fail(f"{name}: the call returned no answer: {error!r}")
+        self.assertIsNotNone(result)
+        answer = result.structuredContent
+        self.assertIsInstance(answer, dict, result)
+        self.assertEqual(answer.get("status"), "error", answer)
+        self.assertIs(answer.get("ok"), False)
+        self.assertEqual(answer.get("exit_code"), 0)
+        self.assertEqual(answer.get("data"), {})
+        self.assertEqual(answer.get("paths"), {})
+        self.assertIn("not finite", answer.get("summary"))
+        self.assertIs(result.isError, True)
+        self.assertEqual(len(result.content), 1)
+        self.assertEqual(result.content[0].type, "text")
+        try:
+            read = strict_json(result.content[0].text)
+        except ValueError as error:
+            self.fail(f"{name}: the text block is not strict JSON: {error}")
+        self.assertEqual(read, answer)
+        self.assertEqual(tuple(answer), envelope.KEYS)
+        self.assertIn(name, answer["summary"])
+        self.assertEqual(answer["stdout_tail"], notfinite.TAIL)
+        self.assertEqual(answer["next"], tools.NEXT_NOT_PASSED_ON)
+        self.assertIn("not passed on", answer["next"])
+
+    def test_n1(self):
+        self.not_finite_row("list_projects", {})
+
+    def test_n2(self):
+        self.not_finite_row("list_geometry", {"project": "mbeam"})
+
+    def test_n3(self):
+        self.not_finite_row("run_summary", {"project": "mbeam"})
+
+    def test_n4(self):
+        """A finite envelope is returned unchanged."""
+        result = self.send_stand_in("presolve_check", {"project": "mbeam", "run": "rt"})
+        answer = self.whole(result)
+        self.assertEqual(answer, notfinite.run_command("presolve-check"))
+        self.assertEqual((answer["status"], answer["exit_code"]), ("ok", 0))
+        self.assertEqual(answer["data"]["outer"], {"inner": 1.5, "beside": 1.5})
+        self.assertEqual(answer["paths"], notfinite.PATHS)
+        self.assertEqual(answer["next"], envelope.NEXT["ok"])
+
     # ---- rows T (the ones both doors run) ----
     def test_t1(self):
         listed = self.listing()
@@ -607,7 +756,8 @@ class _Rows(_Checks):
         self.refused("list_geometry", {"project": "nosuch"}, "'nosuch'")
 
     def test_f4_a(self):
-        self.refused("find_entity", {"project": "mbeam", "dim": "volume", "criteria": {"size_min": 1}}, "'dim'")
+        self.refused("find_entity", {"project": "mbeam", "dim": "volume", "criteria": {"size_min": 1}},
+                     "'dim'", "must be one of")
 
     def test_f4_b(self):
         self.refused("find_entity", {"project": "mbeam", "dim": "face", "criteria": {"normal": [[1, 0, 0]]}},
@@ -626,10 +776,11 @@ class _Rows(_Checks):
         self.refused("run_summary", {"project": "mbeam", "run": "rt/../rh"}, "'rt/../rh'")
 
     def test_f7_a(self):
-        self.refused("reaction", {"project": "mbeam", "run": "rt", "tag": "--about"}, "'tag'")
+        self.refused("reaction", {"project": "mbeam", "run": "rt", "tag": "--about"}, "'tag'", "tag name")
 
     def test_f7_b(self):
-        self.refused("reaction", {"project": "mbeam", "run": "rt", "tag": "FIXED_END", "about": [0, 10]}, "'about'")
+        self.refused("reaction", {"project": "mbeam", "run": "rt", "tag": "FIXED_END", "about": [0, 10]},
+                     "'about'", "three finite numbers")
 
     def test_f9(self):
         self.refused("list_geometry", {"project": "mbeam", "list_edges": "true"}, "'list_edges'", "true or false")
@@ -670,6 +821,11 @@ class DoorInProcess(_Rows):
     def server_stderr(self) -> str:
         return ""
 
+    def send_stand_in(self, name, arguments):
+        as_sent = json.loads(json.dumps(arguments))
+        with mock.patch.object(runner, "run_command", notfinite.run_command):
+            return asyncio.run(asyncio.wait_for(self.server.call_tool(name, as_sent), fixture.CALL_LIMIT))
+
     def test_f13_a(self):
         with launch_spy() as launches:
             answer = tools.call("list_projects", ["mbeam"])
@@ -693,6 +849,13 @@ class DoorStdio(_Rows):
     def setUpClass(cls):
         cls.session = fixture.StdioSession(FX.workspace, FX.scratch / "door_stdio_stderr.txt")
         cls.addClassCleanup(cls.session.close)
+        # rows N: a real stdio server in which run_command is the stand-in (the test's own launcher)
+        cls.stand_in = fixture.StdioSession(FX.workspace, FX.scratch / "door_stdio_stand_in_stderr.txt",
+                                            args=("-c", notfinite.LAUNCHER.format(root=str(ROOT))))
+        cls.addClassCleanup(cls.stand_in.close)
+
+    def send_stand_in(self, name, arguments):
+        return self.stand_in.call(name, arguments)
 
     def send(self, name, arguments, empty):
         if not empty:

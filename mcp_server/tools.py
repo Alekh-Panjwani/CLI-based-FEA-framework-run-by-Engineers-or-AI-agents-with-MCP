@@ -17,21 +17,43 @@ A coverage file that cannot be used at all stays the loader's own coverage.Cover
 one stops the server at its start (server.build_server), and a call made after a later edit of
 the file is answered with the envelope "refused" (no process is started). Nothing is skipped.
 
+The ANSWER is strict JSON or it is an error (call, the ONE place of this check): an envelope that
+holds a NaN, +Infinity or -Infinity anywhere is not passed on. The client gets status "error" with
+the same exit code, data {} and paths {} instead; no value is rewritten (no NaN made null or text).
+
 Standard library only at import time (no SDK, no pipeline module); importing this module prints
 nothing.
 """
+import json
+
 from mcp_server import coverage, envelope, runner
 
 # The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction")
 
+# `next` of an answer that was not passed on because it is not strict JSON (call).
+NEXT_NOT_PASSED_ON = (
+    "The command's answer was not passed on: it holds a value that is not finite (NaN or Infinity), "
+    "which strict JSON cannot carry. Do not use a result of it. data and paths are empty on purpose; "
+    "exit_code is still the code the process ended with.")
+
 _ENVELOPE = (
     " The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, "
-    "next. status is 'ok' (the command delivered: data holds its JSON body), 'error' (the command ran "
-    "and did not deliver: read data.status, summary and stdout_tail) or 'refused' (the request was "
-    "refused before anything ran: summary names the argument to correct). Read-only: it changes no "
-    "file. An argument name that is not listed is refused, never ignored, and each value must have "
+    "next. status is 'ok' (the command delivered: data holds its JSON body), 'error' or 'refused'. "
+    "'error': the command did not deliver. exit_code is the return code of its process when one was "
+    "read (read data.status, summary and stdout_tail for the reason); it is null when the process "
+    "could not be started, ran into its time limit or the wait for it failed. An answer that holds a "
+    "value that is not finite (NaN, Infinity) is not passed on: 'error' with data {} and the "
+    "process's exit_code. 'refused': no process was started. With data {} the request is at fault "
+    "and summary names what to correct; when data.reason is set the server's own set-up is at fault "
+    "and the client has nothing to correct. Read-only: the tool changes no file in the workspace "
+    "folder. An argument name that is not listed is refused, never ignored, and each value must have "
     "its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.")
+
+# The name check of a run (mcp_server.names_guard.run_folder), said once for the tools that take one.
+_RUN_WORD = (
+    " A run is named by its exact name; the form \"<run>/<study child>\" passes the name check when "
+    "that study child exists under the run.")
 
 DESCRIPTIONS = {
     "list_projects": (
@@ -64,21 +86,22 @@ DESCRIPTIONS = {
         "data.failed_checks lists each failed check), CONFIG_LOAD_ERROR or INTERNAL_ERROR (both status "
         "'error'). Passed "
         "means only that the configuration passed: mesh, tags, element types and solver are NOT "
-        "checked." + _ENVELOPE),
+        "checked." + _RUN_WORD + _ENVELOPE),
     "run_summary": (
         "Read the summary text of a run that was solved (command `fea summary <project> [run] "
         "--json`). Arguments: project, run (optional only when the project has exactly one run). "
         "data.summary_text is the run_summary.txt file verbatim, data.summary_path its path. Read "
         "the Status line inside the text before calling a result trusted. A run with no summary is "
-        "status 'error' with data.status 'no_summary'." + _ENVELOPE),
+        "status 'error' with data.status 'no_summary'." + _RUN_WORD + _ENVELOPE),
     "reaction": (
         "Sum the support reaction of one constrained tag of a solved linear static run (command "
         "`fea reaction <project> <run> <tag> [--about=x,y,z] --json`). Arguments: project, run, tag "
         "(a tag name that holds a constraint), about ([x, y, z] in mm, optional: the point the "
-        "moment is taken about). data.force [N], data.force_magnitude, data.moment [N mm], "
+        "moment is taken about; without it the command uses the point the answer names in "
+        "data.reference_point). data.force [N], data.force_magnitude, data.moment [N mm], "
         "data.reference_point, data.node_count, data.nodes_in_set. A tag that carries a load, a run "
         "with no results and the other cases the probe does not answer are status 'error' with "
-        "data.status 'refused' and data.reason the reason word." + _ENVELOPE),
+        "data.status 'refused' and data.reason the reason word." + _RUN_WORD + _ENVELOPE),
 }
 
 # Parameter type of the coverage table -> its JSON schema.
@@ -170,6 +193,11 @@ def call(tool, arguments, coverage_file=None) -> dict:
     Only the command and the arguments go to runner.run_command: the time limit, the pipeline
     folder, the interpreter and the environment are never taken from a client. The call BLOCKS
     until the command ends: call it from a worker thread, never from the protocol loop.
+
+    The envelope the runner returns is written ONCE as strict JSON (allow_nan off). When that
+    fails for a value that is not finite, the answer is NOT passed on: the caller gets "error"
+    with the same exit code, data {} and paths {}, the stdout_tail as it was, and a `next` that
+    says so. A finite envelope is returned as the runner gave it.
     """
     try:
         table = tool_table(coverage_file)
@@ -180,4 +208,13 @@ def call(tool, arguments, coverage_file=None) -> dict:
     if type(arguments) is not dict:
         return envelope.refused(f"{tool}: the arguments must be a JSON object of named values, "
                                 f"not a {type(arguments).__name__}")
-    return runner.run_command(table[tool]["command"], arguments, coverage_file=coverage_file)
+    answer = runner.run_command(table[tool]["command"], arguments, coverage_file=coverage_file)
+    try:
+        json.dumps(answer, allow_nan=False)
+    except ValueError as error:
+        return envelope.build(
+            envelope.ERROR, answer["exit_code"],
+            f"{tool}: the command's answer holds a value that is not finite (NaN or Infinity) and "
+            f"was not passed on ({error})",
+            {}, {}, answer["stdout_tail"], NEXT_NOT_PASSED_ON)
+    return answer
