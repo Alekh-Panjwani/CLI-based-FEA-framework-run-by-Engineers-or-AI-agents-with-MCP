@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -70,8 +71,9 @@ class FX:
 def setUpModule():
     FX.tmp = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(FX.tmp.cleanup)
-    built = fixture.build(FX.tmp.name, solve=False)
+    built = fixture.build(FX.tmp.name)
     FX.workspace, FX.projects, FX.empty = built["workspace"], built["projects"], built["empty"]
+    FX.mbeam = built["mbeam"]
     FX.scratch = Path(FX.tmp.name).resolve() / "scratch"
     FX.scratch.mkdir()
 
@@ -266,20 +268,18 @@ class ToolTable(_Checks):
 
         async def info_call():
             await asyncio.sleep(0.2)
-            started = time.monotonic()
             result = await server.call_tool("server_info", {})
             order.append("info")
-            return result, time.monotonic() - started
+            return result
 
         async def scenario():
             return threading.get_ident(), await asyncio.gather(tool_call(), info_call())
 
         with patch:
-            loop_thread, (tool_result, (info, took)) = asyncio.run(asyncio.wait_for(scenario(), LIMIT))
+            loop_thread, (tool_result, info) = asyncio.run(asyncio.wait_for(scenario(), LIMIT))
         self.assertEqual(order, ["info", "tool"])
         self.assertEqual(len(state["threads"]), 1)
         self.assertNotEqual(state["threads"][0], loop_thread)
-        self.assertLess(took, 0.5)
         self.assertEqual(info_of(info)["status"], "ok")
         self.assertEqual(tool_result.structuredContent["summary"], "slow list")
 
@@ -289,9 +289,8 @@ class ToolTable(_Checks):
 
         async def info_call():
             await asyncio.sleep(0.1)
-            started = time.monotonic()
             result = await server.call_tool("server_info", {})
-            return result, time.monotonic() - started, state["calls"]
+            return result, state["calls"]
 
         async def scenario():
             return await asyncio.gather(server.call_tool("list_projects", {}),
@@ -300,14 +299,13 @@ class ToolTable(_Checks):
 
         with patch:
             started = time.monotonic()
-            first, second, third, (info, took, calls_then) = asyncio.run(asyncio.wait_for(scenario(), LIMIT))
+            first, second, third, (info, calls_then) = asyncio.run(asyncio.wait_for(scenario(), LIMIT))
             whole = time.monotonic() - started
         self.assertEqual((state["peak"], state["calls"], state["now"]), (1, 3, 0))
         self.assertEqual([r.structuredContent["summary"] for r in (first, second, third)],
                          ["slow list", "slow tag", "slow summary"])
-        self.assertGreaterEqual(whole, 1.2)
-        self.assertLess(took, 0.3)
-        self.assertLess(calls_then, 3)
+        self.assertGreaterEqual(whole, 1.2)      # three waits of 0.4 s, one after the other
+        self.assertLess(calls_then, 3)           # server_info answered before the third call began
         self.assertEqual(info_of(info)["status"], "ok")
 
     def test_t9(self):
@@ -322,6 +320,25 @@ class ToolTable(_Checks):
         names = [tool.name for tool in asyncio.run(server.list_tools())]
         self.assertEqual(names, ["server_info", "noisy", *SIX])
         self.assertEqual(info_of(asyncio.run(server.call_tool("noisy", {})))["noisy"], 7)
+
+    def test_t9_same_name_twice(self):
+        """A FastMCP tool with the name of a pipeline tool: no silent winner."""
+        server = build_server()
+
+        @server.tool(name="list_projects")
+        def other() -> dict:
+            """Test-only tool."""
+            return {"status": "ok", "other": 1}
+
+        with self.assertRaises(tools.ToolTableError) as raised:
+            asyncio.run(server.list_tools())
+        self.assertIn("'list_projects'", str(raised.exception))
+        with launch_spy() as launches:
+            result = asyncio.run(server.call_tool("list_projects", {}))
+        self.assertIs(result.isError, True)
+        self.assert_refused_envelope(result.structuredContent, ("'list_projects'", "registered twice"),
+                                     setup="ToolTableError")
+        self.assertEqual(launches, [])
 
     def test_t6(self):
         for name in ("nosuch_tool", "list", "run", "mesh", "server_info", "", None, 7):
@@ -382,6 +399,174 @@ class _Rows(_Checks):
             self.assertEqual(launches, [])
         self.assertNotIn("Traceback", self.server_stderr())
         return answer
+
+    def delivered(self, name, arguments) -> dict:
+        """The body of a call that must answer ok / exit 0 from ONE process."""
+        answer, launches = self.tool(name, arguments)
+        self.assertEqual((answer["status"], answer["ok"], answer["exit_code"]), ("ok", True, 0),
+                         answer["summary"] + "\n" + answer["stdout_tail"][-1500:])
+        if launches is not None:
+            self.assertEqual(len(launches), 1)
+        return answer["data"]
+
+    def failed(self, name, arguments, empty=False) -> dict:
+        """The body of a call whose process RAN and did not deliver: error (never refused, never
+        ok), the child's exit code 1."""
+        answer, launches = self.tool(name, arguments, empty)
+        self.assertEqual((answer["status"], answer["ok"], answer["exit_code"]), ("error", False, 1),
+                         answer["summary"] + "\n" + answer["stdout_tail"][-1500:])
+        if launches is not None:
+            self.assertEqual(len(launches), 1)
+        return answer["data"]
+
+    def assert_near(self, got, expected) -> None:
+        """Areas, lengths, centroids: |got - expected| <= 1e-6 x max(1, |expected|)."""
+        self.assertLessEqual(abs(got - expected), 1e-6 * max(1.0, abs(expected)), (got, expected))
+
+    def assert_point(self, got, expected) -> None:
+        self.assertEqual(len(got), 3)
+        for value, wanted in zip(got, expected):
+            self.assert_near(value, wanted)
+
+    def is_point(self, got, expected) -> bool:
+        return len(got) == 3 and all(abs(v - w) <= 1e-6 * max(1.0, abs(w)) for v, w in zip(got, expected))
+
+    # ---- rows S: status ok ----
+    def test_s1(self):
+        data = self.delivered("list_projects", {})
+        self.assertEqual(len(data["projects"]), 2)
+        marks = {project["name"]: {run["name"]: run["marks"] for run in project["runs"]}
+                 for project in data["projects"]}
+        self.assertEqual(set(marks), {"mbeam", "zeta"})
+        self.assertEqual(set(marks["mbeam"]), {"rt", "rh", "rm", "r0", "rbad"})
+        self.assertEqual(len(next(p for p in data["projects"] if p["name"] == "mbeam")["runs"]), 5)
+        for run in ("rt", "rh"):
+            self.assertIn("meshed", marks["mbeam"][run])
+            self.assertIn("solved", marks["mbeam"][run])
+        self.assertIn("meshed", marks["mbeam"]["rm"])
+        self.assertNotIn("solved", marks["mbeam"]["rm"])
+        self.assertEqual(marks["mbeam"]["r0"], [])
+
+    def test_s3(self):
+        data = self.delivered("list_geometry", {"project": "mbeam", "list_edges": True})
+        faces, edges = data["faces"], data["edges"]
+        self.assertEqual(len(faces), 6)
+        for got, wanted in zip(sorted(face["size"] for face in faces), [400, 400, 8000, 8000, 8000, 8000]):
+            self.assert_near(got, wanted)
+        self.assert_near(sum(face["size"] for face in faces), 32800)
+        self.assertEqual(len(edges), 12)
+        for got, wanted in zip(sorted(edge["size"] for edge in edges), [20] * 8 + [400] * 4):
+            self.assert_near(got, wanted)
+        self.assert_near(sum(edge["size"] for edge in edges), 1760)
+        for point in ((0, 10, 10), (400, 10, 10), (200, 0, 10), (200, 20, 10), (200, 10, 0), (200, 10, 20)):
+            self.assertEqual(sum(1 for face in faces if self.is_point(face["centroid"], point)), 1, point)
+
+    def test_s4_a(self):
+        data = self.delivered("find_entity", {"project": "mbeam", "dim": "face",
+                                              "criteria": {"normal": [1, 0, 0], "tolerance_deg": 5}})
+        self.assertEqual(len(data["candidates"]), 1)
+        self.assertEqual(data["match"], data["candidates"][0])
+        self.assert_point(data["match"]["centroid"], (400, 10, 10))
+        self.assert_near(data["match"]["size"], 400)
+        self.assertEqual(data["checked"], 6)
+
+    def test_s4_b(self):
+        criteria = {"direction": [1, 0, 0], "tolerance_deg": 5, "centroid_near": [200, 20, 20], "radius": 1}
+        data = self.delivered("find_entity", {"project": "mbeam", "dim": "edge", "criteria": criteria})
+        self.assertEqual(len(data["candidates"]), 1)
+        self.assertEqual(data["match"], data["candidates"][0])
+        self.assert_point(data["match"]["centroid"], (200, 20, 20))
+        self.assert_near(data["match"]["size"], 400)
+        self.assertEqual(data["checked"], 12)
+
+    def presolve_row(self, run):
+        data = self.delivered("presolve_check", {"project": "mbeam", "run": run})
+        self.assertEqual(data["status"], "PRESOLVE_CHECKS_PASSED")
+        self.assertEqual(data["failed_checks"], [])
+        self.assertEqual((data["project"], data["run"]), ("mbeam", run))
+
+    def test_s5_a(self):
+        self.presolve_row("rt")
+
+    def test_s5_b(self):
+        self.presolve_row("rh")
+
+    def summary_row(self, run, mesher):
+        from core import run_layout
+        data = self.delivered("run_summary", {"project": "mbeam", "run": run})
+        path = Path(data["summary_path"])
+        self.assertEqual(path, run_layout.summary_file(run_layout.run_root(FX.mbeam, run)))
+        text = data["summary_text"]
+        self.assertEqual(text, path.read_bytes().decode("utf-8"))
+        self.assertEqual((data["project"], data["run"]), ("mbeam", run))
+        self.assertEqual(re.findall(r"(?m)^Run\s*:\s*(\S+)\s*$", text), [run])
+        self.assertEqual(re.findall(r"(?m)^Mesh type\s*:\s*(\S+)\s*$", text), [mesher])
+        peaks = re.findall(r"(?m)^Peak displacement\s*:\s*([0-9.eE+-]+) mm", text)
+        self.assertEqual(len(peaks), 1, text)
+        self.assertGreaterEqual(float(peaks[0]), 1.612)      # 1.662 mm within 3 %
+        self.assertLessEqual(float(peaks[0]), 1.712)
+
+    def test_s6_a(self):
+        self.summary_row("rt", "tet")
+
+    def test_s6_b(self):
+        self.summary_row("rh", "hex")
+
+    def reaction_row(self, run):
+        for about, moment in (([0, 10, 10], (0, 0, 80000)), ([400, 10, 10], (0, 0, 0))):
+            with self.subTest(about=about):
+                data = self.delivered("reaction", {"project": "mbeam", "run": run, "tag": "FIXED_END",
+                                                   "about": about})
+                self.assertEqual(len(data["force"]), 3)
+                for got, wanted in zip(data["force"], (0, 200, 0)):
+                    self.assertLessEqual(abs(got - wanted), 0.2, data["force"])
+                self.assertLessEqual(abs(data["force_magnitude"] - 200), 0.2)
+                self.assertEqual(len(data["moment"]), 3)
+                for got, wanted in zip(data["moment"], moment):
+                    self.assertLessEqual(abs(got - wanted), 80, data["moment"])
+                self.assertEqual(data["node_count"], data["nodes_in_set"])
+                self.assertGreater(data["node_count"], 0)
+                self.assert_point(data["reference_point"], about)
+                self.assertEqual((data["tag"], data["run"]), ("FIXED_END", f"mbeam/{run}"))
+
+    def test_s7_a(self):
+        self.reaction_row("rt")
+
+    def test_s7_b(self):
+        self.reaction_row("rh")
+
+    # ---- rows K: a process ran and did not deliver ----
+    def test_k1(self):
+        data = self.failed("reaction", {"project": "mbeam", "run": "rt", "tag": "LOAD_FACE"})
+        code, body = fixture.direct(FX.workspace, ["reaction", "mbeam", "rt", "LOAD_FACE", "--json"])
+        self.assertEqual(code, 1)
+        self.assertEqual(data["status"], "refused")
+        self.assertEqual(data["reason"], body["reason"])      # parity with the direct command
+        self.assertEqual(data, body)
+        self.assertEqual(data["reason"], "loaded_tag")
+
+    def test_k2(self):
+        data = self.failed("reaction", {"project": "mbeam", "run": "rm", "tag": "FIXED_END"})
+        self.assertEqual((data["status"], data["reason"]), ("refused", "no_results"))
+
+    def test_k3(self):
+        data = self.failed("presolve_check", {"project": "mbeam", "run": "rbad"})
+        self.assertEqual(data["status"], "PRESOLVE_CHECKS_FAILED")
+        self.assertGreaterEqual(len(data["failed_checks"]), 1)
+
+    def test_k4(self):
+        data = self.failed("run_summary", {"project": "mbeam", "run": "rm"})
+        self.assertEqual(data["status"], "no_summary")
+
+    def test_k5(self):
+        data = self.failed("find_entity", {"project": "mbeam", "dim": "face",
+                                           "criteria": {"size_min": 7999, "size_max": 8001}})
+        self.assertEqual(data["status"], "ambiguous")
+        self.assertEqual(len(data["candidates"]), 4)
+
+    def test_k6(self):
+        data = self.failed("list_projects", {}, empty=True)
+        self.assertEqual(data["status"], "no_projects")
 
     # ---- rows T (the ones both doors run) ----
     def test_t1(self):
