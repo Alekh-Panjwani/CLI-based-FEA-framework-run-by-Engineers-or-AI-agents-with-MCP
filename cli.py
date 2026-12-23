@@ -813,7 +813,7 @@ def materials_json(words: list[str]) -> tuple[dict, int]:
     printed as the bare word Infinity or NaN, which is not strict JSON; the tool door then answers
     error with data {} (its own strict write, mcp_server/tools.py). When the status is ok, a
     number given as a TEXT for youngs_modulus or poissons_ratio that passed the loader's range
-    check (the loader converts it with float() for that check only) is passed on as the text.
+    check (the loader converts it with float() for that check) is passed on as the text.
     Other cases: not listed.
     """
     try:
