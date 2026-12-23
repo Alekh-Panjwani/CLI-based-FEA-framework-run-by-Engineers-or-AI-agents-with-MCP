@@ -583,7 +583,7 @@ def status_json(words: list[str]) -> tuple[dict, int]:
                    "unknown_project": the project word names no project or several; message is the
                    text of resolve_project (a bare name, a unique prefix or a unique substring is
                    accepted, as resolve_project does it; of a path only its last part is read; the
-                   folder it points to is not). A word whose last part is empty (`.`, `/`, `./`)
+                   folder it points to is not). A word whose last part is empty
                    matches every project: `ok` for the project of a one-project workspace,
                    `unknown_project` with several.
                    "error": anything else that was raised while the body was built (an Exception or a
@@ -642,8 +642,8 @@ def status_json(words: list[str]) -> tuple[dict, int]:
     command line whose first word is `status`. stdout guard: while the body is built, sys.stdout is
     redirected to sys.stderr, so what Python code prints through sys.stdout (a `print` of an executed
     run_config.py) does not reach stdout. Text written straight to the process's output by other
-    means (file descriptor 1, a child process a configuration file starts) is NOT covered. A
-    KeyboardInterrupt is not caught: stdout is then no body. No JSON object is printed when the
+    means (file descriptor 1, a child process a configuration file starts) is NOT covered.
+    No JSON object is printed when the
     process ends before cli.main (FEA_WORKSPACE not absolute: its text on stderr, exit 1) or when
     _emit_json raises (a character the encoding of stdout cannot carry, such as an absolute path in
     mesh_reason: a traceback, exit 1). Other cases: not listed.
@@ -4345,8 +4345,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     if command == "status":
-        # `fea status <project> --json` (the one form): cli.main hands the body to _emit_json as ONE
-        # JSON object and returns the exit code, for every command line whose first word is `status`;
+        # `fea status <project> --json` (the one form):
         # it is answered here, above the lines that print "Which project?" and above
         # resolve_project's SystemExit text (schema and limits: status_json).
         body, code = status_json(rest)
