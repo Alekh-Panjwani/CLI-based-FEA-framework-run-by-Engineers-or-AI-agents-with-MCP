@@ -252,5 +252,90 @@
         "click": "It can start the native Gmsh application."
       }
     }
+  },
+  "manifest_parser_options": {
+    "run.py": {
+      "runner_id": "run",
+      "reasons": {
+        "--no-vtu": "No tool is built for `fea run` yet.",
+        "--verbose": "No tool is built for `fea run` yet.",
+        "--no-report": "No tool is built for `fea run` yet.",
+        "--accept-resource-risk": "It can make the resource check of a run pass a mesh that is above the node ceiling or whose memory estimate is above the budget."
+      }
+    },
+    "view.py": {
+      "command": "view",
+      "words": ["--geometry", "--tags", "--mesh", "--results", "--report", "--paraview", "--export-vtu",
+                "--quality", "--field", "--fields", "--scale", "--increment", "--no-undeformed", "--no-open",
+                "--screenshot", "--report-only"]
+    },
+    "tagging/pick.py": {
+      "runner_id": "tag",
+      "reasons": {
+        "--tag": "It can write the tag manifest of a run.",
+        "--tag-edge": "It can write the tag manifest of a run.",
+        "--run": "No tool parameter is built for this option yet."
+      }
+    },
+    "tagging/resolve.py": {
+      "runner_id": "tagging.resolve",
+      "reasons": {
+        "--tag": "It can write the tag manifest of a run.",
+        "--run": "No tool parameter is built for this option yet."
+      }
+    },
+    "tagging/setup_run.py": {
+      "command": "setup",
+      "words": ["--edit", "--verbose", "--config"]
+    },
+    "tagging/interactive.py": {
+      "runner_id": "tag",
+      "reasons": {
+        "--run": "The script of this parser can start the native Gmsh application."
+      }
+    },
+    "tools/mesh_cli.py": {
+      "runner_id": "mesh",
+      "reasons": {}
+    },
+    "tools/presolve_check.py": {
+      "runner_id": "presolve-check",
+      "reasons": {
+        "--project-error": "cli.py can add it itself."
+      }
+    },
+    "tools/reaction_probe.py": {
+      "runner_id": "reaction",
+      "reasons": {}
+    },
+    "tools/check_solver_determinism.py": {
+      "command": "check",
+      "words": ["--threads", "--trials", "--sweep", "--unpinned"]
+    },
+    "tools/convergence.py": {
+      "command": "converge",
+      "words": ["--sizes", "--force"]
+    },
+    "fixtures/make_le10_plate.py": {
+      "reason": "It can be started by hand as a script."
+    },
+    "fixtures/make_symmetric_plate.py": {
+      "reason": "It can be started by hand as a script."
+    },
+    "fixtures/make_test_beam.py": {
+      "reason": "It can be started by hand as a script."
+    },
+    "tools/hex_solve_benchmark.py": {
+      "reason": "It can be started by hand as a script."
+    },
+    "tools/hex_transfinite_proof.py": {
+      "reason": "It can be started by hand as a script."
+    },
+    "tools/make_plastic_ld_benchmark.py": {
+      "reason": "It can be started by hand as a script."
+    },
+    "tools/sweep_classifier.py": {
+      "reason": "fea run can start it as a child process with the STEP path as its only word."
+    }
   }
 }
