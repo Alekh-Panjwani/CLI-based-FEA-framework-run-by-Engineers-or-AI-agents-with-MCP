@@ -29,8 +29,9 @@ from tests import _project_builder as beam
 ROOT = Path(__file__).resolve().parent.parent
 LOAD = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -200.0, 0.0]}]
 RUNS = ("rt", "rh", "rm", "r0", "rbad")
-CALL_LIMIT = 300.0       # seconds one protocol call may take before the test gives up
-START_LIMIT = 60.0
+# PROVISIONAL (no measured basis; generous on purpose): seconds a test waits before it gives up.
+CALL_LIMIT = 300.0       # one protocol call
+START_LIMIT = 60.0       # the start of a server process, and its end
 
 
 class FixtureError(AssertionError):

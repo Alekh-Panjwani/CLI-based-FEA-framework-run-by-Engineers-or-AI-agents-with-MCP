@@ -30,7 +30,8 @@ _ENVELOPE = (
     "next. status is 'ok' (the command delivered: data holds its JSON body), 'error' (the command ran "
     "and did not deliver: read data.status, summary and stdout_tail) or 'refused' (the request was "
     "refused before anything ran: summary names the argument to correct). Read-only: it changes no "
-    "file. An argument name that is not listed is refused, never ignored.")
+    "file. An argument name that is not listed is refused, never ignored, and each value must have "
+    "its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.")
 
 DESCRIPTIONS = {
     "list_projects": (
@@ -52,14 +53,16 @@ DESCRIPTIONS = {
         "Arguments: project, dim ('face' or 'edge'), criteria (an object). Criteria keys for a face: "
         "normal [x, y, z] with tolerance_deg, size_min, size_max, centroid_near [x, y, z] with radius; "
         "for an edge: direction [x, y, z] with tolerance_deg, size_min, size_max, centroid_near with "
-        "radius. At most 2 levels of objects and lists. One match is status 'ok' (data.match, "
+        "radius. Every value is a number or a list of three numbers; a criteria nested deeper is "
+        "refused. One match is status 'ok' (data.match, "
         "data.candidates, data.checked); several is 'error' with data.status 'ambiguous' and all "
         "candidates listed; none is 'error' with data.status 'no_match'." + _ENVELOPE),
     "presolve_check": (
         "Run the pre-solve checks of one run's configuration without meshing or solving (command "
         "`fea presolve-check <project> <run> --json`). Arguments: project, run (both exact names). "
         "data.status is PRESOLVE_CHECKS_PASSED (status 'ok'), PRESOLVE_CHECKS_FAILED (status 'error'; "
-        "data.failed_checks lists each failed check), CONFIG_LOAD_ERROR or INTERNAL_ERROR. Passed "
+        "data.failed_checks lists each failed check), CONFIG_LOAD_ERROR or INTERNAL_ERROR (both status "
+        "'error'). Passed "
         "means only that the configuration passed: mesh, tags, element types and solver are NOT "
         "checked." + _ENVELOPE),
     "run_summary": (

@@ -35,7 +35,7 @@ from mcp_server.server import build_server
 from tests import _gm22b_fixture as fixture
 
 ROOT = Path(__file__).resolve().parent.parent
-LIMIT = 60.0
+LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seconds before a test gives up
 
 # Written here independently of coverage.json: tool -> command, in the order of a listing.
 TOOL_COMMANDS = (("list_projects", "list"), ("list_geometry", "tag"), ("find_entity", "tagging.resolve"),
@@ -257,7 +257,9 @@ class ToolTable(_Checks):
         return build_server(), state, mock.patch.object(runner, "run_command", slow)
 
     def test_t4(self):
-        """Worker thread: server_info, started AFTER the tool call, answers BEFORE it."""
+        """Worker thread: server_info, started AFTER the tool call, answers BEFORE it. The wait
+        of 1.0 s is the row's own; the 0.2 s before server_info starts is PROVISIONAL (it only
+        has to lie inside that wait)."""
         server, state, patch = self.slow_server(1.0)
         order = []
 
@@ -284,7 +286,9 @@ class ToolTable(_Checks):
         self.assertEqual(tool_result.structuredContent["summary"], "slow list")
 
     def test_t8(self):
-        """One pipeline call at a time: three calls started together never overlap."""
+        """One pipeline call at a time: three calls started together never overlap. The waits
+        (0.4 s per call, 0.1 s before server_info starts) are PROVISIONAL test timings: the row
+        is asserted by the count in flight and by the order, not by a duration threshold."""
         server, state, patch = self.slow_server(0.4)
 
         async def info_call():
@@ -298,13 +302,10 @@ class ToolTable(_Checks):
                                         server.call_tool("run_summary", {"project": "mbeam"}), info_call())
 
         with patch:
-            started = time.monotonic()
             first, second, third, (info, calls_then) = asyncio.run(asyncio.wait_for(scenario(), LIMIT))
-            whole = time.monotonic() - started
         self.assertEqual((state["peak"], state["calls"], state["now"]), (1, 3, 0))
         self.assertEqual([r.structuredContent["summary"] for r in (first, second, third)],
                          ["slow list", "slow tag", "slow summary"])
-        self.assertGreaterEqual(whole, 1.2)      # three waits of 0.4 s, one after the other
         self.assertLess(calls_then, 3)           # server_info answered before the third call began
         self.assertEqual(info_of(info)["status"], "ok")
 
