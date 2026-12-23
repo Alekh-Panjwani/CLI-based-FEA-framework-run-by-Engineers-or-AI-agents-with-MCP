@@ -11,6 +11,7 @@ the text is not exactly one JSON object, and the exit code is asserted BEFORE th
 "exit N" in a row means: the process code is N AND the body's exit_code is N.
 """
 
+import asyncio
 import contextlib
 import io
 import json
@@ -24,9 +25,12 @@ from pathlib import Path
 from unittest import mock
 
 from core import run_layout
+from mcp_server import coverage
+from mcp_server.server import build_server
 from tests import _gm12d_cases as cases
 from tests import _gm22b_fixture as fixture
 from tests import _project_builder as beam
+from tests import test_mcp_tools_gm22b as gm22b    # its launch spy, used not copied
 
 ROOT = Path(__file__).resolve().parent.parent
 KEYS = ["command", "status", "exit_code", "read_only", "message", "project"]
@@ -35,6 +39,10 @@ MESH_KEYS = ["mesh_state", "mesh_reason", "mesh_previous", "mesh_before_build", 
 RUN_KEYS = ["name", "marks", *MESH_KEYS]
 MARK_WORDS = ("meshed", "solved", "summary", "report")
 STATUS_WORDS = {"ok": 0, "unknown_project": 1, "usage_error": 2, "error": 1}
+ENVELOPE_KEYS = ["ok", "exit_code", "status", "summary", "data", "paths", "stdout_tail", "next"]
+# The tools of the server at the parent commit, in the order of a listing.
+TOOLS_BEFORE = ["server_info", "list_projects", "list_geometry", "find_entity", "presolve_check",
+                "run_summary", "reaction"]
 STATE_WORDS = ("NO_STATE", "FILE_MISSING", "STALE", "CANNOT_CHECK", "CURRENT", "STOPPED")
 # What the fixture did to each run of mbeam (the test's own knowledge): run -> (a mesh was built, it was solved).
 DID = {"rt": (True, True), "rh": (True, True), "rm": (True, False), "r0": (False, False), "rbad": (False, False)}
@@ -375,6 +383,138 @@ class Unit(_Rows):
                          ("status", "error", 1, None))
         self.assertIn("E1_BOOM", body["message"])
         self.assertIn("RuntimeError", body["message"])
+
+
+class ToolDoor(_Rows):
+    """Rows T1, T1z, T2, T2z, F2a and F2b: the MCP tool project_status at door (i), the server object
+    in process with the runner's launch calls counted by the spy of tests/test_mcp_tools_gm22b.py,
+    and at door (ii), ONE real `python -m mcp_server` stdio session."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.session = fixture.StdioSession(FX.workspace, FX.scratch / "gm22d_stdio_stderr.txt")
+        cls.addClassCleanup(cls.session.close)
+
+    def inproc(self, arguments: dict) -> tuple:
+        """(the protocol result, the launch calls the spy saw) of door (i); the manifest of the
+        whole workspace is equal around the call."""
+        server = build_server()
+        before = fixture.manifest(FX.workspace)
+        with mock.patch.dict(os.environ, {"FEA_WORKSPACE": str(FX.workspace)}), gm22b.launch_spy() as launches:
+            result = asyncio.run(asyncio.wait_for(server.call_tool("project_status", arguments),
+                                                  fixture.CALL_LIMIT))
+        self.assertEqual(fixture.manifest(FX.workspace), before, "the tool call changed the workspace")
+        return result, launches
+
+    def stdio(self, arguments: dict):
+        """The protocol result of door (ii); manifest equal around the call, no traceback on the
+        server's stderr."""
+        before = fixture.manifest(FX.workspace)
+        result = self.session.call("project_status", arguments)
+        self.assertEqual(fixture.manifest(FX.workspace), before, "the tool call changed the workspace")
+        self.assertNotIn("Traceback", self.session.stderr())
+        return result
+
+    def envelope_of(self, result) -> dict:
+        answer = result.structuredContent
+        self.assertIsInstance(answer, dict)
+        self.assertEqual(list(answer), ENVELOPE_KEYS)
+        self.assertNotIn("Traceback", json.dumps(answer))
+        return answer
+
+    def ok_row(self, result, project: str) -> None:
+        answer = self.envelope_of(result)
+        self.assertEqual((answer["ok"], answer["status"], answer["exit_code"]), (True, "ok", 0), answer)
+        self.assertEqual(answer["data"], self.w_body(project))
+        self.assertIs(result.isError, False)
+
+    def refused_row(self, result, word: str) -> None:
+        answer = self.envelope_of(result)
+        self.assertEqual((answer["status"], answer["ok"], answer["exit_code"]), ("refused", False, None), answer)
+        self.assertEqual(answer["data"], {})
+        # the words of the names guard's own unknown-project branch (mcp_server.names_guard.project_folder)
+        for words in (f"{word!r} is not a project of", "(the exact, full name is needed)"):
+            self.assertIn(words, answer["summary"])
+        self.assertIs(result.isError, True)
+
+    def test_t1(self):
+        result, launches = self.inproc({"project": "mbeam"})
+        self.assertEqual(len(launches), 1)
+        self.ok_row(result, "mbeam")
+
+    def test_t1z(self):
+        result, launches = self.inproc({"project": "zeta"})
+        self.assertEqual(len(launches), 1)
+        self.ok_row(result, "zeta")
+        self.assertEqual([run["name"] for run in self.envelope_of(result)["data"]["project"]["runs"]], ["z1"])
+
+    def test_t2(self):
+        self.ok_row(self.stdio({"project": "mbeam"}), "mbeam")
+
+    def test_t2z(self):
+        result = self.stdio({"project": "zeta"})
+        self.ok_row(result, "zeta")
+        self.assertEqual([run["name"] for run in self.envelope_of(result)["data"]["project"]["runs"]], ["z1"])
+
+    def test_f2a_inproc(self):
+        result, launches = self.inproc({"project": "zet"})
+        self.assertEqual(len(launches), 0, "a process was started for the prefix 'zet'")
+        self.refused_row(result, "zet")
+
+    def test_f2a_stdio(self):
+        self.refused_row(self.stdio({"project": "zet"}), "zet")
+
+    def test_f2b_inproc(self):
+        result, launches = self.inproc({"project": "nosuch"})
+        self.assertEqual(len(launches), 0, "a process was started for the unknown project 'nosuch'")
+        self.refused_row(result, "nosuch")
+
+    def test_f2b_stdio(self):
+        self.refused_row(self.stdio({"project": "nosuch"}), "nosuch")
+
+
+class Surface(_Rows):
+    """Rows U2, U4 and U7: the coverage entry, the tool list at both doors, the schema docstring."""
+
+    def test_u2(self):
+        import cli
+        entry = coverage.load()["status"]
+        self.assertEqual(entry["tool"], "project_status")
+        self.assertIs(entry["writes"], False)
+        self.assertEqual(entry["parameters"], {"project": {"type": "project", "required": True}})
+        self.assertEqual(entry["argv"], ["status", {"value": "project"}, "--json"])
+        self.assertEqual(entry["body"], {"command": "status", "status_key": "status", "exit_code_key": "exit_code"})
+        self.assertEqual(entry["path_keys"], [])
+        self.assertEqual(entry["statuses"], {
+            "ok": {"exit_code": 0, "envelope": "ok"},
+            "unknown_project": {"exit_code": 1, "envelope": "error"},
+            "usage_error": {"exit_code": 2, "envelope": "error"},
+            "error": {"exit_code": 1, "envelope": "error"}})
+        self.assertEqual({word: spec["exit_code"] for word, spec in entry["statuses"].items()},
+                         dict(cli.STATUS_EXIT_CODES))
+        self.assertEqual(dict(cli.STATUS_EXIT_CODES), STATUS_WORDS)
+
+    def test_u4(self):
+        expected = [*TOOLS_BEFORE, "project_status"]
+        listed = asyncio.run(build_server().list_tools())
+        self.assertEqual([tool.name for tool in listed], expected)
+        self.assertEqual(listed[-1].inputSchema, {"type": "object", "properties": {"project": {"type": "string"}},
+                                                  "required": ["project"], "additionalProperties": False})
+        session = fixture.StdioSession(FX.workspace, FX.scratch / "gm22d_u4_stderr.txt")
+        try:
+            names = [tool.name for tool in session.list_tools()]
+        finally:
+            stderr = session.close()
+        self.assertEqual(names, expected)
+        self.assertNotIn("Traceback", stderr)
+
+    def test_u7(self):
+        import cli
+        doc = cli.status_json.__doc__
+        for key in [*KEYS, *PROJECT_KEYS, *RUN_KEYS]:
+            self.assertIn(key, doc)
+        for word in [*STATUS_WORDS, *STATE_WORDS, *MARK_WORDS]:
+            self.assertIn(f'"{word}"', doc)
 
 
 if __name__ == "__main__":

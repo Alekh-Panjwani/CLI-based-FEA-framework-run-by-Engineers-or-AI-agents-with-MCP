@@ -42,7 +42,8 @@ LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seco
 
 # Written here independently of coverage.json: tool -> command, in the order of a listing.
 TOOL_COMMANDS = (("list_projects", "list"), ("list_geometry", "tag"), ("find_entity", "tagging.resolve"),
-                 ("presolve_check", "presolve-check"), ("run_summary", "summary"), ("reaction", "reaction"))
+                 ("presolve_check", "presolve-check"), ("run_summary", "summary"), ("reaction", "reaction"),
+                 ("project_status", "status"))
 SIX = [tool for tool, _ in TOOL_COMMANDS]
 LISTED = ["server_info", *SIX]
 
@@ -64,6 +65,8 @@ SCHEMAS = {
                                 "about": {"type": "array", "items": {"type": "number"},
                                           "minItems": 3, "maxItems": 3}},
                  "required": ["project", "run", "tag"], "additionalProperties": False},
+    "project_status": {"type": "object", "properties": {"project": STRING},
+                       "required": ["project"], "additionalProperties": False},
 }
 
 
@@ -175,7 +178,7 @@ class ToolTable(_Checks):
     def test_t1_table(self):
         table = tools.tool_table()
         self.assertEqual([(name, entry["command"]) for name, entry in table.items()], list(TOOL_COMMANDS))
-        self.assertEqual(len(table), 6)
+        self.assertEqual(len(table), 7)
         commands = coverage.load()
         slots = {command: entry["tool"] for command, entry in commands.items()}
         self.assertEqual(slots, dict({command: tool for tool, command in TOOL_COMMANDS}, run=None, mesh=None))
@@ -281,7 +284,8 @@ class ToolTable(_Checks):
                  ("find_entity", {"project": "mbeam", "dim": "face", "criteria": {"normal": [1, 0, 0]}}),
                  ("presolve_check", {"project": "mbeam", "run": "rt"}),
                  ("run_summary", {"project": "mbeam", "run": "rt"}),
-                 ("reaction", {"project": "mbeam", "run": "rt", "tag": "FIXED_END"}))
+                 ("reaction", {"project": "mbeam", "run": "rt", "tag": "FIXED_END"}),
+                 ("project_status", {"project": "mbeam"}))
         self.assertEqual([name for name, _ in calls], SIX)
         for name, arguments in calls:
             with self.subTest(tool=name):

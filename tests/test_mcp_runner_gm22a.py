@@ -62,6 +62,7 @@ PARAMS = {
     "reaction": {"project": "mbeam", "run": "r1", "tag": "FIXED"},
     "presolve-check": {"project": "mbeam", "run": "r1"},
     "tagging.resolve": {"project": "mbeam", "dim": "face", "criteria": {"size_min": 1}},
+    "status": {"project": "mbeam"},
 }
 
 
@@ -133,6 +134,8 @@ A_ROWS = {
     "tagging.resolve": ("tagging.resolve", {"ok": (0, "ok"), "ambiguous": (1, "error"), "no_match": (1, "error"),
                                             "unknown_project": (1, "error"), "error": (1, "error"),
                                             "usage_error": (2, "error")}),
+    "status": ("status", {"ok": (0, "ok"), "unknown_project": (1, "error"), "usage_error": (2, "error"),
+                          "error": (1, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -208,7 +211,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 40)
+        self.assertEqual(count, 44)
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -221,10 +224,11 @@ class TableA(_Rows):
             self.assertEqual(built, words, command)
             self.assertEqual(entry["tool"], {"list": "list_projects", "summary": "run_summary", "tag": "list_geometry",
                                              "reaction": "reaction", "presolve-check": "presolve_check",
-                                             "tagging.resolve": "find_entity"}.get(command), command)
+                                             "tagging.resolve": "find_entity",
+                                             "status": "project_status"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 8, "untrusted": 1, "resource_stop": 2, "error": 29})
+        self.assertEqual(split, {"ok": 9, "untrusted": 1, "resource_stop": 2, "error": 32})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json
@@ -564,7 +568,7 @@ class TableG(_Fake):
 
     def test_g3_every_project_word_is_refused_on_every_command_that_takes_a_project(self):
         commands = [command for command, params in PARAMS.items() if "project" in params]
-        self.assertEqual(len(commands), 7)
+        self.assertEqual(len(commands), 8)
         for command in commands:
             for word in G3_WORDS:
                 with self.subTest(command=command, word=word):

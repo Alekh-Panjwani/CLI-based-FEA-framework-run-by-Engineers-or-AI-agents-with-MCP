@@ -184,6 +184,26 @@
         "path_keys": ["project_dir"],
         "timeout_s": 120,
         "writes": false
+      },
+      "status": {
+        "tool": "project_status",
+        "entry": "cli",
+        "module": null,
+        "argv": ["status", {"value": "project"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "status", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"}
+        },
+        "path_keys": [],
+        "timeout_s": 120,
+        "writes": false
       }
     }
   }

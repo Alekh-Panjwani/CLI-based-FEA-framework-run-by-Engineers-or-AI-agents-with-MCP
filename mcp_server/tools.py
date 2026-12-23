@@ -29,7 +29,8 @@ import json
 from mcp_server import coverage, envelope, runner
 
 # The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
-TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction")
+TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
+              "project_status")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -102,6 +103,24 @@ DESCRIPTIONS = {
         "data.reference_point, data.node_count, data.nodes_in_set. A tag that carries a load, a run "
         "with no results and the other cases the probe does not answer are status 'error' with "
         "data.status 'refused' and data.reason the reason word." + _RUN_WORD + _ENVELOPE),
+    "project_status": (
+        "Give the runs of ONE project with their marks and their mesh state (command `fea status "
+        "<project> --json`). Argument: project (the exact project name). data.project = {name, "
+        "has_geometry, has_manifest, runs: [{name, marks, mesh_state, mesh_reason, mesh_previous, "
+        "mesh_before_build, mesh_error}]}. name, has_geometry, has_manifest and each run's name and "
+        "marks are built by the code that builds the project's entry of list_projects. marks are "
+        "the words 'meshed', 'solved', 'summary', 'report', each a test that a file exists: 'meshed' "
+        "is also true for a mesh whose mesh_state is STOPPED or STALE. mesh_state is NO_STATE, "
+        "FILE_MISSING, STALE, CANNOT_CHECK, CURRENT or STOPPED, or null. Status 'ok' does NOT mean "
+        "that the mesh state of every run was established: a run whose state check raised has "
+        "mesh_state null and the error text in mesh_error. With mesh_state STOPPED and "
+        "mesh_before_build true the stop came before the requested mesh was built, and "
+        "mesh_previous is then empty or names an OLDER mesh that the stop did not judge. "
+        "mesh_reason can hold an absolute path. Read-only means for this tool: the command's own "
+        "code creates, changes or deletes no file; for a run that has a mesh record with a mesh "
+        "file and no stop record it calls the mesh currency check, which executes that run's "
+        "run_config.py and, for a tet mesh, project_config.py as Python source unless it ends "
+        "earlier, and what an executed configuration file does is not the command's." + _ENVELOPE),
 }
 
 # Parameter type of the coverage table -> its JSON schema.
