@@ -776,7 +776,8 @@ class HumanGoldenTests(unittest.TestCase):
     stdout, stderr; the projects path normalised). ONE case of the golden is not a capture of
     8b8050e: stdout and stdout_sha256 of `no_project_word` (the case that prints cli.USAGE) were set
     by hand when the entry `fea status` joined USAGE, and the same case was set by hand a second
-    time when the USAGE entry's wording was corrected; the key `commit` was kept."""
+    time when the USAGE entry's wording was corrected; the key `commit` was kept. The same case was
+    set by hand a third time when the entry `fea materials` joined USAGE; the key `commit` was kept."""
 
     maxDiff = None
 

@@ -11,6 +11,7 @@ menu prints as it goes, so the two are always learnable from each other:
 
     fea list [--json]
     fea status <project> --json
+    fea materials --json
     fea run <project> [run] [--json]
     fea view <project> [run]
     fea tag <project>
@@ -653,6 +654,167 @@ def status_json(words: list[str]) -> tuple[dict, int]:
             body = _status_build(words)
     except (Exception, SystemExit) as exc:
         body = _status_body("error", f"{type(exc).__name__}: {exc}")
+    return body, body["exit_code"]
+
+
+MATERIALS_EXIT_CODES = {"ok": 0, "library_error": 1, "usage_error": 2, "error": 1}
+# Status word -> exit code of `fea materials --json` (materials_json): the ONE table. The body's
+# exit_code and the code cli.main returns are both read from it.
+
+
+def _materials_body(status: str, message: str, unit_system: str | None = None,
+                    library_dir: str | None = None, materials: list | None = None,
+                    refused: list | None = None) -> dict:
+    """A body of `fea materials`: the same nine keys in every status (schema: materials_json)."""
+    return {"command": "materials", "status": status, "exit_code": MATERIALS_EXIT_CODES[status],
+            "read_only": True, "message": message, "unit_system": unit_system,
+            "library_dir": library_dir, "materials": materials,
+            "refused": [] if refused is None else refused}
+
+
+def _materials_build(words: list[str]) -> dict:
+    """The body of `fea materials` for the words after `materials` (schema: materials_json). Called
+    by materials_json only, inside its stdout guard and its net. The library is reached ONLY through
+    material_loader.available_materials() and load_material(): no file is listed or opened here."""
+    usage = "Usage: fea materials --json"
+    options = [word for word in words if word.startswith("-")]
+    plain = [word for word in words if not word.startswith("-")]
+    unknown = [word for word in options if word != "--json"]
+    if unknown:
+        return _materials_body("usage_error", f"unknown option '{unknown[0]}'. {usage}")
+    if plain:
+        quoted = ", ".join(f"'{word}'" for word in plain)
+        return _materials_body("usage_error", f"no word is taken, {len(plain)} "
+                                              f"{'was' if len(plain) == 1 else 'were'} given ({quoted}). {usage}")
+    if not options:
+        return _materials_body("usage_error", f"--json is required. {usage}")
+    # Imported here, inside the guard and the net of materials_json: a fault of this import is
+    # answered as status "error", not as a traceback.
+    from core import pipeline_config
+    from core.materials import material_loader
+    library_dir = str(material_loader.LIBRARY_DIR)
+    names = material_loader.available_materials()
+    if not names:
+        # Zero names is never "ok" with an empty list. The listing gives [] for an empty folder,
+        # for a path that is missing and for a path that is no folder: the three are not told apart.
+        return _materials_body("library_error",
+                               f"the library folder holds no material file (*.json), or it is missing "
+                               f"or no folder: {library_dir}. No list is given.", library_dir=library_dir)
+    loaded, refused = [], []
+    for name in names:
+        try:
+            loaded.append(material_loader.load_material(name))
+        except Exception as exc:      # ANY fault of one file is named; the file is never skipped
+            refused.append({"name": name, "file": f"{name}.json", "error": f"{type(exc).__name__}: {exc}"})
+    if refused:
+        stems = ", ".join(entry["name"] for entry in refused)
+        return _materials_body("library_error",
+                               f"{len(refused)} of {len(names)} library file(s) could not be loaded: "
+                               f"{stems}. No list is given.", library_dir=library_dir, refused=refused)
+    return _materials_body("ok", f"{len(loaded)} material(s) in the library",
+                           unit_system=pipeline_config.UNIT_SYSTEM, library_dir=library_dir, materials=loaded)
+
+
+def materials_json(words: list[str]) -> tuple[dict, int]:
+    """`fea materials --json`: the body and the exit code for the material library.
+
+    words = the words after `materials`. The word --json is REQUIRED (the command has no other form).
+    The command takes no project word and no other word. Its code reaches the library only through
+    core.materials.material_loader.available_materials() and load_material(name): it lists and
+    opens no library file itself.
+
+    Body: the same nine keys in every status.
+        command      "materials"
+        status       "ok" (exit 0) | "library_error" (exit 1) | "usage_error" (exit 2) | "error" (exit 1):
+                     the table MATERIALS_EXIT_CODES.
+                     "ok": at least one file was listed AND every file the library lists was loaded
+                     by load_material without an exception. It does NOT say that the numbers are
+                     right (what the loader checks: see `materials`).
+                     "library_error": no list is given: `materials` is null, never a shorter list.
+                     Two cases. load_material raised an exception (the class Exception and below)
+                     for at least one listed name: `refused` then holds every such name. Or
+                     available_materials() listed no name: `refused` is then []; an empty library
+                     folder, a path that is missing and a path that is no folder are NOT told apart
+                     (the listing answers each of the three with an empty list).
+                     "usage_error": the words are not the one form. The rules, in this order: a word
+                     that starts with "-" and is not --json (message "unknown option '<word>'.
+                     Usage: fea materials --json"); a plain word ("no word is taken, <N> was given
+                     (<the words>). Usage: fea materials --json", "were given" when N is above 1);
+                     no --json ("--json is required. Usage: fea materials --json").
+                     "error": anything else that was raised while the body was built (an Exception
+                     or a SystemExit), such as a fault of the loader's import or a raise of
+                     available_materials(); message is "<ExceptionType>: <text>".
+        exit_code    the exit code (cli.main returns the same number)
+        read_only    always true. It means: the code of this command creates, changes or deletes no
+                     file. The interpreter's byte-code cache is not the command's.
+        message      a text that is not empty, in every status. With ok: "<n> material(s) in the
+                     library". With library_error: "<k> of <n> library file(s) could not be loaded:
+                     <the names>. No list is given.", or, when no name was listed, "the library
+                     folder holds no material file (*.json), or it is missing or no folder:
+                     <library_dir>. No list is given."
+        unit_system  null unless status is ok. Then the text of core.pipeline_config.UNIT_SYSTEM,
+                     "mm-N-MPa-t": lengths in mm, forces in N, stresses and moduli in MPa, mass in
+                     t. So youngs_modulus is in MPa and density is in t/mm3. The body carries this
+                     unit system word and NO unit word per value.
+        library_dir  null with usage_error and error. With ok and library_error: the text of
+                     material_loader.LIBRARY_DIR, the folder the loader lists and reads.
+        materials    null unless status is ok. Then a list with ONE object for every name
+                     available_materials() gives, in that order. Each object IS what
+                     load_material(name) returned (the parsed JSON object of the file): nothing is
+                     added, renamed, dropped or converted. So the library FILES define the keys of
+                     an object: a new key in a file appears here with no change of this code.
+                     Keys of ONE material object:
+            name, unit_system, youngs_modulus, poissons_ratio
+                     always present (material_loader.REQUIRED_FIELDS: a file that lacks one of them
+                     is refused). What the loader checks of them: name equals the stem of the file
+                     name; unit_system equals core.pipeline_config.UNIT_SYSTEM;
+                     float(youngs_modulus) is above 0; float(poissons_ratio) is above -1.0 and
+                     below 0.5. youngs_modulus is in MPa; poissons_ratio has no unit.
+            density  OPTIONAL: density can be absent from a material object. When the key is present
+                     the loader has checked it: a finite number (not true or false) above
+                     material_loader.DENSITY_MIN and below DENSITY_MAX (the loader calls that range
+                     PROVISIONAL), in t/mm3.
+            plasticity
+                     OPTIONAL. When the key is present the loader has checked it: an object with
+                     exactly the keys model, stress_measure, strain_measure and hardening_curve;
+                     hardening_curve is a list that is not empty, of objects with exactly the keys
+                     {plastic_strain, true_stress}, each a finite number. The loader's further
+                     rules of the block: material_loader._validate_plasticity.
+            every other key of the file
+                     passed on as the file has it. The shipped files have display_name, notes,
+                     yield_strength and ultimate_tensile_strength among them. yield_strength is
+                     checked only in a file that has a plasticity block (there it is absent, null,
+                     or a finite number that agrees with the first true_stress of the curve);
+                     display_name, notes and ultimate_tensile_strength are not checked.
+        refused      [] unless status is library_error and a load raised. Then one object for every
+                     name whose load_material call raised, in listing order:
+            {name, file, error}
+                     name = the stem of the file name; file = name + ".json"; error =
+                     "<ExceptionType>: <the exception's text>". The error text can hold an
+                     absolute path.
+
+    cli.main hands the body to _emit_json and returns the exit code, for every command line whose
+    first word is `materials`. The stdout guard covers what Python code prints through sys.stdout
+    while the body is built; text written to the process's output by other means is not covered.
+    No body is printed by a process that ends before cli.main (FEA_WORKSPACE not absolute), by a
+    KeyboardInterrupt (Ctrl-C) raised while the body is built (the net does not take it; when
+    cli.py is the script, its entry block prints an empty line and ends with exit 130), or when
+    the print of the body itself raises (a character the encoding of stdout cannot carry; the MCP
+    door sets the encoding to utf-8). Other cases: not listed.
+
+    NAMED LIMIT, not mended: a non-finite number the loader lets through (Infinity for
+    youngs_modulus; NaN for yield_strength in a file without a plasticity block) is printed as the
+    bare word Infinity or NaN, which is not strict JSON, with status ok; the tool door then answers
+    error with data {} (its own strict write, mcp_server/tools.py). A number given as a TEXT for
+    youngs_modulus or poissons_ratio that passes the loader's range check (the loader converts it
+    with float() for that check only) is passed on as the text, with status ok. Other cases: not
+    listed.
+    """
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            body = _materials_build(words)
+    except (Exception, SystemExit) as exc:
+        body = _materials_body("error", f"{type(exc).__name__}: {exc}")
     return body, body["exit_code"]
 
 
@@ -4175,6 +4337,14 @@ fea - FEA pipeline
                                the run_config.py of a run whose mesh is checked, and
                                project_config.py.
                                exit 0 = ok, 1 = unknown project / error, 2 = usage
+  fea materials --json         the material library as JSON: every material file as the
+                               loader returned it, under the file's own key names
+                               (youngs_modulus in MPa, poissons_ratio, density in t/mm3
+                               where the file has one). --json is required (no other
+                               form); no project word is taken. If the loader refuses
+                               a library file, or no material file is listed, no list
+                               is given (exit 1). Writes nothing itself.
+                               exit 0 = ok, 1 = library error / error, 2 = usage
   fea open-report <project> [run]
                                open the run's saved HTML report in the browser without
                                regenerating it; exit 0 = opened, 1 = none / unknown run /
@@ -4349,6 +4519,14 @@ def main(argv: list[str]) -> int:
         # it is answered here, above the lines that print "Which project?" and above
         # resolve_project's SystemExit text (schema and limits: status_json).
         body, code = status_json(rest)
+        _emit_json(body)
+        return code
+
+    if command == "materials":
+        # `fea materials --json` (the one form; it takes no project word): it is answered here,
+        # above the lines that print "Which project?", so a second word never reaches
+        # resolve_project (schema and limits: materials_json).
+        body, code = materials_json(rest)
         _emit_json(body)
         return code
 

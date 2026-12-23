@@ -54,6 +54,7 @@ CODE_TABLES = {
     "mesh": ("core/mesh_json.py", "EXIT_CODES"),
     "tag --list": ("core/tagging_json.py", "PICK_EXIT_CODES"),
     "status": ("cli.py", "STATUS_EXIT_CODES"),
+    "materials": ("cli.py", "MATERIALS_EXIT_CODES"),
     "presolve-check": ("tools/presolve_check.py", "EXIT_CODES"),
     "python -m tagging.resolve": ("core/tagging_json.py", "RESOLVE_EXIT_CODES"),
 }
