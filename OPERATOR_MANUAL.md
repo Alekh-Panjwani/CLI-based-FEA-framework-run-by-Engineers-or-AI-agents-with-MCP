@@ -97,12 +97,11 @@ Commands that are started as `python -m <module>` from the pipeline folder and a
 
 ## 3. Config schemas
 
-Complete for: the top-level keys of the JSON file of `setup --config`, the keys inside `constraints`, `loads`, `analysis`, `gravity` and `tags`, and the seven names run.py reads from run_config.py. Not complete: which run the tag setting `"replicate"` takes the tags from, the keys of a `validation` block other than `case` and its further rules, the rule for two constraint entries on one tag, the rules for run names and tag names, the names of the library materials, the rules run.py applies to MATERIAL, CONSTRAINTS, LOADS, SYMMETRY_PLANE and VALIDATION, project_config.py, the pipeline's own configuration, and any name of run_config.py that a module other than run.py reads.
+Complete for: the top-level keys of the JSON file of `setup --config`, the keys inside `constraints`, `loads`, `analysis`, `gravity` and `tags`, and the seven names run.py reads from run_config.py. Not complete: which checks of the JSON file give only their first problem, which run the tag setting `"replicate"` takes the tags from, the keys of a `validation` block other than `case` and its further rules, the rule for two constraint entries on one tag, the rules for run names and tag names, the names of the library materials, the rules run.py applies to MATERIAL, CONSTRAINTS, LOADS, SYMMETRY_PLANE and VALIDATION, project_config.py, the pipeline's own configuration, and any name of run_config.py that a module other than run.py reads.
 
 **The JSON file of `fea setup <project> <run> --config FILE.json`.** It is one JSON object. The problems found are
-listed together under "The run configuration was REFUSED"; nothing is then written. Two groups give only their first
-problem: rows 1 to 6 of section 5, and the chain of three checks of a `validation` block (its pairing with gravity,
-the bar case against the constraints, its match with the loads). A top-level key that is not in the table is refused
+listed together under "The run configuration was REFUSED"; nothing is then written. Which checks give only their first
+problem: Not documented yet. A top-level key that is not in the table is refused
 ("Unknown top-level key(s)"). A run name that exists is refused ("a run is never overwritten").
 Units: newtons, mm, MPa, mm/s^2 (`tagging.setup_config.validate_config`, `tagging.setup_config.ConfigRefused`).
 
