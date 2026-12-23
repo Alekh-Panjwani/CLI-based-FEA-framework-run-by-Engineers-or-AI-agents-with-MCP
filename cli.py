@@ -704,7 +704,7 @@ def _materials_build(words: list[str]) -> dict:
     for name in names:
         try:
             loaded.append(material_loader.load_material(name))
-        except Exception as exc:      # ANY fault of one file is named; the file is never skipped
+        except Exception as exc:      # recorded, and the loop goes on: the file is never skipped
             refused.append({"name": name, "file": f"{name}.json", "error": f"{type(exc).__name__}: {exc}"})
     if refused:
         stems = ", ".join(entry["name"] for entry in refused)
@@ -718,7 +718,8 @@ def _materials_build(words: list[str]) -> dict:
 def materials_json(words: list[str]) -> tuple[dict, int]:
     """`fea materials --json`: the body and the exit code for the material library.
 
-    words = the words after `materials`. The word --json is REQUIRED (the command has no other form).
+    words = the words after `materials`. The word --json is REQUIRED (the command has no form
+    without it) and may be given more than once.
     The command takes no project word and no other word. Its code reaches the library only through
     core.materials.material_loader.available_materials() and load_material(name): it lists and
     opens no library file itself.
@@ -736,7 +737,7 @@ def materials_json(words: list[str]) -> tuple[dict, int]:
                      available_materials() listed no name: `refused` is then []; an empty library
                      folder, a path that is missing and a path that is no folder are NOT told apart
                      (the listing answers each of the three with an empty list).
-                     "usage_error": the words are not the one form. The rules, in this order: a word
+                     "usage_error": a rule refuses the words. The rules, in this order: a word
                      that starts with "-" and is not --json (message "unknown option '<word>'.
                      Usage: fea materials --json"); a plain word ("no word is taken, <N> was given
                      (<the words>). Usage: fea materials --json", "were given" when N is above 1);
@@ -755,7 +756,7 @@ def materials_json(words: list[str]) -> tuple[dict, int]:
         unit_system  null unless status is ok. Then the text of core.pipeline_config.UNIT_SYSTEM,
                      "mm-N-MPa-t": lengths in mm, forces in N, stresses and moduli in MPa, mass in
                      t. So youngs_modulus is in MPa and density is in t/mm3. The body carries this
-                     unit system word and NO unit word per value.
+                     unit system word and the command adds no unit word per value.
         library_dir  null with usage_error and error. With ok and library_error: the text of
                      material_loader.LIBRARY_DIR, the folder the loader lists and reads.
         materials    null unless status is ok. Then a list with ONE object for every name
@@ -4340,8 +4341,8 @@ fea - FEA pipeline
   fea materials --json         the material library as JSON: every material file as the
                                loader returned it, under the file's own key names
                                (youngs_modulus in MPa, poissons_ratio, density in t/mm3
-                               where the file has one). --json is required (no other
-                               form); no project word is taken. If the loader refuses
+                               where the file has one). --json is required (no form
+                               without it); no project word is taken. If the loader refuses
                                a library file, or no material file is listed, no list
                                is given (exit 1). Writes nothing itself.
                                exit 0 = ok, 1 = library error / error, 2 = usage
@@ -4523,7 +4524,7 @@ def main(argv: list[str]) -> int:
         return code
 
     if command == "materials":
-        # `fea materials --json` (the one form; it takes no project word): it is answered here,
+        # `fea materials --json` (it takes no project word): it is answered here,
         # above the lines that print "Which project?", so a second word never reaches
         # resolve_project (schema and limits: materials_json).
         body, code = materials_json(rest)
