@@ -86,11 +86,11 @@ names value: key_table gives {key text: sorted list}. In a file that holds `from
 or that binds the name `frozenset` in any scope, no table is read. key_table parses the file of
 the table whether or not its bytes hold the text `add_argument`.
 
-THE ONE SOURCE of the option words no parser holds (hand_options): every text node of a file of
-pipeline_files whose WHOLE text is an option word and that stands outside an `.add_argument(`
-call. hand_options and json_takers read EVERY file of pipeline_files, whatever its bytes hold:
-the reading of a file is made from the syntax tree of its bytes and is kept in the process
-under those bytes, so that the same bytes are parsed once in a process.
+THE ONE SOURCE of the pairs that hand_options gives: every text node of a file of pipeline_files,
+other than a text piece of an f-string, whose WHOLE text is an option word and that stands outside
+an `.add_argument(` call. hand_options and json_takers read EVERY file of pipeline_files, whatever
+its bytes hold: the reading of a file is made from the syntax tree of its bytes and is kept in the
+process under those bytes.
 A TEXT NODE is one `str` constant of the syntax tree; text literals that stand side by side are
 the ONE node Python joins them into. The whole text of a text node is an OPTION WORD when it is
 two dashes, one letter or digit (A to Z, a to z, 0 to 9), then letters, digits, `-` or `_` in any
@@ -296,10 +296,9 @@ single quotes. A NAME is a text that command_words gives for the tree, or an id 
          character that is not white space. And: a key of `reasons` that is no id; an id of
          `reasons` whose value is no object; a word of an id in `reasons` that no `parsed` entry
          and no `for` entry gives for that id
-An entry that has a problem of H-c or of H-d gives no word for H-e. A name of a `parsed` or of a
-`for` list that is no id of `runner.commands` is held to nothing by H-e. An id of `reasons` that
-holds no word is no problem. A key of the section other than `pairs`, `json_takers` and
-`reasons` is not read.
+A name of a `parsed` or of a `for` list that is no id of `runner.commands` is held to nothing by
+H-e. An id of `reasons` that holds no word is no problem. A key of the section other than `pairs`,
+`json_takers` and `reasons` is not read.
 
 ACCEPTED limits of the command reader: what it does not see, each a deliberate non-action. Line
 numbers are those of cli.py at commit 11f3d2b.
@@ -418,8 +417,9 @@ non-action. Line numbers are those of commit de81db4.
   - L4. The class of a pair is hand-kept: check_hand_options holds that an entry has its form,
     and the rule H-e, not that the class is true.
   - L5. Not seen: a word of one dash (`-h`, cli.py:4483); the bare `--`; a word joined to its
-    value in one literal (`--scale=2`); a word tested by its beginning (`startswith("-")`, among
-    the lines cli.py:544, :1004, :1550, :1891; `startswith("--")`, cli.py:4462).
+    value in one literal (`--scale=2`); a word tested by a beginning that is itself no option word
+    (`startswith("-")`, among the lines cli.py:544, :1004, :1550, :1891; `startswith("--")`,
+    cli.py:4462).
   - L6. A word bound to a name is a pair where the name is BOUND (run.py:908,
     core/json_stdout.py:17), not where the name is used; a name imported from another file is
     not followed.
@@ -502,7 +502,7 @@ KEYS = "keys"
 TABLES = "tables"
 FROZENSET = "frozenset"
 
-# The option words no parser holds (hand_options, json_takers, check_hand_options).
+# The hand options (hand_options, json_takers, check_hand_options).
 HAND_PAIRS = "pairs"
 HAND_TAKERS = "json_takers"
 HAND_CLASSES = ("parsed", "handed_on", "text")       # the one key of an entry of `pairs`
@@ -533,9 +533,8 @@ _HAND_READINGS = {}      # {the bytes of a file: its reading}; see _hand_reading
 class SurfaceError(Exception):
     """The surface cannot be read as the rules of this module require. `kind` is one of KINDS,
     OPTION_KINDS or TABLE_KINDS; `line` is a line of the file the message names, or None when the
-    fault has no line. hand_options and json_takers raise the kinds `missing` and `not parseable`
-    of KINDS, and check_hand_options the kind `manifest` of KINDS: they have no kind of their
-    own."""
+    fault has no line. hand_options, json_takers and check_hand_options raise kinds of KINDS only:
+    they have no kind of their own."""
 
     def __init__(self, kind: str, detail: str, line=None, where: str = CLI_FILE):
         self.kind = kind
@@ -1372,7 +1371,7 @@ def check_run_config(root, document) -> list:
     return problems
 
 
-# ------------------------------------------------------------------------------ the option words no parser holds
+# ------------------------------------------------------------------------------ the hand options
 def _hand_word(text: str):
     """The WORD of a text that is an option word by the form rule (the head of this module), or
     None when the text is none: two dashes, one letter or digit, then letters, digits, `-` or `_`
@@ -1527,8 +1526,7 @@ def _hand_entry_fault(entry, names: set):
 
 
 def check_hand_options(root, document) -> list:
-    """The problems of the option words no parser holds against the coverage document; [] = the
-    gate is green.
+    """The problems of the hand options against the coverage document; [] = the gate is green.
 
     root      the tree that hand_options, json_takers and command_words read
     document  the parsed coverage.json (`runner.commands` and `manifest_hand_options` are read)
