@@ -405,6 +405,29 @@ are those of commit a00a8db.
   - The rule "every top-level key stands with the parameter of the tool or with a reason" is
     not built. `tool` is held against the id `setup` of `runner.commands` only, and no value of
     it but null is green: a leaf that gives the id `setup` a tool meets a red gate.
+  - A key of the section other than `tool`, `keys` and `tables`, or a key of an entry of `keys`
+    other than `tables` and `reason`, gives no problem.
+  - An entry of `keys` changed from `tables` to a `reason` that T-b accepts, with the table ids
+    that it alone named taken out of the section's `tables`, leaves check_run_config green; so
+    does such a `reason` under every top-level key together with an empty `tables`.
+  - check_run_config does not hold which top-level key names a table id: an id added to the
+    `tables` list of a second entry, or ids moved from one `tables` list to another so that no
+    list is left empty, leave it green; this module holds no table of which key names which id.
+  - A table id written twice in the `tables` list of one entry leaves check_run_config green.
+  - In the suite, test_e3 of tests/test_gate_run_config_gm52h.py compares the section of the
+    tree's coverage.json with literals of the test, among them the keys of the section, the keys
+    of each entry of `keys`, the table ids of each entry and their count, and the keys of the
+    section's `tables`; check_run_config compares none of these four with a list of its own, so
+    a caller of the check that does not run that test has the rules T-a to T-f alone.
+  - The gate holds the NAMES of a key table and not what a name is: the names of SYMMETRY_PLANES
+    and of VALIDATION_CASES are value words of one key each (`symmetry_plane`; the `case` of a
+    `validation` block); those of KEYS_READ_BY_VALIDATOR are, for each of its cases, keys of the
+    `validation` block that the validator of the case reads; those of REQUIRED_KEYS of
+    solving/validation_block_options.py are, for each of its cases, keys without which that
+    block is refused; those of the other tables of RUN_CONFIG_TABLES are keys that ONE object
+    may hold without being refused as unknown: the top level, the block of `analysis` or of
+    `gravity`, one entry of `constraints`, one entry of `loads` of one `type`, or the
+    `validation` block of some cases only.
 
 ACCEPTED limits of hand_options, of json_takers and of check_hand_options, each a deliberate
 non-action. Line numbers are those of commit de81db4.
