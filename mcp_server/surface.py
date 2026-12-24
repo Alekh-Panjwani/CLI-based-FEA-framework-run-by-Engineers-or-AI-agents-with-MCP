@@ -410,15 +410,15 @@ are those of commit a00a8db.
   - An entry of `keys` changed from `tables` to a `reason` that T-b accepts, with the table ids
     that it alone named taken out of the section's `tables`, leaves check_run_config green; so
     does such a `reason` under every top-level key together with an empty `tables`.
-  - check_run_config does not hold which top-level key names a table id: an id added to the
+  - Which top-level key names a table id is held to nothing by check_run_config: an id added to the
     `tables` list of a second entry, or ids moved from one `tables` list to another so that no
     list is left empty, leave it green; this module holds no table of which key names which id.
   - A table id written twice in the `tables` list of one entry leaves check_run_config green.
   - In the suite, test_e3 of tests/test_gate_run_config_gm52h.py compares the section of the
-    tree's coverage.json with literals of the test, among them the keys of the section, the keys
+    tree's coverage.json with literals of that file, among them the keys of the section, the keys
     of each entry of `keys`, the table ids of each entry and their count, and the keys of the
-    section's `tables`; check_run_config compares none of these four with a list of its own, so
-    a caller of the check that does not run that test has the rules T-a to T-f alone.
+    section's `tables`; a caller of check_run_config that does not run that test has the rules
+    T-a to T-f alone.
   - The gate holds the NAMES of a key table and not what a name is: the names of SYMMETRY_PLANES
     and of VALIDATION_CASES are value words of one key each (`symmetry_plane`; the `case` of a
     `validation` block); those of KEYS_READ_BY_VALIDATOR are, for each of its cases, keys of the
