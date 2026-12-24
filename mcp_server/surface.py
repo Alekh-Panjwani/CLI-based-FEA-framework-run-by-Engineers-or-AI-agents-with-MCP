@@ -25,7 +25,7 @@ text literals outside an `.add_argument(` call (hand_options) and the files that
 out of argv by hand (json_takers), and compares them with that document (check_hand_options).
 It reads, from the SOURCE of every file of pipeline_files, the tables of status words and exit
 codes whose name ends in `EXIT_CODES` (status_tables) and compares them with that document
-(check_status), and it gives what its five readers give for a tree in ONE call (read_surface).
+(check_status), and it gives an object of five keys for a tree in ONE call (read_surface).
 The gate tests call it.
 The server never does: no module of mcp_server imports this one. It imports the standard library
 only (no pipeline module, no other module of mcp_server) and reads a tree from a root path with
@@ -122,18 +122,19 @@ depth, an import statement of one of three forms: `import core.json_stdout`, wit
 
 THE ONE SOURCE of a status table (status_tables): the value that ONE statement of the module body
 of a file of pipeline_files gives a TABLE NAME. A table name is a name whose last ten characters
-are `EXIT_CODES`, letter for letter. status_tables parses EVERY file of pipeline_files, whatever
-its bytes hold. A file HOLDS a table name when it holds a BINDING of it (as said above, in any
-scope). The table is read when the file holds exactly ONE binding of the name and that one is a
-statement of the module body, `NAME = value` with one target or `NAME: annotation = value`; the
-annotation is not read. Its value is a dict display with no entry written with `**`. Every key is
-a text literal, or a name of which the file holds exactly ONE binding, a statement of the module
-body of the form `NAME = "text"` with one target; no key text stands twice. Every code (the value
-of a key) is a whole-number literal: an `int` constant that is no `bool`, written without a sign.
-A dict display with no entry is a table of no word. In a file that holds `from ... import *` no
-table is read. ONE exception is made before all of this: a file whose only binding of a table
-name is an import alias holds no table of that name, and that is no error. A table is addressed
-by its table id `<file>:<NAME>`, the file named as pipeline_files names it; status_tables gives
+are `EXIT_CODES`, letter for letter. status_tables reads EVERY file of pipeline_files, whatever
+its bytes hold: the reading of a file is made from the syntax tree of its bytes and is kept in the
+process under those bytes. A file HOLDS a table name when it holds a BINDING of it (as said above,
+in any scope). The table is read when the file holds exactly ONE binding of the name and that one
+is a statement of the module body, `NAME = value` with one target or `NAME: annotation = value`;
+the annotation is not read. Its value is a dict display with no entry written with `**`. Every key
+is a text literal, or a name of which the file holds exactly ONE binding, a statement of the
+module body of the form `NAME = "text"` with one target; no key text stands twice. Every code (the
+value of a key) is a whole-number literal: an `int` constant that is no `bool`, written without a
+sign. A dict display with no entry is a table of no word. In a file that holds `from ... import *`
+no table is read. ONE exception is made before all of this: a file whose only binding of a table
+name is an import alias holds no table of that name, and that is no error. A table is addressed by
+its table id `<file>:<NAME>`, the file named as pipeline_files names it; status_tables gives
 {table id: {status word: exit code}}.
 
 WHAT CANNOT BE READ is a SurfaceError, never a shorter list. Its message names its kind in square
@@ -724,7 +725,8 @@ class SurfaceError(Exception):
     OPTION_KINDS, TABLE_KINDS or STATUS_KINDS; `line` is a line of the file the message names, or
     None when the fault has no line. hand_options, json_takers and check_hand_options raise kinds
     of KINDS only: they have no kind of their own. status_tables and check_status raise kinds of
-    KINDS and the kind of STATUS_KINDS; read_surface raises what its five readers raise."""
+    KINDS and the kind of STATUS_KINDS; read_surface catches no SurfaceError of the functions it
+    calls."""
 
     def __init__(self, kind: str, detail: str, line=None, where: str = CLI_FILE):
         self.kind = kind
@@ -2084,7 +2086,7 @@ def check_status(root, document) -> list:
 
 # ------------------------------------------------------------------------------ the one entry
 def read_surface(root) -> dict:
-    """What the five readers of this module give for the tree under `root`, in ONE call: an
+    """What readers of this module give for the tree under `root`, in ONE call: an
     object with the keys of SURFACE_PARTS, in that order.
 
     commands        what command_words(root) gives
