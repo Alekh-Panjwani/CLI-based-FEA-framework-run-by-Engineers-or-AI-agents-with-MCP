@@ -9,19 +9,25 @@ stand, or one reason for the file (the section `manifest_parser_options`).
 For each top-level key of the JSON run configuration (`fea setup --config`) the same file names
 the key tables of the source that stand under the key, or gives one reason why it names none,
 and it holds the names of each table so named (the section `manifest_run_config`).
+For each option word that stands as a text literal outside an `.add_argument(` call the same file
+holds one class, and for each file that takes `--json` out of argv by hand one entry (the section
+`manifest_hand_options`).
 This module reads the command words from the SOURCE of cli.py (command_compares, command_words),
 the option words from the SOURCE of every file that holds an `.add_argument(` call
 (parser_options) and the names of one key table from the SOURCE of the file that holds it
 (key_table), compares them with that document (check_commands, check_parser_options,
-check_run_config) and lists the Python files of a tree (pipeline_files). The gate tests call it.
+check_run_config) and lists the Python files of a tree (pipeline_files).
+It also reads, from the SOURCE of every file of pipeline_files, the option words that stand as
+text literals outside an `.add_argument(` call (hand_options) and the files that take `--json`
+out of argv by hand (json_takers), and compares them with that document (check_hand_options).
+The gate tests call it.
 The server never does: no module of mcp_server imports this one. It imports the standard library
 only (no pipeline module, no other module of mcp_server) and reads a tree from a root path with
 `ast`: nothing of the tree is imported or run, so a copy of the tree is read as the copy stands.
 
 MANIFEST SECTIONS (SECTIONS): the names of the top-level keys of mcp_server/coverage.json, beside
-`runner`, that belong to the gate. This module reads the first two and the fourth. The other two
-names are fixed here for the later parts of the gate; a key stands in the file only once its part
-is built.
+`runner`, that belong to the gate. This module reads the first four. The fifth name is fixed
+here for a later part of the gate; a key stands in the file only once its part is built.
     manifest_commands          {"excluded": {item: reason},
                                 "excluded_routes": {word: {route: reason}}}
     manifest_parser_options    {file: entry}, the file named as pipeline_files names it; an entry
@@ -29,7 +35,13 @@ is built.
                                  {"runner_id": id, "reasons": {word: reason}}
                                  {"command": word, "words": [word, ...]}
                                  {"reason": reason}
-    manifest_hand_options
+    manifest_hand_options      {"pairs": {file: {function: {word: entry}}},
+                                "json_takers": {file: {"for": [name, ...]} or {"reason": reason}},
+                                "reasons": {id: {word: reason}}}
+                               an entry of `pairs` has exactly ONE key, the class of the pair:
+                                 {"parsed": [name, ...]}
+                                 {"handed_on": text}
+                                 {"text": text}
     manifest_run_config        {"tool": null,
                                 "keys": {key: {"tables": [table id, ...]} or {"reason": reason}},
                                 "tables": {table id: [name, ...] or {case: [name, ...]}}}
@@ -74,18 +86,46 @@ names value: key_table gives {key text: sorted list}. In a file that holds `from
 or that binds the name `frozenset` in any scope, no table is read. key_table parses the file of
 the table whether or not its bytes hold the text `add_argument`.
 
+THE ONE SOURCE of the option words no parser holds (hand_options): every text node of a file of
+pipeline_files whose WHOLE text is an option word and that stands outside an `.add_argument(`
+call. hand_options and json_takers read EVERY file of pipeline_files, whatever its bytes hold:
+the reading of a file is made from the syntax tree of its bytes and is kept in the process
+under those bytes, so that the same bytes are parsed once in a process.
+A TEXT NODE is one `str` constant of the syntax tree; text literals that stand side by side are
+the ONE node Python joins them into. The whole text of a text node is an OPTION WORD when it is
+two dashes, one letter or digit (A to Z, a to z, 0 to 9), then letters, digits, `-` or `_` in any
+number, then at most one closing `=`. Its WORD is that text without the closing `=`. A text
+piece of an f-string is a `str` constant whose parent is a JoinedStr node, and hand_options does
+not read such a constant. A bytes literal is no `str` constant and is not read. A text node
+stands INSIDE an `.add_argument(` call when it is a part of the syntax subtree of a call whose
+function is an attribute named `add_argument` (an argument given by position, the value of a
+keyword, the receiver of the method); hand_options does not read such a node. This rule knows no
+docstring: a text that is a statement of its own is read like any other text node. The FUNCTION
+of a text node is the names of the `def`, `async def` and `class` statements it stands in,
+outermost first, joined by a dot, or the text `module level` when it stands in none. A default
+value, a decorator and an annotation of a `def` stand in that `def`. A lambda and a
+comprehension have no name. A PAIR is (file, function, word), the file named as pipeline_files
+names it; hand_options gives a pair once, however many text nodes give it.
+
+RULE J (json_takers): the files that take `--json` out of argv by hand. A file of pipeline_files
+is listed with the way `own` when hand_options gives a pair of the file whose word is `--json`.
+A file other than core/json_stdout.py is listed with the way `helper` when it holds, at any
+depth, an import statement of one of three forms: `import core.json_stdout`, with or without
+`as`; `from core import json_stdout`, with or without `as`; `from core.json_stdout import ...`.
+
 WHAT CANNOT BE READ is a SurfaceError, never a shorter list. Its message names its kind in square
 brackets, then the file the fault stands in (`the tree` or `the coverage document` where it is no
 file) and, where the fault has one, the line of that file (`line N`). Kinds of the three readers
-and of the four checks (KINDS):
-    missing             cli.py, a file of the tree that parser_options reads, or the file of a
-                        key table, cannot be opened; the root is not a folder; a folder of the
-                        tree cannot be listed
-    not parseable       cli.py, a file whose bytes hold the text `add_argument`, or the file of a
-                        key table, is not Python source that the running interpreter can parse
+and of the four checks, and of hand_options, json_takers and check_hand_options (KINDS):
+    missing             cli.py, a file of the tree that parser_options, hand_options or
+                        json_takers reads, or the file of a key table, cannot be opened; the root
+                        is not a folder; a folder of the tree cannot be listed
+    not parseable       cli.py, a file whose bytes hold the text `add_argument`, the file of a
+                        key table, or any file of pipeline_files that hand_options or json_takers
+                        reads, is not Python source that the running interpreter can parse
     no main             cli.py has no top-level function `main`
     main twice          cli.py has more than one top-level function `main`
-    manifest            the four checks only: the coverage document does not hold what the check
+    manifest            the five checks only: the coverage document does not hold what the check
                         reads. check_commands: `runner.commands`, `manifest_commands`, its
                         `excluded` and its `excluded_routes`, each an object.
                         check_parser_options: `runner.commands`, `manifest_commands`, its
@@ -94,7 +134,10 @@ and of the four checks (KINDS):
                         objects, with a text under `word`, `option` or `joined` where an object
                         has that key. check_run_config: `runner.commands` and
                         `manifest_run_config`, each an object. check_command_links: `runner`
-                        and its `commands`, each an object
+                        and its `commands`, each an object. check_hand_options:
+                        `runner.commands`, `manifest_hand_options` and its `pairs`, its
+                        `json_takers` and its `reasons`, each an object, and in every entry of
+                        `runner.commands` an `argv` list as said for check_parser_options
     not text literals   a compare of `command` by `==`, `in` or `not in` whose other side is not
                         as said above (a name, a call, a mixed tuple, a starred item, a tuple
                         beside `==`, a text on the right of `in`)
@@ -226,6 +269,38 @@ single quotes the case and the name it is about. A problem is:
          whose `tool` is a text; `tool` is anything but null, whatever `runner.commands` holds
 A key of the section other than `tool`, `keys` and `tables` is not read.
 
+THE CHECK OF THE HAND OPTIONS (check_hand_options) returns problem texts; an empty list means the
+gate is green. Every problem text begins with a place in single quotes and a colon: the file of
+a pair or of an entry of `json_takers` (`'cli.py': ...`), `'runner.commands.<id>':` for a problem
+of rule H-e about an id, or `'manifest_hand_options.reasons.<name>':` for a key of `reasons`
+that is no id. A problem about a pair names its function between backticks and its word in
+single quotes. A NAME is a text that command_words gives for the tree, or an id of
+`runner.commands`. A WORD OF A TEMPLATE is as said for check_parser_options. A problem is:
+    H-a  a pair of hand_options for which `pairs` holds no entry. Its text holds the two phrases
+         `needs a class in manifest_hand_options` and `no command need have gained a word`: the
+         check cannot tell a new test of a word from a word that moved into another function
+    H-b  a file key of `pairs` whose value is no object or holds no function; a function key
+         whose value is no object or holds no word; an entry of `pairs` for a pair that
+         hand_options does not give
+    H-c  an entry of `pairs` that is no object with exactly ONE key out of `parsed`,
+         `handed_on` and `text`; a `parsed` that is not a non-empty list of names; a `handed_on`
+         or a `text` that is not a text with at least one character that is not white space
+    H-d  a file of json_takers that is no key of the section's `json_takers`; a key there that
+         is no file of json_takers; an entry there that does not hold exactly one of `for` and
+         `reason`; a `for` that is not a non-empty list of names; a `reason` that is not a text
+         with at least one character that is not white space
+    H-e  for an id of `runner.commands` and a word that a `parsed` entry gives for it (the entry
+         names the id), or the word `--json` that a `for` entry gives for it (the entry names
+         the id): the word is neither a word of the template of the id nor a key of the id in
+         `reasons`; the word is both; the reason of the word is not a text with at least one
+         character that is not white space. And: a key of `reasons` that is no id; an id of
+         `reasons` whose value is no object; a word of an id in `reasons` that no `parsed` entry
+         and no `for` entry gives for that id
+An entry that has a problem of H-c or of H-d gives no word for H-e. A name of a `parsed` or of a
+`for` list that is no id of `runner.commands` is held to nothing by H-e. An id of `reasons` that
+holds no word is no problem. A key of the section other than `pairs`, `json_takers` and
+`reasons` is not read.
+
 ACCEPTED limits of the command reader: what it does not see, each a deliberate non-action. Line
 numbers are those of cli.py at commit 11f3d2b.
   - A branch chosen without the name `command`: the bare `fea` with no word (cli.py:4475-4476,
@@ -330,6 +405,40 @@ are those of commit a00a8db.
     not built. `tool` is held against the id `setup` of `runner.commands` only, and no value of
     it but null is green: a leaf that gives the id `setup` a tool meets a red gate.
 
+ACCEPTED limits of hand_options, of json_takers and of check_hand_options, each a deliberate
+non-action. Line numbers are those of commit de81db4.
+  - L1. A word put together at run time is not seen: a text piece of an f-string (cli.py:1131,
+    `f"--force {tag}"`), a sum of two texts.
+  - L2. A second use of a word in a function that already holds it is not seen: a pair has no
+    count of literals, of uses or of commands. The entry of the pair (cli.py, main, --json) names
+    seven commands, and an eighth command that tests the word inside main leaves the gate green.
+  - L3. Which words cli.py lets through to a child is not read: the `*remainder` that main puts
+    into a word list (cli.py:4637, :4650, :4651, :4678, :4687, :4696, :4706, :4715, :4723, :4738)
+    is a starred name and no text literal.
+  - L4. The class of a pair is hand-kept: check_hand_options holds that an entry has its form,
+    and the rule H-e, not that the class is true.
+  - L5. Not seen: a word of one dash (`-h`, cli.py:4483); the bare `--`; a word joined to its
+    value in one literal (`--scale=2`); a word tested by its beginning (`startswith("-")`, among
+    the lines cli.py:544, :1004, :1550, :1891; `startswith("--")`, cli.py:4462).
+  - L6. A word bound to a name is a pair where the name is BOUND (run.py:908,
+    core/json_stdout.py:17), not where the name is used; a name imported from another file is
+    not followed.
+  - L7. Rule J finds an import of core.json_stdout, not a use of it. It does not find
+    `importlib`, a re-export, a literal taken from another module (`from run import JSON_FLAG`),
+    a second helper module, a relative import, `from core import *`, or `import json_stdout`
+    with core/ on the path.
+  - L8. The scripts `fea` and `fea.bat` are no .py file and are not read. Two functions of one
+    name in one file are one function.
+  - L9. Hand-kept twice and held equal by nothing: the reasons of (run, --verbose), (tag, --tag)
+    and (tag, --tag-edge) also stand under `manifest_parser_options` (coverage.json:261,
+    :275-276), and the pairs (mesh, --json), (tag, --json) and (tagging.resolve, --json) also
+    stand as TEMPLATE_WORDS_NO_PARSER of tests/test_gate_parser_options_gm52f.py:103.
+  - L10. Which command or door a file of `json_takers` stands `for` is hand-kept, like a class.
+  - L11. A key written twice in one object of coverage.json is not seen: json.loads keeps the
+    last one.
+  - The reading of a file is kept in the process under the bytes of the file, for as long as
+    the process lives, and is never dropped.
+
 FOLDERS LEFT OUT by pipeline_files (EXCLUDED_FOLDERS, at any depth, compared letter for letter):
 .venv, .git, tests, tests_windows, __pycache__.
 
@@ -393,6 +502,19 @@ KEYS = "keys"
 TABLES = "tables"
 FROZENSET = "frozenset"
 
+# The option words no parser holds (hand_options, json_takers, check_hand_options).
+HAND_PAIRS = "pairs"
+HAND_TAKERS = "json_takers"
+HAND_CLASSES = ("parsed", "handed_on", "text")       # the one key of an entry of `pairs`
+TAKER_FOR = "for"
+TAKER_WAYS = ("own", "helper")                       # the two ways of rule J
+MODULE_LEVEL = "module level"                        # it holds a blank: no function name equals it
+JSON_WORD = OPTION_PREFIX * 2 + "json"               # joined here, so that this file holds no pair of its own
+JSON_HELPER_FILE = "core/json_stdout.py"
+JSON_HELPER_MODULE = "core.json_stdout"
+NEEDS_CLASS = f"needs a class in {SECTIONS[2]}"      # the two fixed phrases of rule H-a
+NO_NEW_WORD = "no command need have gained a word"
+
 _OPERATORS = {ast.Eq: "==", ast.In: "in", ast.NotIn: "not in"}
 _MATCH = getattr(ast, "Match", None)     # absent below Python 3.10
 _OPTION_CALL_BYTES = OPTION_CALL.encode("ascii")
@@ -402,12 +524,18 @@ _ARGUMENT_FORMS = {ast.Starred: "a starred item", ast.JoinedStr: "an f-string",
 _DISPLAYS = (ast.Tuple, ast.List, ast.Set)
 _ITEM_FORMS = {ast.Starred: "a starred item", ast.JoinedStr: "an f-string", ast.Name: "a name",
                ast.Constant: "a literal that is no text"}
+_WORD_FIRST = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+_WORD_REST = _WORD_FIRST | frozenset("-_")
+_NAMED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_HAND_READINGS = {}      # {the bytes of a file: its reading}; see _hand_reading
 
 
 class SurfaceError(Exception):
     """The surface cannot be read as the rules of this module require. `kind` is one of KINDS,
     OPTION_KINDS or TABLE_KINDS; `line` is a line of the file the message names, or None when the
-    fault has no line."""
+    fault has no line. hand_options and json_takers raise the kinds `missing` and `not parseable`
+    of KINDS, and check_hand_options the kind `manifest` of KINDS: they have no kind of their
+    own."""
 
     def __init__(self, kind: str, detail: str, line=None, where: str = CLI_FILE):
         self.kind = kind
@@ -1241,4 +1369,276 @@ def check_run_config(root, document) -> list:
         problem(TOOL_FIELD, f"it is {section[TOOL_FIELD]!r} and not null ({table} holds {beside}): the "
                             "rule that every top-level key stands with the parameter of the tool or "
                             "with a reason is not built in this gate, so no value but null is green")
+    return problems
+
+
+# ------------------------------------------------------------------------------ the option words no parser holds
+def _hand_word(text: str):
+    """The WORD of a text that is an option word by the form rule (the head of this module), or
+    None when the text is none: two dashes, one letter or digit, then letters, digits, `-` or `_`
+    in any number, then at most one closing `=`, which is cut."""
+    body = text[:-1] if text.endswith("=") else text
+    if len(body) < 3 or body[:2] != OPTION_PREFIX * 2 or body[2] not in _WORD_FIRST:
+        return None
+    for character in body[3:]:
+        if character not in _WORD_REST:
+            return None
+    return body
+
+
+def _is_helper_import(node) -> bool:
+    """Whether an Import or ImportFrom node has one of the three forms of rule J-helper (the head
+    of this module)."""
+    if isinstance(node, ast.Import):
+        return any(alias.name == JSON_HELPER_MODULE for alias in node.names)
+    if node.level:
+        return False
+    package, _, module = JSON_HELPER_MODULE.rpartition(".")
+    if node.module == JSON_HELPER_MODULE:
+        return True
+    return node.module == package and any(alias.name == module for alias in node.names)
+
+
+def _hand_reading(source: bytes) -> tuple:
+    """(pairs, helper) of ONE file, from its bytes alone. `pairs` is the sorted tuple of the
+    (function, word) the form rule gives for these bytes; `helper` is whether they hold an import
+    of rule J-helper. The value is kept in _HAND_READINGS under the bytes themselves and is
+    immutable. The name of the file is not known here. Bytes that cannot be parsed raise the
+    error of ast.parse, and nothing is kept for them."""
+    kept = _HAND_READINGS.get(source)
+    if kept is not None:
+        return kept
+    tree = ast.parse(source)
+    pairs = set()
+    helper = False
+    stack = [(tree, (), False)]
+    while stack:
+        node, names, inside = stack.pop()
+        if isinstance(node, ast.Constant):
+            if not inside and type(node.value) is str:
+                word = _hand_word(node.value)
+                if word is not None:
+                    pairs.add((".".join(names) if names else MODULE_LEVEL, word))
+            continue
+        if isinstance(node, ast.JoinedStr):
+            for part in node.values:         # a text piece of the f-string is a Constant here: not read
+                if not isinstance(part, ast.Constant):
+                    stack.append((part, names, inside))
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            helper = helper or _is_helper_import(node)
+            continue
+        if isinstance(node, _NAMED_SCOPES):
+            names = names + (node.name,)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == OPTION_CALL):
+            inside = True
+        for child in ast.iter_child_nodes(node):
+            stack.append((child, names, inside))
+    kept = (tuple(sorted(pairs)), helper)
+    _HAND_READINGS[source] = kept
+    return kept
+
+
+def _hand_readings(root) -> list:
+    """[(file, pairs, helper)] with the value of _hand_reading for EVERY file of
+    pipeline_files(root), in its order. Raises SurfaceError (missing, not parseable) with the file
+    as its place for a file that cannot be opened or parsed: no file is left out."""
+    top = os.fspath(root)
+    readings = []
+    for name in pipeline_files(root):
+        path = os.path.join(top, *name.split("/"))
+        try:
+            # WINDOWS-UNTESTED [W-068]: every file is read as bytes and parsed as bytes, and its reading is kept under those bytes, so a file checked out with CRLF line endings is assumed to give the same text literals and the same pairs as the LF file, and the forward-slash name of pipeline_files is assumed to open the same file once it is joined to the root piece by piece | RISK: LOW | VERIFY: on Windows hand_options(<the fea_pipeline folder>) and json_takers(<the fea_pipeline folder>) return the same pairs and the same files as on macOS for the same commit
+            with open(path, "rb") as handle:
+                source = handle.read()
+        except OSError as error:
+            raise SurfaceError("missing", f"the file cannot be opened ({error})", where=name) from None
+        try:
+            pairs, helper = _hand_reading(source)
+        except (SyntaxError, ValueError) as error:
+            raise SurfaceError("not parseable", f"the file cannot be parsed by this interpreter ({error})",
+                               getattr(error, "lineno", None), where=name) from None
+        readings.append((name, pairs, helper))
+    return readings
+
+
+def _takers_of(readings: list) -> dict:
+    """Rule J on the value of _hand_readings: {file: list of its ways, in the order of TAKER_WAYS}."""
+    found = {}
+    for name, pairs, helper in readings:
+        ways = []
+        if any(word == JSON_WORD for _, word in pairs):
+            ways.append(TAKER_WAYS[0])
+        if helper and name != JSON_HELPER_FILE:
+            ways.append(TAKER_WAYS[1])
+        if ways:
+            found[name] = ways
+    return found
+
+
+def hand_options(root) -> list:
+    """The pairs (file, function, word) of the option words that stand as text literals outside
+    an `.add_argument(` call, read from the source of EVERY file of pipeline_files(root): a sorted
+    list of tuples of three texts, each pair once. `file` is named as pipeline_files names it;
+    `function` is the names of the `def` and `class` statements around the literal, outermost
+    first, joined by a dot, or the text MODULE_LEVEL; `word` is the literal without its closing
+    `=`. The form rule stands at the head of this module. Raises SurfaceError (missing, not
+    parseable) with the file as its place: never a shorter list."""
+    return [(name, function, word) for name, pairs, _ in _hand_readings(root) for function, word in pairs]
+
+
+def json_takers(root) -> dict:
+    """{file: list of ways} for every file of pipeline_files(root) that rule J lists (the head of
+    this module): the way "own" when hand_options gives a pair of the file whose word is `--json`,
+    the way "helper" when the file, other than core/json_stdout.py itself, holds an import of the
+    module core.json_stdout or of a name out of it. A file with both ways holds both, "own"
+    first. Raises SurfaceError (missing, not parseable) with the file as its place."""
+    return _takers_of(_hand_readings(root))
+
+
+def _hand_names(value, names: set):
+    """None when `value` is a non-empty list of texts that are all in `names`; else the text of
+    the fault."""
+    if type(value) is not list or not value:
+        return "is not a non-empty list of names"
+    if any(type(item) is not str for item in value):
+        return "holds an item that is no text"
+    unknown = sorted({item for item in value if item not in names})
+    if unknown:
+        return (f"names {_quoted(unknown)}: no command word of {CLI_FILE} and no id of "
+                f"{RUNNER_SECTION}.{RUNNER_COMMANDS}")
+    return None
+
+
+def _hand_entry_fault(entry, names: set):
+    """None when an entry of `pairs` has the form of rule H-c; else the text of the fault."""
+    if type(entry) is not dict:
+        return "its entry is not an object"
+    if len(entry) != 1 or next(iter(entry)) not in HAND_CLASSES:
+        return "its entry does not hold exactly ONE key that is one of the class words " + _quoted(HAND_CLASSES)
+    key, value = next(iter(entry.items()))
+    if key == HAND_CLASSES[0]:
+        fault = _hand_names(value, names)
+        return None if fault is None else f"the `{key}` of its entry {fault}"
+    if not _is_reason(value):
+        return f"the `{key}` of its entry is not a non-empty text"
+    return None
+
+
+def check_hand_options(root, document) -> list:
+    """The problems of the option words no parser holds against the coverage document; [] = the
+    gate is green.
+
+    root      the tree that hand_options, json_takers and command_words read
+    document  the parsed coverage.json (`runner.commands` and `manifest_hand_options` are read)
+
+    Each problem text begins as the head of this module says. The rules H-a to H-e stand there;
+    the problems come in the order of the rules. Raises SurfaceError (manifest) when the document
+    does not hold what the check reads, the SurfaceError (missing, not parseable) of the reading
+    of the tree, and every SurfaceError of command_words."""
+    table = f"{RUNNER_SECTION}.{RUNNER_COMMANDS}"
+    commands = _object_of(_object_of(document, RUNNER_SECTION, RUNNER_SECTION), RUNNER_COMMANDS, table)
+    place = SECTIONS[2]
+    section = _object_of(document, place, place)
+    held = _object_of(section, HAND_PAIRS, f"{place}.{HAND_PAIRS}")
+    takers = _object_of(section, HAND_TAKERS, f"{place}.{HAND_TAKERS}")
+    reasons = _object_of(section, REASONS, f"{place}.{REASONS}")
+    templates = {name: _template_words(name, entry) for name, entry in commands.items()}
+    readings = _hand_readings(root)
+    names = set(command_words(root)) | set(commands)
+    listed = [(name, function, word) for name, pairs, _ in readings for function, word in pairs]
+    found = _takers_of(readings)
+    problems = []
+
+    def problem(start: str, text: str) -> None:
+        problems.append(f"'{start}': {text}")
+
+    for file, function, word in listed:                                              # H-a
+        functions = held.get(file)
+        words = functions.get(function) if type(functions) is dict else None
+        if type(words) is not dict or word not in words:
+            problem(file, f"`{function}` holds the option word '{word}' outside an `.{OPTION_CALL}(` call "
+                          f"and {place}.{HAND_PAIRS} has no entry for the pair: the pair {NEEDS_CLASS}, "
+                          f"and {NO_NEW_WORD} (the reader cannot tell a new test of a word from a word "
+                          "that moved into another function)")
+    known = set(listed)                                                              # H-b
+    entries = []
+    for file in sorted(held):
+        functions = held[file]
+        if type(functions) is not dict or not functions:
+            problem(file, f"its entry in {place}.{HAND_PAIRS} is not an object that holds at least one "
+                          "function")
+            continue
+        for function in sorted(functions):
+            words = functions[function]
+            if type(words) is not dict or not words:
+                problem(file, f"the entry of `{function}` in {place}.{HAND_PAIRS} is not an object that "
+                              "holds at least one word")
+                continue
+            for word in sorted(words):
+                entries.append((file, function, word, words[word]))
+                if (file, function, word) not in known:
+                    problem(file, f"{place}.{HAND_PAIRS} holds the pair of `{function}` and '{word}', and "
+                                  "the reader lists no such pair")
+    givers = {}                                                                      # H-c
+    for file, function, word, entry in entries:
+        fault = _hand_entry_fault(entry, names)
+        if fault is not None:
+            problem(file, f"the pair of `{function}` and '{word}' in {place}.{HAND_PAIRS}: {fault}")
+        elif HAND_CLASSES[0] in entry:
+            for name in entry[HAND_CLASSES[0]]:
+                if name in commands:
+                    givers.setdefault((name, word), set()).add(f"`{function}` of {file}")
+    for file in sorted(found):                                                       # H-d
+        if file not in takers:
+            problem(file, f"rule J lists it (by the way {_quoted(found[file])}) and it has no entry in "
+                          f"{place}.{HAND_TAKERS}")
+    for file in sorted(takers):
+        if file not in found:
+            problem(file, f"an entry of {place}.{HAND_TAKERS} for a file that rule J does not list")
+        entry = takers[file]
+        keys = sorted(entry) if type(entry) is dict else None
+        if keys == [TAKER_FOR]:
+            fault = _hand_names(entry[TAKER_FOR], names)
+            if fault is not None:
+                problem(file, f"the `{TAKER_FOR}` of its entry in {place}.{HAND_TAKERS} {fault}")
+            else:
+                for name in entry[TAKER_FOR]:
+                    if name in commands:
+                        givers.setdefault((name, JSON_WORD), set()).add(f"the taker {file}")
+        elif keys == [REASON]:
+            if not _is_reason(entry[REASON]):
+                problem(file, f"its reason in {place}.{HAND_TAKERS} is not a non-empty text")
+        else:
+            problem(file, f"its entry in {place}.{HAND_TAKERS} does not hold exactly one of `{TAKER_FOR}` "
+                          f"and `{REASON}`")
+    for identifier, word in sorted(givers):                                          # H-e
+        entry = reasons.get(identifier)
+        has_key = type(entry) is dict and word in entry
+        by = "the word is given by " + ", ".join(sorted(givers[(identifier, word)]))
+        if word in templates[identifier]:
+            if has_key:
+                problem(f"{table}.{identifier}", f"'{word}' is a word of its argv template and a key of "
+                                                 f"{place}.{REASONS}.{identifier}: it stands in one of the "
+                                                 f"two only ({by})")
+        elif not has_key:
+            problem(f"{table}.{identifier}", f"'{word}' is neither a word of its argv template nor a key of "
+                                             f"{place}.{REASONS}.{identifier} ({by})")
+        elif not _is_reason(entry[word]):
+            problem(f"{table}.{identifier}", f"the reason of '{word}' in {place}.{REASONS}.{identifier} is "
+                                             f"not a non-empty text ({by})")
+    for identifier in sorted(reasons):
+        entry = reasons[identifier]
+        if identifier not in commands:
+            problem(f"{place}.{REASONS}.{identifier}", f"a key of {place}.{REASONS} that is no id of {table}")
+        elif type(entry) is not dict:
+            problem(f"{table}.{identifier}", f"its entry in {place}.{REASONS} is not an object of words")
+        else:
+            for word in sorted(entry):
+                if (identifier, word) not in givers:
+                    problem(f"{table}.{identifier}", f"'{word}' is a key of {place}.{REASONS}.{identifier}, and "
+                                                     f"no `{HAND_CLASSES[0]}` entry of {place}.{HAND_PAIRS} and "
+                                                     f"no `{TAKER_FOR}` entry of {place}.{HAND_TAKERS} gives the "
+                                                     "word for this id")
     return problems
