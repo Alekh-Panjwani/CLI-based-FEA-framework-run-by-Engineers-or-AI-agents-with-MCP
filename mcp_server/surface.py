@@ -44,6 +44,10 @@ file can be brought up to date by hand from them: a listed value, a listed descr
 listed tool object stand in their problem text WHOLE, as JSON text (the forms: the docstring of
 check_listing).
 
+THE CHECK OF THE TOOL TIE (check_tie) returns problem texts and opens no file. Its arguments, its
+rules Y-a to Y-g, the form of a problem and the kinds it raises stand in the docstring of
+check_tie.
+
 MANIFEST SECTIONS (SECTIONS): the names of the top-level keys of mcp_server/coverage.json, beside
 `runner`, that belong to the gate. This module reads all five.
     manifest_commands          {"excluded": {item: reason},
@@ -164,21 +168,23 @@ status_tables, check_status and read_surface (KINDS):
                         can parse
     no main             cli.py has no top-level function `main`
     main twice          cli.py has more than one top-level function `main`
-    manifest            the six checks only: the coverage document does not hold what the check
-                        reads. check_commands: `runner.commands`, `manifest_commands`, its
-                        `excluded` and its `excluded_routes`, each an object.
-                        check_parser_options: `runner.commands`, `manifest_commands`, its
+    manifest            the six checks and check_tie only: the coverage document does not hold
+                        what the check reads. check_commands: `runner.commands`,
+                        `manifest_commands`, its `excluded` and its `excluded_routes`, each an
+                        object. check_parser_options: `runner.commands`, `manifest_commands`, its
                         `excluded` and `manifest_parser_options`, each an object, and in every
                         entry of `runner.commands` an `argv` list whose items are texts or
                         objects, with a text under `word`, `option` or `joined` where an object
                         has that key. check_run_config: `runner.commands` and
-                        `manifest_run_config`, each an object. check_command_links: `runner`
-                        and its `commands`, each an object. check_hand_options:
-                        `runner.commands`, `manifest_hand_options` and its `pairs`, its
-                        `json_takers` and its `reasons`, each an object, and in every entry of
-                        `runner.commands` an `argv` list as said for check_parser_options.
-                        check_status: `runner.commands`, `manifest_status`, its `tables` and its
-                        `no_table`, each an object
+                        `manifest_run_config`, each an object. check_command_links: `runner` and
+                        its `commands`, each an object. check_hand_options: `runner.commands`,
+                        `manifest_hand_options` and its `pairs`, its `json_takers` and its
+                        `reasons`, each an object, and in every entry of `runner.commands` an
+                        `argv` list as said for check_parser_options. check_status:
+                        `runner.commands`, `manifest_status`, its `tables` and its `no_table`,
+                        each an object. check_tie: `runner` and its `commands`, each an object,
+                        and every entry of `commands` an object with a `tool` that is null or a
+                        text
     not text literals   a compare of `command` by `==`, `in` or `not in` whose other side is not
                         as said above (a name, a call, a mixed tuple, a starred item, a tuple
                         beside `==`, a text on the right of `in`)
@@ -236,7 +242,9 @@ default `cli.py`:
                         opened, is not UTF-8 text, is not JSON or is not of the fixed form (the
                         docstring of read_snapshot); the place is the path of the file.
                         check_listing: the array handed to it as the snapshot fails the checks
-                        it makes of the listing (the place: `the snapshot`)
+                        it makes of the listing (the place: `the snapshot`). check_tie: the array
+                        handed to it as `tools` fails the same checks, those of tools_fault (the
+                        place: `the snapshot`)
 
 THE CHECK (check_commands) returns problem texts; an empty list means the gate is green. Every
 problem text begins with its word in single quotes and a colon (`'run': ...`). An ITEM is a word
@@ -687,6 +695,38 @@ each a deliberate non-action.
     `tool_table` of mcp_server/tools.py gives them rests, for such a row, on the ONE test that
     holds `listing` equal to `table_listing` on an unchanged copy and on the unchanged bytes of
     mcp_server/server.py, and is not taken from a server of that row's copy.
+
+ACCEPTED limits of the tool tie (check_tie and the test that calls it,
+tests/test_gate_tie_gm52j.py), each a deliberate non-action.
+  - Y1. The never-a-tool ROUTES are not held on the listed side: check_tie takes the never-a-tool
+    words as its argument `never_words` and has no argument for a route, and a route is a pair
+    (word, route) of `NEVER_ROUTES` of tests/test_gate_commands_gm52e.py, which is neither an id
+    of `runner.commands` nor a tool name. The rules R-f and R-g of check_commands hold the routes
+    against `manifest_commands.excluded_routes`.
+  - Y2. check_tie sees ONE state of two parsed documents and not a change: that
+    mcp_server/tools_snapshot.json and mcp_server/coverage.json were changed in the same commit is
+    not held, and a tool added to the snapshot together with an id of `runner.commands` whose
+    `tool` it is, the id no word of `never_words`, leaves the check green with no reading of what
+    changed (row P5 of the test).
+  - Y3. The never-a-tool words are hand-kept: rule Y-g applies the words handed to check_tie as
+    `never_words` (in the suite `NEVER_WORDS` of tests/test_gate_commands_gm52e.py), and of an
+    entry of `runner.commands` check_tie reads the `tool` and no other key, so not `writes`: an id
+    that is no word of that list, whose command can delete, rename or open a window, is tied to a
+    tool of the snapshot with no problem of rule Y-g (row L2 of the test leaves each entry its
+    `tool` alone and is green).
+  - Y4. The tool tie holds NAMES: check_tie compares the `name` of a tool object with the `tool`
+    of an entry, and the other keys of a tool object are read by the form rule (tools_fault)
+    alone. What a tool shows is held by check_listing; what a tool answers is not read by
+    check_tie, and neither is that the tool runs the command of the id whose `tool` it is: that
+    link is made in mcp_server/tools.py (`tool_table`, `call`) (row L1 of the test).
+  - Y5. The server's own tools are hand-kept: check_tie applies the mapping handed to it as `own`
+    (in the suite `OWN` of tests/test_gate_tie_gm52j.py) and holds of an item that it is a tool of
+    the snapshot (Y-e), that it is the tool of no id (Y-b) and that its reason is a text with at
+    least one character that is not white space (Y-f). That the item is a tool the server's own
+    code makes (when this was written: `server_info`, the function that `build_server` of
+    mcp_server/server.py registers with the decorator), and that its reason is true, is not read:
+    a tool of the snapshot with no id that is written into the mapping with such a reason is green
+    (row P5c of the test).
 
 FOLDERS LEFT OUT by pipeline_files (EXCLUDED_FOLDERS, at any depth, compared letter for letter):
 .venv, .git, tests, tests_windows, __pycache__.
@@ -2409,4 +2449,101 @@ def check_listing(listing, snapshot) -> list:
     if set(held) == set(listed) and list(held) != list(listed):
         problems.append(f"{ORDER_START} the snapshot holds {_whole(list(held))}, "
                         f"the listing holds {_whole(list(listed))}")
+    return problems
+
+
+# ------------------------------------------------------------------------------ the tool tie
+def check_tie(tools, document, own, never_words) -> list:
+    """THE CHECK OF THE TOOL TIE: the problems of the rules Y-a to Y-g, as a list of texts. No file
+    is opened and nothing is run.
+
+    tools        an array of tool objects (what read_snapshot of tests/_gate_listing.py returns
+                 is one)
+    document     the parsed coverage document; `runner.commands` is read, and of an entry of it
+                 the `tool`
+    own          the server's own tools as the caller hands them in: a mapping {tool name: reason}
+    never_words  the words of rule Y-g as the caller hands them in
+
+    A TOOL is the `name` of an item of `tools`. An ID OF a name is an id of `runner.commands`
+    whose `tool` is that name as a text; a `tool` that is null makes its id the id of no name. A
+    problem is, each rule with its phrase:
+        Y-a  a tool that has no id and is no key of `own`:
+             `is the tool of no id and is no own tool of the server`
+        Y-b  a tool that has an id and is a key of `own`:
+             `is an own tool of the server and is also the tool of`
+        Y-c  a tool that has more than one id:
+             `is the tool of more than one id`
+        Y-d  an id whose `tool` is a text that is no tool, a problem for each such id:
+             `is named by a tool slot and is no tool of the snapshot`
+        Y-e  a key of `own` that is no tool:
+             `is an own tool of the server and is no tool of the snapshot`
+        Y-f  a key of `own` whose reason is not a text with at least one character that is not
+             white space:
+             `is an own tool of the server and has no reason that is a non-empty text`
+        Y-g  an id that is a word of `never_words` and whose `tool` is a text that is a tool, a
+             problem for each such id:
+             `is tied to a never-a-tool word`
+
+    A PROBLEM is ONE text: `'<tool>': <phrase>` and, for Y-b, Y-c, Y-d and Y-g alone, one blank
+    and its ids, sorted, each in single quotes, joined by `, `; nothing behind. <tool> is the tool
+    (Y-a, Y-b, Y-c), the text of the `tool` (Y-d, Y-g) or the key of `own` (Y-e, Y-f). The ids
+    are those of the tool (Y-b, Y-c) or the id of the problem (Y-d, Y-g).
+
+    Raises SurfaceError of the kind "tool snapshot" (place `the snapshot`) when `tools` fails the
+    checks of tools_fault, and of the kind "manifest" (place `the coverage document`) when
+    `runner` or its `commands` is no object, or when an entry of `commands` is no object, has no
+    key `tool`, or has a `tool` that is neither null nor a text; for an entry the text holds
+    `runner.commands.<id>`."""
+    fault = tools_fault(tools, SNAPSHOT_PLACE)
+    if fault is not None:
+        raise SurfaceError(LISTING_KINDS[1], fault, where=SNAPSHOT_PLACE)
+    commands = _object_of(_object_of(document, RUNNER_SECTION, RUNNER_SECTION), RUNNER_COMMANDS,
+                          f"{RUNNER_SECTION}.{RUNNER_COMMANDS}")
+    place = "the coverage document"
+    for name, entry in commands.items():
+        path = f"`{RUNNER_SECTION}.{RUNNER_COMMANDS}.{name}`"
+        if type(entry) is not dict:
+            raise SurfaceError("manifest", f"{path} is not an object", where=place)
+        if TOOL_FIELD not in entry:
+            raise SurfaceError("manifest", f"{path} has no key `{TOOL_FIELD}`", where=place)
+        if entry[TOOL_FIELD] is not None and type(entry[TOOL_FIELD]) is not str:
+            raise SurfaceError("manifest", f"the `{TOOL_FIELD}` of {path} is neither null nor a text "
+                                           f"(found: {entry[TOOL_FIELD]!r})", where=place)
+
+    names = [tool[TOOL_NAME] for tool in tools]
+    held = set(names)
+    ids = {}                                    # {tool name: the ids whose `tool` is that name}
+    for name in sorted(commands):
+        if type(commands[name][TOOL_FIELD]) is str:
+            ids.setdefault(commands[name][TOOL_FIELD], []).append(name)
+    never = set(never_words)
+    problems = []
+
+    def problem(tool: str, phrase: str, named=()) -> None:
+        behind = f" {_quoted(sorted(named))}" if named else ""
+        problems.append(f"'{tool}': {phrase}{behind}")
+
+    for tool in names:                                                              # Y-a
+        if tool not in ids and tool not in own:
+            problem(tool, "is the tool of no id and is no own tool of the server")
+    for tool in names:                                                              # Y-b
+        if tool in ids and tool in own:
+            problem(tool, "is an own tool of the server and is also the tool of", ids[tool])
+    for tool in names:                                                              # Y-c
+        if len(ids.get(tool, ())) > 1:
+            problem(tool, "is the tool of more than one id", ids[tool])
+    for name in sorted(commands):                                                   # Y-d
+        tool = commands[name][TOOL_FIELD]
+        if type(tool) is str and tool not in held:
+            problem(tool, "is named by a tool slot and is no tool of the snapshot", [name])
+    for tool in sorted(own):                                                        # Y-e
+        if tool not in held:
+            problem(tool, "is an own tool of the server and is no tool of the snapshot")
+    for tool in sorted(own):                                                        # Y-f
+        if not _is_reason(own[tool]):
+            problem(tool, "is an own tool of the server and has no reason that is a non-empty text")
+    for name in sorted(commands):                                                   # Y-g
+        tool = commands[name][TOOL_FIELD]
+        if name in never and type(tool) is str and tool in held:
+            problem(tool, "is tied to a never-a-tool word", [name])
     return problems
