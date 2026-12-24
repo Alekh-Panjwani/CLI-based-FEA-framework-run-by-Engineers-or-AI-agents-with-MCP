@@ -709,23 +709,23 @@ tests/test_gate_tie_gm52j.py), each a deliberate non-action.
     `tool` it is, the id no word of `never_words`, leaves the check green with no reading of what
     changed (row P5 of the test).
   - Y3. The never-a-tool words are hand-kept: rule Y-g applies the words handed to check_tie as
-    `never_words` (in the suite `NEVER_WORDS` of tests/test_gate_commands_gm52e.py), and of an
-    entry of `runner.commands` check_tie reads the `tool` and no other key, so not `writes`: an id
-    that is no word of that list, whose command can delete, rename or open a window, is tied to a
-    tool of the snapshot with no problem of rule Y-g (row L2 of the test leaves each entry its
-    `tool` alone and is green).
+    `never_words` (row E1 of the test hands in `NEVER_WORDS` of
+    tests/test_gate_commands_gm52e.py), and of an entry of `runner.commands` check_tie reads the
+    `tool` and no other key, so not `writes`: an id that is no word of that list, whose command
+    can delete, rename or open a window, is tied to a tool of the snapshot with no problem of rule
+    Y-g (row L2 of the test leaves each entry its `tool` alone and is green).
   - Y4. The tool tie holds NAMES: check_tie compares the `name` of a tool object with the `tool`
     of an entry, and the other keys of a tool object are read by the form rule (tools_fault)
     alone. What a tool shows is held by check_listing; what a tool answers is not read by
     check_tie, and neither is that the tool runs the command of the id whose `tool` it is: that
     link is made in mcp_server/tools.py (`tool_table`, `call`) (row L1 of the test).
   - Y5. The server's own tools are hand-kept: check_tie applies the mapping handed to it as `own`
-    (in the suite `OWN` of tests/test_gate_tie_gm52j.py) and holds of an item that it is a tool of
-    the snapshot (Y-e), that, when it is one, it is the tool of no id (Y-b) and that its reason is
-    a text with at least one character that is not white space (Y-f). That the item is a tool the
-    server's own code makes (when this was written: `server_info`, the function that
-    `build_server` of mcp_server/server.py registers with the decorator), and that its reason is
-    true, is not read: a tool of the snapshot with no id that is written into the mapping with
+    (row E1 of the test hands in `OWN` of tests/test_gate_tie_gm52j.py) and holds of an item that
+    it is a tool of the snapshot (Y-e), that, when it is one, it is the tool of no id (Y-b) and
+    that its reason is a text with at least one character that is not white space (Y-f). That the
+    item is a tool the server's own code makes (when this was written: `server_info`, the function
+    that `build_server` of mcp_server/server.py registers with the decorator), and that its reason
+    is true, is not read: a tool of the snapshot with no id that is written into the mapping with
     such a reason is green (row P5c of the test).
 
 FOLDERS LEFT OUT by pipeline_files (EXCLUDED_FOLDERS, at any depth, compared letter for letter):

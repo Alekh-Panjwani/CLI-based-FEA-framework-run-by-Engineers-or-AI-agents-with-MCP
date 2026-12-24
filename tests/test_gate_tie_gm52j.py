@@ -1,31 +1,33 @@
 """GM.5.2.j: the maintenance gate of the tool tie (the MCP door, gate part 2: the tools of the
 snapshot against the `tool` of the entries of `runner.commands`).
 
-surface.check_tie is handed the array `tools` of mcp_server/tools_snapshot.json (N), the parsed
-mcp_server/coverage.json (C), the server's own tools (OWN, a literal of this file: a tool with
-its reason) and NEVER_WORDS of tests/test_gate_commands_gm52e.py, which this file takes by import
-of that module and does not copy. The rules Y-a to Y-g and the form of a problem stand in the
-docstring of check_tie, the limits Y1 to Y5 at the head of mcp_server/surface.py.
+For the tree this file stands in (row E1), surface.check_tie is handed the array `tools` of
+mcp_server/tools_snapshot.json (N), the parsed mcp_server/coverage.json (C), the server's own
+tools (OWN, a literal of this file: a tool with its reason) and NEVER_WORDS of
+tests/test_gate_commands_gm52e.py, which this file takes by import of that module and does not
+copy. The rules Y-a to Y-g and the form of a problem stand in the docstring of check_tie, the
+limits Y1 to Y5 at the head of mcp_server/surface.py.
 
-Rows (each a test named after it; a row with several cases runs each case on a copy of its own):
+Rows (each run by the test or tests named after it; a row with several cases runs each case on a
+copy of its own):
   E1                    the check on the tree this file stands in: green
   F1 to F9, P5a, P5b    red by problems: their number, and each problem text whole
   U1, U2                what cannot be read: the distinct error
   G1 to G4, P5, P5c     green on a copy
   L1, L2                green by a limit of the head of surface.py, named in the message
 
-A COPY is a fresh parse of N and of C of the tree, with the recipe of the row applied to the
-parsed documents, both written as JSON into a new temporary folder, one for each copy, at the
-paths they have in the tree, and read again from there: N by read_snapshot of
-tests/_gate_listing.py, C by a plain parse. The files of the tree are opened for reading and not
-for writing. A recipe asserts its precondition before its change.
+A COPY is a fresh parse of N and of C of the tree, each with the function handed to the helper
+`copy` for it, where one is handed in, applied to it, both then written as JSON into a new
+temporary folder, one for each copy, at the paths they have in the tree. This file opens N and C
+of the tree for reading and not for writing.
 
 A row that is no U row reaches read_snapshot and check_tie through the helper `reach`, which turns
-an exception into a failed assertion that carries its text. A U row calls them bare inside
-assertRaises and asserts the class of the error, its kind, the beginning of its text and that the
-text does not hold `cli.py`. A U1 case is run through read_snapshot of its copy (the text then
-holds the path of the copy's file) and again with the changed value of `tools` handed to
-check_tie itself.
+an exception into a failed assertion that carries its text. A U row makes its calls of
+read_snapshot and of check_tie inside assertRaises and not through `reach`, and asserts the class
+of the error, its kind, the beginning of its text and that the text does not hold `cli.py`. A U1
+case is run through read_snapshot of a copy (the text of the error then holds the path of N of
+that copy) and again at check_tie itself, which is handed what the parsed N of a second copy holds
+under `tools`, None where the case takes `tools` out.
 
 The phrases of the rules stand in this file by literal and are not taken from a name of
 surface.py.
