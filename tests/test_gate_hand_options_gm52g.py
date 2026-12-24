@@ -179,7 +179,7 @@ TAKERS = {MESH_CLI: ("mesh",), PICK: ("tag",), RESOLVE: ("tagging.resolve",), CH
           RUN: ("run",), CLI: None, HELPER: None}
 
 TOP_LEVEL_KEYS = ("schema", "note", "runner", "manifest_commands", "manifest_parser_options",
-                  "manifest_run_config", "manifest_hand_options")
+                  "manifest_run_config", "manifest_hand_options", "manifest_status")
 
 # The modules of the pipeline (and the two heavy libraries) the reader must never load.
 PIPELINE = ("core", "cli", "run", "view", "tagging", "tools", "meshing", "solving", "postprocessing",
@@ -486,8 +486,7 @@ class OnTheTree(_Rows):
             self.assertIn("--json", template_words(commands[name]["argv"]), name)
 
     def test_e4(self):
-        """The top-level keys of the coverage document by literal, the new one last. (That the six
-        others equal those of the parent commit is measured with git, outside the suite.)"""
+        """The top-level keys of the coverage document by literal, in the order of the file."""
         self.assertEqual(tuple(self.document()), TOP_LEVEL_KEYS)
         self.assertEqual(surface.SECTIONS[2], SECTION)
 

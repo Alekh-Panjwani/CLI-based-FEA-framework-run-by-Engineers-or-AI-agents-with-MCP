@@ -543,5 +543,21 @@
         "--tag-edge": "No tool parameter is built for this word."
       }
     }
+  },
+  "manifest_status": {
+    "tables": {
+      "core/run_json.py:EXIT_CODES": {"id": "run"},
+      "core/mesh_json.py:EXIT_CODES": {"id": "mesh"},
+      "core/tagging_json.py:PICK_EXIT_CODES": {"id": "tag"},
+      "core/tagging_json.py:RESOLVE_EXIT_CODES": {"id": "tagging.resolve"},
+      "tools/presolve_check.py:EXIT_CODES": {"id": "presolve-check"},
+      "cli.py:STATUS_EXIT_CODES": {"id": "status"},
+      "cli.py:MATERIALS_EXIT_CODES": {"id": "materials"}
+    },
+    "no_table": {
+      "list": "The status words and the exit code of this command are written in cli.py, in the function list_json.",
+      "summary": "The status words and the exit codes of this command are written in cli.py, in the functions summary_json and main.",
+      "reaction": "The status words of this command are written in tools/reaction_probe.py, in the functions _refused and probe; the function main of that file takes the exit code from the constants EXIT_OK and EXIT_REFUSED."
+    }
   }
 }
