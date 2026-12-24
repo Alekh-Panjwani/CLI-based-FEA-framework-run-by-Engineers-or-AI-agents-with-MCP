@@ -12,6 +12,9 @@ and it holds the names of each table so named (the section `manifest_run_config`
 For each option word that stands as a text literal outside an `.add_argument(` call the same file
 holds one class, and for each file that takes `--json` out of argv by hand one entry (the section
 `manifest_hand_options`).
+For each status table of the source the same file names the id of `runner.commands` that the
+table is tied to, or gives one reason why it names none, and it marks each id of
+`runner.commands` that has no table, with its code site (the section `manifest_status`).
 This module reads the command words from the SOURCE of cli.py (command_compares, command_words),
 the option words from the SOURCE of every file that holds an `.add_argument(` call
 (parser_options) and the names of one key table from the SOURCE of the file that holds it
@@ -20,14 +23,16 @@ check_run_config) and lists the Python files of a tree (pipeline_files).
 It also reads, from the SOURCE of every file of pipeline_files, the option words that stand as
 text literals outside an `.add_argument(` call (hand_options) and the files that take `--json`
 out of argv by hand (json_takers), and compares them with that document (check_hand_options).
+It reads, from the SOURCE of every file of pipeline_files, the tables of status words and exit
+codes whose name ends in `EXIT_CODES` (status_tables) and compares them with that document
+(check_status), and it gives what its five readers give for a tree in ONE call (read_surface).
 The gate tests call it.
 The server never does: no module of mcp_server imports this one. It imports the standard library
 only (no pipeline module, no other module of mcp_server) and reads a tree from a root path with
 `ast`: nothing of the tree is imported or run, so a copy of the tree is read as the copy stands.
 
 MANIFEST SECTIONS (SECTIONS): the names of the top-level keys of mcp_server/coverage.json, beside
-`runner`, that belong to the gate. This module reads the first four. The fifth name is fixed
-here for a later part of the gate; a key stands in the file only once its part is built.
+`runner`, that belong to the gate. This module reads all five.
     manifest_commands          {"excluded": {item: reason},
                                 "excluded_routes": {word: {route: reason}}}
     manifest_parser_options    {file: entry}, the file named as pipeline_files names it; an entry
@@ -47,7 +52,9 @@ here for a later part of the gate; a key stands in the file only once its part i
                                 "tables": {table id: [name, ...] or {case: [name, ...]}}}
                                a key is a top-level key of the JSON run configuration; a table
                                id is `<file>:<NAME>`, the file named as pipeline_files names it
-    manifest_status
+    manifest_status            {"tables": {table id: {"id": id} or {"reason": reason}},
+                                "no_table": {id: code site}}
+                               an id is an id of `runner.commands`; a code site is a text
 
 THE ONE SOURCE of the command words: every text literal that the name `command` is compared with
 inside the top-level function `main` of cli.py, by `==`, `in` or `not in`. With `==` the name
@@ -113,19 +120,37 @@ A file other than core/json_stdout.py is listed with the way `helper` when it ho
 depth, an import statement of one of three forms: `import core.json_stdout`, with or without
 `as`; `from core import json_stdout`, with or without `as`; `from core.json_stdout import ...`.
 
+THE ONE SOURCE of a status table (status_tables): the value that ONE statement of the module body
+of a file of pipeline_files gives a TABLE NAME. A table name is a name whose last ten characters
+are `EXIT_CODES`, letter for letter. status_tables parses EVERY file of pipeline_files, whatever
+its bytes hold. A file HOLDS a table name when it holds a BINDING of it (as said above, in any
+scope). The table is read when the file holds exactly ONE binding of the name and that one is a
+statement of the module body, `NAME = value` with one target or `NAME: annotation = value`; the
+annotation is not read. Its value is a dict display with no entry written with `**`. Every key is
+a text literal, or a name of which the file holds exactly ONE binding, a statement of the module
+body of the form `NAME = "text"` with one target; no key text stands twice. Every code (the value
+of a key) is a whole-number literal: an `int` constant that is no `bool`, written without a sign.
+A dict display with no entry is a table of no word. In a file that holds `from ... import *` no
+table is read. ONE exception is made before all of this: a file whose only binding of a table
+name is an import alias holds no table of that name, and that is no error. A table is addressed
+by its table id `<file>:<NAME>`, the file named as pipeline_files names it; status_tables gives
+{table id: {status word: exit code}}.
+
 WHAT CANNOT BE READ is a SurfaceError, never a shorter list. Its message names its kind in square
 brackets, then the file the fault stands in (`the tree` or `the coverage document` where it is no
 file) and, where the fault has one, the line of that file (`line N`). Kinds of the three readers
-and of the four checks, and of hand_options, json_takers and check_hand_options (KINDS):
-    missing             cli.py, a file of the tree that parser_options, hand_options or
-                        json_takers reads, or the file of a key table, cannot be opened; the root
-                        is not a folder; a folder of the tree cannot be listed
+and of the four checks, of hand_options, json_takers and check_hand_options, and of
+status_tables, check_status and read_surface (KINDS):
+    missing             cli.py, a file of the tree that parser_options, hand_options, json_takers
+                        or status_tables reads, or the file of a key table, cannot be opened; the
+                        root is not a folder; a folder of the tree cannot be listed
     not parseable       cli.py, a file whose bytes hold the text `add_argument`, the file of a
-                        key table, or any file of pipeline_files that hand_options or json_takers
-                        reads, is not Python source that the running interpreter can parse
+                        key table, or any file of pipeline_files that hand_options, json_takers
+                        or status_tables reads, is not Python source that the running interpreter
+                        can parse
     no main             cli.py has no top-level function `main`
     main twice          cli.py has more than one top-level function `main`
-    manifest            the five checks only: the coverage document does not hold what the check
+    manifest            the six checks only: the coverage document does not hold what the check
                         reads. check_commands: `runner.commands`, `manifest_commands`, its
                         `excluded` and its `excluded_routes`, each an object.
                         check_parser_options: `runner.commands`, `manifest_commands`, its
@@ -137,7 +162,9 @@ and of the four checks, and of hand_options, json_takers and check_hand_options 
                         and its `commands`, each an object. check_hand_options:
                         `runner.commands`, `manifest_hand_options` and its `pairs`, its
                         `json_takers` and its `reasons`, each an object, and in every entry of
-                        `runner.commands` an `argv` list as said for check_parser_options
+                        `runner.commands` an `argv` list as said for check_parser_options.
+                        check_status: `runner.commands`, `manifest_status`, its `tables` and its
+                        `no_table`, each an object
     not text literals   a compare of `command` by `==`, `in` or `not in` whose other side is not
                         as said above (a name, a call, a mixed tuple, a starred item, a tuple
                         beside `==`, a text on the right of `in`)
@@ -167,6 +194,18 @@ Kind of the key tables alone (TABLE_KINDS):
                         literal and no name bound as said above; a key twice in one dict; and,
                         raised by check_run_config, a table of RUN_CONFIG_TOP_LEVEL or of
                         RUN_CONFIG_TWINS that is keyed
+Kind of the status tables alone (STATUS_KINDS):
+    status table        a table name whose table cannot be read as said above: the file binds the
+                        name in more than one place, or once in a place that is no statement of
+                        the two forms and no import alias (inside `if`, `try`, a `def` or a
+                        `class`; a parameter; a `for` target; a `def` of that name); a statement
+                        that gives the name no value; the file holds `from ... import *`; a
+                        value that is no dict display (a call, a comprehension, a tuple, a name,
+                        a sum); a dict entry written with `**`; a key that is no text literal
+                        and no name bound as said above; a key text twice in the dict display; a
+                        code that is a name, an expression, a signed number, a `bool`, a float
+                        or a text. The message names the file and the NAME and, where the fault
+                        lies in a key or in a code, that key or that code
 
 THE CHECK (check_commands) returns problem texts; an empty list means the gate is green. Every
 problem text begins with its word in single quotes and a colon (`'run': ...`). An ITEM is a word
@@ -301,6 +340,41 @@ single quotes. A NAME is a text that command_words gives for the tree, or an id 
 A name of a `parsed` or of a `for` list that is no id of `runner.commands` is held to nothing by
 H-e. An id of `reasons` that holds no word is no problem. A key of the section other than `pairs`,
 `json_takers` and `reasons` is not read.
+
+THE CHECK OF THE STATUS TABLES (check_status) returns problem texts; an empty list means the gate
+is green. It reads the tables by the rules of status_tables; a SurfaceError of that reading is
+not caught. Every problem text begins with ONE place in single quotes and a colon: the table id
+for a problem of S-a or S-b (`'cli.py:STATUS_EXIT_CODES': ...`), the id of the command, or the
+key of `no_table`, for a problem of S-c or S-d (`'status': ...`). A problem of S-d about a status
+word holds the word in single quotes; a problem of S-b about an `id` holds the value found. A
+TIE is an entry of the section's `tables` whose key is a table of status_tables, to which S-b
+gives no problem and which holds an `id`: it ties the table to that id. A problem is:
+    S-a  a table of status_tables that is no key of the section's `tables`; a key of the
+         section's `tables` that is no table of status_tables
+    S-b  an entry of the section's `tables` that is no object with exactly ONE key, `id` or
+         `reason`; an `id` that is no text (a list, null, a number), or a text that is no id of
+         `runner.commands`; a `reason` that is not a text with at least one character that is
+         not white space
+    S-c  an id of `runner.commands` that no tie names and that is no key of `no_table`; an id
+         that a tie names and that is a key of `no_table`; an id that more than one tie names;
+         a key of `no_table` that is no id of `runner.commands`; a value of `no_table` (the
+         code site of its key) that is not a text with at least one character that is not white
+         space
+    S-d  for an id that a tie names: its entry in `runner.commands` is no object, or the
+         `statuses` of the entry is missing or is no object (the id then has no other problem
+         of S-d); a status of it that is no object or holds no `exit_code`; an `exit_code`
+         that is no whole number (a `bool`, a float, a text, null); and, for each table tied
+         to the id: a word of the table that the `statuses` do not hold; a word of the
+         `statuses` that the table does not hold; a word of both whose `exit_code` is a whole
+         number other than the code of the table
+The `statuses` of an id that no tie names are not read.
+
+THE ONE ENTRY (read_surface): ONE call with the root alone gives an object of five keys, each
+what a reader of this module gives for that root: `commands` (command_words), `parser_options`
+(parser_options), `hand_options` (an object of `pairs`, what hand_options gives, and
+`json_takers`, what json_takers gives), `run_config` ({table id: what key_table gives} for every
+id of RUN_CONFIG_TABLES) and `status` (status_tables). It reads no coverage document. A
+SurfaceError of a reader is not caught: the call never gives an object of fewer keys.
 
 ACCEPTED limits of the command reader: what it does not see, each a deliberate non-action. Line
 numbers are those of cli.py at commit 11f3d2b.
@@ -464,6 +538,84 @@ non-action. Line numbers are those of commit de81db4.
   - The reading of a file is kept in the process under the bytes of the file, for as long as
     the process lives, and is never dropped.
 
+ACCEPTED limits of status_tables and of check_status, each a deliberate non-action.
+  - An exit code that stands only in prose is not read, and neither is a status word there. The
+    docstrings at the head of run.py, of tools/mesh_cli.py, of tools/presolve_check.py and of
+    tools/reaction_probe.py and the text `USAGE` of cli.py state exit codes as prose: a number or
+    a word added there, changed or taken out is seen by no check of this module.
+  - The status words of an id that the section marks in `no_table` are compared with nothing in
+    the code. The section marks `list` (its words are written in `list_json` of cli.py), `summary`
+    (in `summary_json` and `main` of cli.py) and `reaction` (in `_refused` and `probe` of
+    tools/reaction_probe.py, the exit code in `main` of that file from the constants `EXIT_OK` and
+    `EXIT_REFUSED`): a word or a code changed at one of these sites leaves check_status green.
+  - The status words of `fea check --json` stand in no table that status_tables reads and in no
+    entry of `runner.commands` (`check` is no id): they are written in `_main_json` and
+    `_check_body` of tools/check_solver_determinism.py and, for the refusals made before that tool
+    is started, in `main` of cli.py.
+  - An exit code that is a constant or a return literal, and no pair of a table, is not read:
+    among them `EXIT_OK`, `EXIT_REFUSED` and `EXIT_USAGE` of tools/reaction_probe.py,
+    `EXIT_CODE_RESOURCE_STOP` of core/resource_policy.py, the constants of cli.py whose names
+    begin with `STEP_EXIT_`, the code that `list_json` of cli.py works out, the numbers that
+    `main` of cli.py returns, and the numbers written beside the status words in `_main_json` and
+    `_check_body` of tools/check_solver_determinism.py.
+  - A table or a list of status words or of exit codes whose name does not end in `EXIT_CODES` is
+    not read by status_tables: among them `STATUS_WORD` of postprocessing/run_summary.py,
+    `STATUS_WORDS` of core/run_json.py, `ENVELOPE_WORDS` of mcp_server/coverage.py and `STATUSES`
+    of mcp_server/envelope.py. A new one under such a name leaves check_status green.
+  - The `envelope` word of a status is not compared with the code: check_status reads the
+    `exit_code` of a status and no other key of it, and a table that status_tables reads gives a
+    status word one whole number and nothing else. `_check_command` of mcp_server/coverage.py
+    refuses an envelope word that is no item of `ENVELOPE_WORDS`.
+  - A table is read as its ONE binding gives it: a change made after the binding through a
+    subscript or by a method call is not seen. Not seen either: a table bound in none of the forms
+    of a BINDING (`globals()[...] = ...`, `setattr`, an attribute assigned from another module),
+    and a table that reaches a file by an import: an import alias that is the file's only binding
+    of such a name is no table of that file and no error, so a table imported from a file that
+    pipeline_files does not give is read nowhere.
+  - An ending of a command that writes no body has no status word and is not read: for example
+    `main` of cli.py returns 2 with a usage line and no JSON object for `reaction` and for
+    `presolve-check` when the run is left out, also when `--json` was typed.
+  - Hand-kept: which table an id is tied to, the code site of an id of `no_table`, and every
+    reason. check_status compares the `statuses` of a tied id with the table the section names for
+    it; that the command of the id takes its codes from that table is not read, and a code site is
+    held to be a non-empty text, not to exist.
+  - check_status is green on two wrong states of the section: the ties of two ids exchanged
+    between two tables that hold the same pairs (at commit 59c0534 `STATUS_EXIT_CODES` of cli.py
+    and `PICK_EXIT_CODES` of core/tagging_json.py hold the same four pairs), and a table given a
+    reason while its id is moved to `no_table` with a non-empty code site. In the suite
+    tests/test_gate_status_gm52a.py holds the seven ties and the three ids of `no_table` by
+    literals of its own, so a caller of check_status that does not run that test has the rules of
+    the check alone.
+  - A key of the section other than `tables` and `no_table` is not read.
+  - The reading that status_tables makes of a file is kept in the process under the bytes of the
+    file, for as long as the process lives, and is never dropped.
+
+ACCEPTED limits of part 1 as a whole, each a deliberate non-action.
+  - The interactive menu (the bare `fea`) is not read as a menu: what its screens offer stands as
+    text literals in option lists and in compares of the name `action`, in cli.py among others in
+    the functions `interactive`, `project_menu`, `run_menu`, `setup_menu`, `_project_action` and
+    `_run_action`. No reader of this module gives the entries of a menu screen, and no check
+    compares them with coverage.json.
+  - What the code does with a word is not read: a change of the meaning of a command word, of an
+    option word, of a key name or of a status word is seen by no check of this module as long as
+    what the readers give stays as it is (for example another effect of a command, another default
+    or another type of value of an option, another condition under which a status word is given).
+  - The keys of a `--json` body (the output shape) are not read: they are written in the functions
+    that build a body, among them `build_body` of core/run_json.py and of core/mesh_json.py,
+    `build_pick_body` and `build_resolve_body` of core/tagging_json.py, `list_json`,
+    `_status_body`, `_materials_body`, `_json_refusal` and `summary_json` of cli.py, `_result` of
+    tools/presolve_check.py, `_refused` and `probe` of tools/reaction_probe.py and `_main_json` of
+    tools/check_solver_determinism.py. Of a body coverage.json names, for an id, the status key,
+    the exit-code key and the `path_keys`, and no check of this module compares these with the
+    code.
+  - The keys of the criteria object of `tagging.resolve` are not read: they are the texts of
+    `_COMMON_CRITERIA_KEYS` and the two texts that `_direction_key` returns, which `criteria_keys`
+    joins (all of tagging/resolve.py). coverage.json holds no list of them: the parameter
+    `criteria` of that id has the type `json_object`.
+  - read_surface gives, as the key tables, those whose id stands in `RUN_CONFIG_TABLES` and no
+    other; no check of this module holds that this tuple names every table id of
+    `manifest_run_config`.
+
 FOLDERS LEFT OUT by pipeline_files (EXCLUDED_FOLDERS, at any depth, compared letter for letter):
 .venv, .git, tests, tests_windows, __pycache__.
 
@@ -487,6 +639,7 @@ KINDS = ("missing", "not parseable", "no main", "main twice", "manifest", "not t
          "operator", "name on the right", "chained", "match", "subscript")
 OPTION_KINDS = ("option word",)
 TABLE_KINDS = ("key table",)
+STATUS_KINDS = ("status table",)
 
 RUNNER_SECTION = "runner"
 RUNNER_COMMANDS = "commands"
@@ -540,6 +693,14 @@ JSON_HELPER_MODULE = "core.json_stdout"
 NEEDS_CLASS = f"needs a class in {SECTIONS[2]}"      # the two fixed phrases of rule H-a
 NO_NEW_WORD = "no command need have gained a word"
 
+# The status tables (status_tables, check_status) and the one entry (read_surface).
+TABLE_NAME_END = "EXIT_CODES"                        # the last ten characters of a table name
+NO_TABLE = "no_table"
+TIE_ID = "id"
+STATUSES = "statuses"
+EXIT_CODE = "exit_code"
+SURFACE_PARTS = ("commands", "parser_options", "hand_options", "run_config", "status")
+
 _OPERATORS = {ast.Eq: "==", ast.In: "in", ast.NotIn: "not in"}
 _MATCH = getattr(ast, "Match", None)     # absent below Python 3.10
 _OPTION_CALL_BYTES = OPTION_CALL.encode("ascii")
@@ -553,13 +714,17 @@ _WORD_FIRST = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 _WORD_REST = _WORD_FIRST | frozenset("-_")
 _NAMED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _HAND_READINGS = {}      # {the bytes of a file: its reading}; see _hand_reading
+_VALUE_FORMS = {ast.Call: "a call", ast.DictComp: "a comprehension", ast.Tuple: "a tuple",
+                ast.Name: "a name", ast.BinOp: "a sum or another expression of two sides"}
+_STATUS_READINGS = {}    # {the bytes of a file: its reading}; see _status_reading
 
 
 class SurfaceError(Exception):
     """The surface cannot be read as the rules of this module require. `kind` is one of KINDS,
-    OPTION_KINDS or TABLE_KINDS; `line` is a line of the file the message names, or None when the
-    fault has no line. hand_options, json_takers and check_hand_options raise kinds of KINDS only:
-    they have no kind of their own."""
+    OPTION_KINDS, TABLE_KINDS or STATUS_KINDS; `line` is a line of the file the message names, or
+    None when the fault has no line. hand_options, json_takers and check_hand_options raise kinds
+    of KINDS only: they have no kind of their own. status_tables and check_status raise kinds of
+    KINDS and the kind of STATUS_KINDS; read_surface raises what its five readers raise."""
 
     def __init__(self, kind: str, detail: str, line=None, where: str = CLI_FILE):
         self.kind = kind
@@ -1667,3 +1832,278 @@ def check_hand_options(root, document) -> list:
                                                      f"no `{TAKER_FOR}` entry of {place}.{HAND_TAKERS} gives the "
                                                      "word for this id")
     return problems
+
+
+# ------------------------------------------------------------------------------ the status tables
+def _code_form(node) -> str:
+    """What a code of a status table is when it is no whole-number literal written without a
+    sign."""
+    if isinstance(node, ast.Constant):
+        if type(node.value) is bool:
+            return "a `bool`"
+        if type(node.value) is float:
+            return "a float"
+        if type(node.value) is str:
+            return "a text"
+        return "a literal that is no whole number"
+    if isinstance(node, ast.Name):
+        return "a name"
+    if isinstance(node, ast.UnaryOp):
+        return "a signed number or another expression of one side"
+    return "an expression"
+
+
+def _status_record(tree: ast.Module, counts: dict, star: bool, texts: dict, name: str):
+    """(pairs, fault, line) of ONE table name that the file binds, by the form rule at the head
+    of this module, or None when the file's only binding of the name is an import alias. `pairs`
+    is the tuple of the (word, code) of the table in the order of its dict display, and `fault`
+    is then None; or `pairs` is None and `fault` is the text of what cannot be read. `line` is
+    the line of the statement of the table, or None where the fault has no such statement.
+    `counts` and `star` are the two values of _bindings for the file, `texts` the value of
+    _module_texts for it."""
+    statements = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            target = node.targets[0] if len(node.targets) == 1 else None
+        elif isinstance(node, ast.AnnAssign):
+            target = node.target
+        else:
+            continue
+        if isinstance(target, ast.Name) and target.id == name:
+            statements.append(node)
+    if counts[name] == 1 and not statements:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) == name:
+                return None
+        return None, ("its one binding is no statement of the module body of the form "
+                      "`NAME = value` with one target or `NAME: annotation = value`"), None
+    if star:
+        return None, "the file holds `from ... import *`, which can bind any name", None
+    if counts[name] > 1:
+        return None, "the file binds the name in more than one place", None
+    line, value = statements[0].lineno, statements[0].value
+    if value is None:
+        return None, "its statement gives it no value", line
+    if not isinstance(value, ast.Dict):
+        form = _VALUE_FORMS.get(type(value), "an expression")
+        return None, f"its value is {form}, not a dict display", line
+    pairs = []
+    for key, item in zip(value.keys, value.values):
+        if key is None:
+            return None, "an entry of its dict display is written with `**`", line
+        if _is_text(key):
+            word = key.value
+        elif isinstance(key, ast.Name):
+            count = counts.get(key.id, 0)
+            if count == 1 and key.id in texts:
+                word = texts[key.id]
+            else:
+                if count == 0:
+                    reason = "the file does not bind it"
+                elif count > 1:
+                    reason = "the file binds it in more than one place"
+                else:
+                    reason = ("its one binding is no statement of the module body of the form "
+                              "`NAME = \"text\"` with one target")
+                return None, f"the name `{key.id}` that stands as a key cannot be read: {reason}", line
+        else:
+            return None, (f"the key `{ast.unparse(key)}` of its dict display is neither a text literal "
+                          "nor a name"), line
+        if any(word == held for held, _ in pairs):
+            return None, f"the key text '{word}' stands twice in its dict display", line
+        if not (isinstance(item, ast.Constant) and type(item.value) is int):
+            return None, (f"the code `{ast.unparse(item)}` of the key '{word}' is {_code_form(item)}, "
+                          "not a whole-number literal written without a sign"), line
+        pairs.append((word, item.value))
+    return tuple(pairs), None, line
+
+
+def _status_reading(source: bytes) -> tuple:
+    """The status tables of ONE file, from its bytes alone: a tuple of records
+    (NAME, pairs, fault, line), in the sorted order of the names, one for every table name that
+    the bytes bind other than by one import alias alone; `pairs`, `fault` and `line` are as
+    _status_record gives them. The value is kept in _STATUS_READINGS under the bytes themselves;
+    it holds tuples, texts, whole numbers and None, and no dict and no list. The name of the file
+    is not known here. Bytes that cannot be parsed raise the error of ast.parse, and nothing is
+    kept for them."""
+    kept = _STATUS_READINGS.get(source)
+    if kept is not None:
+        return kept
+    tree = ast.parse(source)
+    counts, star = _bindings(tree)
+    names = sorted(name for name in counts if name.endswith(TABLE_NAME_END))
+    records = []
+    if names:
+        texts = _module_texts(tree)
+        for name in names:
+            record = _status_record(tree, counts, star, texts, name)
+            if record is not None:
+                records.append((name, *record))
+    kept = tuple(records)
+    _STATUS_READINGS[source] = kept
+    return kept
+
+
+def _status_readings(root) -> list:
+    """[(file, records)] with the value of _status_reading for EVERY file of
+    pipeline_files(root), in its order. Raises SurfaceError (missing, not parseable) with the file
+    as its place for a file that cannot be opened or parsed: no file is left out."""
+    top = os.fspath(root)
+    readings = []
+    for name in pipeline_files(root):
+        path = os.path.join(top, *name.split("/"))
+        try:
+            # WINDOWS-UNTESTED [W-070]: every file is read as bytes and parsed as bytes, and its reading is kept under those bytes, so a file checked out with CRLF line endings is assumed to give the same tables and the same line numbers as the LF file, and the forward-slash name of pipeline_files is assumed to open the same file once it is joined to the root piece by piece | RISK: LOW | VERIFY: on Windows status_tables(<the fea_pipeline folder>) returns the same table ids, words and codes as on macOS for the same commit
+            with open(path, "rb") as handle:
+                source = handle.read()
+        except OSError as error:
+            raise SurfaceError("missing", f"the file cannot be opened ({error})", where=name) from None
+        try:
+            records = _status_reading(source)
+        except (SyntaxError, ValueError) as error:
+            raise SurfaceError("not parseable", f"the file cannot be parsed by this interpreter ({error})",
+                               getattr(error, "lineno", None), where=name) from None
+        readings.append((name, records))
+    return readings
+
+
+def status_tables(root) -> dict:
+    """{table id: {status word: exit code}} for every status table of the tree under `root`,
+    read from the source of EVERY file of pipeline_files(root). A table id is `<file>:<NAME>`,
+    the file named as pipeline_files names it; the words of a table stand in the order of its
+    dict display. The form rule stands at the head of this module. Every call gives new dicts.
+    Raises SurfaceError (missing, not parseable) with the file as its place when a file cannot be
+    opened or parsed, and SurfaceError (status table) for a table name that is not bound or
+    written as the form rule says (the first one in the order of the files and, in a file, of
+    the names; a file that cannot be opened or parsed is reported before it): never a shorter
+    table and never a table left out."""
+    found = {}
+    for file, records in _status_readings(root):
+        for name, pairs, fault, line in records:
+            if fault is not None:
+                raise SurfaceError(STATUS_KINDS[0], f"the table `{name}` cannot be read: {fault}", line,
+                                   where=file)
+            found[f"{file}{TABLE_ID_COLON}{name}"] = dict(pairs)
+    return found
+
+
+def check_status(root, document) -> list:
+    """The problems of the status tables against the coverage document; [] = the gate is green.
+
+    root      the tree whose tables are read, by the rules of status_tables
+    document  the parsed coverage.json (`runner.commands` and `manifest_status` are read)
+
+    Each problem text begins as the head of this module says. The rules S-a to S-d stand there;
+    the problems come in the order of the rules. Raises SurfaceError (manifest) when the document
+    does not hold what the check reads, and every SurfaceError of status_tables (missing, not
+    parseable, status table)."""
+    table = f"{RUNNER_SECTION}.{RUNNER_COMMANDS}"
+    commands = _object_of(_object_of(document, RUNNER_SECTION, RUNNER_SECTION), RUNNER_COMMANDS, table)
+    place = SECTIONS[4]
+    section = _object_of(document, place, place)
+    held = _object_of(section, TABLES, f"{place}.{TABLES}")
+    marks = _object_of(section, NO_TABLE, f"{place}.{NO_TABLE}")
+    read = status_tables(root)
+    problems = []
+
+    def problem(start: str, text: str) -> None:
+        problems.append(f"'{start}': {text}")
+
+    for identifier in sorted(read):                                                  # S-a
+        if identifier not in held:
+            problem(identifier, f"status_tables gives this table and {place}.{TABLES} has no entry for "
+                                f"it: a table tied to nothing (it needs the id of {table} that answers "
+                                "with it, or a reason)")
+    for identifier in sorted(held):
+        if identifier not in read:
+            problem(identifier, f"an entry of {place}.{TABLES} for a table that status_tables does not give")
+    ties = {}                                                                        # S-b
+    for identifier in sorted(held):
+        entry = held[identifier]
+        if type(entry) is not dict or len(entry) != 1 or next(iter(entry)) not in (TIE_ID, REASON):
+            problem(identifier, f"its entry in {place}.{TABLES} is not an object of exactly ONE key, "
+                                f"`{TIE_ID}` or `{REASON}`")
+        elif REASON in entry:
+            if not _is_reason(entry[REASON]):
+                problem(identifier, f"its reason in {place}.{TABLES} is not a non-empty text")
+        elif type(entry[TIE_ID]) is not str:
+            problem(identifier, f"its `{TIE_ID}` in {place}.{TABLES} is no text (found: {entry[TIE_ID]!r})")
+        elif entry[TIE_ID] not in commands:
+            problem(identifier, f"its `{TIE_ID}` in {place}.{TABLES} is '{entry[TIE_ID]}', which is no id "
+                                f"of {table}")
+        elif identifier in read:
+            ties.setdefault(entry[TIE_ID], []).append(identifier)
+    for name in sorted(commands):                                                    # S-c
+        tied = ties.get(name, [])
+        if not tied and name not in marks:
+            problem(name, f"an id of {table} that is neither the `{TIE_ID}` of a table in "
+                          f"{place}.{TABLES} nor a key of {place}.{NO_TABLE}")
+        elif tied and name in marks:
+            problem(name, f"it is the `{TIE_ID}` of {_quoted(tied)} in {place}.{TABLES} and a key of "
+                          f"{place}.{NO_TABLE}: it stands in one of the two only")
+        if len(tied) > 1:
+            problem(name, f"it is the `{TIE_ID}` of more than one table in {place}.{TABLES}: {_quoted(tied)}")
+    for name in sorted(marks):
+        if name not in commands:
+            problem(name, f"a key of {place}.{NO_TABLE} that is no id of {table}")
+        if not _is_reason(marks[name]):
+            problem(name, f"its code site in {place}.{NO_TABLE} is not a non-empty text")
+    for name in sorted(ties):                                                        # S-d
+        entry = commands[name]
+        statuses = entry.get(STATUSES) if type(entry) is dict else None
+        if type(statuses) is not dict:
+            problem(name, f"its entry in {table} is no object, or its `{STATUSES}` is missing or is "
+                          "not an object")
+            continue
+        codes = {}
+        for word in sorted(statuses):
+            status = statuses[word]
+            if type(status) is not dict or EXIT_CODE not in status:
+                problem(name, f"the status '{word}' of its `{STATUSES}` in {table} is no object that "
+                              f"holds `{EXIT_CODE}`")
+            elif type(status[EXIT_CODE]) is not int:
+                problem(name, f"the `{EXIT_CODE}` of the status '{word}' of its `{STATUSES}` in {table} "
+                              f"is no whole number (found: {status[EXIT_CODE]!r})")
+            else:
+                codes[word] = status[EXIT_CODE]
+        for identifier in ties[name]:
+            given = read[identifier]
+            for word in sorted(given):
+                if word not in statuses:
+                    problem(name, f"the table {identifier} holds the status word '{word}' with the exit "
+                                  f"code {given[word]}, and its `{STATUSES}` in {table} do not hold the word")
+                elif word in codes and codes[word] != given[word]:
+                    problem(name, f"the exit code of the status word '{word}' is {given[word]} in the "
+                                  f"table {identifier} and {codes[word]} in its `{STATUSES}` in {table}")
+            for word in sorted(statuses):
+                if word not in given:
+                    problem(name, f"its `{STATUSES}` in {table} hold the status word '{word}', and the "
+                                  f"table {identifier} does not hold it")
+    return problems
+
+
+# ------------------------------------------------------------------------------ the one entry
+def read_surface(root) -> dict:
+    """What the five readers of this module give for the tree under `root`, in ONE call: an
+    object with the keys of SURFACE_PARTS, in that order.
+
+    commands        what command_words(root) gives
+    parser_options  what parser_options(root) gives
+    hand_options    {"pairs": what hand_options(root) gives,
+                     "json_takers": what json_takers(root) gives}
+    run_config      {table id: what key_table gives for it} for every id of RUN_CONFIG_TABLES
+    status          what status_tables(root) gives
+
+    No coverage document is read. A SurfaceError of a reader is not caught, so the call never
+    gives an object of fewer keys; when more than one reader has an error, which one is raised
+    is not fixed."""
+    status = status_tables(root)
+    hand = {HAND_PAIRS: hand_options(root), HAND_TAKERS: json_takers(root)}
+    words = command_words(root)
+    sources, tables = {}, {}
+    for identifier in RUN_CONFIG_TABLES:
+        file, name = _table_id(identifier)
+        if file not in sources:
+            sources[file] = _table_source(root, file)
+        tables[identifier] = _read_table(sources[file], file, name)
+    return dict(zip(SURFACE_PARTS, (words, parser_options(root), hand, tables, status)))
