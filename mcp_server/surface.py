@@ -197,6 +197,8 @@ colon (`'list': ...`), and an id has at most one problem. A problem is:
          `module` is not a text equal to the id
     K-c  an entry that is no object, or whose `entry` is missing or is any value but "cli" and
          "module"
+    K-d  an entry whose `entry` is "cli", to which K-a gives no problem, and whose id is an item
+         of `exempt`
 The line numbers of this paragraph are those of the files at commit 2e6b19d. For a "cli" entry
 mcp_server/runner.py puts the words it makes from `argv` behind the path of the cli script
 (:290, :297-298), and a text item of `argv` becomes a word as it stands, in the order of the
@@ -766,7 +768,7 @@ def check_command_links(document, exempt) -> list:
     exempt    the items no reader lists (module doors, the bare `fea`): hand-kept
 
     Each problem text begins with the id of its entry in single quotes and a colon. The rules K-a
-    to K-c stand at the head of this module; the problems come in the sorted order of the ids, at
+    to K-d stand at the head of this module; the problems come in the sorted order of the ids, at
     most one for an id. Raises SurfaceError (manifest) when the document does not hold `runner`
     and its `commands`, each an object. With a document that json.loads gave and with `exempt` a
     tuple, list or set of texts it raises nothing else."""
@@ -795,6 +797,8 @@ def check_command_links(document, exempt) -> list:
             elif argv[0] != name:
                 problem(name, f"its `entry` is \"cli\" and the first item of its `{ARGV}` is the word "
                               f"'{argv[0]}', not the id")
+            elif name in held:                                                      # K-d
+                problem(name, "its `entry` is \"cli\" and the id is an exempt item")
         elif kind == "module":                                                      # K-b
             faults = []
             if name not in held:
