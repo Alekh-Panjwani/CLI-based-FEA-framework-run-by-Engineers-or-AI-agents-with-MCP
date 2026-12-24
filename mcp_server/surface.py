@@ -31,6 +31,19 @@ The server never does: no module of mcp_server imports this one. It imports the 
 only (no pipeline module, no other module of mcp_server) and reads a tree from a root path with
 `ast`: nothing of the tree is imported or run, so a copy of the tree is read as the copy stands.
 
+THE TOOL LISTING (the maintenance gate of the MCP door, part 2). mcp_server/tools_snapshot.json
+(TOOLS_SNAPSHOT) is a file kept by hand that is to hold the `result` of the answer to
+`tools/list`: ONE object with the ONE key `tools`, whose value is an array of tool objects; an
+item is to hold every key the answer holds for that tool and no other. read_snapshot reads that
+file of the tree under a root with `json` and gives the array. check_listing compares an array
+of tool objects that its caller hands to it (a listing) with such an array and returns problem
+texts; it opens no file. This module starts no server and takes no listing itself: the test
+tests/test_gate_listing_gm52i.py takes a listing with `listing` or `table_listing` of
+tests/_gate_listing.py and hands it to check_listing. The problem texts are written so that the
+file can be brought up to date by hand from them: a listed value, a listed description and a
+listed tool object stand in their problem text WHOLE, as JSON text (the forms: the docstring of
+check_listing).
+
 MANIFEST SECTIONS (SECTIONS): the names of the top-level keys of mcp_server/coverage.json, beside
 `runner`, that belong to the gate. This module reads all five.
     manifest_commands          {"excluded": {item: reason},
@@ -207,6 +220,23 @@ Kind of the status tables alone (STATUS_KINDS):
                         code that is a name, an expression, a signed number, a `bool`, a float
                         or a text. The message names the file and the NAME and, where the fault
                         lies in a key or in a code, that key or that code
+Kinds of the tool listing alone (LISTING_KINDS). read_snapshot is no function of this module: it
+stands in tests/_gate_listing.py, because it parses the snapshot with `json` and this module
+imports `ast` and `os` alone, which tests/test_gate_parser_options_gm52f.py and
+tests/test_gate_run_config_gm52h.py hold by literal. read_snapshot and check_listing give `where`
+with each SurfaceError they raise, so the place in its message is the one said below and not the
+default `cli.py`:
+    tool listing        a listing could not be taken: raised by `listing` and `table_listing` of
+                        tests/_gate_listing.py, with the root they were given as the place. Or
+                        the array handed to check_listing as the listing is not an array of
+                        objects each with a `name` that is a non-empty text, holds a name on two
+                        items, or holds a value that is no JSON value, a number that is not
+                        finite among them (the place: `the listing`)
+    tool snapshot       read_snapshot: mcp_server/tools_snapshot.json of the root cannot be
+                        opened, is not UTF-8 text, is not JSON or is not of the fixed form (the
+                        docstring of read_snapshot); the place is the path of the file.
+                        check_listing: the array handed to it as the snapshot fails the checks
+                        it makes of the listing (the place: `the snapshot`)
 
 THE CHECK (check_commands) returns problem texts; an empty list means the gate is green. Every
 problem text begins with its word in single quotes and a colon (`'run': ...`). An ITEM is a word
@@ -617,6 +647,47 @@ ACCEPTED limits of part 1 as a whole, each a deliberate non-action.
     other; no check of this module holds that this tuple names every table id of
     `manifest_run_config`.
 
+ACCEPTED limits of the tool listing (read_snapshot, check_listing and the test that calls them),
+each a deliberate non-action.
+  - A tool that answers differently behind an unchanged listing is not seen: check_listing
+    compares what `tools/list` shows and nothing of what `call` of mcp_server/tools.py,
+    `call_tool` of `FeaServer` or the body of `server_info` in `build_server` (both of
+    mcp_server/server.py) give as an answer.
+  - A description that no longer says what its schema says is not seen: check_listing holds each
+    text of `DESCRIPTIONS` of mcp_server/tools.py against the text of the snapshot and never
+    against what `input_schema` of that file lists for the same tool.
+  - check_listing sees ONE tree and not a change: when mcp_server/tools_snapshot.json
+    (`TOOLS_SNAPSHOT`) is brought up to date from the message with no reading of what changed, the
+    check is green, whatever the change was.
+  - A value the SDK makes is held as the installed SDK made it: the `inputSchema` and the
+    `description` of `server_info` (the decorated function of `build_server` in
+    mcp_server/server.py) are made by mcp and pydantic (1.30.0 and 2.14.4 when this was written),
+    docs/requirements.txt pins mcp and not pydantic, and with another pydantic, or with a start
+    that drops docstrings (`python -OO`: not run), the same tree may list another object and the
+    check is then red with no change of the tree.
+  - Nothing of the answer to `initialize` (among it the server name, `SERVER_NAME` of
+    mcp_server/server.py, the versions and the capabilities) and nothing of resources or prompts
+    is held: the snapshot holds the `result` of `tools/list` alone.
+  - The runner's own type of a parameter is not shown and so not held: `_SCHEMA_OF` of
+    mcp_server/tools.py gives the types `project`, `run` and `tag_name` the same schema, and
+    `input_schema` of that file reads the `parameters` of a command's entry of
+    mcp_server/coverage.json alone, so `argv`, `exclusive`, `statuses` and `timeout_s` of the
+    entry can change with the listing unchanged.
+  - The key order inside an object and the white space of mcp_server/tools_snapshot.json are not
+    held: read_snapshot parses the text and check_listing compares objects key by key in any
+    order, while the order of `tools` and of every array IS held.
+  - The tool names, a count of tools and the input schemas also stand by literal in tests that are
+    hand copies and are not read here, among them `TOOL_COMMANDS`, `LISTED` and `SCHEMAS` of
+    tests/test_mcp_tools_gm22b.py, `TOOLS_BEFORE` of tests/test_status_json_gm22d.py and of
+    tests/test_materials_json_gm22e.py, and literals of tests/test_mcp_server_gm12c.py,
+    tests/test_mcp_runner_gm22a.py and tests/test_gate_commands_gm52e.py: a leaf that adds or
+    changes a tool brings up to date the snapshot AND these.
+  - A row of tests/test_gate_listing_gm52i.py that takes its listing through `table_listing` of
+    tests/_gate_listing.py starts no server: that a server SHOWS the pipeline tools as
+    `tool_table` of mcp_server/tools.py gives them rests, for such a row, on the ONE test that
+    holds `listing` equal to `table_listing` on an unchanged copy and on the unchanged bytes of
+    mcp_server/server.py, and is not taken from a server of that row's copy.
+
 FOLDERS LEFT OUT by pipeline_files (EXCLUDED_FOLDERS, at any depth, compared letter for letter):
 .venv, .git, tests, tests_windows, __pycache__.
 
@@ -702,6 +773,18 @@ STATUSES = "statuses"
 EXIT_CODE = "exit_code"
 SURFACE_PARTS = ("commands", "parser_options", "hand_options", "run_config", "status")
 
+# The tool listing and its snapshot.
+TOOLS_SNAPSHOT = "mcp_server/tools_snapshot.json"
+LISTING_KINDS = ("tool listing", "tool snapshot")
+TOOL_NAME = "name"
+TOOL_DESCRIPTION = "description"
+LISTING_PLACE = "the listing"                        # `where` of a fault of an array handed to check_listing
+SNAPSHOT_PLACE = "the snapshot"
+ABSENT = "absent"                                    # the fixed word of a side that lacks a key
+LISTED_ONLY = "listed and not in the snapshot"       # the fixed phrases of a tool that stands on one side
+SNAPSHOT_ONLY = "in the snapshot and not listed"
+ORDER_START = "order:"                               # the beginning of the one problem of order
+
 _OPERATORS = {ast.Eq: "==", ast.In: "in", ast.NotIn: "not in"}
 _MATCH = getattr(ast, "Match", None)     # absent below Python 3.10
 _OPTION_CALL_BYTES = OPTION_CALL.encode("ascii")
@@ -722,11 +805,13 @@ _STATUS_READINGS = {}    # {the bytes of a file: its reading}; see _status_readi
 
 class SurfaceError(Exception):
     """The surface cannot be read as the rules of this module require. `kind` is one of KINDS,
-    OPTION_KINDS, TABLE_KINDS or STATUS_KINDS; `line` is a line of the file the message names, or
-    None when the fault has no line. hand_options, json_takers and check_hand_options raise kinds
-    of KINDS only: they have no kind of their own. status_tables and check_status raise kinds of
-    KINDS and the kind of STATUS_KINDS; read_surface catches no SurfaceError of the functions it
-    calls."""
+    OPTION_KINDS, TABLE_KINDS, STATUS_KINDS or LISTING_KINDS; `line` is a line of the file the
+    message names, or None when the fault has no line. hand_options, json_takers and
+    check_hand_options raise kinds of KINDS only: they have no kind of their own. status_tables
+    and check_status raise kinds of KINDS and the kind of STATUS_KINDS; read_surface catches no
+    SurfaceError of the functions it calls. read_snapshot and check_listing raise the kinds of
+    LISTING_KINDS and no other; the kind "tool listing" is also raised by `listing` and
+    `table_listing` of tests/_gate_listing.py, which this module does not import."""
 
     def __init__(self, kind: str, detail: str, line=None, where: str = CLI_FILE):
         self.kind = kind
@@ -2109,3 +2194,206 @@ def read_surface(root) -> dict:
             sources[file] = _table_source(root, file)
         tables[identifier] = _read_table(sources[file], file, name)
     return dict(zip(SURFACE_PARTS, (words, parser_options(root), hand, tables, status)))
+
+
+# ------------------------------------------------------------------------------ the tool listing
+def _finite(number: float) -> bool:
+    """Whether a float is a number that JSON has: not NaN, not Infinity and not -Infinity."""
+    return number == number and abs(number) != float("inf")
+
+
+def _value_fault(value, place: str):
+    """None, or the fault text of the first value found, at `value` or under it, that is no JSON
+    value: none of an object keyed by texts, an array, a text, a whole number, another finite
+    number, true, false, null. A number that is not finite (NaN, Infinity, -Infinity) is such a
+    fault."""
+    kind = type(value)
+    if kind is dict:
+        for key, held in value.items():
+            if type(key) is not str:
+                return f"{place} has the key {key!r}, which is no text"
+            fault = _value_fault(held, f"{place}.{key}")
+            if fault is not None:
+                return fault
+        return None
+    if kind is list:
+        for index, held in enumerate(value):
+            fault = _value_fault(held, f"{place}[{index}]")
+            if fault is not None:
+                return fault
+        return None
+    if kind is float and not _finite(value):
+        return f"{place} is the number {value!r}, which is not finite and so no JSON value"
+    if value is None or kind in (str, int, float, bool):
+        return None
+    return f"{place} is a {kind.__name__}, which is no JSON value"
+
+
+def tools_fault(tools, what: str):
+    """THE FORM RULE of an array of tool objects. None when `tools` is an array of objects, each
+    with a `name` that is a non-empty text, no name on two items and every value of an item a JSON
+    value (_value_fault); otherwise the fault as a text, in which `what` names the array. It
+    raises nothing and opens no file. check_listing makes this check of both arrays handed to it,
+    and read_snapshot makes it of the array `tools` of the text it parsed: the rule stands here
+    alone."""
+    if type(tools) is not list:
+        return f"{what} is a {type(tools).__name__} and no array of tool objects"
+    names = set()
+    for index, tool in enumerate(tools):
+        if type(tool) is not dict:
+            return f"item {index} of {what} is a {type(tool).__name__} and no object"
+        name = tool.get(TOOL_NAME)
+        if type(name) is not str or not name:
+            return f"item {index} of {what} has no `{TOOL_NAME}` that is a non-empty text"
+        if name in names:
+            return f"the name '{name}' stands on two items of {what}"
+        names.add(name)
+        fault = _value_fault(tool, f"item {index} of {what}")
+        if fault is not None:
+            return fault
+    return None
+
+
+def _same(one, other) -> bool:
+    """Whether two values are equal as parsed JSON, type-strict: the same Python type (so false is
+    not 0 and 3 is not 3.0); objects with the same keys and equal values, in any key order; arrays
+    with equal items in the same order; every other value by `==`."""
+    if type(one) is not type(other):
+        return False
+    if type(one) is dict:
+        return one.keys() == other.keys() and all(_same(one[key], other[key]) for key in one)
+    if type(one) is list:
+        return len(one) == len(other) and all(_same(*pair) for pair in zip(one, other))
+    return one == other
+
+
+_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def _json_quoted(text: str) -> str:
+    """A text as JSON text, in double quotes. The double quote and the backslash stand behind a
+    backslash; a character below U+0020 is written as one of the five short forms of _ESCAPES or,
+    when it has none, as a backslash, `u` and four hexadecimal digits with small letters; every
+    other character stands as it is (U+007F and every character above it too)."""
+    pieces = []
+    for character in text:
+        if character in _ESCAPES:
+            pieces.append(_ESCAPES[character])
+        elif character < " ":
+            pieces.append(f"\\u{ord(character):04x}")
+        else:
+            pieces.append(character)
+    return '"' + "".join(pieces) + '"'
+
+
+def _whole(value) -> str:
+    """A JSON value as JSON text on one line, nothing cut. The text is written here, without the
+    module `json`. For every JSON value (an object keyed by texts, an array, a text, a whole
+    number, another finite number, true, false, null) it is, character for character, what
+    `json.dumps(value, ensure_ascii=False)` gives: test_json_text of
+    tests/test_gate_listing_gm52i.py holds the two equal through the problem texts of
+    check_listing. A value that is no JSON value, a number that is not finite among them, is a
+    ValueError here; check_listing hands over only what passed tools_fault."""
+    kind = type(value)
+    if value is None:
+        return "null"
+    if kind is bool:
+        return "true" if value else "false"
+    if kind is int:
+        return repr(value)
+    if kind is float and _finite(value):
+        return repr(value)
+    if kind is str:
+        return _json_quoted(value)
+    if kind is list:
+        return "[" + ", ".join(_whole(item) for item in value) + "]"
+    if kind is dict and all(type(key) is str for key in value):
+        return "{" + ", ".join(f"{_json_quoted(key)}: {_whole(held)}" for key, held in value.items()) + "}"
+    raise ValueError(f"{value!r} is no JSON value")
+
+
+def _parting(one: str, other: str) -> int:
+    """The index, from 0, of the first character at which two texts part: the length of the
+    shorter text when one is the beginning of the other."""
+    for index, pair in enumerate(zip(one, other)):
+        if pair[0] != pair[1]:
+            return index
+    return min(len(one), len(other))
+
+
+def _compare_objects(name: str, held: dict, listed: dict, path: str, problems: list) -> None:
+    """Adds the problems of two objects of the tool `name` (`held` of the snapshot, `listed` of
+    the listing), key by key in the sorted order of the keys of both; `path` is the path of the
+    two objects, empty for the tool objects themselves."""
+    for key in sorted(set(held) | set(listed)):
+        place = f"{path}.{key}" if path else key
+        both = key in held and key in listed
+        if both and type(held[key]) is dict and type(listed[key]) is dict:
+            _compare_objects(name, held[key], listed[key], place, problems)
+            continue
+        if both and _same(held[key], listed[key]):
+            continue
+        parting = ""
+        if both and place == TOOL_DESCRIPTION and type(held[key]) is str and type(listed[key]) is str:
+            parting = f"the texts part at index {_parting(held[key], listed[key])}: "
+        one = _whole(held[key]) if key in held else ABSENT
+        other = _whole(listed[key]) if key in listed else ABSENT
+        problems.append(f"'{name}': '{place}': {parting}the snapshot holds {one}, the listing holds {other}")
+
+
+def check_listing(listing, snapshot) -> list:
+    """The problems between a tool listing and a snapshot, as texts; an empty list means that the
+    two are equal as parsed JSON. `listing` and `snapshot` are two arrays of tool objects (what
+    read_snapshot returns is one). No file is opened and nothing is run.
+
+    THE COMPARISON is made both ways and is type-strict (_same). The key order inside an object
+    is not compared; the order of `tools` and of every array inside a tool object is.
+
+    A PROBLEM is one text on one line:
+        '<tool>': listed and not in the snapshot: <the listed tool object, whole, as JSON text>
+        '<tool>': in the snapshot and not listed
+        '<tool>': '<path>': the snapshot holds <value>, the listing holds <value>
+        '<tool>': 'description': the texts part at index <N>: the snapshot holds <text>, the
+                  listing holds <text>
+        order: the snapshot holds <the names>, the listing holds <the names>
+    <path> holds the keys from the tool object down to the first key whose two values are not
+    both objects, joined by dots (`inputSchema.properties.about.maxItems`, `inputSchema.required`).
+    <value> is the value of that side whole as JSON text, or the word `absent` when that side
+    lacks the key. The fourth form is given for the key `description` of a tool object when both
+    sides hold a text there: <N> is the index, from 0, of the first character at which the two
+    texts part (the length of the shorter text when one is the beginning of the other), and both
+    texts stand whole as JSON text. The problem of order is given when both sides hold the same
+    names in another order, and holds both lists of names as JSON text. The problems stand in
+    this order: for each listed tool, in the order of the listing, its first-form problem or its
+    problems of keys (the keys sorted); then the tools that only the snapshot holds, in its
+    order; then the problem of order. The JSON text of a value is made by a writer of this module
+    (_whole) and without the module `json`: it is, character for character, what
+    `json.dumps(value, ensure_ascii=False)` gives.
+
+    Raises SurfaceError of the kind "tool listing" (place `the listing`) when `listing` is not an
+    array of objects each with a `name` that is a non-empty text, when a name stands on two of
+    its items, or when an item holds a value that is no JSON value; and of the kind "tool
+    snapshot" (place `the snapshot`) when `snapshot` fails the same checks (tools_fault). A number
+    that is not finite (NaN, Infinity, -Infinity) is no JSON value: an array that holds one is
+    this error of its kind, and no problem text is written for it."""
+    fault = tools_fault(listing, LISTING_PLACE)
+    if fault is not None:
+        raise SurfaceError(LISTING_KINDS[0], fault, where=LISTING_PLACE)
+    fault = tools_fault(snapshot, SNAPSHOT_PLACE)
+    if fault is not None:
+        raise SurfaceError(LISTING_KINDS[1], fault, where=SNAPSHOT_PLACE)
+    held = {tool[TOOL_NAME]: tool for tool in snapshot}
+    listed = {tool[TOOL_NAME]: tool for tool in listing}
+    problems = []
+    for name, tool in listed.items():
+        if name not in held:
+            problems.append(f"'{name}': {LISTED_ONLY}: {_whole(tool)}")
+        else:
+            _compare_objects(name, held[name], tool, "", problems)
+    for name in held:
+        if name not in listed:
+            problems.append(f"'{name}': {SNAPSHOT_ONLY}")
+    if set(held) == set(listed) and list(held) != list(listed):
+        problems.append(f"{ORDER_START} the snapshot holds {_whole(list(held))}, "
+                        f"the listing holds {_whole(list(listed))}")
+    return problems
