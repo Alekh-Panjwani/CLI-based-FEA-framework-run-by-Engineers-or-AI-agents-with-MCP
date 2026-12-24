@@ -3,8 +3,9 @@
 mcp_server/tools_snapshot.json (N) is a hand-kept copy of what a client is shown for `tools/list`.
 `read_snapshot` of tests/_gate_listing.py reads the N of a tree, surface.check_listing compares a
 listing with it, and the two doors of tests/_gate_listing.py take the listing of a tree: `listing`
-through the real server object in a child process, `table_listing` from the tool table alone (no
-server; allowed only where mcp_server/server.py has the bytes of the unchanged copy's).
+through the real server object in a child process, `table_listing` from the tool table, behind the
+server's own tools as its caller hands them in (no server; allowed only where mcp_server/server.py
+has the bytes of the unchanged copy's).
 
 Rows (one test per row, named after it; a row with several recipes runs each as a case of its own
 on a fresh copy):
@@ -24,7 +25,8 @@ A COPY is a folder in the test's own temporary folder that holds every file pipe
 for the tree, mcp_server/coverage.json (C) and N, byte for byte, with ONLY the recipe applied. A
 recipe on mcp_server/tools.py (T) or mcp_server/server.py (S) asserts that its quoted text stands
 once in the file; a recipe on C or on N changes the parsed document and writes it back as JSON.
-No file of the tree is edited. Every row reads the N of ITS copy with read_snapshot.
+No file of the tree is edited. Every row that holds a listing against N takes the N of ITS copy
+(E3: of the tree itself) with read_snapshot; E4 and U1 to U3 take no N.
 
 Which door: the real door for E3, E3b, E4, D10, D11, D12, U3, the second case of U2, L1 and the
 second case of L3; the table door for the other D, G and L rows, U1 and the first case of U2. The

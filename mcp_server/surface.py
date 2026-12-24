@@ -2233,7 +2233,9 @@ def tools_fault(tools, what: str):
     """THE FORM RULE of an array of tool objects. None when `tools` is an array of objects, each
     with a `name` that is a non-empty text, no name on two items and every value of an item a JSON
     value (_value_fault); otherwise the fault as a text, in which `what` names the array. It
-    raises nothing and opens no file. check_listing makes this check of both arrays handed to it,
+    raises no SurfaceError (the fault is the text it returns) and opens no file. Nothing bounds
+    the nesting of a value: a value nested so deep that Python's recursion limit is met ends here
+    as Python's own RecursionError. check_listing makes this check of both arrays handed to it,
     and read_snapshot makes it of the array `tools` of the text it parsed: the rule stands here
     alone."""
     if type(tools) is not list:
@@ -2288,12 +2290,16 @@ def _json_quoted(text: str) -> str:
 
 def _whole(value) -> str:
     """A JSON value as JSON text on one line, nothing cut. The text is written here, without the
-    module `json`. For every JSON value (an object keyed by texts, an array, a text, a whole
-    number, another finite number, true, false, null) it is, character for character, what
-    `json.dumps(value, ensure_ascii=False)` gives: test_json_text of
-    tests/test_gate_listing_gm52i.py holds the two equal through the problem texts of
-    check_listing. A value that is no JSON value, a number that is not finite among them, is a
-    ValueError here; check_listing hands over only what passed tools_fault."""
+    module `json`. For a JSON value (an object keyed by texts, an array, a text, a whole number,
+    another finite number, true, false, null) the text returned is, character for character, the
+    one `json.dumps(value, ensure_ascii=False)` gives, where both give a text: test_json_text of
+    tests/test_gate_listing_gm52i.py holds the two equal, for the values it names, through the
+    problem texts of check_listing. Not every JSON value gets a text here. Nothing bounds the
+    nesting: a value nested so deep that Python's recursion limit is met ends here as Python's own
+    RecursionError, and json.dumps may still give a text for it. A whole number of more digits
+    than Python turns into a text ends here as Python's ValueError. A value that is no JSON value,
+    a number that is not finite among them, is a ValueError here; check_listing hands over only
+    what passed tools_fault."""
     kind = type(value)
     if value is None:
         return "null"
@@ -2349,7 +2355,9 @@ def check_listing(listing, snapshot) -> list:
     THE COMPARISON is made both ways and is type-strict (_same). The key order inside an object
     is not compared; the order of `tools` and of every array inside a tool object is.
 
-    A PROBLEM is one text on one line:
+    A PROBLEM is one text. In every JSON text it holds, a line feed and a carriage return stand as
+    two characters each (a backslash and a letter); <tool> and <path> hold the name and the keys
+    as they are, so a line feed in the name or in a key stands there as it is. The forms:
         '<tool>': listed and not in the snapshot: <the listed tool object, whole, as JSON text>
         '<tool>': in the snapshot and not listed
         '<tool>': '<path>': the snapshot holds <value>, the listing holds <value>
@@ -2367,8 +2375,13 @@ def check_listing(listing, snapshot) -> list:
     this order: for each listed tool, in the order of the listing, its first-form problem or its
     problems of keys (the keys sorted); then the tools that only the snapshot holds, in its
     order; then the problem of order. The JSON text of a value is made by a writer of this module
-    (_whole) and without the module `json`: it is, character for character, what
-    `json.dumps(value, ensure_ascii=False)` gives.
+    (_whole) and without the module `json`: the text it writes is, character for character, the
+    one `json.dumps(value, ensure_ascii=False)` gives, where both give a text. Nothing bounds the
+    nesting of a value: for a value nested so deep that Python's recursion limit is met,
+    check_listing ends as Python's own RecursionError (no SurfaceError, and no list of problems is
+    returned), and that can be at a nesting for which json.dumps still gives a text. For a whole
+    number of more digits than Python turns into a text, it ends as Python's ValueError when the
+    text of that number is to be written.
 
     Raises SurfaceError of the kind "tool listing" (place `the listing`) when `listing` is not an
     array of objects each with a `name` that is a non-empty text, when a name stands on two of
