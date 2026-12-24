@@ -25,8 +25,11 @@ and a red row must be the command's. Undo: take `.git` out of LEFT_OUT.
 
 The assertions on the call, in this order; the listing of `cwd/` and the second manifest are taken
 straight after the child ends, before the first of them.
-(a) Four: the exit code of the child is 0; stdout is one JSON object (read by the one reader
-    one_object, which ends in self.fail when it is not); its `status` is "ok"; its `materials` is a
+(a) Four: the exit code of the child is 0; stdout is one JSON object as Python's json.loads reads
+    it (the one reader one_object of this file, which ends in self.fail when it is not; it is not a
+    strict reader: a bare NaN or Infinity word and a key given twice pass it, and
+    tests/test_materials_json_gm22e.py has the strict one, STRICT);
+    its `status` is "ok"; its `materials` is a
     list with at least one entry. Without (a), a call that fails before it does its work could
     leave both folders as they were, and the row would be green for the wrong reason.
 (b) `cwd/` holds no entry (os.listdir, so a folder or a hidden file counts).
@@ -47,6 +50,9 @@ Limits, each ONE sentence:
 - A file that another process adds, takes away or writes with other bytes under ROOT, outside
   `.venv` and `.git`, between the two manifests turns the row red with no act of the command, and
   the message of (c) gives its name when it is among the first 20 of its kind.
+- The row ends in an ERROR of the test, and not in a failed assertion, when the child runs longer
+  than CHILD_TIMEOUT_S, and when an entry that one of the two walks has listed is gone, or cannot
+  be read or listed, at the moment the walk comes to it.
 """
 
 import hashlib
@@ -123,13 +129,14 @@ def _text(data: bytes) -> str:
 class MaterialsCreatesNoFile(unittest.TestCase):
 
     def one_object(self, stdout: bytes) -> dict:
-        """The ONE reader of the child's stdout. It ends in self.fail when the bytes are not one
-        JSON object: a decode error, a JSON error and a RecursionError of the reading end there,
-        not in an error of the test."""
+        """The ONE reader of the child's stdout. It ends in self.fail when the bytes, decoded as
+        UTF-8, are not read by json.loads as one JSON object (not a strict reader: the module
+        docstring, (a)): a decode error, a JSON error and a RecursionError of the reading end
+        there, not in an error of the test."""
         try:
             body = json.loads(stdout.decode("utf-8"))
         except (ValueError, RecursionError) as exc:    # a decode error and a JSON error are ValueErrors
-            self.fail(f"(a) the stdout of `materials --json` is not one JSON object "
+            self.fail(f"(a) the stdout of `materials --json` was not read as one JSON object "
                       f"({type(exc).__name__}: {exc}); it holds {len(stdout)} byte(s) and starts: "
                       f"{_text(stdout[:300])!r}")
         if not isinstance(body, dict):
