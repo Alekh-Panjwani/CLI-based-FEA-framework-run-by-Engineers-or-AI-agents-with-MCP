@@ -77,7 +77,7 @@ the table whether or not its bytes hold the text `add_argument`.
 WHAT CANNOT BE READ is a SurfaceError, never a shorter list. Its message names its kind in square
 brackets, then the file the fault stands in (`the tree` or `the coverage document` where it is no
 file) and, where the fault has one, the line of that file (`line N`). Kinds of the three readers
-and of the three checks (KINDS):
+and of the four checks (KINDS):
     missing             cli.py, a file of the tree that parser_options reads, or the file of a
                         key table, cannot be opened; the root is not a folder; a folder of the
                         tree cannot be listed
@@ -85,7 +85,7 @@ and of the three checks (KINDS):
                         key table, is not Python source that the running interpreter can parse
     no main             cli.py has no top-level function `main`
     main twice          cli.py has more than one top-level function `main`
-    manifest            the three checks only: the coverage document does not hold what the check
+    manifest            the four checks only: the coverage document does not hold what the check
                         reads. check_commands: `runner.commands`, `manifest_commands`, its
                         `excluded` and its `excluded_routes`, each an object.
                         check_parser_options: `runner.commands`, `manifest_commands`, its
@@ -93,7 +93,8 @@ and of the three checks (KINDS):
                         entry of `runner.commands` an `argv` list whose items are texts or
                         objects, with a text under `word`, `option` or `joined` where an object
                         has that key. check_run_config: `runner.commands` and
-                        `manifest_run_config`, each an object
+                        `manifest_run_config`, each an object. check_command_links: `runner`
+                        and its `commands`, each an object
     not text literals   a compare of `command` by `==`, `in` or `not in` whose other side is not
                         as said above (a name, a call, a mixed tuple, a starred item, a tuple
                         beside `==`, a text on the right of `in`)
@@ -141,6 +142,27 @@ a text. A problem is:
          under that word
     R-g  a key of `excluded_routes` that is no tool word, or a route there that the never-a-tool
          routes do not name
+
+THE CHECK OF THE COMMAND LINKS (check_command_links) returns problem texts; an empty list means
+the gate is green. It reads `runner.commands` of the coverage document and its argument `exempt`,
+and no source file. Every problem text begins with the id of its entry in single quotes and a
+colon (`'list': ...`), and an id has at most one problem. A problem is:
+    K-a  an entry whose `entry` is "cli" and whose `argv` is missing, is no list or is the empty
+         list (the argv has no first item), or whose first `argv` item is no plain text, or is
+         a text that differs from the id
+    K-b  an entry whose `entry` is "module" and whose id is no item of `exempt`, or whose
+         `module` is not a text equal to the id
+    K-c  an entry that is no object, or whose `entry` is missing or is any value but "cli" and
+         "module"
+The line numbers of this paragraph are those of the files at commit 2e6b19d. For a "cli" entry
+mcp_server/runner.py puts the words it makes from `argv` behind the path of the cli script
+(:290, :297-298), and a text item of `argv` becomes a word as it stands, in the order of the
+items (:159-162), so a first `argv` item that is a text is the first word behind that path, and
+K-a holds it to the id. For a "module" entry mcp_server/runner.py puts the entry's `module`
+behind `-m` (:295-296), and K-b holds that text to the id. mcp_server/coverage.py refuses, when
+it loads the table, an entry whose `entry` is neither "cli" nor "module" (:17, :66-67): K-c is a
+second check of that state. This check reads no other item of an `argv` and no other field of
+an entry.
 
 THE CHECK OF THE OPTION WORDS (check_parser_options) returns problem texts; an empty list means
 the gate is green. Every problem text begins with its file in single quotes and a colon
@@ -214,7 +236,9 @@ numbers are those of cli.py at commit 11f3d2b.
   - A use of `command` that is no compare of the name itself, no `match` and no subscript is not
     read: a method call (`command.startswith(...)`), an argument (`TABLE.get(command)`;
     `_json_refusal(command, ...)` at cli.py:4603), a compare of an expression that only holds the
-    name (`command.strip() == "x"`).
+    name (`command.strip() == "x"`). Not read either: a subscript whose index only holds the name
+    (`TABLE[command.strip()]`, `TABLE[command, 0]`, `x[command:]`); the kind `subscript` is
+    raised only where the value or the index of a subscript IS the name.
   - An alias of `command` or a second binding (`word = command`) is not followed. At that commit
     main binds the name once (cli.py:4478).
   - Compares outside the top-level `main` are not read: a parameter named `command` of another
@@ -223,7 +247,18 @@ numbers are those of cli.py at commit 11f3d2b.
   - Hand-kept, because no code marks them: the module doors (`python -m ...`), which words open a
     window, delete or rename, every route and every reason. The exempt items, the never-a-tool
     words and routes and the spellings are ARGUMENTS of check_commands, written as literals in
-    the gate test; the reasons are texts of coverage.json.
+    the gate test; the reasons are texts of coverage.json. Sites of these hand-kept items, with
+    the line numbers of the files at commit 2e6b19d: a module door at mcp_server/__main__.py:5-9
+    (the `main` of the file that `python -m mcp_server` runs) and at tagging/resolve.py:621-625
+    (where the `if __name__ == "__main__":` block of the file that `python -m tagging.resolve`
+    runs begins); a word that opens a window at cli.py:909 (`opener(path.resolve().as_uri())`;
+    for the word `open-report` the opener is the function of cli.py:955-958, which calls
+    `webbrowser.open` and is handed over at cli.py:961) and at tagging/interactive.py:381
+    (`native_gmsh.launch`; cli.py:4651 starts that module by `execute_module`); a deletion at
+    cli.py:1687, :1837 and :2039 (`remove_tree` of a run folder, of a study folder, of a project
+    folder); a rename at core/run_rename.py:158 and :230 (`os.rename`); the literal lists at
+    tests/test_gate_commands_gm52e.py:56-62 (the exempt items at :56, the never-a-tool words at
+    :59-60, the never-a-tool routes at :61-62), the spellings at :52.
   - A route is a hand-kept label: the leaf that gives `view`, `new`, `setup` or `untag` a tool
     shows by its own test that its argv stays off the named route.
 
@@ -592,6 +627,60 @@ def check_commands(words, document, exempt, never_words, never_routes, spellings
                 if (word, route) not in named_routes:
                     problem(word, f"its route '{route}' in {SECTIONS[0]}.{EXCLUDED_ROUTES} is no "
                                   "never-a-tool route")
+    return problems
+
+
+# ------------------------------------------------------------------------------ the check of the command links
+def check_command_links(document, exempt) -> list:
+    """The problems of the link between each id of `runner.commands` and the first `argv` item or
+    the `module` of its entry; [] = the gate is green.
+
+    document  the parsed coverage.json (`runner.commands` alone is read)
+    exempt    the items no reader lists (module doors, the bare `fea`): hand-kept
+
+    Each problem text begins with the id of its entry in single quotes and a colon. The rules K-a
+    to K-c stand at the head of this module; the problems come in the sorted order of the ids, at
+    most one for an id. Raises SurfaceError (manifest) when the document does not hold `runner`
+    and its `commands`, each an object. With a document that json.loads gave and with `exempt` a
+    tuple, list or set of texts it raises nothing else."""
+    commands = _object_of(_object_of(document, RUNNER_SECTION, RUNNER_SECTION), RUNNER_COMMANDS,
+                          f"{RUNNER_SECTION}.{RUNNER_COMMANDS}")
+    held = set(exempt)
+    problems = []
+
+    def problem(name: str, text: str) -> None:
+        problems.append(f"'{name}': {text}")
+
+    for name in sorted(commands):
+        entry = commands[name]
+        if type(entry) is not dict:                                                 # K-c
+            problem(name, f"its entry in {RUNNER_SECTION}.{RUNNER_COMMANDS} is not an object")
+            continue
+        kind = entry.get("entry")
+        if kind == "cli":                                                           # K-a
+            argv = entry.get(ARGV)
+            if type(argv) is not list or not argv:
+                problem(name, f"its `entry` is \"cli\" and its `{ARGV}` is missing, is no list or is "
+                              "empty: the argv has no first item")
+            elif type(argv[0]) is not str:
+                problem(name, f"its `entry` is \"cli\" and the first item of its `{ARGV}` is no plain "
+                              f"text (found: {argv[0]!r})")
+            elif argv[0] != name:
+                problem(name, f"its `entry` is \"cli\" and the first item of its `{ARGV}` is the word "
+                              f"'{argv[0]}', not the id")
+        elif kind == "module":                                                      # K-b
+            faults = []
+            if name not in held:
+                faults.append("the id is no exempt item")
+            module = entry.get("module")
+            if type(module) is not str or module != name:
+                faults.append(f"its `module` is not a text equal to the id (found: {module!r})")
+            if faults:
+                problem(name, "its `entry` is \"module\" and " + " and ".join(faults))
+        elif "entry" not in entry:                                                  # K-c
+            problem(name, "its entry has no `entry`")
+        else:
+            problem(name, f"its `entry` is {kind!r}, neither \"cli\" nor \"module\"")
     return problems
 
 
