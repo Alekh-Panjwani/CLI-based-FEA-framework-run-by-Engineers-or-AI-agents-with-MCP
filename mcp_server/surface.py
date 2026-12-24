@@ -721,12 +721,12 @@ tests/test_gate_tie_gm52j.py), each a deliberate non-action.
     link is made in mcp_server/tools.py (`tool_table`, `call`) (row L1 of the test).
   - Y5. The server's own tools are hand-kept: check_tie applies the mapping handed to it as `own`
     (in the suite `OWN` of tests/test_gate_tie_gm52j.py) and holds of an item that it is a tool of
-    the snapshot (Y-e), that it is the tool of no id (Y-b) and that its reason is a text with at
-    least one character that is not white space (Y-f). That the item is a tool the server's own
-    code makes (when this was written: `server_info`, the function that `build_server` of
-    mcp_server/server.py registers with the decorator), and that its reason is true, is not read:
-    a tool of the snapshot with no id that is written into the mapping with such a reason is green
-    (row P5c of the test).
+    the snapshot (Y-e), that, when it is one, it is the tool of no id (Y-b) and that its reason is
+    a text with at least one character that is not white space (Y-f). That the item is a tool the
+    server's own code makes (when this was written: `server_info`, the function that
+    `build_server` of mcp_server/server.py registers with the decorator), and that its reason is
+    true, is not read: a tool of the snapshot with no id that is written into the mapping with
+    such a reason is green (row P5c of the test).
 
 FOLDERS LEFT OUT by pipeline_files (EXCLUDED_FOLDERS, at any depth, compared letter for letter):
 .venv, .git, tests, tests_windows, __pycache__.

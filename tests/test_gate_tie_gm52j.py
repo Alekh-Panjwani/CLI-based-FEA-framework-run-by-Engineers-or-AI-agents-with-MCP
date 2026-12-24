@@ -15,7 +15,7 @@ Rows (each a test named after it; a row with several cases runs each case on a c
   L1, L2                green by a limit of the head of surface.py, named in the message
 
 A COPY is a fresh parse of N and of C of the tree, with the recipe of the row applied to the
-parsed documents, both written as JSON into a folder of the test's own temporary folder, at the
+parsed documents, both written as JSON into a new temporary folder, one for each copy, at the
 paths they have in the tree, and read again from there: N by read_snapshot of
 tests/_gate_listing.py, C by a plain parse. The files of the tree are opened for reading and not
 for writing. A recipe asserts its precondition before its change.
@@ -54,7 +54,7 @@ ROOT = Path(__file__).resolve().parent.parent
 C = "mcp_server/coverage.json"
 N = "mcp_server/tools_snapshot.json"
 
-# The server's own tools, hand-kept: {tool: reason}. Bound once; a later leaf takes it by import.
+# The server's own tools, hand-kept: {tool: reason}. Bound once, so that a later leaf can take it by import.
 OWN = {
     "server_info": "The decorator in build_server of mcp_server/server.py registers it; it is not made from an "
                    "entry of runner.commands, and no id is built for it.",
@@ -141,7 +141,7 @@ class Rows(unittest.TestCase):
         return holder.name
 
     def check(self, root, own, never) -> list:
-        """The door of every row: read_snapshot of the root, a plain parse of its C, check_tie."""
+        """The door of a row: read_snapshot of the root, a plain parse of its C, check_tie."""
         return surface.check_tie(gate.read_snapshot(root), self.parsed(root, C), own, never)
 
     def problems(self, root, own=None, never=None) -> list:
