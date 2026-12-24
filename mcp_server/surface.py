@@ -1,21 +1,27 @@
-"""Reader of the command words and of the parser option words of the fea pipeline, and their
-checks against the coverage manifest (the maintenance gate of the MCP door, part 1).
+"""Reader of the command words, of the parser option words and of the run_config key tables of
+the fea pipeline, and their checks against the coverage manifest (the maintenance gate of the MCP
+door, part 1).
 
 mcp_server/coverage.json says for each command word of `fea` which MCP tool carries it (an id of
 `runner.commands` whose `tool` is a text) or why it has none (the section `manifest_commands`),
 and for each file that holds an `.add_argument(` call under which id or command its option words
 stand, or one reason for the file (the section `manifest_parser_options`).
-This module reads the command words from the SOURCE of cli.py (command_compares, command_words)
-and the option words from the SOURCE of every file that holds an `.add_argument(` call
-(parser_options), compares them with that document (check_commands, check_parser_options) and
-lists the Python files of a tree (pipeline_files). The gate tests call it. The server never does:
-no module of mcp_server imports this one. It imports the standard library only (no pipeline
-module, no other module of mcp_server) and reads a tree from a root path with `ast`: nothing of
-the tree is imported or run, so a copy of the tree is read as the copy stands.
+For each top-level key of the JSON run configuration (`fea setup --config`) the same file names
+the key tables of the source that stand under the key, or gives one reason why it names none,
+and it holds the names of each table so named (the section `manifest_run_config`).
+This module reads the command words from the SOURCE of cli.py (command_compares, command_words),
+the option words from the SOURCE of every file that holds an `.add_argument(` call
+(parser_options) and the names of one key table from the SOURCE of the file that holds it
+(key_table), compares them with that document (check_commands, check_parser_options,
+check_run_config) and lists the Python files of a tree (pipeline_files). The gate tests call it.
+The server never does: no module of mcp_server imports this one. It imports the standard library
+only (no pipeline module, no other module of mcp_server) and reads a tree from a root path with
+`ast`: nothing of the tree is imported or run, so a copy of the tree is read as the copy stands.
 
 MANIFEST SECTIONS (SECTIONS): the names of the top-level keys of mcp_server/coverage.json, beside
-`runner`, that belong to the gate. This module reads the first two. The other three names are
-fixed here for the later parts of the gate; a key stands in the file only once its part is built.
+`runner`, that belong to the gate. This module reads the first two and the fourth. The other two
+names are fixed here for the later parts of the gate; a key stands in the file only once its part
+is built.
     manifest_commands          {"excluded": {item: reason},
                                 "excluded_routes": {word: {route: reason}}}
     manifest_parser_options    {file: entry}, the file named as pipeline_files names it; an entry
@@ -24,7 +30,11 @@ fixed here for the later parts of the gate; a key stands in the file only once i
                                  {"command": word, "words": [word, ...]}
                                  {"reason": reason}
     manifest_hand_options
-    manifest_run_config
+    manifest_run_config        {"tool": null,
+                                "keys": {key: {"tables": [table id, ...]} or {"reason": reason}},
+                                "tables": {table id: [name, ...] or {case: [name, ...]}}}
+                               a key is a top-level key of the JSON run configuration; a table
+                               id is `<file>:<NAME>`, the file named as pipeline_files names it
     manifest_status
 
 THE ONE SOURCE of the command words: every text literal that the name `command` is compared with
@@ -35,7 +45,8 @@ cli.USAGE, cli.__doc__ and OPERATOR_MANUAL.md are not read.
 
 THE ONE SOURCE of the option words (parser_options): every call, in a file of pipeline_files,
 whose function is an attribute named `add_argument`, whatever the receiver is (a parser, a group,
-any name) and whatever built it. Only a file whose bytes hold the text `add_argument` is parsed.
+any name) and whatever built it. parser_options parses only a file whose bytes hold the text
+`add_argument`.
 A WORD is an argument given by position (never the value of a keyword) that is a text literal
 beginning with a dash, or a NAME whose text begins with a dash. A name is read only when the file
 holds exactly ONE binding of it and that one is a statement of the module body of the form
@@ -49,24 +60,40 @@ positional of the parser and no surface. A file with at least one such call is l
 empty list when none of its calls gives a word. The line of a word is the line on which the name
 `add_argument` of its call stands.
 
+THE ONE SOURCE of a key table (key_table): the value that ONE statement of the module body of the
+table's file gives the table's NAME. A table is addressed by its file and its NAME. The file holds
+exactly ONE binding of the NAME (a BINDING as said above, in any scope), and that one is a
+statement of the module body, `NAME = value` with one target or `NAME: annotation = value`; the
+annotation is not read. A NAMES VALUE is a tuple, list or set display whose items are all text
+literals, no text twice, or a call of the bare name `frozenset` with ONE positional argument that
+is such a display and with no keyword. A FLAT table has a names value: key_table gives its texts
+as a sorted list. A KEYED table has a dict display in which every key is a text literal, or a
+name of which the file holds exactly ONE binding, a statement of the module body of the form
+`NAME = "text"` with one target, in which no key text stands twice and in which every value is a
+names value: key_table gives {key text: sorted list}. In a file that holds `from ... import *`,
+or that binds the name `frozenset` in any scope, no table is read. key_table parses the file of
+the table whether or not its bytes hold the text `add_argument`.
+
 WHAT CANNOT BE READ is a SurfaceError, never a shorter list. Its message names its kind in square
 brackets, then the file the fault stands in (`the tree` or `the coverage document` where it is no
-file) and, where the fault has one, the line of that file (`line N`). Kinds of the two readers
-and of the two checks (KINDS):
-    missing             cli.py, or a file of the tree that parser_options reads, cannot be opened;
-                        the root is not a folder; a folder of the tree cannot be listed
-    not parseable       cli.py, or a file whose bytes hold the text `add_argument`, is not Python
-                        source that the running interpreter can parse
+file) and, where the fault has one, the line of that file (`line N`). Kinds of the three readers
+and of the three checks (KINDS):
+    missing             cli.py, a file of the tree that parser_options reads, or the file of a
+                        key table, cannot be opened; the root is not a folder; a folder of the
+                        tree cannot be listed
+    not parseable       cli.py, a file whose bytes hold the text `add_argument`, or the file of a
+                        key table, is not Python source that the running interpreter can parse
     no main             cli.py has no top-level function `main`
     main twice          cli.py has more than one top-level function `main`
-    manifest            the two checks only: the coverage document does not hold what the check
+    manifest            the three checks only: the coverage document does not hold what the check
                         reads. check_commands: `runner.commands`, `manifest_commands`, its
                         `excluded` and its `excluded_routes`, each an object.
                         check_parser_options: `runner.commands`, `manifest_commands`, its
                         `excluded` and `manifest_parser_options`, each an object, and in every
                         entry of `runner.commands` an `argv` list whose items are texts or
                         objects, with a text under `word`, `option` or `joined` where an object
-                        has that key
+                        has that key. check_run_config: `runner.commands` and
+                        `manifest_run_config`, each an object
     not text literals   a compare of `command` by `==`, `in` or `not in` whose other side is not
                         as said above (a name, a call, a mixed tuple, a starred item, a tuple
                         beside `==`, a text on the right of `in`)
@@ -84,6 +111,18 @@ Kind of the option reader alone (OPTION_KINDS):
                         with more than one, or with one that is no `NAME = "text"` statement of
                         the module body; an expression; an f-string; a starred item; a literal
                         that is no text
+Kind of the key tables alone (TABLE_KINDS):
+    key table           a table that is not written as said above: the file does not bind the
+                        NAME, binds it in more than one place, or binds it once in a statement
+                        that is not of the two forms; the file holds `from ... import *` or
+                        binds `frozenset`; a value that is no names value and no dict display (a
+                        name, a text, a sum, a comprehension, any other call); a value of a dict
+                        display that is no names value; an item of a display that is no text
+                        literal (a name, a number, an f-string, a starred item); a text twice in
+                        one display; a dict entry written with `**`; a key that is no text
+                        literal and no name bound as said above; a key twice in one dict; and,
+                        raised by check_run_config, a table of RUN_CONFIG_TOP_LEVEL or of
+                        RUN_CONFIG_TWINS that is keyed
 
 THE CHECK (check_commands) returns problem texts; an empty list means the gate is green. Every
 problem text begins with its word in single quotes and a colon (`'run': ...`). An ITEM is a word
@@ -130,6 +169,41 @@ FILE is a word the reader gives for it. A problem is:
          of `runner.commands`
 Form reason: the words of the file are not compared with anything.
 
+THE CHECK OF THE KEY TABLES (check_run_config) returns problem texts; an empty list means the
+gate is green. A TABLE ID is a text `<file>:<NAME>`: the part after its last colon is a name that
+`str.isidentifier` accepts, and the part before it is the file, named from the root by pieces
+joined with `/`, no piece empty, `.` or `..` and none holding a colon or a backslash. The check
+reads, by the rules of key_table, the two tables of RUN_CONFIG_TOP_LEVEL and the two of
+RUN_CONFIG_TWINS and, where rule T-d is applied, every table whose id is a key of the section's
+`tables`; a SurfaceError of that reading is not caught. Every problem text begins with
+`'top-level key <key>':`, with a text of the section that stands for a table, in single quotes
+and with a colon
+(`'tagging/setup_config.py:FORCE_KEYS': ...`), with `'twin tables':`, with `'tool':`, or with
+`'keys':` or `'tables':` where that part of the section is missing or is no object (the rules
+T-a to T-d are then not applied). A problem of the rules T-c and T-d names in single quotes each
+top-level key whose entry names the text the problem begins with; a problem of T-d names in
+single quotes the case and the name it is about. A problem is:
+    T-a  a name of one of the two tables of RUN_CONFIG_TOP_LEVEL (a TOP-LEVEL KEY OF THE CODE)
+         that is no key of `keys`; a key of `keys` that is no top-level key of the code
+    T-b  an entry of `keys` that is no object, or that does not hold exactly one of `tables` and
+         `reason`; a `tables` of an entry that is not a non-empty list of texts (such an entry
+         names no table); a `reason` that is not a text with at least one character that is not
+         white space. Any other key of an entry is not read
+    T-c  a text of the `tables` of an entry that is no table id, or that is no key of the
+         section's `tables`; a key of the section's `tables` that is no table id, or that no
+         entry names
+    T-d  for every key of the section's `tables` that is a table id, what key_table gives
+         against what the section holds: a flat table that the section writes as an object of
+         cases; a keyed table that the section does not write as one; a case that only one of
+         the two holds; a list of the section that is no list of texts, or that holds a name
+         twice; a name that only one of the two holds (of a keyed table: in each case that both
+         hold)
+    T-e  the two tables of RUN_CONFIG_TWINS do not hold the same names: ONE problem, which
+         names both table ids, the names of both and the names that differ
+    T-f  the section has no `tool`; `tool` is null while `setup` is an id of `runner.commands`
+         whose `tool` is a text; `tool` is anything but null, whatever `runner.commands` holds
+A key of the section other than `tool`, `keys` and `tables` is not read.
+
 ACCEPTED limits of the command reader: what it does not see, each a deliberate non-action. Line
 numbers are those of cli.py at commit 11f3d2b.
   - A branch chosen without the name `command`: the bare `fea` with no word (cli.py:4475-4476,
@@ -159,9 +233,9 @@ are those of commit e29799c.
     abbreviations argparse accepts for a long option.
   - A call inside a branch is listed whether or not the branch runs (run.py:950-951).
   - An option added through another name than `.add_argument(` is not seen: an alias of the
-    method, `getattr`, another method that adds an action (none found at that commit). A file
-    whose bytes do not hold the text `add_argument` is not parsed, so it is not reported when it
-    cannot be parsed.
+    method, `getattr`, another method that adds an action (none found at that commit).
+    parser_options does not parse a file whose bytes do not hold the text `add_argument`, so it
+    does not report such a file when it cannot be parsed.
   - A binding that is written in none of the forms named above is not seen
     (`globals()[...] = ...`, `setattr`, an assignment made from another module).
   - The words of a file are ONE list: which parser of the file a call adds to is not read.
@@ -179,6 +253,47 @@ are those of commit e29799c.
     (tests/test_gate_parser_options_gm52f.py, row E2) builds them in child processes from a
     hand-kept list of module-level builder functions, so another such function is not found by
     that row.
+
+ACCEPTED limits of the key tables and of their check, each a deliberate non-action. Line numbers
+are those of commit a00a8db.
+  - The form of `tags` is not read: it is written as literals inside one function
+    (tagging/setup_config.py:254, :256, :260, :269).
+  - The words of the `type` of a load are not read: they are literals of the code
+    (tagging/setup_config.py:203, :218, :228).
+  - The literal `case` by which the case of a validation block is taken
+    (tagging/setup_config.py:468) and the literals of the required keys of a constraint entry
+    (:153) are not read.
+  - For six validation cases (cantilever_end_load, cantilever_udl, cantilever_large_deflection,
+    bar_bilinear_plastic, bar_plastic_finite_strain, cantilever_plastic_large_deflection) the
+    section names no table of the keys of the block, and those keys are not read. Their
+    validators (run.py:721-735 names the validator of each case) take the keys one by one, as
+    subscripts and `.get(` calls of `analytical_spec` (among the lines:
+    postprocessing/validation.py:437, :508, :696, :1000, :2280;
+    postprocessing/plastic_ld_validation.py:578).
+  - The module names MATERIAL, CONSTRAINTS, LOADS, ANALYSIS, SYMMETRY_PLANE, VALIDATION and
+    GRAVITY of the run_config.py form are text literals of `getattr` calls (run.py:355-388;
+    tools/presolve_check.py:88-94) and are not read.
+  - The names PROJECT_NAME, DEFAULT_ELEMENT_SIZE and CURVATURE_ELEMENTS of a project_config.py
+    stand inside the text that core/project_files.py:34-40 writes and are not read.
+  - Hand-kept: which table stands under which top-level key; which validation case a flat table
+    under `validation` belongs to; that the two tables of RUN_CONFIG_TOP_LEVEL are the lists of
+    the top-level keys (tagging/setup_config.py:351).
+  - RUN_CONFIG_TABLES is a hand-kept tuple of 14 table ids, the four of RUN_CONFIG_TOP_LEVEL and
+    RUN_CONFIG_TWINS among them; check_run_config does not use it.
+  - Of the two tables of RUN_CONFIG_TOP_LEVEL only the union is compared: a key moved from one
+    to the other leaves check_run_config green.
+  - check_run_config reads the tables of RUN_CONFIG_TOP_LEVEL, of RUN_CONFIG_TWINS and those
+    whose id is a key of the section's `tables`, and no other: a new key table of the code
+    leaves it green. Not read at that commit, among others: STRESS_COMPONENTS and
+    PLASTIC_ROLES, the value words of `component` and `role`
+    (solving/validation_block_options.py:40, :44), CASES (:38) and KEYS_SET_BY_RUN (:56) of that
+    file, CASE_ANALYSIS_REQUIREMENTS (solving/analysis_options.py:255), GRAVITY_VALIDATION_CASES
+    (solving/gravity_options.py:151), BAR_VALIDATION_CASE (solving/displacement_options.py:270).
+  - A table that is changed after its binding by a method call or through a subscript is read
+    as its one binding gives it.
+  - The rule "every top-level key stands with the parameter of the tool or with a reason" is
+    not built. `tool` is held against the id `setup` of `runner.commands` only, and no value of
+    it but null is green: a leaf that gives the id `setup` a tool meets a red gate.
 
 FOLDERS LEFT OUT by pipeline_files (EXCLUDED_FOLDERS, at any depth, compared letter for letter):
 .venv, .git, tests, tests_windows, __pycache__.
@@ -202,6 +317,7 @@ EXCLUDED_FOLDERS = (".venv", ".git", "tests", "tests_windows", "__pycache__")
 KINDS = ("missing", "not parseable", "no main", "main twice", "manifest", "not text literals",
          "operator", "name on the right", "chained", "match", "subscript")
 OPTION_KINDS = ("option word",)
+TABLE_KINDS = ("key table",)
 
 RUNNER_SECTION = "runner"
 RUNNER_COMMANDS = "commands"
@@ -219,18 +335,44 @@ COMMAND = "command"
 WORDS = "words"
 REASON = "reason"
 
+# The key tables of the JSON run configuration (hand-kept): a table id is `<file>:<NAME>`.
+SETUP_CONFIG_FILE = "tagging/setup_config.py"
+ANALYSIS_OPTIONS_FILE = "solving/analysis_options.py"
+GRAVITY_OPTIONS_FILE = "solving/gravity_options.py"
+DISPLACEMENT_OPTIONS_FILE = "solving/displacement_options.py"
+VALIDATION_BLOCK_FILE = "solving/validation_block_options.py"
+RUN_CONFIG_TOP_LEVEL = (f"{SETUP_CONFIG_FILE}:REQUIRED_KEYS", f"{SETUP_CONFIG_FILE}:OPTIONAL_KEYS")
+RUN_CONFIG_TWINS = (f"{SETUP_CONFIG_FILE}:CONSTRAINT_KEYS", f"{DISPLACEMENT_OPTIONS_FILE}:ALLOWED_ENTRY_KEYS")
+RUN_CONFIG_TABLES = (                # the two tuples above are parts of it
+    *RUN_CONFIG_TOP_LEVEL,
+    f"{SETUP_CONFIG_FILE}:SYMMETRY_PLANES", f"{SETUP_CONFIG_FILE}:VALIDATION_CASES",
+    RUN_CONFIG_TWINS[0], f"{SETUP_CONFIG_FILE}:FORCE_KEYS", f"{SETUP_CONFIG_FILE}:PRESSURE_KEYS",
+    f"{ANALYSIS_OPTIONS_FILE}:ALLOWED_KEYS",
+    f"{GRAVITY_OPTIONS_FILE}:ALLOWED_KEYS", f"{GRAVITY_OPTIONS_FILE}:_GRAVITY_VALIDATION_KEYS",
+    RUN_CONFIG_TWINS[1], f"{DISPLACEMENT_OPTIONS_FILE}:BAR_VALIDATION_KEYS",
+    f"{VALIDATION_BLOCK_FILE}:KEYS_READ_BY_VALIDATOR", f"{VALIDATION_BLOCK_FILE}:REQUIRED_KEYS",
+)
+TABLE_ID_COLON = ":"
+SETUP_ID = "setup"                   # the id of runner.commands the field `tool` is held against
+KEYS = "keys"
+TABLES = "tables"
+FROZENSET = "frozenset"
+
 _OPERATORS = {ast.Eq: "==", ast.In: "in", ast.NotIn: "not in"}
 _MATCH = getattr(ast, "Match", None)     # absent below Python 3.10
 _OPTION_CALL_BYTES = OPTION_CALL.encode("ascii")
 _NAME_FIELDS = ("name", "rest")          # def, class, `except ... as`, a match capture, a type parameter
 _ARGUMENT_FORMS = {ast.Starred: "a starred item", ast.JoinedStr: "an f-string",
                    ast.Constant: "a literal that is no text"}
+_DISPLAYS = (ast.Tuple, ast.List, ast.Set)
+_ITEM_FORMS = {ast.Starred: "a starred item", ast.JoinedStr: "an f-string", ast.Name: "a name",
+               ast.Constant: "a literal that is no text"}
 
 
 class SurfaceError(Exception):
-    """The surface cannot be read as the rules of this module require. `kind` is one of KINDS or
-    OPTION_KINDS; `line` is a line of the file the message names, or None when the fault has no
-    line."""
+    """The surface cannot be read as the rules of this module require. `kind` is one of KINDS,
+    OPTION_KINDS or TABLE_KINDS; `line` is a line of the file the message names, or None when the
+    fault has no line."""
 
     def __init__(self, kind: str, detail: str, line=None, where: str = CLI_FILE):
         self.kind = kind
@@ -737,4 +879,277 @@ def check_parser_options(options, document, never_parameters, template_words_no_
             if word in templates[identifier]:
                 problem(f"{table}.{identifier}", f"its argv template holds '{word}', a word that must "
                                                  "never be a parameter")
+    return problems
+
+
+# ------------------------------------------------------------------------------ the key tables
+def _table_source(root, file: str) -> tuple:
+    """(tree, counts, star, texts) of the file of a key table: its syntax tree, the two values of
+    _bindings for it and the value of _module_texts for it. The file is parsed whether or not its
+    bytes hold the text OPTION_CALL. Raises SurfaceError (missing, not parseable) with the file as
+    its place."""
+    path = os.path.join(os.fspath(root), *file.split("/"))
+    try:
+        # WINDOWS-UNTESTED [W-066]: the file is read as bytes and parsed as bytes, so a file checked out with CRLF line endings is assumed to give the same line numbers as the LF file, and the forward-slash name of the file of a table is assumed to open the same file once it is joined to the root piece by piece | RISK: LOW | VERIFY: on Windows key_table(<the fea_pipeline folder>, "tagging/setup_config.py", "FORCE_KEYS") returns the same four names as on macOS for the same commit
+        with open(path, "rb") as handle:
+            source = handle.read()
+    except OSError as error:
+        raise SurfaceError("missing", f"the file cannot be opened ({error})", where=file) from None
+    try:
+        tree = ast.parse(source, filename=path)
+    except (SyntaxError, ValueError) as error:
+        raise SurfaceError("not parseable", f"the file cannot be parsed by this interpreter ({error})",
+                           getattr(error, "lineno", None), where=file) from None
+    counts, star = _bindings(tree)
+    return tree, counts, star, _module_texts(tree)
+
+
+def _table_fault(file: str, name: str, fault: str, line=None):
+    raise SurfaceError(TABLE_KINDS[0], f"the table `{name}` cannot be read: {fault}", line, where=file)
+
+
+def _names_of(node, file: str, name: str, line: int) -> list:
+    """The texts of a NAMES VALUE as a sorted list; anything else is a SurfaceError (key table)."""
+    display = node
+    if isinstance(node, ast.Call):
+        if not (isinstance(node.func, ast.Name) and node.func.id == FROZENSET and len(node.args) == 1
+                and not node.keywords and isinstance(node.args[0], _DISPLAYS)):
+            _table_fault(file, name, f"a call that is not `{FROZENSET}(` around ONE tuple, list or set "
+                                     "display, with no keyword", line)
+        display = node.args[0]
+    if not isinstance(display, _DISPLAYS):
+        _table_fault(file, name, "a value that is no tuple, list or set display", line)
+    texts = []
+    for item in display.elts:
+        if not _is_text(item):
+            form = _ITEM_FORMS.get(type(item), "an expression")
+            _table_fault(file, name, f"an item of a display is {form}, not a text literal", line)
+        if item.value in texts:
+            _table_fault(file, name, f"the text '{item.value}' stands twice in one display", line)
+        texts.append(item.value)
+    return sorted(texts)
+
+
+def _key_text(key, source: tuple, file: str, name: str, line: int) -> str:
+    """The text of ONE key of a keyed table: a text literal, or a name of which the file holds
+    exactly ONE binding, a `NAME = "text"` statement of the module body with one target. Anything
+    else is a SurfaceError (key table)."""
+    _, counts, _, texts = source
+    if key is None:
+        _table_fault(file, name, "an entry of its dict display is written with `**`", line)
+    if _is_text(key):
+        return key.value
+    if not isinstance(key, ast.Name):
+        _table_fault(file, name, "a key of its dict display is neither a text literal nor a name", line)
+    count = counts.get(key.id, 0)
+    if count == 0:
+        fault = "the file does not bind it"
+    elif count > 1:
+        fault = "the file binds it in more than one place"
+    elif key.id not in texts:
+        fault = "its one binding is no statement of the module body of the form `NAME = \"text\"` with one target"
+    else:
+        return texts[key.id]
+    _table_fault(file, name, f"the name `{key.id}` that stands as a key cannot be read: {fault}", line)
+
+
+def _read_table(source: tuple, file: str, name: str):
+    """What key_table gives for the table `name` of the file `file`, from the _table_source of
+    that file."""
+    tree, counts, star, _ = source
+    if star:
+        _table_fault(file, name, "the file holds `from ... import *`, which can bind any name")
+    if counts.get(FROZENSET, 0):
+        _table_fault(file, name, f"the file binds the name `{FROZENSET}`")
+    count = counts.get(name, 0)
+    if count == 0:
+        _table_fault(file, name, "the file does not bind the name")
+    if count > 1:
+        _table_fault(file, name, "the file binds the name in more than one place")
+    statement = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            found = (len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                     and node.targets[0].id == name)
+        elif isinstance(node, ast.AnnAssign):
+            found = isinstance(node.target, ast.Name) and node.target.id == name and node.value is not None
+        else:
+            found = False
+        if found:
+            statement = node
+    if statement is None:
+        _table_fault(file, name, "its one binding is no statement of the module body of the form "
+                                 "`NAME = value` with one target or `NAME: annotation = value`")
+    value, line = statement.value, statement.lineno
+    if not isinstance(value, ast.Dict):
+        return _names_of(value, file, name, line)
+    table = {}
+    for key, item in zip(value.keys, value.values):
+        case = _key_text(key, source, file, name, line)
+        if case in table:
+            _table_fault(file, name, f"the key '{case}' stands twice in its dict display", line)
+        table[case] = _names_of(item, file, name, line)
+    return table
+
+
+def key_table(root, file: str, name: str):
+    """The names of ONE key table, read from the source: the table `name` of the file `file` of
+    the tree under `root` (`file` as pipeline_files names it). A flat table gives a sorted list of
+    texts, a keyed table {key text: sorted list of texts}. The forms that are read stand at the
+    head of this module. Raises SurfaceError (missing, not parseable, key table) for everything
+    else: a name that cannot be read is never left out."""
+    return _read_table(_table_source(root, file), file, name)
+
+
+# ------------------------------------------------------------------------------ the check of the key tables
+def _table_id(identifier):
+    """(file, NAME) of a TABLE ID, or None when `identifier` is none (the head of this module says
+    what a table id is)."""
+    if type(identifier) is not str:
+        return None
+    file, colon, name = identifier.rpartition(TABLE_ID_COLON)
+    if not colon or not name.isidentifier():
+        return None
+    for piece in file.split("/"):
+        if piece in ("", ".", "..") or TABLE_ID_COLON in piece or "\\" in piece:
+            return None
+    return file, name
+
+
+def _quoted(names) -> str:
+    return ", ".join(f"'{name}'" for name in names)
+
+
+def _compare_names(identifier: str, where: str, read: list, held, problem) -> None:
+    """Rule T-d for ONE list of names: `read` from the source, `held` by the section."""
+    if type(held) is not list or any(type(item) is not str for item in held):
+        problem(identifier, f"{where}: the section does not hold a list of texts for it")
+        return
+    for name in sorted({item for item in held if held.count(item) > 1}):
+        problem(identifier, f"{where}: the section holds the name '{name}' twice")
+    for name in sorted(set(read) - set(held)):
+        problem(identifier, f"{where}: the code holds the name '{name}' and the section does not")
+    for name in sorted(set(held) - set(read)):
+        problem(identifier, f"{where}: the section holds the name '{name}' and the code does not")
+
+
+def check_run_config(root, document) -> list:
+    """The problems of the key tables of the JSON run configuration against the coverage document;
+    [] = the gate is green.
+
+    root      the tree whose tables are read, by the rules of key_table
+    document  the parsed coverage.json (`runner.commands` and `manifest_run_config` are read)
+
+    Each problem text begins as the head of this module says. The rules T-a to T-f stand there;
+    the problems come in the order of the rules. Raises SurfaceError (manifest) when the document
+    does not hold the two objects, and every SurfaceError of the reading of a table (missing, not
+    parseable, key table)."""
+    commands = _object_of(_object_of(document, RUNNER_SECTION, RUNNER_SECTION), RUNNER_COMMANDS,
+                          f"{RUNNER_SECTION}.{RUNNER_COMMANDS}")
+    place = SECTIONS[3]
+    section = _object_of(document, place, place)
+    sources = {}
+    problems = []
+
+    def problem(start: str, text: str) -> None:
+        problems.append(f"'{start}': {text}")
+
+    def read(identifier: str):
+        file, name = _table_id(identifier)
+        if file not in sources:
+            sources[file] = _table_source(root, file)
+        return _read_table(sources[file], file, name)
+
+    def flat(identifier: str) -> list:
+        names = read(identifier)
+        if type(names) is not list:
+            _table_fault(*_table_id(identifier), "it is a keyed table where the check reads a flat one")
+        return names
+
+    top_level = sorted({name for identifier in RUN_CONFIG_TOP_LEVEL for name in flat(identifier)})
+    twins = [flat(identifier) for identifier in RUN_CONFIG_TWINS]
+    keys, tables = section.get(KEYS), section.get(TABLES)
+    for part, value in ((KEYS, keys), (TABLES, tables)):
+        if type(value) is not dict:
+            problem(part, f"the `{part}` of {place} is missing or is not an object")
+    if type(keys) is dict and type(tables) is dict:
+        for key in top_level:                                                        # T-a
+            if key not in keys:
+                problem(f"top-level key {key}", f"the code lists it and it has no entry in {place}.{KEYS}")
+        for key in sorted(keys):
+            if key not in top_level:
+                problem(f"top-level key {key}", f"an entry of {place}.{KEYS} for a key that the code "
+                                                "does not list")
+        named = {}                                                                   # T-b
+        for key in sorted(keys):
+            entry = keys[key]
+            parts = [part for part in (TABLES, REASON) if type(entry) is dict and part in entry]
+            if len(parts) != 1:
+                problem(f"top-level key {key}", f"its entry in {place}.{KEYS} does not hold exactly one "
+                                                f"of `{TABLES}` and `{REASON}`")
+            if TABLES in parts:
+                listed = entry[TABLES]
+                if type(listed) is not list or not listed or any(type(item) is not str for item in listed):
+                    problem(f"top-level key {key}", f"the `{TABLES}` of its entry in {place}.{KEYS} is not a "
+                                                    "non-empty list of texts")
+                else:
+                    for identifier in listed:
+                        named.setdefault(identifier, set()).add(key)
+            if REASON in parts and not _is_reason(entry[REASON]):
+                problem(f"top-level key {key}", f"its reason in {place}.{KEYS} is not a non-empty text")
+
+        def owners(identifier: str) -> str:
+            held = sorted(named.get(identifier, ()))
+            return f"named by the top-level key {_quoted(held)}" if held else "named by no top-level key"
+
+        for identifier in sorted(named):                                             # T-c
+            if _table_id(identifier) is None:
+                problem(identifier, f"{owners(identifier)}: it is not of the form `<file>:<NAME>`")
+            elif identifier not in tables:
+                problem(identifier, f"{owners(identifier)}: it is no key of {place}.{TABLES}")
+        for identifier in sorted(tables):
+            if _table_id(identifier) is None:
+                problem(identifier, f"a key of {place}.{TABLES}, {owners(identifier)}: it is not of the "
+                                    "form `<file>:<NAME>`")
+            elif identifier not in named:
+                problem(identifier, f"a key of {place}.{TABLES} that no top-level key names")
+        for identifier in sorted(tables):                                            # T-d
+            if _table_id(identifier) is None:
+                continue
+            own, given, held = owners(identifier), read(identifier), tables[identifier]
+            if type(given) is list:
+                if type(held) is dict:
+                    problem(identifier, f"{own}: the code holds a flat table and the section writes it as "
+                                        "an object of cases")
+                else:
+                    _compare_names(identifier, own, given, held, problem)
+            elif type(held) is not dict:
+                problem(identifier, f"{own}: the code holds a keyed table and the section does not write "
+                                    "it as an object of cases")
+            else:
+                for case in sorted(set(given) - set(held)):
+                    problem(identifier, f"{own}: the code holds the case '{case}' and the section does not")
+                for case in sorted(set(held) - set(given)):
+                    problem(identifier, f"{own}: the section holds the case '{case}' and the code does not")
+                for case in sorted(set(given) & set(held)):
+                    _compare_names(identifier, f"{own}, case '{case}'", given[case], held[case], problem)
+    if set(twins[0]) != set(twins[1]):                                               # T-e
+        problem("twin tables", f"{RUN_CONFIG_TWINS[0]} holds {_quoted(twins[0])} and {RUN_CONFIG_TWINS[1]} "
+                               f"holds {_quoted(twins[1])}: they differ in "
+                               f"{_quoted(sorted(set(twins[0]) ^ set(twins[1])))}")
+    setup = commands.get(SETUP_ID)                                                   # T-f
+    setup_tool = setup.get(TOOL_FIELD) if type(setup) is dict else None
+    table = f"{RUNNER_SECTION}.{RUNNER_COMMANDS}"
+    if TOOL_FIELD not in section:
+        problem(TOOL_FIELD, f"{place} has no `{TOOL_FIELD}`")
+    elif section[TOOL_FIELD] is None:
+        if type(setup_tool) is str:
+            problem(TOOL_FIELD, f"it is null while {table} holds the id '{SETUP_ID}' with the tool "
+                                f"'{setup_tool}'")
+    else:
+        beside = (f"the id '{SETUP_ID}' with the tool {setup_tool!r}" if SETUP_ID in commands
+                  else f"no id '{SETUP_ID}'")
+        problem(TOOL_FIELD, f"it is {section[TOOL_FIELD]!r} and not null ({table} holds {beside}): the "
+                            "rule that every top-level key stands with the parameter of the tool or "
+                            "with a reason is not built in this gate, so no value but null is green")
     return problems

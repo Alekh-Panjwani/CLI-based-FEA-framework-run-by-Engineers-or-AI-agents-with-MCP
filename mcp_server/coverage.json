@@ -337,5 +337,64 @@
     "tools/sweep_classifier.py": {
       "reason": "fea run can start it as a child process with the STEP path as its only word."
     }
+  },
+  "manifest_run_config": {
+    "tool": null,
+    "keys": {
+      "material": {
+        "reason": "Its value is one text that the code looks up as the name of a material of the library, not a block of keys."
+      },
+      "constraints": {
+        "tables": ["tagging/setup_config.py:CONSTRAINT_KEYS"]
+      },
+      "loads": {
+        "tables": ["tagging/setup_config.py:FORCE_KEYS", "tagging/setup_config.py:PRESSURE_KEYS"]
+      },
+      "analysis": {
+        "tables": ["solving/analysis_options.py:ALLOWED_KEYS"]
+      },
+      "symmetry_plane": {
+        "tables": ["tagging/setup_config.py:SYMMETRY_PLANES"]
+      },
+      "validation": {
+        "tables": ["tagging/setup_config.py:VALIDATION_CASES",
+                   "solving/validation_block_options.py:KEYS_READ_BY_VALIDATOR",
+                   "solving/validation_block_options.py:REQUIRED_KEYS",
+                   "solving/displacement_options.py:BAR_VALIDATION_KEYS",
+                   "solving/gravity_options.py:_GRAVITY_VALIDATION_KEYS"]
+      },
+      "tags": {
+        "reason": "Its form is written as literals inside the function _check_tag_setting of tagging/setup_config.py, and no key table exists for it."
+      },
+      "gravity": {
+        "tables": ["solving/gravity_options.py:ALLOWED_KEYS"]
+      }
+    },
+    "tables": {
+      "tagging/setup_config.py:CONSTRAINT_KEYS": ["target", "dof", "value"],
+      "tagging/setup_config.py:FORCE_KEYS": ["target", "type", "vector", "offset"],
+      "tagging/setup_config.py:PRESSURE_KEYS": ["target", "type", "magnitude"],
+      "solving/analysis_options.py:ALLOWED_KEYS": ["nlgeom", "max_increments", "plasticity", "strain"],
+      "tagging/setup_config.py:SYMMETRY_PLANES": ["XY", "YZ", "XZ"],
+      "tagging/setup_config.py:VALIDATION_CASES": [
+        "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
+        "bar_bilinear_plastic", "cantilever_plastic_increment", "bar_plastic_finite_strain",
+        "cantilever_plastic_large_deflection", "hanging_bar_self_weight", "cantilever_self_weight",
+        "bar_prescribed_displacement"],
+      "solving/validation_block_options.py:KEYS_READ_BY_VALIDATOR": {
+        "nafems_le10": ["point", "component", "reference", "tolerance"],
+        "cantilever_plastic_increment": ["role", "target", "length", "width", "height", "station",
+                                         "slab_half_width", "control_run", "tolerance"]
+      },
+      "solving/validation_block_options.py:REQUIRED_KEYS": {
+        "nafems_le10": ["point", "reference"],
+        "cantilever_plastic_increment": ["role", "target", "length", "width", "height", "station",
+                                         "slab_half_width"]
+      },
+      "solving/displacement_options.py:BAR_VALIDATION_KEYS": ["delta", "length", "width", "height",
+                                                              "youngs_modulus"],
+      "solving/gravity_options.py:_GRAVITY_VALIDATION_KEYS": ["case", "target"],
+      "solving/gravity_options.py:ALLOWED_KEYS": ["direction", "g"]
+    }
   }
 }
