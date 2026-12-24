@@ -22,9 +22,12 @@ table is compared as the dict {word: code} that ONE adapter makes from what the 
 red row asserts, for each item its row names, that a problem BEGINS with that place in single
 quotes and a colon and holds the row's word or name in single quotes; a G row asserts the 7
 tables, the 37 pairs and the empty problem list. The rows Z1 to Z3 share ONE child process,
-started on first use inside a test (cwd fea_pipeline, stdin closed): it makes the one call on the
-tree, then calls each reader on the tree and the entry on each copy of Z2 and Z3, and writes what
-it got, or the error of a call, as JSON; the assertions are made here.
+started when a test first reads the tree (cwd fea_pipeline, stdin closed): it makes the one call
+on the tree, then calls each reader on the tree and the entry on each copy of Z2 and Z3, and
+writes what it got, or the error of a call, as JSON; the assertions are made here. The process
+runs BESIDE the tests that follow its start (it reads the tree and its own copies, which no test
+changes) and the first Z row that runs waits for its end; the class of the Z rows is named so
+that it runs last, which changes the time of this file and no result.
 
 The literals below (Table T, the ties, the three ids with no table, the ten ids) are written out
 by hand: they are never computed from the manifest or from the reader. This file holds no code
@@ -49,7 +52,7 @@ from pathlib import Path
 from mcp_server import surface
 
 ROOT = Path(__file__).resolve().parent.parent
-LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seconds a child process may take
+LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seconds a Z row waits for the end of the child process
 
 SECTION = "manifest_status"
 STATUS_KIND = "status table"
@@ -148,7 +151,15 @@ with open(out, "w", encoding="utf-8") as handle:
 """
 
 MISSING = object()      # a key taken out of an object
-_HEAD = {}              # made on first use: the bytes of the files, the coverage text, the answers of the one child process
+_HEAD = {}              # made on first use: the bytes of the files, the coverage text, the one child process and its answers
+
+
+def _stop_child() -> None:
+    """Module clean-up: a child process that no Z row has waited for is ended and reaped."""
+    process = _HEAD.get("child", {}).get("process")
+    if process is not None and process.returncode is None:
+        process.kill()
+        process.communicate()
 
 
 def status_line(code: str) -> str:
@@ -210,6 +221,7 @@ class _Rows(unittest.TestCase):
             native = {name: os.path.join(*name.split("/")) for name in files}
             folders = sorted({os.path.dirname(path) for path in native.values()})
             _HEAD.update(files=files, shared=holder.name, native=native, folders=folders)
+            self.start_child()
         return _HEAD["files"]
 
     def text(self, file: str) -> str:
@@ -331,20 +343,45 @@ class _Rows(unittest.TestCase):
         roots["status_fault"] = self.copy({MESH_JSON: twice}, into=shared)
         return roots, line
 
-    def child(self) -> dict:
-        """What the ONE child process of the rows Z1 to Z3 gave, made on first use: its exit code,
-        stdout and stderr, the JSON it wrote (None when it wrote none) and the line of z_roots."""
-        if "child" not in _HEAD:
+    def start_child(self) -> None:
+        """Starts the ONE child process of the rows Z1 to Z3 and does not wait for it (called
+        once, when a test first reads the tree): it runs beside the tests that follow. A fault of
+        the start (a recipe of z_roots that fails by assertion, a process that cannot be started)
+        is kept and raised by child(), so that it is a fault of the Z rows and of no other row."""
+        try:
             roots, line = self.z_roots()
             out = os.path.join(tempfile.mkdtemp(dir=_HEAD["shared"]), "child.json")
-            done = subprocess.run([sys.executable, "-c", CHILD, out, json.dumps(roots)], cwd=ROOT,
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
-            answer = None
-            if os.path.isfile(out):
-                with open(out, encoding="utf-8") as handle:
-                    answer = json.load(handle)
-            _HEAD["child"] = {"ended": (done.returncode, done.stdout, done.stderr), "answer": answer, "line": line}
+            process = subprocess.Popen([sys.executable, "-c", CHILD, out, json.dumps(roots)], cwd=ROOT,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True)
+        except Exception as error:
+            _HEAD["child"] = {"fault": error}
+            return
+        _HEAD["child"] = {"process": process, "out": out, "line": line}
+        unittest.addModuleCleanup(_stop_child)        # registered after the folder's clean-up, so it runs before it
+
+    def child(self) -> dict:
+        """What the ONE child process of the rows Z1 to Z3 gave: its exit code, stdout and stderr,
+        the JSON it wrote (None when it wrote none) and the line of z_roots. start_child started
+        it when a test first read the tree; the first call here waits for its end, at most LIMIT
+        seconds (then the process is killed and the call raises, here and in every later call)."""
+        self.files()
         run = _HEAD["child"]
+        if "fault" in run:
+            raise run["fault"]
+        if "ended" not in run:
+            process = run["process"]
+            try:
+                stdout, stderr = process.communicate(timeout=LIMIT)
+            except subprocess.TimeoutExpired as error:
+                process.kill()
+                process.communicate()
+                run["fault"] = error
+                raise
+            run.update(ended=(process.returncode, stdout, stderr), answer=None)
+            if os.path.isfile(run["out"]):
+                with open(run["out"], encoding="utf-8") as handle:
+                    run["answer"] = json.load(handle)
         self.assertEqual(run["ended"], (0, "", ""))
         self.assertIsInstance(run["answer"], dict)
         return run
@@ -501,31 +538,6 @@ class OnTheTree(_Rows):
                     names.add(value)
         self.assertEqual(sorted(name for name in names if name.endswith("EXIT_CODES")), [])
         self.assertEqual([identifier for identifier in self.tables(ROOT) if identifier.startswith("mcp_server/")], [])
-
-    def test_z1(self):
-        """ONE call with the root alone gives five parts, and each part equals what the reader of
-        its leaf gives for the same root: the status part is Table T; 61 pairs and 7 takers; 14
-        key tables with 70 names. Import alone, with all five surfaces read: the child process
-        (cwd fea_pipeline, stdin closed) that imports mcp_server.surface and makes that call ends
-        with exit code 0 and nothing on stdout or stderr, and has loaded no pipeline module, no
-        gmsh and no numpy."""
-        answer = self.child()["answer"]
-        self.assertEqual(tuple(answer["keys"]), PARTS)
-        head, readers = answer["head"], answer["readers"]
-        self.assertEqual(tuple(head), PARTS)
-        for part in PARTS:
-            self.assertEqual(head[part], readers[part], part)
-        self.assertEqual(sorted(head["hand_options"]), ["json_takers", "pairs"])
-        self.assertEqual(head["status"], TABLE_T)
-        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (61, 7))
-        self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
-        self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
-                         (14, 70))
-        self.assertTrue(head["commands"])
-        self.assertTrue(head["parser_options"])
-        for moment in ("loaded", "loaded_at_end"):
-            self.assertIn("mcp_server", answer[moment])
-            self.assertEqual([name for name in answer[moment] if name in PIPELINE], [], moment)
 
 
 class Failures(_Rows):
@@ -983,7 +995,35 @@ class Green(_Rows):
         self.assert_green(ROOT, self.swapped_ties())
 
 
-class Entry(_Rows):
+class ZEntry(_Rows):
+    """The rows Z1 to Z3. The name makes this class the LAST of the file in the order of unittest,
+    so that the one child process has run beside the other tests before a Z row waits for it."""
+
+    def test_z1(self):
+        """ONE call with the root alone gives five parts, and each part equals what the reader of
+        its leaf gives for the same root: the status part is Table T; 61 pairs and 7 takers; 14
+        key tables with 70 names. Import alone, with all five surfaces read: the child process
+        (cwd fea_pipeline, stdin closed) that imports mcp_server.surface and makes that call ends
+        with exit code 0 and nothing on stdout or stderr, and has loaded no pipeline module, no
+        gmsh and no numpy."""
+        answer = self.child()["answer"]
+        self.assertEqual(tuple(answer["keys"]), PARTS)
+        head, readers = answer["head"], answer["readers"]
+        self.assertEqual(tuple(head), PARTS)
+        for part in PARTS:
+            self.assertEqual(head[part], readers[part], part)
+        self.assertEqual(sorted(head["hand_options"]), ["json_takers", "pairs"])
+        self.assertEqual(head["status"], TABLE_T)
+        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (61, 7))
+        self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
+        self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
+                         (14, 70))
+        self.assertTrue(head["commands"])
+        self.assertTrue(head["parser_options"])
+        for moment in ("loaded", "loaded_at_end"):
+            self.assertIn("mcp_server", answer[moment])
+            self.assertEqual([name for name in answer[moment] if name in PIPELINE], [], moment)
+
     def test_z2(self):
         """Five recipes, each alone and then all five together: each alone changes exactly ONE
         part of the entry's answer, by exactly its item; together, all five."""
