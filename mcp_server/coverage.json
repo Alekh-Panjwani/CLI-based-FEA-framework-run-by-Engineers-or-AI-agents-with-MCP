@@ -396,5 +396,152 @@
       "solving/gravity_options.py:_GRAVITY_VALIDATION_KEYS": ["case", "target"],
       "solving/gravity_options.py:ALLOWED_KEYS": ["direction", "g"]
     }
+  },
+  "manifest_hand_options": {
+    "pairs": {
+      "cli.py": {
+        "execute": {
+          "--json": {"parsed": ["run"]}
+        },
+        "tag_json_command": {
+          "--list": {"parsed": ["tag"]},
+          "--list-edges": {"parsed": ["tag"]},
+          "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tagging.pick."}
+        },
+        "mesh_json_command": {
+          "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.mesh_cli."}
+        },
+        "execute_module": {
+          "--json": {"parsed": ["tag", "mesh", "reaction", "presolve-check", "check"]},
+          "--project-error": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.presolve_check."}
+        },
+        "_status_build": {
+          "--json": {"parsed": ["status"]}
+        },
+        "_materials_build": {
+          "--json": {"parsed": ["materials"]}
+        },
+        "_parse_copy_run_args": {
+          "--material": {"parsed": ["copy-run", "edit-run"]},
+          "--nlgeom": {"parsed": ["copy-run", "edit-run"]},
+          "--validation-force": {"parsed": ["copy-run", "edit-run"]},
+          "--force": {"parsed": ["copy-run", "edit-run"]},
+          "--axis": {"parsed": ["copy-run", "edit-run"]},
+          "--keep-mesh": {"parsed": ["copy-run"]},
+          "--new-mesh": {"parsed": ["copy-run"]},
+          "--allow-stale-results": {"parsed": ["edit-run"]}
+        },
+        "_copy_run_edits": {
+          "--validation-force": {"text": "The code can put this word as a label into an error text."}
+        },
+        "_parse_delete_run_args": {
+          "--yes": {"parsed": ["delete-run", "delete-study"]}
+        },
+        "_parse_delete_project_args": {
+          "--yes": {"parsed": ["delete-project"]},
+          "--confirm-name": {"parsed": ["delete-project"]}
+        },
+        "_new_with_step_args": {
+          "--step": {"parsed": ["new"]}
+        },
+        "_project_action": {
+          "--geometry": {"handed_on": "The menu can put this word into the word list it starts view.py with."}
+        },
+        "_run_action": {
+          "--run": {"handed_on": "The menu can put this word into the word list it starts tagging.interactive or tagging.pick with."},
+          "--tags": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
+          "--edit": {"handed_on": "The menu can put this word into the word list it starts tagging.setup_run with."},
+          "--verbose": {"handed_on": "The menu can put this word into the word list it starts run.py with."},
+          "--paraview": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
+          "--sweep": {"handed_on": "The menu can put this word into the word list it starts tools.check_solver_determinism with."}
+        },
+        "run_with_resource_question": {
+          "--accept-resource-risk": {"handed_on": "The menu can put this word into the word list it starts run.py with."}
+        },
+        "view_results_menu": {
+          "--results": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
+          "--field": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
+          "--scale": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
+          "--increment": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
+          "--no-undeformed": {"handed_on": "The menu can put this word into the word list it starts view.py with."}
+        },
+        "generate_report_menu": {
+          "--report": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
+          "--fields": {"handed_on": "The menu can put this word into the word list it starts view.py with."}
+        },
+        "convergence_menu": {
+          "--results": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
+          "--report-only": {"handed_on": "The menu can put this word into the word list it starts view.py with."}
+        },
+        "main": {
+          "--help": {"parsed": ["help"]},
+          "--step": {"parsed": ["new"]},
+          "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh"]},
+          "--project-error": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.presolve_check."},
+          "--run": {"parsed": ["untag"]},
+          "--list": {"parsed": ["tag"]},
+          "--list-edges": {"parsed": ["tag"]},
+          "--tag": {"parsed": ["tag"]},
+          "--tag-edge": {"parsed": ["tag"]},
+          "--results": {"handed_on": "The code can put this word into, or test it in, the word list it builds for view.py."},
+          "--geometry": {"handed_on": "The code can put this word into, or test it in, the word list it builds for view.py."}
+        }
+      },
+      "run.py": {
+        "_write_report": {
+          "--report": {"handed_on": "The code can put this word into, or test it in, the word list it builds for the function main of view.py."},
+          "--fields": {"handed_on": "The code can put this word into, or test it in, the word list it builds for the function main of view.py."},
+          "--no-open": {"handed_on": "The code can put this word into, or test it in, the word list it builds for the function main of view.py."}
+        },
+        "module level": {
+          "--json": {"parsed": ["run"]}
+        },
+        "_handled": {
+          "--verbose": {"parsed": ["run"]}
+        }
+      },
+      "core/json_stdout.py": {
+        "module level": {
+          "--json": {"parsed": ["tag", "mesh", "tagging.resolve"]}
+        }
+      },
+      "tagging/pick.py": {
+        "build_entries": {
+          "--tag": {"text": "The code can put this word as a label into an error text."},
+          "--tag-edge": {"text": "The code can put this word as a label into an error text."}
+        }
+      },
+      "tools/check_solver_determinism.py": {
+        "_main_json": {
+          "--json": {"parsed": ["check"]}
+        },
+        "main": {
+          "--json": {"parsed": ["check"]}
+        }
+      },
+      "tools/make_plastic_ld_benchmark.py": {
+        "mesh_runs": {
+          "--size": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.mesh_cli."}
+        }
+      }
+    },
+    "json_takers": {
+      "tools/mesh_cli.py": {"for": ["mesh"]},
+      "tagging/pick.py": {"for": ["tag"]},
+      "tagging/resolve.py": {"for": ["tagging.resolve"]},
+      "tools/check_solver_determinism.py": {"for": ["check"]},
+      "run.py": {"for": ["run"]},
+      "cli.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."},
+      "core/json_stdout.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."}
+    },
+    "reasons": {
+      "run": {
+        "--verbose": "No tool parameter is built for this word."
+      },
+      "tag": {
+        "--tag": "No tool parameter is built for this word.",
+        "--tag-edge": "No tool parameter is built for this word."
+      }
+    }
   }
 }
