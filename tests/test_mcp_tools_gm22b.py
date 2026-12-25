@@ -55,7 +55,12 @@ WRITING = [tool for tool, _ in WRITING_COMMANDS]
 JOB_COMMANDS = (("start_run", "start-run"), ("run_status", "run-status"), ("stop_run", "stop-run"))
 JOB = [tool for tool, _ in JOB_COMMANDS]
 JOB_WRITING = ["start_run", "stop_run"]
-LATER = [*WRITING, *JOB]          # every tool listed after the eight read-only ones
+# The three tools of GM.20.2.a, last in a listing, all WRITING; their own rows stand in
+# tests/test_mcp_copy_rename_gm202a.py.
+COPY_RENAME_COMMANDS = (("copy_run", "copy-run"), ("rename_run", "rename-run"),
+                        ("rename_project", "rename-project"))
+COPY_RENAME = [tool for tool, _ in COPY_RENAME_COMMANDS]
+LATER = [*WRITING, *JOB, *COPY_RENAME]          # every tool listed after the eight read-only ones
 LISTED = ["server_info", *SIX, *LATER]
 
 STRING = {"type": "string"}
@@ -100,6 +105,14 @@ SCHEMAS = {
                    "required": ["project", "run"], "additionalProperties": False},
     "stop_run": {"type": "object", "properties": {"project": STRING, "run": STRING, "job": STRING},
                  "required": ["project", "run"], "additionalProperties": False},
+    "copy_run": {"type": "object",
+                 "properties": {"project": STRING, "run": STRING, "new_run": STRING,
+                                "keep_mesh": {"type": "boolean"}, "new_mesh": {"type": "boolean"}},
+                 "required": ["project", "run", "new_run"], "additionalProperties": False},
+    "rename_run": {"type": "object", "properties": {"project": STRING, "run": STRING, "new_run": STRING},
+                   "required": ["project", "run", "new_run"], "additionalProperties": False},
+    "rename_project": {"type": "object", "properties": {"project": STRING, "new_project": STRING},
+                       "required": ["project", "new_project"], "additionalProperties": False},
 }
 
 
@@ -211,18 +224,20 @@ class ToolTable(_Checks):
     def test_t1_table(self):
         table = tools.tool_table()
         self.assertEqual([(name, entry["command"]) for name, entry in table.items()],
-                         [*TOOL_COMMANDS, *WRITING_COMMANDS, *JOB_COMMANDS])
-        self.assertEqual(len(table), 15)
+                         [*TOOL_COMMANDS, *WRITING_COMMANDS, *JOB_COMMANDS, *COPY_RENAME_COMMANDS])
+        self.assertEqual(len(table), 18)
         commands = coverage.load()
         slots = {command: entry["tool"] for command, entry in commands.items()}
         self.assertEqual(slots, dict({command: tool for tool, command in (*TOOL_COMMANDS, *WRITING_COMMANDS,
-                                                                          *JOB_COMMANDS)},
+                                                                          *JOB_COMMANDS, *COPY_RENAME_COMMANDS)},
                                      run=None))
         for tool, command in WRITING_COMMANDS:
             self.assertIs(commands[command]["writes"], True, command)
         for tool, command in JOB_COMMANDS:
             self.assertIs(commands[command]["writes"], tool in JOB_WRITING, command)
-        self.assertEqual(list(tools.WRITING_TOOLS), [*WRITING, *JOB_WRITING])
+        for tool, command in COPY_RENAME_COMMANDS:
+            self.assertIs(commands[command]["writes"], True, command)
+        self.assertEqual(list(tools.WRITING_TOOLS), [*WRITING, *JOB_WRITING, *COPY_RENAME])
         for tool, command in TOOL_COMMANDS:
             self.assertIs(commands[command]["writes"], False, command)
             self.assertEqual(table[tool]["name"], tool)

@@ -388,6 +388,79 @@
         "path_keys": [],
         "timeout_s": 120,
         "writes": true
+      },
+      "copy-run": {
+        "tool": "copy_run",
+        "entry": "cli",
+        "module": null,
+        "argv": ["copy-run", {"value": "project"}, {"value": "run"}, {"value": "new_run"},
+                 {"flag": "keep_mesh", "word": "--keep-mesh"}, {"flag": "new_mesh", "word": "--new-mesh"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "new_run": {"type": "new_run_name", "required": true},
+          "keep_mesh": {"type": "flag", "required": false},
+          "new_mesh": {"type": "flag", "required": false}
+        },
+        "exclusive": [["keep_mesh", "new_mesh"]],
+        "body": {"command": "copy-run", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "created": {"exit_code": 0, "envelope": "ok"},
+          "refused": {"exit_code": 1, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": ["run_folder"],
+        "timeout_s": 120,
+        "writes": true
+      },
+      "rename-run": {
+        "tool": "rename_run",
+        "entry": "cli",
+        "module": null,
+        "argv": ["rename-run", {"value": "project"}, {"value": "run"}, {"value": "new_run"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "new_run": {"type": "new_run_name", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "rename-run", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "renamed": {"exit_code": 0, "envelope": "ok"},
+          "locked": {"exit_code": 1, "envelope": "error"},
+          "refused": {"exit_code": 1, "envelope": "error"},
+          "failed": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": ["run_folder"],
+        "timeout_s": 120,
+        "writes": true
+      },
+      "rename-project": {
+        "tool": "rename_project",
+        "entry": "cli",
+        "module": null,
+        "argv": ["rename-project", {"value": "project"}, {"value": "new_project"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "new_project": {"type": "new_project_name", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "rename-project", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "renamed": {"exit_code": 0, "envelope": "ok"},
+          "locked": {"exit_code": 1, "envelope": "error"},
+          "refused": {"exit_code": 1, "envelope": "error"},
+          "failed": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": ["project_path"],
+        "timeout_s": 120,
+        "writes": true
       }
     }
   },
@@ -399,13 +472,10 @@
       "converge": "No tool is built for this word yet.",
       "check": "No tool is built for this word yet.",
       "open-report": "It can open the saved report of a run in a web browser.",
-      "copy-run": "It can create a new run folder.",
       "edit-run": "It can replace the run_config.py of a run.",
       "delete-run": "It can remove a run folder.",
       "delete-study": "It can remove the convergence study folder of a run.",
       "delete-project": "It can remove a whole project folder.",
-      "rename-run": "It can rename a run folder.",
-      "rename-project": "It can rename a project folder.",
       "python -m mcp_server": "It can start the MCP server.",
       "(no word)": "It can start the interactive menu."
     },
@@ -674,7 +744,8 @@
         "main": {
           "--help": {"parsed": ["help"]},
           "--step": {"parsed": ["new"]},
-          "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup", "view"]},
+          "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup", "view",
+                                "copy-run", "rename-run", "rename-project"]},
           "--project-error": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.presolve_check."},
           "--run": {"parsed": ["untag"]},
           "--list": {"parsed": ["tag"]},
@@ -743,6 +814,13 @@
       "run": {
         "--verbose": "No tool parameter is built for this word."
       },
+      "copy-run": {
+        "--force": "No tool parameter is built for this word: the tool copy_run copies a run with its settings as they stand.",
+        "--axis": "No tool parameter is built for this word: the tool copy_run copies a run with its settings as they stand.",
+        "--material": "No tool parameter is built for this word: the tool copy_run copies a run with its settings as they stand.",
+        "--nlgeom": "No tool parameter is built for this word: the tool copy_run copies a run with its settings as they stand.",
+        "--validation-force": "No tool parameter is built for this word: the tool copy_run copies a run with its settings as they stand."
+      },
       "start-run": {
         "--accept-resource-risk": "It can make the resource check of the run inside the job pass a mesh that is above the node ceiling or whose memory estimate is above the budget."
       },
@@ -766,7 +844,10 @@
       "core/view_json.py:EXIT_CODES": {"id": "view"},
       "core/job_json.py:START_EXIT_CODES": {"id": "start-run"},
       "core/job_json.py:STATUS_EXIT_CODES": {"id": "run-status"},
-      "core/job_json.py:STOP_EXIT_CODES": {"id": "stop-run"}
+      "core/job_json.py:STOP_EXIT_CODES": {"id": "stop-run"},
+      "cli.py:COPY_RUN_EXIT_CODES": {"id": "copy-run"},
+      "cli.py:RENAME_RUN_EXIT_CODES": {"id": "rename-run"},
+      "cli.py:RENAME_PROJECT_EXIT_CODES": {"id": "rename-project"}
     },
     "no_table": {
       "list": "The status words and the exit code of this command are written in cli.py, in the function list_json.",

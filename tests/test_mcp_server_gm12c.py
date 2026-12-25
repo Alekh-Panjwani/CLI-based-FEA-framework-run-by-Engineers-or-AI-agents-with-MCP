@@ -171,7 +171,8 @@ class T1ClientRoundTrip(unittest.TestCase):
                                  "run_summary", "reaction", "project_status",
                                  "list_materials", "new_project",
                                  "setup_run", "mesh_run",
-                                 "render_report", "start_run", "run_status", "stop_run"])  # server_info and the fifteen tools of the pipeline
+                                 "render_report", "start_run", "run_status", "stop_run",
+                                 "copy_run", "rename_run", "rename_project"])  # server_info and the eighteen tools of the pipeline
         self.assertFalse(res.isError)
         info = json.loads(res.content[0].text)
         self.assertEqual(info["status"], "ok")
@@ -212,7 +213,8 @@ class T2StdoutHygiene(unittest.TestCase):
                                                 "find_entity", "presolve_check", "run_summary", "reaction",
                                                 "project_status", "list_materials", "new_project",
                                                 "setup_run", "mesh_run", "render_report",
-                                                "start_run", "run_status", "stop_run"]))
+                                                "start_run", "run_status", "stop_run",
+                                                "copy_run", "rename_run", "rename_project"]))
         self.assertFalse(self.call["result"].get("isError"), self.call)
         self.assertEqual(json.loads(self.call["result"]["content"][0]["text"])["child_rc"], 0)
 
@@ -299,7 +301,8 @@ class P8ShippedMain(unittest.TestCase):
         self.assertEqual([t["name"] for t in self.listing["result"]["tools"]],
                          ["server_info", "list_projects", "list_geometry", "find_entity", "presolve_check",
                           "run_summary", "reaction", "project_status", "list_materials", "new_project",
-                          "setup_run", "mesh_run", "render_report", "start_run", "run_status", "stop_run"])
+                          "setup_run", "mesh_run", "render_report", "start_run", "run_status", "stop_run",
+                          "copy_run", "rename_run", "rename_project"])
         self.assertEqual(self.rc, 0)
 
 

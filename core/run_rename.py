@@ -22,8 +22,25 @@ from core.logging_setup import PipelineError
 from core.project_files import PROJECT_CONFIG_NAME
 
 
+REFUSED = "refused"                  # nothing was changed
+LOCKED = "locked"                    # a live lock stands (or could not be checked): nothing was changed
+FAILED = "failed"                    # the rename broke off after it had begun; `undone` says how it stands
+UNKNOWN_PROJECT = "unknown_project"  # nothing was changed
+
+
 class RenameRefused(PipelineError):
-    """The rename was refused or failed; the message is one plain line."""
+    """The rename was refused or failed; the message is one plain line.
+
+    status  one of REFUSED, LOCKED, FAILED, UNKNOWN_PROJECT. Every word but FAILED says that nothing
+            was changed. A caller reads THIS word, never the message text.
+    undone  None unless status is FAILED. True: every change made before the fault was taken back,
+            the old names stand. False: taking back failed too; files can stand under the old AND
+            the new name, and the message says to check by hand."""
+
+    def __init__(self, message: str, status: str = REFUSED, undone: bool | None = None):
+        super().__init__(message)
+        self.status = status
+        self.undone = undone
 
 
 def _moves_of_folder(old_project: str, new_project: str, folder: Path, old_ref: str,
@@ -118,7 +135,30 @@ def check_new_name(project_dir, old: str, new: str) -> None:
     try:                                         # one writer per run (GM.4.2.a): never under a writer
         run_lock.refuse_if_locked(runs / old)
     except run_lock.RunLocked as locked:
-        raise RenameRefused(str(locked)) from None
+        raise RenameRefused(str(locked), status=LOCKED) from None
+
+
+def _renamed_manifest(manifest: Path, old: str, new: str) -> dict:
+    """The data of the study manifest with the base run_name and the child names set to `new`;
+    every other value is kept. RenameRefused (nothing was changed) when the manifest names another
+    run. Reads only."""
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RenameRefused(f"The study manifest {manifest} cannot be read ({error}); "
+                            f"nothing was renamed.") from None
+    if type(data) is not dict or data.get("run_name") != old:
+        raise RenameRefused(f"The study manifest names run "
+                            f"{data.get('run_name') if type(data) is dict else None!r}, not '{old}'; "
+                            f"nothing was renamed.")
+    data["run_name"] = new
+    for entry in data.get("sizes", []):
+        name = entry.get("run_name", "")
+        if not name.startswith(old + "/"):
+            raise RenameRefused(f"The study manifest names '{name}', not '{old}/<size>mm'; "
+                                f"nothing was renamed.")
+        entry["run_name"] = new + name[len(old):]
+    return data
 
 
 def _rewrite_manifest(manifest: Path, old: str, new: str) -> None:
@@ -146,9 +186,10 @@ def rename_run(project_dir, old: str, new: str) -> list[tuple[Path, Path]]:
     check_new_name(project_dir, old, new)
     moves, manifest = plan_run_rename(project_dir, old, new)
     if manifest is not None:
-        # validate the manifest before any move (a bad one refuses with nothing changed)
+        # judge the manifest before any move (a bad one, or one that names another run, is a plain
+        # refusal with nothing changed; GM.20.2.a: it used to be found after the moves)
+        _renamed_manifest(manifest, old, new)
         original = manifest.read_bytes()
-        json.loads(original.decode("utf-8"))
     done: list[tuple[Path, Path]] = []
     manifest_changed = False
     runs = run_layout.runs_dir(project_dir)
@@ -161,21 +202,24 @@ def rename_run(project_dir, old: str, new: str) -> list[tuple[Path, Path]]:
             manifest_changed = True
         os.rename(runs / old, runs / new)
     except (OSError, RenameRefused, ValueError) as error:
-        problems = []
         try:
             if manifest_changed:
                 manifest.write_bytes(original)
             for src, dst in reversed(done):
                 os.rename(dst, src)
         except OSError as undo_error:
-            problems.append(f" UNDO FAILED ({undo_error}); check the run folder by hand.")
-        raise RenameRefused(f"Rename of '{old}' failed ({error}); changes were undone."
-                            + "".join(problems)) from None
+            raise RenameRefused(
+                f"Rename of '{old}' failed ({error}). UNDO FAILED ({undo_error}): files of the run can "
+                f"stand under the old and under the new name; check the run folder by hand.",
+                status=FAILED, undone=False) from None
+        raise RenameRefused(f"Rename of '{old}' failed ({error}); changes were undone.",
+                            status=FAILED, undone=True) from None
     return done
 
 
 
 def _undo(done: list[tuple[Path, Path]]) -> str:
+    """Take the moves back, last first. "" when all were taken back, else one sentence."""
     try:
         for src, dst in reversed(done):
             os.rename(dst, src)
@@ -195,7 +239,7 @@ def rename_project(projects_root, old: str, new: str) -> list[tuple[Path, Path]]
     project_dir = root / old
     existing = [p.name for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
     if "/" in old or "\\" in old or not (project_dir / PROJECT_CONFIG_NAME).is_file():
-        raise RenameRefused(f"No project is named exactly '{old}'.")
+        raise RenameRefused(f"No project is named exactly '{old}'.", status=UNKNOWN_PROJECT)
     if new == old:
         raise RenameRefused(f"The new name is the same as the old one ('{old}'); nothing to do.")
     if new != fingerprint.normalise_name(new).lower():
@@ -210,7 +254,7 @@ def rename_project(projects_root, old: str, new: str) -> list[tuple[Path, Path]]
     try:                                         # one writer per run (GM.4.2.a): no run of it is being written
         run_lock.refuse_if_project_locked(project_dir)
     except run_lock.RunLocked as locked:
-        raise RenameRefused(str(locked)) from None
+        raise RenameRefused(str(locked), status=LOCKED) from None
     config = project_dir / PROJECT_CONFIG_NAME
     text = config.read_text(encoding="utf-8")
     line = f'PROJECT_NAME = "{old}"\n'
@@ -243,6 +287,11 @@ def rename_project(projects_root, old: str, new: str) -> list[tuple[Path, Path]]
                 config.write_text(text, encoding="utf-8")
             except OSError as undo_error:
                 problems = f" UNDO of project_config.py FAILED ({undo_error})."
-        raise RenameRefused(f"Rename of project '{old}' failed ({error}); changes were undone."
-                            + problems + _undo(done)) from None
+        problems += _undo(done)
+        if problems:
+            raise RenameRefused(
+                f"Rename of project '{old}' failed ({error}).{problems} Files of the project can stand "
+                f"under the old and under the new name.", status=FAILED, undone=False) from None
+        raise RenameRefused(f"Rename of project '{old}' failed ({error}); changes were undone.",
+                            status=FAILED, undone=True) from None
     return done

@@ -1,5 +1,5 @@
 """The tools of the MCP door: one tool = one command of the runner's coverage table. Nine are
-read-only; the tools named in WRITING_TOOLS write, and no other tool may.
+read-only; the tools named in WRITING_TOOLS write (nine too, since GM.20.2.a), and no other tool may.
 
 A tool call waits until its command has ended. A SOLVE is the one thing that is not waited for:
 start_run (`fea start-run`) starts the run as a background job and returns at once, run_status
@@ -38,12 +38,13 @@ from mcp_server import coverage, envelope, runner
 # The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
               "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
-              "start_run", "run_status", "stop_run")
+              "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project")
 
 # The ONE tuple of the tools that WRITE. A command with "writes": true is offered only when its
 # tool stands here; every other tool slot on a writing command is a ToolTableError (tool_table).
 # A tool named here does not carry the read-only sentence: its own text says what it writes.
-WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report", "start_run", "stop_run")
+WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report", "start_run", "stop_run",
+                 "copy_run", "rename_run", "rename_project")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -92,6 +93,19 @@ _ENVELOPE_WORDS_STATUS = (
     "'resource_stop' (a resource limit stopped the job's run, exit_code 3), 'error' or 'refused'. ")
 _ENVELOPE_STATUS = (_ENVELOPE_KEYS + _ENVELOPE_WORDS_STATUS + _ENVELOPE_REST + _READ_ONLY
                     + _ENVELOPE_TAIL)
+
+# The closing text of copy_run, rename_run and rename_project (GM.20.2.a): two words, no third.
+_ENVELOPE_WORDS_COPY_RENAME = (
+    "'error' or 'refused'; this tool never answers 'resource_stop' or 'untrusted'. ")
+_ENVELOPE_COPY_RENAME = _ENVELOPE_KEYS + _ENVELOPE_WORDS_COPY_RENAME + _ENVELOPE_REST + _ENVELOPE_TAIL
+
+# What the tool's own name check of a NEW run name refuses before any process is started
+# (mcp_server.runner._new_run_name), said once for copy_run and rename_run.
+_NEW_RUN_WORD = (
+    " new_run must pass the folder-name rule (ASCII letters, digits, underscore and hyphen only, "
+    "no leading hyphen, at most 40 characters) and nothing of that name may stand in the "
+    "project's runs folder, letter case ignored: else the call is 'refused' and no process is "
+    "started.")
 
 # The name check of a run (mcp_server.names_guard.run_folder), said once for the tools that take one.
 _RUN_WORD = (
@@ -430,6 +444,92 @@ DESCRIPTIONS = {
         "signalled; lock and record are left as they are; data.message says which), "
         "'unknown_project', 'unknown_run'; 'usage_error' (2). Time limit: 120 s, PROVISIONAL."
         + _RUN_WORD_JOB + _ENVELOPE_JOB),
+    "copy_run": (
+        "WRITES. Copy an existing run of a project under a new run name (command `fea copy-run "
+        "<project> <source run> <new run> [--keep-mesh | --new-mesh] --json`, the same code and "
+        "refusals as at the terminal). Arguments: project, run (the source run; both exact names), "
+        "new_run (the name of the copy), keep_mesh (optional, true or false), new_mesh (optional, "
+        "true or false); give at most ONE of keep_mesh and new_mesh. THE MESH: with neither flag "
+        "true the command's own rule holds: the mesh of the source is copied when the source has a "
+        "built mesh. So keep_mesh false or left out STILL gives a copy with the mesh; only "
+        "new_mesh true gives a copy without one. keep_mesh true asks for the mesh and is refused "
+        "when the source has none. data.mesh_kept (true or false) says what was done; "
+        "data.mesh_note is one line on the copied mesh (a copied mesh that a sizing check stopped "
+        "is still refused by a run). What it writes: ONE new run folder, with the source's "
+        "run_config.py and tag manifest, the three mesh files when the mesh is kept, and a run "
+        "record of kind copy that names the source run. Results, reports, logs and a convergence "
+        "study of the source are NOT copied. The source run is never changed and nothing is "
+        "replaced or removed; the command takes no lock on the source, so do not copy a run while "
+        "a mesh build of it runs (mesh_run): the copied mesh files can then be of two builds. "
+        "This tool takes no edit option: the copy holds the source's settings as they stand. "
+        "With status 'ok' (data.status 'created', exit_code 0) data.new_run is the name of the "
+        "copy and data.run_folder its folder; data.changes is [] and data.warning a text or null "
+        "(the validation block of the settings no longer fits its loads). Under status 'error', "
+        "data.status says why: 'refused' (1: the command refused and NOTHING was written: an "
+        "unknown source run, a convergence-study child as the source, a source without "
+        "run_config.py or tag manifest, a name that is taken or not allowed, keep_mesh without a "
+        "mesh; data.message says which), 'error' (1: the copy broke off after the new folder was "
+        "made; data.run_folder_left is false when that folder was removed again and true when it "
+        "still stands, half made: then do not use the name), 'unknown_project' (1), 'usage_error' "
+        "(2). Time limit: 120 s, PROVISIONAL (not measured for a large mesh). A call that the "
+        "limit ends answers status 'error' with exit_code null and can leave a half-made run "
+        "folder: check the project (project_status)." + _NEW_RUN_WORD + _RUN_WORD
+        + _ENVELOPE_COPY_RENAME),
+    "rename_run": (
+        "WRITES. Rename ONE run of a project (command `fea rename-run <project> <run> <new run> "
+        "--json`, the same code and refusals as at the terminal). Arguments: project, run (the "
+        "run's name now; both exact names), new_run (its new name). What it writes: it MOVES the "
+        "run folder to the new name, renames the solver, log, report and picture files inside it "
+        "(and inside its convergence-study children) whose names carry the run name, and rewrites "
+        "the run names in the study's record. No file content of solver output or of a written "
+        "report is rewritten, and nothing is removed. After the call every tool must be given "
+        "the NEW run name. What KEEPS the old name: the text inside solver output and written "
+        "reports; the answer of the run's ENDED background job (run_status data.result still "
+        "holds the old run folder and summary path); and the records of other runs that were "
+        "copied from this run (their `parent`). With status 'ok' (data.status 'renamed', "
+        "exit_code 0) data.run is the old name, data.new_run the new one and data.run_folder the "
+        "folder under the new name. Under status 'error', data.status says why, exit code 1: "
+        "'locked' (another live process writes into this run and holds its lock, a background "
+        "job of it included, or the lock could not be checked; NOTHING was changed; data.message "
+        "names the holder: wait until it has ended and call again), 'refused' (the command "
+        "refused and NOTHING was changed: an unknown run, a convergence-study child (rename its "
+        "base run), the same name, a name that is taken or not allowed, an old folder layout, a "
+        "file that already stands under the new name; data.message says which), 'failed' (the "
+        "rename BROKE OFF after it had begun: data.undone true = every change was taken back and "
+        "the old name stands; data.undone false = taking back failed too, files of the run can "
+        "stand under the old and the new name: use neither name, and tell the user to check the "
+        "run folder by hand), 'unknown_project'; 'usage_error' (2). A rename that changes ONLY "
+        "the letter case of the name (run1 to RUN1) is refused by this tool before any process "
+        "is started, because the new name counts as taken; it is done at the terminal. A run "
+        "that the first call renamed away is unknown to a second call under its old name "
+        "('refused' before launch: no such run). Time limit: 120 s, PROVISIONAL."
+        + _NEW_RUN_WORD + _RUN_WORD + _ENVELOPE_COPY_RENAME),
+    "rename_project": (
+        "WRITES. Rename a whole project (command `fea rename-project <project> <new project> "
+        "--json`, the same code and refusals as at the terminal). Arguments: project (its exact "
+        "name now), new_project (its new name). It CHANGES THE NAME EVERY LATER CALL MUST USE: "
+        "after status 'ok' the old project name is unknown to every tool. What it writes: it "
+        "MOVES the project folder to the new name, renames the solver files of every run and "
+        "convergence-study child (their names begin with the project name) and rewrites the "
+        "project name in project_config.py. Run names, meshes, results and settings are not "
+        "changed; written reports and the text inside solver output keep the old name, and so "
+        "does the answer of an ENDED background job of any of its runs (run_status data.result "
+        "holds paths under the old project folder). Nothing is removed. new_project must pass "
+        "the folder-name rule (ASCII letters, digits, underscore and hyphen only, no leading hyphen, "
+        "at most 40 characters; checked by this tool before any process is started: 'refused'); "
+        "every other rule is the command's answer: it allows lower-case letters, digits and "
+        "underscores only, and refuses a name that is taken (data.status 'refused'). With status "
+        "'ok' (data.status 'renamed', exit_code 0) data.project is the old name, "
+        "data.new_project the new one and data.project_path the folder under the new name. Under "
+        "status 'error', data.status says why, exit code 1: 'locked' (a live process writes into "
+        "a run or a study child of this project and holds its lock, a background job included, "
+        "or a lock could not be checked; NOTHING was changed; data.message names the holder), "
+        "'refused' (the command refused and NOTHING was changed; data.message says why), "
+        "'failed' (the rename BROKE OFF after it had begun: data.undone true = every change was "
+        "taken back and the old name stands; data.undone false = taking back failed too: files "
+        "can stand under the old and the new name, use neither and tell the user to check the "
+        "project folder by hand), 'unknown_project'; 'usage_error' (2). Time limit: 120 s, "
+        "PROVISIONAL." + _ENVELOPE_COPY_RENAME),
 }
 
 # Parameter type of the coverage table -> its JSON schema.

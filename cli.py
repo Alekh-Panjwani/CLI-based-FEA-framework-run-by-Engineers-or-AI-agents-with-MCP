@@ -1140,8 +1140,14 @@ def open_report_command(project: str, run: str | None, extra: list[str]) -> int:
 COPY_RUN_USAGE = (
     "Usage:  fea copy-run <project> <source_run> <new_name> [--keep-mesh | --new-mesh]\n"
     "            [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]\n"
-    "            [--nlgeom on|off] [--validation-force VALUE]"
+    "            [--nlgeom on|off] [--validation-force VALUE] [--json]"
 )
+
+# The status words of `fea copy-run --json` and their exit codes (GM.20.2.a). Every word but
+# "created" and "error" says that nothing was written. "error": the copy or the write of the
+# edited run_config.py broke off; the body's key run_folder_left says whether the new run folder
+# still stands.
+COPY_RUN_EXIT_CODES = {"created": 0, "refused": 1, "error": 1, "unknown_project": 1, "usage_error": 2}
 
 
 class _CopyRunUsage(Exception):
@@ -1416,12 +1422,61 @@ def _write_new_run_config(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
-def copy_run_command(project: str, args: list[str]) -> int:
+def copy_run_json(words: list[str]) -> int:
+    """`fea copy-run <project> <source_run> <new_name> [options] --json` (GM.20.2.a): words = what
+    stands after `copy-run` with the exact word --json taken out. ONE JSON object on stdout on
+    every path and nothing else; the exit code is the body's (COPY_RUN_EXIT_CODES).
+
+    The project word is taken EXACTLY (the full name of a listed project): the matching by prefix
+    or substring of resolve_project is not used, so a machine never writes into a project it did
+    not name. A missing or unknown one is status unknown_project, exit 1.
+
+    Body keys: command, status, exit_code, project, run (the source run), new_run, run_folder (the
+    new run's folder; null unless created), mesh_kept (true / false when created, else null: the
+    mesh is kept when the source has one unless --new-mesh was given), mesh_note (one line on the
+    copied mesh, or null), changes (the change lines of the edit options, [] for none), warning
+    (the VALIDATION consistency text, or null), run_folder_left (true / false under status error:
+    whether the new run folder still stands; else null), message. The copy itself is
+    copy_run_command: the same code, checks and files as without --json."""
+    import contextlib
+    import io
+    facts = {"project": None, "run": None, "new_run": None, "run_folder": None, "mesh_kept": None,
+             "mesh_note": None, "changes": [], "warning": None, "run_folder_left": None}
+    typed = words[0] if words and not words[0].startswith("-") else ""
+    listed = list_projects()
+    if typed not in listed:
+        facts.update(status="unknown_project",
+                     message=(f"No project named {typed!r}: with --json the exact, full name of a project "
+                              f"is needed. Available: {', '.join(listed) or 'none'}. Nothing was written."
+                              if typed else
+                              "No project was given. fea copy-run <project> <source_run> <new_name> --json. "
+                              "Nothing was written."))
+    else:
+        facts["project"] = typed
+        with contextlib.redirect_stdout(io.StringIO()):     # the texts of the form without --json
+            copy_run_command(typed, words[1:], facts)
+    status = facts.pop("status")
+    message = facts.pop("message")
+    _emit_json({"command": "copy-run", "status": status, "exit_code": COPY_RUN_EXIT_CODES[status],
+                **facts, "message": message})
+    return COPY_RUN_EXIT_CODES[status]
+
+
+def copy_run_command(project: str, args: list[str], facts: dict | None = None) -> int:
     """fea copy-run <project> <source_run> <new_name> [options]: the menu's "Copy a run" with
     the edits given as options (see COPY_RUN_USAGE). All-or-nothing: every option is checked
     before the run folder is created, and if writing the edited config then fails the new
-    folder is removed. Exit 0 created, 1 refused / not found, 2 usage."""
+    folder is removed. Exit 0 created, 1 refused / not found, 2 usage.
+
+    facts: a dict the outcome is written into for copy_run_json (status, message and the body's
+    keys); the exit code returned is always COPY_RUN_EXIT_CODES[status]."""
     from tagging import copy_run
+
+    facts = {} if facts is None else facts
+
+    def end(status: str, message: str, **more) -> int:
+        facts.update(status=status, message=" ".join(str(message).split()), **more)
+        return COPY_RUN_EXIT_CODES[status]
 
     try:
         options = _parse_copy_run_args(args)
@@ -1429,9 +1484,10 @@ def copy_run_command(project: str, args: list[str]) -> int:
             raise _CopyRunUsage(f"--nlgeom takes on or off, got '{options['nlgeom']}'.")
     except _CopyRunUsage as error:
         print(f"\n  {error}\n{COPY_RUN_USAGE}")
-        return 2
+        return end("usage_error", f"{error} Nothing was written.")
 
     source, new_name = options["source"], options["new_name"]
+    facts.update(run=source, new_run=new_name)
     project_dir = PROJECTS_DIR / project
     try:
         if "/" in source:
@@ -1466,10 +1522,10 @@ def copy_run_command(project: str, args: list[str]) -> int:
             raise _CopyRunRefused(kept_problem)
     except _CopyRunUsage as error:
         print(f"\n  {error}\n{COPY_RUN_USAGE}")
-        return 2
+        return end("usage_error", f"{error} Nothing was written.")
     except (_CopyRunRefused, PipelineError) as error:
         print(f"\n  {error}\n  Nothing was written.\n")
-        return 1
+        return end("refused", f"{error} Nothing was written.")
 
     if not has_mesh and options["mesh"] != "new":
         print(f"\n  '{source}' has no built mesh, so 'keep the same mesh' is not available - "
@@ -1487,25 +1543,44 @@ def copy_run_command(project: str, args: list[str]) -> int:
     if warning:
         print(f"\n  Warning: {warning}")
 
+    facts.update(changes=list(changes), warning=warning or None)
+    new_run_dir = run_layout.run_root(project_dir, new_name)
     result = copy_run.copy_run_files(project_dir, source, new_name, keep_mesh=keep_mesh)
-    if not result.ok:
+    if not result.ok and not result.broke_off:
         print(f"\n  {result.reason}\n  Nothing was written.\n")
-        return 1
+        return end("refused", f"{result.reason} Nothing was written.")
+    if not result.ok:
+        # The copy broke off after the new folder was made: say whether that folder still stands.
+        # WINDOWS-UNTESTED [W-GM202A-1]: a half-made run folder that the removal left behind (on Windows a file of it held open by another program) is assumed to be seen by os.path.lexists, here and after a failed write of the edited run_config.py below, as on macOS | RISK: LOW | VERIFY: on a Windows machine hold a file of the new run folder open while `fea copy-run ... --json` fails in its write; the body must say status error with run_folder_left true, and false when the folder was removed
+        left = os.path.lexists(new_run_dir)
+        rest = (f"The half-made run folder could NOT be removed and still stands: {new_run_dir}" if left
+                else "Nothing was written.")
+        print(f"\n  {result.reason}\n  {rest}\n")
+        return end("error", f"{result.reason} {rest}", run_folder_left=left)
     try:
         _write_new_run_config(run_layout.config_file(result.new_run_dir), new_text)
     except OSError as error:
         # Only the folder this command just created is removed (nothing else is touched).
         remove_tree(result.new_run_dir, allowed_root=run_layout.runs_dir(project_dir),
                     best_effort=True)
+        left = os.path.lexists(result.new_run_dir)
+        rest = (f"The new run folder could NOT be removed and still stands: {result.new_run_dir}" if left
+                else "The new run folder was removed; nothing was kept.")
         print(f"\n  Could not write the edited run_config.py: {error}\n"
-              f"  The new run folder was removed; nothing was kept.\n")
-        return 1
+              f"  {rest}\n")
+        return end("error", f"Could not write the edited run_config.py: {error}. {rest}",
+                   run_folder_left=left)
 
+    mesh_line = (_copied_mesh_line(result.new_run_dir) if keep_mesh
+                 else "  mesh: none (build one via Mesh)")
     print(f"\n  Created run '{new_name}' in project '{project}': {result.new_run_dir}")
-    print(_copied_mesh_line(result.new_run_dir) if keep_mesh
-          else "  mesh: none (build one via Mesh)")
+    print(mesh_line)
     print()
-    return 0
+    return end("created", f"Created run '{new_name}' in project '{project}' as a copy of '{source}'. "
+                          + ("The mesh of the source run was copied." if keep_mesh
+                             else "No mesh was copied: build one (fea mesh)."),
+               run_folder=str(result.new_run_dir), mesh_kept=bool(keep_mesh),
+               mesh_note=mesh_line.strip())
 
 
 EDIT_RUN_USAGE = (
@@ -1636,66 +1711,150 @@ def edit_run_command(project: str, args: list[str]) -> int:
     return 0
 
 
-RENAME_RUN_USAGE = "Usage:  fea rename-run <project> <run> <new_name>"
+RENAME_RUN_USAGE = "Usage:  fea rename-run <project> <run> <new_name> [--json]"
+
+# The status words of `fea rename-run --json` and of `fea rename-project --json` with their exit
+# codes (GM.20.2.a; the words are core.run_rename's). Every word but "renamed" and "failed" says
+# that nothing was changed. "failed": the rename broke off after it had begun; the body's key
+# `undone` is true (every change was taken back, the old name stands) or false (check by hand).
+RENAME_RUN_EXIT_CODES = {"renamed": 0, "locked": 1, "refused": 1, "failed": 1, "unknown_project": 1,
+                         "usage_error": 2}
+RENAME_PROJECT_EXIT_CODES = {"renamed": 0, "locked": 1, "refused": 1, "failed": 1, "unknown_project": 1,
+                             "usage_error": 2}
 
 
-def rename_run_command(args: list[str]) -> int:
+def _rename_refusal_text(error) -> str:
+    """The lines of a rename that did not happen, for the form without --json. The three cases are
+    told apart by the fault's own status word (core.run_rename), never by its text: a refusal and
+    a live lock changed nothing; a rename that broke off says whether its changes were taken back."""
+    from core import run_rename
+    if error.status == run_rename.FAILED:
+        return (f"\n  FAILED: {error}\n  "
+                + ("Every change was taken back: the old name stands." if error.undone else
+                   "NOT every change was taken back: check the folder by hand before any other command.")
+                + "\n")
+    if error.status == run_rename.LOCKED:
+        return f"\n  REFUSED (locked): {error}\n  Nothing was renamed.\n"
+    return f"\n  REFUSED: {error}\n  Nothing was renamed.\n"
+
+
+def _rename_refusal_message(error) -> str:
+    """The same, as the ONE line of the --json body's `message`."""
+    from core import run_rename
+    text = " ".join(str(error).split())
+    if error.status == run_rename.FAILED:
+        return text + (" Every change was taken back: the old name stands." if error.undone else
+                       " NOT every change was taken back: check the folder by hand before any other "
+                       "command.")
+    return text + " Nothing was renamed."
+
+
+def rename_run_command(args: list[str], as_json: bool = False) -> int:
     """fea rename-run <project> <run> <new_name>: rename ONE run (the run screen's Rename run, which
     calls this same function). No prompt. Moves the run folder and the file names inside it that carry
     the run name (also inside convergence-study children), and updates the study manifest; file
-    contents of solver output and written reports are never rewritten. Exit 0 = renamed, 1 = refused
-    or failed (nothing changed, or changes undone), 2 = usage."""
+    contents of solver output and written reports are never rewritten. Exit 0 = renamed, 1 = refused,
+    locked (nothing changed) or failed (broke off: changes undone, or not: the text says which),
+    2 = usage.
+
+    as_json (the caller took the exact word --json out of args): ONE JSON object on stdout on every
+    path and nothing else. Keys: command, status, exit_code (RENAME_RUN_EXIT_CODES), project, run
+    (the OLD name), new_run, run_folder (the folder under the NEW name; null unless renamed), undone
+    (true / false under status failed, else null), message."""
     from core import run_rename
+
+    def answer(status: str, message: str, text: str, **more) -> int:
+        if as_json:
+            body = {"command": "rename-run", "status": status, "exit_code": RENAME_RUN_EXIT_CODES[status],
+                    "project": None, "run": None, "new_run": None, "run_folder": None, "undone": None}
+            body.update(more)
+            body["message"] = message
+            _emit_json(body)
+        else:
+            print(text)
+        return RENAME_RUN_EXIT_CODES[status]
 
     positional = [word for word in args if not word.startswith("-")]
     if len(positional) != 3 or len(positional) != len(args):
-        print(f"\n  fea rename-run needs exactly <project>, <run> and <new_name>.\n{RENAME_RUN_USAGE}")
-        return 2
+        return answer("usage_error",
+                      "fea rename-run needs exactly <project>, <run> and <new_name>. Nothing was renamed.",
+                      f"\n  fea rename-run needs exactly <project>, <run> and <new_name>.\n{RENAME_RUN_USAGE}")
     project_word, old, new = positional
+    named = {"project": project_word, "run": old, "new_run": new}
     try:
         if not project_word.strip():
-            raise run_rename.RenameRefused("the project name is empty.")
+            raise run_rename.RenameRefused("the project name is empty.",
+                                           status=run_rename.UNKNOWN_PROJECT)
         project = project_word      # exact name only: a rename never guesses a project from a prefix
         if project not in list_projects():
             raise run_rename.RenameRefused(f"No project is named exactly '{project}'. Projects: "
-                                           f"{', '.join(list_projects()) or 'none'}.")
+                                           f"{', '.join(list_projects()) or 'none'}.",
+                                           status=run_rename.UNKNOWN_PROJECT)
         project_dir = PROJECTS_DIR / project
         run_rename.rename_run(project_dir, old, new)
     except run_rename.RenameRefused as error:
-        print(f"\n  REFUSED: {error}\n  Nothing was renamed.\n")
-        return 1
-    print(f"\n  Renamed run '{old}' to '{new}' in project '{project}'. Old written reports and the "
-          f"text inside solver output keep the old name (history).\n")
-    return 0
+        return answer(error.status, _rename_refusal_message(error), _rename_refusal_text(error),
+                      **named, undone=error.undone)
+    return answer("renamed",
+                  f"Renamed run '{old}' to '{new}' in project '{project}'. Old written reports and the "
+                  f"text inside solver output keep the old name (history).",
+                  f"\n  Renamed run '{old}' to '{new}' in project '{project}'. Old written reports and the "
+                  f"text inside solver output keep the old name (history).\n",
+                  **named, run_folder=str(run_layout.run_root(project_dir, new)))
 
 
-RENAME_PROJECT_USAGE = "Usage:  fea rename-project <project> <new_name>"
+RENAME_PROJECT_USAGE = "Usage:  fea rename-project <project> <new_name> [--json]"
 
 
-def rename_project_command(args: list[str]) -> int:
+def rename_project_command(args: list[str], as_json: bool = False) -> int:
     """fea rename-project <project> <new_name>: rename a whole project (the project screen's Rename
     project, which calls this same function). No prompt. Renames the project folder, the solver files
     of every run (their job name starts with the project name) and PROJECT_NAME in project_config.py.
-    Written reports and solver output text keep the old name (history). Exit 0 = renamed, 1 = refused
-    or failed (nothing changed, or changes undone), 2 = usage."""
+    Written reports and solver output text keep the old name (history). Exit 0 = renamed, 1 = refused,
+    locked (nothing changed) or failed (broke off: changes undone, or not: the text says which),
+    2 = usage.
+
+    as_json (the caller took the exact word --json out of args): ONE JSON object on stdout on every
+    path and nothing else. Keys: command, status, exit_code (RENAME_PROJECT_EXIT_CODES), project (the
+    OLD name), new_project, project_path (the folder under the NEW name; null unless renamed), undone
+    (true / false under status failed, else null), message."""
     from core import run_rename
+
+    def answer(status: str, message: str, text: str, **more) -> int:
+        if as_json:
+            body = {"command": "rename-project", "status": status,
+                    "exit_code": RENAME_PROJECT_EXIT_CODES[status],
+                    "project": None, "new_project": None, "project_path": None, "undone": None}
+            body.update(more)
+            body["message"] = message
+            _emit_json(body)
+        else:
+            print(text)
+        return RENAME_PROJECT_EXIT_CODES[status]
 
     positional = [word for word in args if not word.startswith("-")]
     if len(positional) != 2 or len(positional) != len(args):
-        print(f"\n  fea rename-project needs exactly <project> and <new_name>.\n{RENAME_PROJECT_USAGE}")
-        return 2
+        return answer("usage_error",
+                      "fea rename-project needs exactly <project> and <new_name>. Nothing was renamed.",
+                      f"\n  fea rename-project needs exactly <project> and <new_name>.\n{RENAME_PROJECT_USAGE}")
     project_word, new = positional
+    named = {"project": project_word, "new_project": new}
     try:
         if not project_word.strip():
-            raise run_rename.RenameRefused("the project name is empty.")
+            raise run_rename.RenameRefused("the project name is empty.",
+                                           status=run_rename.UNKNOWN_PROJECT)
         project = project_word      # exact name only: a rename never guesses a project from a prefix
         run_rename.rename_project(PROJECTS_DIR, project, new)
     except run_rename.RenameRefused as error:
-        print(f"\n  REFUSED: {error}\n  Nothing was renamed.\n")
-        return 1
-    print(f"\n  Renamed project '{project}' to '{new}'. Old written reports and the text inside "
-          f"solver output keep the old name (history).\n")
-    return 0
+        return answer(error.status, _rename_refusal_message(error), _rename_refusal_text(error),
+                      **named, undone=error.undone)
+    return answer("renamed",
+                  f"Renamed project '{project}' to '{new}'. Every later call must name the project "
+                  f"'{new}'. Old written reports and the text inside solver output keep the old name "
+                  f"(history).",
+                  f"\n  Renamed project '{project}' to '{new}'. Old written reports and the text inside "
+                  f"solver output keep the old name (history).\n",
+                  **named, project_path=str(PROJECTS_DIR / new))
 
 
 DELETE_RUN_USAGE = "Usage:  fea delete-run <project> <run> [--yes]"
@@ -4651,11 +4810,13 @@ fea - FEA pipeline
                                browser did not open (path printed), 2 = usage
   fea copy-run <project> <source_run> <new_name> [--keep-mesh | --new-mesh]
                [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]
-               [--nlgeom on|off] [--validation-force VALUE]
+               [--nlgeom on|off] [--validation-force VALUE] [--json]
                                copy a run under a new name with the menu's edits as options;
                                the mesh is kept when the source has one (--new-mesh: none, build
                                it via Mesh); a refused edit writes nothing. exit 0 = created,
-                               1 = refused / not found, 2 = usage
+                               1 = refused / not found, 2 = usage. --json: one JSON object
+                               (status created, refused, error, unknown_project, usage_error;
+                               the project by its exact name)
   fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]
                [--nlgeom on|off] [--validation-force VALUE] [--allow-stale-results]
                                edit a run's values IN PLACE (the menu's Edit run values, same
@@ -4664,21 +4825,26 @@ fea - FEA pipeline
                                OLD values), a run with convergence children is refused; atomic
                                write, a no-op writes nothing; exit 0 = edited / no change,
                                1 = refused / not found, 2 = usage
-  fea rename-run <project> <run> <new_name>
+  fea rename-run <project> <run> <new_name> [--json]
                                rename one run (the run screen's Rename run): moves the run
                                folder, renames the solver/log/report files inside it (and in
                                its convergence-study children) that carry the run name, and
                                updates the study manifest. No prompt. Solver output text and
                                old written reports keep the old name. A study child is refused
-                               (rename its base run). Exit 0 = renamed, 1 = refused (nothing
-                               changed), 2 = usage
-  fea rename-project <project> <new_name>
+                               (rename its base run). Exit 0 = renamed, 1 = refused or locked
+                               (nothing changed) or failed (it broke off; the text says whether
+                               the changes were taken back), 2 = usage. --json: one JSON object
+                               (status renamed, locked, refused, failed, unknown_project,
+                               usage_error)
+  fea rename-project <project> <new_name> [--json]
                                rename a whole project (the project screen's Rename project):
                                the project folder, the solver files of every run (job name
                                starts with the project name) and PROJECT_NAME in
                                project_config.py. No prompt. Written reports and solver output
-                               text keep the old name. exit 0 = renamed, 1 = refused (nothing
-                               changed), 2 = usage
+                               text keep the old name. exit 0 = renamed, 1 = refused or locked
+                               (nothing changed) or failed (it broke off; the text says whether
+                               the changes were taken back), 2 = usage. --json: one JSON object
+                               (the same status words as rename-run)
   fea delete-run <project> <run> [--yes]
                                DELETE one run folder (the menu's Delete a run). Without --yes
                                it is a dry run: prints the path, file count and size, deletes
@@ -4849,10 +5015,17 @@ def main(argv: list[str]) -> int:
         return 1
 
     if command == "rename-run":
-        return rename_run_command(rest)
+        # With the exact word --json (anywhere): ONE JSON object on every path (GM.20.2.a).
+        return rename_run_command([a for a in rest if a != "--json"], as_json="--json" in rest)
 
     if command == "rename-project":
-        return rename_project_command(rest)
+        return rename_project_command([a for a in rest if a != "--json"], as_json="--json" in rest)
+
+    if command == "copy-run" and "--json" in rest:
+        # `fea copy-run <project> <source_run> <new_name> ... --json` (GM.20.2.a): ONE JSON object
+        # on every path; answered here, above the lines that print "Which project?" and above
+        # resolve_project's SystemExit text. The project word is taken exactly.
+        return copy_run_json([a for a in rest if a != "--json"])
 
     if command == "delete-run":
         return delete_run_command(rest)

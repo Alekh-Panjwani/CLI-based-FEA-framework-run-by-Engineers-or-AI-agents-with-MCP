@@ -54,6 +54,9 @@ class CopyResult:
     ok: bool
     new_run_dir: Path | None = None
     reason: str | None = None
+    # True when the copy BROKE OFF after the new folder was made (the folder is then removed as
+    # far as that works); False for a refusal made before anything was created.
+    broke_off: bool = False
 
 
 def copy_run_files(project_dir: Path, source_run: str, new_run: str,
@@ -118,7 +121,7 @@ def copy_run_files(project_dir: Path, source_run: str, new_run: str,
         # confirm only the new, half-made run folder is removed
         if dst_dir.exists():
             remove_tree(dst_dir, allowed_root=runs_dir, best_effort=True)
-        return CopyResult(False, reason=f"Copy failed: {exc}")
+        return CopyResult(False, reason=f"Copy failed: {exc}", broke_off=True)
 
     return CopyResult(True, new_run_dir=dst_dir)
 

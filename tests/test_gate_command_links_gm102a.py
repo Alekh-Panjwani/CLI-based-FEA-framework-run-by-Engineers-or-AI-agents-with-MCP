@@ -45,8 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Written out by hand and held equal to tests/test_gate_commands_gm52e.py by test_literals.
 EXEMPT = ("tagging.resolve", "python -m mcp_server", "(no word)")
-NEVER_WORDS = ("open-report", "delete-run", "delete-study", "delete-project", "rename-run",
-               "rename-project", "copy-run", "edit-run")
+NEVER_WORDS = ("open-report", "delete-run", "delete-study", "delete-project", "edit-run")   # GM.20.2.a: copy-run, rename-run and rename-project carry a tool
 NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup", "guided"),
                 ("untag", "by-name"))
 SPELLINGS = {"-h": "help", "--help": "help"}
@@ -139,7 +138,7 @@ class Links(_Rows):
         self.assertEqual(self.links(document), [])
         self.assertEqual(self.problems(document), [])
         kinds = [entry["entry"] for entry in self.commands_of(document).values()]
-        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (16, 15, 1))
+        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (19, 18, 1))
 
     def test_l2(self):
         """The first argv item of `list` is another word: one problem, the id, the word."""
@@ -271,14 +270,23 @@ class NeverWords(_Rows):
     def test_n4(self):
         self.never_word("delete-project")
 
+    def has_tool_now(self, word: str) -> None:
+        """GM.20.2.a: the word left the never-a-tool list with its tool. On the tree it is no
+        never-word, its entry names a tool, and neither check has a problem."""
+        self.assertNotIn(word, NEVER_WORDS)
+        document = self.document()
+        self.assertIsInstance(self.entry_of(document, word)["tool"], str)
+        self.assertEqual(self.problems(document), [])
+        self.assertEqual(self.links(document), [])
+
     def test_n5(self):
-        self.never_word("rename-run")
+        self.has_tool_now("rename-run")
 
     def test_n6(self):
-        self.never_word("rename-project")
+        self.has_tool_now("rename-project")
 
     def test_n7(self):
-        self.never_word("copy-run")
+        self.has_tool_now("copy-run")
 
     def test_n8(self):
         self.never_word("edit-run")
@@ -334,7 +342,7 @@ class Literals(_Rows):
         self.assertEqual(NEVER_WORDS, built.NEVER_WORDS)
         self.assertEqual(NEVER_ROUTES, built.NEVER_ROUTES)
         self.assertEqual(SPELLINGS, built.SPELLINGS)
-        self.assertEqual((len(EXEMPT), len(set(NEVER_WORDS)), len(set(NEVER_ROUTES))), (3, 8, 5))
+        self.assertEqual((len(EXEMPT), len(set(NEVER_WORDS)), len(set(NEVER_ROUTES))), (3, 5, 5))
         self.assertEqual(sorted(BOUND_ROUTES + UNBOUND_ROUTES), sorted(NEVER_ROUTES))
 
 
