@@ -414,20 +414,24 @@ class T6NeverOverwritten(_Case):
 
 
 class T7ToolTable(_Case):
-    def test_t7_ten_tools_and_two_of_them_write(self):
+    def test_t7_twelve_tools_and_four_of_them_write(self):
         table = tools.tool_table()
         self.assertEqual(list(table), ["list_projects", "list_geometry", "find_entity", "presolve_check",
                                        "run_summary", "reaction", "project_status", "list_materials",
-                                       "new_project", "setup_run"])
-        self.assertEqual(tools.WRITING_TOOLS, ("new_project", "setup_run"))
+                                       "new_project", "setup_run", "mesh_run", "render_report"])
+        self.assertEqual(tools.WRITING_TOOLS, ("new_project", "setup_run", "mesh_run", "render_report"))
         commands = coverage.load()
         writing = sorted(entry["tool"] for entry in commands.values() if entry["tool"] and entry["writes"])
-        self.assertEqual(writing, ["new_project", "setup_run"])
+        self.assertEqual(writing, ["mesh_run", "new_project", "render_report", "setup_run"])
         self.assertEqual((table["new_project"]["command"], table["setup_run"]["command"]), ("new", "setup"))
         read_only = "Read-only: the tool changes no file"
         for name, tool in table.items():
             self.assertEqual(read_only in tool["description"], name not in tools.WRITING_TOOLS, name)
         for name in tools.WRITING_TOOLS:
+            self.assertTrue(table[name]["description"].startswith("WRITES. "), name)
+            self.assertIn("What it writes", table[name]["description"], name)
+        # the two tools of GM.3.2.a (mesh_run and render_report REPLACE files: tests/test_mcp_mesh_report_gm32b.py)
+        for name in ("new_project", "setup_run"):
             text = table[name]["description"]
             for words in ("WRITES.", "What it writes", "What it never does", "deletes nothing"):
                 self.assertIn(words, text, name)
@@ -445,7 +449,7 @@ class T7ToolTable(_Case):
 
     def test_t7_a_writing_command_whose_tool_is_not_in_the_tuple_is_a_table_error(self):
         # ONE fault: the real table, with setup_run taken out of the tuple of writing tools.
-        with mock.patch.object(tools, "WRITING_TOOLS", ("new_project",)):
+        with mock.patch.object(tools, "WRITING_TOOLS", ("new_project", "mesh_run", "render_report")):
             with self.assertRaises(tools.ToolTableError) as caught:
                 tools.tool_table()
             self.assertIn("the tool slot 'setup_run' stands on the command 'setup', which writes", str(caught.exception))

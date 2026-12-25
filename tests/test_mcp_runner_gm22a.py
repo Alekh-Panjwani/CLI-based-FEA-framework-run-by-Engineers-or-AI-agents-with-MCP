@@ -57,13 +57,14 @@ PARAMS = {
     "list": {},
     "summary": {"project": "mbeam", "run": "r1"},
     "run": {"project": "mbeam", "run": "r1"},
-    "mesh": {"project": "mbeam", "run": "r1"},
+    "mesh": {"project": "mbeam", "run": "r1", "hex": False},
     "tag": {"project": "mbeam"},
     "reaction": {"project": "mbeam", "run": "r1", "tag": "FIXED"},
     "presolve-check": {"project": "mbeam", "run": "r1"},
     "tagging.resolve": {"project": "mbeam", "dim": "face", "criteria": {"size_min": 1}},
     "status": {"project": "mbeam"},
     "materials": {},
+    "view": {"project": "mbeam", "run": "r1"},
 }
 # The two WRITING commands (GM.3.2.a), for the rows that only need a call the checks let pass (the
 # fake child reads no standard input). Kept out of PARAMS: the G rows there hold the rules of an
@@ -154,6 +155,9 @@ A_ROWS = {
                     "usage_error": (9, "error"), "bad_name": (10, "error"), "copy_failed": (11, "error")}),
     "setup": ("setup", {"written": (0, "ok"), "refused": (1, "error"), "resource_stop": (3, "resource_stop"),
                         "error": (1, "error"), "usage_error": (2, "error")}),
+    "view": ("view", {"ok": (0, "ok"), "no_results": (1, "error"), "solve_failed": (1, "error"),
+                      "unknown_project": (1, "error"), "unknown_run": (1, "error"), "error": (1, "error"),
+                      "usage_error": (2, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -229,7 +233,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 62)
+        self.assertEqual(count, 69)
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -245,10 +249,11 @@ class TableA(_Rows):
                                              "tagging.resolve": "find_entity",
                                              "status": "project_status",
                                              "materials": "list_materials",
-                                             "new": "new_project", "setup": "setup_run"}.get(command), command)
+                                             "new": "new_project", "setup": "setup_run",
+                                             "mesh": "mesh_run", "view": "render_report"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 12, "untrusted": 1, "resource_stop": 3, "error": 46})
+        self.assertEqual(split, {"ok": 13, "untrusted": 1, "resource_stop": 3, "error": 52})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json
@@ -588,7 +593,7 @@ class TableG(_Fake):
 
     def test_g3_every_project_word_is_refused_on_every_command_that_takes_a_project(self):
         commands = [command for command, params in PARAMS.items() if "project" in params]
-        self.assertEqual(len(commands), 8)
+        self.assertEqual(len(commands), 9)
         for command in commands:
             for word in G3_WORDS:
                 with self.subTest(command=command, word=word):
@@ -596,7 +601,7 @@ class TableG(_Fake):
 
     def test_g4_every_run_word_is_refused_on_every_command_that_takes_a_run(self):
         commands = [command for command, params in PARAMS.items() if "run" in params]
-        self.assertEqual(commands, ["summary", "run", "mesh", "reaction", "presolve-check"])
+        self.assertEqual(commands, ["summary", "run", "mesh", "reaction", "presolve-check", "view"])
         for command in commands:
             for word in G4_WORDS:
                 with self.subTest(command=command, word=word):
@@ -628,7 +633,7 @@ class TableG(_Fake):
             ("run", dict(mbeam, run="r1/5mm"), ["run", "mbeam", "r1/5mm", "--json"]),
             ("mesh", dict(mbeam, run="h1", hex=True, size=10), ["mesh", "mbeam", "h1", "--hex", "--size", "10", "--json"]),
             ("mesh", dict(mbeam, run="r1", hex=False, size=2.5), ["mesh", "mbeam", "r1", "--size", "2.5", "--json"]),
-            ("mesh", dict(mbeam, run="r1", target_nodes=9000), ["mesh", "mbeam", "r1", "--target-nodes", "9000", "--json"]),
+            ("mesh", dict(mbeam, run="r1", hex=False, target_nodes=9000), ["mesh", "mbeam", "r1", "--target-nodes", "9000", "--json"]),
             ("tag", mbeam, ["tag", "mbeam", "--list", "--json"]),
             ("tag", dict(mbeam, list_edges=True), ["tag", "mbeam", "--list", "--list-edges", "--json"]),
             ("reaction", dict(mbeam, run="s1", tag="FIXED"), ["reaction", "mbeam", "s1", "FIXED", "--json"]),
@@ -1032,7 +1037,7 @@ class TableR(_Rows):
 
     def test_r1_tet_mesh_is_ok_with_the_files_node_count(self):
         from tests._gm12e_cases import read_msh, solid_elements
-        result, argv = self.through("mesh", {"project": "mbeam", "run": "r1", "size": 10}, "ok", 0)
+        result, argv = self.through("mesh", {"project": "mbeam", "run": "r1", "hex": False, "size": 10}, "ok", 0)
         data = result["data"]
         read = read_msh(Path(data["mesh_path"]))
         self.assertEqual(data["nodes"], read["nodes"])
@@ -1062,7 +1067,8 @@ class TableR(_Rows):
         self.assert_twin(result, ["mesh", "mbeam", "h1twin", "--hex", "--size", "10", "--json"], "h1", "h1twin")
 
     def test_r3_tet_thickness_stop_is_resource_stop(self):
-        result, _ = self.through("mesh", {"project": "mbeam", "run": "t2", "size": 15}, "resource_stop", 3)
+        result, _ = self.through("mesh", {"project": "mbeam", "run": "t2", "hex": False, "size": 15},
+                                 "resource_stop", 3)
         data = result["data"]
         self.assertFalse(result["ok"])
         self.assertIn("do not retry", result["next"].lower())

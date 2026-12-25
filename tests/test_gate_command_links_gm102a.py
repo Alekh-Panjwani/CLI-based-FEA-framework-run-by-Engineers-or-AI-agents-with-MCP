@@ -51,11 +51,11 @@ NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup
                 ("untag", "by-name"))
 SPELLINGS = {"-h": "help", "--help": "help"}
 
-# The two never-a-tool routes whose word has no tool today (rows N9 and N12), and the three whose
-# word HAS a tool on the tree, with the route under excluded_routes (`new` and `setup` since
-# GM.3.2.a: rows N10 and N11).
-UNBOUND_ROUTES = (("view", "window"), ("untag", "by-name"))
-BOUND_ROUTES = (("tag", "click"), ("new", "picker"), ("setup", "guided"))
+# The one never-a-tool route whose word has no tool today (row N12), and the four whose word HAS
+# a tool on the tree, with the route under excluded_routes (`new` and `setup` since GM.3.2.a:
+# rows N10 and N11; `view` since GM.3.2.b: row N9).
+UNBOUND_ROUTES = (("untag", "by-name"),)
+BOUND_ROUTES = (("tag", "click"), ("new", "picker"), ("setup", "guided"), ("view", "window"))
 
 TOOL = "x_tool"         # the invented tool name of the N rows
 
@@ -133,13 +133,13 @@ class _Rows(unittest.TestCase):
 
 class Links(_Rows):
     def test_l1(self):
-        """On the tree: no problem of the links and none of check_commands; twelve entries, eleven of
+        """On the tree: no problem of the links and none of check_commands; thirteen entries, twelve of
         the fea door and one module door."""
         document = self.document()
         self.assertEqual(self.links(document), [])
         self.assertEqual(self.problems(document), [])
         kinds = [entry["entry"] for entry in self.commands_of(document).values()]
-        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (12, 11, 1))
+        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (13, 12, 1))
 
     def test_l2(self):
         """The first argv item of `list` is another word: one problem, the id, the word."""
@@ -313,7 +313,7 @@ class NeverRoutes(_Rows):
         self.assert_one(self.problems(document), word, f"'{route}'")
 
     def test_n9(self):
-        self.never_route("view", "window")
+        self.bound_route("view", "window")
 
     def test_n10(self):
         self.bound_route("new", "picker")

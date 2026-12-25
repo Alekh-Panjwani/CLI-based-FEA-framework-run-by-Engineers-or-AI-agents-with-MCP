@@ -17,7 +17,8 @@ SECTION = "runner"
 
 ENTRIES = ("cli", "module")
 PARAMETER_TYPES = ("project", "run", "flag", "positive_int", "positive_number", "choice", "tag_name",
-                   "vector3", "json_object", "new_project_name", "new_run_name", "step_path", "stdin_json")
+                   "vector3", "json_object", "new_project_name", "new_run_name", "step_path", "stdin_json",
+                   "field_list", "report_scale")
 # The type whose value never stands in the argv: it reaches the child as JSON text on standard
 # input, named by the command's optional slot "stdin".
 STDIN_TYPE = "stdin_json"

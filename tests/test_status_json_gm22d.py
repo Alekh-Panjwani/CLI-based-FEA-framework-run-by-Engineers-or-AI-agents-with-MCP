@@ -618,7 +618,8 @@ class Surface(_Rows):
         self.assertEqual(dict(cli.STATUS_EXIT_CODES), STATUS_WORDS)
 
     def test_u4(self):
-        expected = [*TOOLS_BEFORE, "project_status", "list_materials", "new_project", "setup_run"]
+        expected = [*TOOLS_BEFORE, "project_status", "list_materials", "new_project", "setup_run", "mesh_run",
+                    "render_report"]
         listed = asyncio.run(build_server().list_tools())
         self.assertEqual([tool.name for tool in listed], expected)
         own = [tool for tool in listed if tool.name == "project_status"]      # taken by name

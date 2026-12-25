@@ -58,6 +58,15 @@ Field keys (viewing/fields.py): S_Mises, S_max, S_mid, S_min, S_worst, U, U_x,
 U_y, U_z, RF, ERROR - only those present in a given run's result file are
 offered.
 Scale values: "default" (default), "true", "auto", or a positive number.
+
+MACHINE-READABLE REPORT (GM.3.2.b)
+---------------------------------
+    python view.py projects/beam_cantilever run_01 --report --json [--fields F] [--increment N]
+                                                   [--scale S] [--no-undeformed]
+        Started as a process with the exact word --json among the arguments: stdout holds ONE
+        JSON object and nothing else (schema: the docstring of core/view_json.build_body), every
+        other text goes to stderr, and NO web browser is opened whatever else is set. The exit
+        codes are those of the form without --json (0, 1, 2). --json stands only with --report.
 """
 
 import argparse
@@ -69,8 +78,35 @@ PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import run_layout  # noqa: E402
+from core import json_stdout, run_layout, view_json  # noqa: E402
 from core.logging_setup import PipelineError, setup_logging  # noqa: E402
+
+
+# The faults whose PLACE in the code decides the status word of the --json body (json_body). Each is
+# a PipelineError with the text it always had: without --json nothing changes for a caller.
+class UnknownProject(PipelineError):
+    """The project folder does not exist."""
+
+
+class UnknownRun(PipelineError):
+    """The project has no complete run of the name given."""
+
+
+class NoResults(PipelineError):
+    """The run holds no results: no results folder, or no result file at all."""
+
+
+class SolveFailed(PipelineError):
+    """The marker of a failed solve stands in the results folder."""
+
+
+class UsageFault(Exception):
+    """--json only: the command line was not accepted (the parser's own message, or --json
+    without --report). Never raised without --json: the parser then ends the process itself."""
+
+
+def _raise_usage_fault(message):
+    raise UsageFault(str(message))
 
 
 def find_step_file(project_dir: Path) -> Path:
@@ -143,19 +179,23 @@ def find_frd(results_dir: Path, jobname: str | None = None) -> Path:
                 f"{', '.join(others)} (this run's job name is '{jobname}', expected "
                 f"'{jobname}.frd'). A rename may have left it under the old name; nothing was read."
             )
-        raise PipelineError(
+        raise NoResults(
             f"No .frd file named '{jobname}.frd' in {run_layout.raw_of_results(results_dir)}. Run the "
             f"analysis first."
         )
     candidates = run_layout.frd_files(results_dir)
     if not candidates:
-        raise PipelineError(
+        raise NoResults(
             f"No .frd result file in {run_layout.raw_of_results(results_dir)}. Run the analysis first."
         )
     return candidates[-1]
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, outcome: dict | None = None) -> int:
+    """outcome: None for every caller but json_body. A dict = the --json form: the parser's fault
+    is raised as UsageFault instead of ending the process, only --report is accepted, no browser
+    is opened, and the dict is filled with what was established (project, run, and after the
+    report was written: report_path, report_data_path, images, fields, increment)."""
     parser = argparse.ArgumentParser(
         description="Visualise geometry, mesh and results.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -217,12 +257,19 @@ def main(argv: list[str] | None = None) -> int:
                              "convergence submenu's existing call keeps working "
                              "unchanged.")
 
+    if outcome is not None:
+        parser.error = _raise_usage_fault
     args = parser.parse_args(argv)
+    if outcome is not None and not args.report:
+        raise UsageFault("--json stands only with --report: it answers for the written report. "
+                         "No window was opened and nothing was written.")
     setup_logging()
 
     project_dir = args.project_dir.resolve()
     if not project_dir.is_dir():
-        raise PipelineError(f"Project directory does not exist: {project_dir}")
+        raise UnknownProject(f"Project directory does not exist: {project_dir}")
+    if outcome is not None:
+        outcome["project"] = project_dir.name
 
     needs_run = args.mesh or args.results or args.report or args.paraview or args.export_vtu
     if needs_run and args.run_name is None:
@@ -233,7 +280,12 @@ def main(argv: list[str] | None = None) -> int:
 
     run_dir = run_layout.run_root(project_dir, args.run_name) if args.run_name else None
     if run_dir is not None and needs_run:
-        run_layout.require_existing_run(project_dir, args.run_name)
+        try:
+            run_layout.require_existing_run(project_dir, args.run_name)
+        except PipelineError as fault:
+            raise UnknownRun(str(fault)) from fault
+        if outcome is not None:
+            outcome["run"] = args.run_name
         run_layout.require_current_layout(run_dir)
     results_dir = run_layout.results_dir(run_dir) if run_dir else None
 
@@ -264,11 +316,11 @@ def main(argv: list[str] | None = None) -> int:
     from viewing import vtu_export
 
     if not results_dir.is_dir():
-        raise PipelineError(f"No results directory at {results_dir}. Run the analysis first.")
+        raise NoResults(f"No results directory at {results_dir}. Run the analysis first.")
 
     solve_failed_marker = run_layout.solve_failed_file(results_dir)
     if solve_failed_marker.is_file():
-        raise PipelineError(
+        raise SolveFailed(
             f"The last solve for this run failed. The results folder holds only "
             f"partial output and nothing here is displayed or converted.\n"
             f"See {solve_failed_marker} for the error, and re-run the analysis."
@@ -354,15 +406,20 @@ def main(argv: list[str] | None = None) -> int:
             info["png_name"] = run_layout.link_from_report(run_dir, png_path)
             field_renders.append(info)
 
-        report_writer.write_report(
+        html_path, data_path = report_writer.write_report(
             project=project_dir.name,
             run_name=run_name,
             run_dir=run_dir,
             results_dir=results_dir,
             material=load_run_material(run_dir),
             field_renders=field_renders,
-            auto_open=not args.no_open,
+            auto_open=not args.no_open and outcome is None,     # --json never opens a browser
         )
+        if outcome is not None:
+            outcome.update(
+                report_path=str(html_path), report_data_path=str(data_path),
+                images=[str(run_layout.render_file(run_dir, key, run_name)) for key in field_keys],
+                fields=list(field_keys), increment=int(increment))
         return 0
 
     # --------------------------------------------------------------- results
@@ -470,7 +527,49 @@ def _scale_for_report(cli_scale: str | None, saved: dict | None,
     return "default", "default"
 
 
+def json_body(argv: list[str]) -> dict:
+    """The body of `python view.py <project folder> <run> --report ... --json` (schema:
+    core/view_json.build_body); argv = the arguments WITHOUT the word --json. main() does the
+    work; the status word comes from the class of the fault, which the place that met it chose,
+    never from a message text. A PipelineError of no named class is status "error". A fault that
+    is no PipelineError is not caught here (the process entry answers it as "error")."""
+    outcome: dict = {}
+    status = view_json.OK
+    try:
+        main(argv, outcome=outcome)
+        message = f"Report written: {outcome.get('report_path')}"
+    except UsageFault as fault:
+        status, message = view_json.USAGE_ERROR, str(fault)
+    except SystemExit:
+        status = view_json.USAGE_ERROR
+        message = ("--help was given together with --json: the help text was printed on stderr "
+                   "and nothing was run.")
+    except UnknownProject as fault:
+        status, message = view_json.UNKNOWN_PROJECT, str(fault)
+    except UnknownRun as fault:
+        status, message = view_json.UNKNOWN_RUN, str(fault)
+    except NoResults as fault:
+        status, message = view_json.NO_RESULTS, str(fault)
+    except SolveFailed as fault:
+        status, message = view_json.SOLVE_FAILED, str(fault)
+    except PipelineError as fault:
+        status, message = view_json.ERROR, str(fault)
+    names = {"project": outcome.get("project"), "run": outcome.get("run")}
+    if status != view_json.OK:
+        return view_json.build_body(status, message, **names)
+    return view_json.build_body(
+        status, message, **names, report_path=outcome["report_path"],
+        report_data_path=outcome["report_data_path"], images=outcome["images"],
+        fields=outcome["fields"], increment=outcome["increment"])
+
+
 if __name__ == "__main__":
+    if json_stdout.requested(sys.argv[1:]):
+        # ONE JSON object on stdout on every ending; descriptor 1 is moved to stderr first.
+        sys.exit(json_stdout.run_process(
+            lambda: json_body(json_stdout.without_flag(sys.argv[1:])),
+            lambda text: view_json.build_body(view_json.ERROR, text),
+            view_json.dumps))
     try:
         sys.exit(main())
     except PipelineError as exc:

@@ -47,7 +47,8 @@ TOOL_COMMANDS = (("list_projects", "list"), ("list_geometry", "tag"), ("find_ent
 SIX = [tool for tool, _ in TOOL_COMMANDS]
 # The two WRITING tools (GM.3.2.a), after the read-only ones in a listing; their own rows stand in
 # tests/test_mcp_write_tools_gm32a.py.
-WRITING_COMMANDS = (("new_project", "new"), ("setup_run", "setup"))
+WRITING_COMMANDS = (("new_project", "new"), ("setup_run", "setup"), ("mesh_run", "mesh"),
+                    ("render_report", "view"))     # the last two since GM.3.2.b (tests/test_mcp_mesh_report_gm32b.py)
 WRITING = [tool for tool, _ in WRITING_COMMANDS]
 LISTED = ["server_info", *SIX, *WRITING]
 
@@ -184,11 +185,11 @@ class ToolTable(_Checks):
         table = tools.tool_table()
         self.assertEqual([(name, entry["command"]) for name, entry in table.items()],
                          [*TOOL_COMMANDS, *WRITING_COMMANDS])
-        self.assertEqual(len(table), 10)
+        self.assertEqual(len(table), 12)
         commands = coverage.load()
         slots = {command: entry["tool"] for command, entry in commands.items()}
         self.assertEqual(slots, dict({command: tool for tool, command in (*TOOL_COMMANDS, *WRITING_COMMANDS)},
-                                     run=None, mesh=None))
+                                     run=None))
         for tool, command in WRITING_COMMANDS:
             self.assertIs(commands[command]["writes"], True, command)
         self.assertEqual(list(tools.WRITING_TOOLS), WRITING)

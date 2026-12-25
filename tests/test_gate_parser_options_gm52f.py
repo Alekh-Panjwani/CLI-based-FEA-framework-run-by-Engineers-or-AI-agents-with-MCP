@@ -78,22 +78,27 @@ PAIRS_A = sorted((name, word) for name, words in TABLE_A.items() for word in wor
 RUNNER_OF = {"run.py": "run", "tools/mesh_cli.py": "mesh", "tagging/pick.py": "tag",
              "tagging/interactive.py": "tag", "tools/reaction_probe.py": "reaction",
              "tools/presolve_check.py": "presolve-check", "tagging/resolve.py": "tagging.resolve",
-             "tagging/setup_run.py": "setup"}
+             "tagging/setup_run.py": "setup", "view.py": "view"}
 TEMPLATE = (("run.py", "--json"),
             ("tools/mesh_cli.py", "--hex"), ("tools/mesh_cli.py", "--size"), ("tools/mesh_cli.py", "--target-nodes"),
             ("tagging/pick.py", "--list"), ("tagging/pick.py", "--list-edges"),
             ("tools/reaction_probe.py", "--about"), ("tools/reaction_probe.py", "--json"),
             ("tools/presolve_check.py", "--json"),
             ("tagging/resolve.py", "--dim"), ("tagging/resolve.py", "--criteria"),
-            ("tagging/setup_run.py", "--config"), ("tagging/setup_run.py", "--no-physical-defaults"))
+            ("tagging/setup_run.py", "--config"), ("tagging/setup_run.py", "--no-physical-defaults"),
+            ("view.py", "--report"), ("view.py", "--no-open"), ("view.py", "--fields"),
+            ("view.py", "--increment"), ("view.py", "--scale"), ("view.py", "--no-undeformed"))
 REASON = (("run.py", "--no-vtu"), ("run.py", "--verbose"), ("run.py", "--no-report"),
           ("run.py", "--accept-resource-risk"),
           ("tagging/pick.py", "--tag"), ("tagging/pick.py", "--tag-edge"), ("tagging/pick.py", "--run"),
           ("tagging/interactive.py", "--run"),
           ("tools/presolve_check.py", "--project-error"),
           ("tagging/resolve.py", "--tag"), ("tagging/resolve.py", "--run"),
-          ("tagging/setup_run.py", "--edit"), ("tagging/setup_run.py", "--verbose"))
-COMMAND_OF = {"view.py": "view", "tools/convergence.py": "converge",
+          ("tagging/setup_run.py", "--edit"), ("tagging/setup_run.py", "--verbose"),
+          ("view.py", "--geometry"), ("view.py", "--tags"), ("view.py", "--mesh"), ("view.py", "--results"),
+          ("view.py", "--paraview"), ("view.py", "--export-vtu"), ("view.py", "--quality"),
+          ("view.py", "--field"), ("view.py", "--screenshot"), ("view.py", "--report-only"))
+COMMAND_OF = {"tools/convergence.py": "converge",
               "tools/check_solver_determinism.py": "check"}
 ONE_REASON = ("fixtures/make_le10_plate.py", "fixtures/make_symmetric_plate.py", "fixtures/make_test_beam.py",
               "tools/hex_solve_benchmark.py", "tools/hex_transfinite_proof.py",
@@ -105,7 +110,7 @@ NEVER_PARAMETERS = ("--accept-resource-risk",)
 # is taken out of argv before parsing, and the one word `-` of `setup` (the value of --config that
 # stands for standard input).
 TEMPLATE_WORDS_NO_PARSER = (("mesh", "--json"), ("tag", "--json"), ("tagging.resolve", "--json"),
-                            ("setup", "--json"), ("setup", "-"))
+                            ("setup", "--json"), ("setup", "-"), ("view", "--json"))
 
 # Row E2: the eight parsers a module-level function builds (module, function, file); hand-kept.
 BUILDERS = (("run", "build_parser", "run.py"),
@@ -367,8 +372,8 @@ class OnTheTree(_Rows):
         self.assertEqual(compared, [module for module, _, _ in BUILDERS])
 
     def test_e3(self):
-        """The gate on the tree is green, and every (file, word) has the place of Table P: 13 words
-        in a template, 13 with a reason, 22 covered by a command, 7 files with one reason."""
+        """The gate on the tree is green, and every (file, word) has the place of Table P: 19 words
+        in a template, 23 with a reason, 6 covered by a command, 7 files with one reason."""
         options = self.head()
         document = self.loads(self.document())
         self.assertEqual(self.problems(options, document), [])
@@ -377,7 +382,7 @@ class OnTheTree(_Rows):
         commands = document["runner"]["commands"]
         excluded = document["manifest_commands"]["excluded"]
         self.assertEqual(sorted(section), sorted(TABLE_A))
-        self.assertEqual((len(set(TEMPLATE)), len(set(REASON)), len(ONE_REASON)), (13, 13, 7))
+        self.assertEqual((len(set(TEMPLATE)), len(set(REASON)), len(ONE_REASON)), (19, 23, 7))
         self.assertEqual(sorted((*RUNNER_OF, *COMMAND_OF, *ONE_REASON)), sorted(TABLE_A))
         for name, identifier in RUNNER_OF.items():
             with self.subTest(file=name):
@@ -401,18 +406,18 @@ class OnTheTree(_Rows):
                 self.assertNotIn(command, commands)
                 self.assertEqual(sorted(entry["words"]), sorted(TABLE_A[name]))
                 covered += len(entry["words"])
-        self.assertEqual(covered, 22)
+        self.assertEqual(covered, 6)
         for name in ONE_REASON:
             with self.subTest(file=name):
                 self.assertEqual(sorted(section[name]), ["reason"])
         self.assertEqual(sum(len(TABLE_A[name]) for name in ONE_REASON), 18)
         reasons = [text for name in RUNNER_OF for text in section[name]["reasons"].values()]
         reasons += [section[name]["reason"] for name in ONE_REASON]
-        self.assertEqual(len(reasons), 20)
+        self.assertEqual(len(reasons), 30)
         self.assertTrue(all(type(text) is str and text.strip() for text in reasons))
         for word in NEVER_PARAMETERS:
             self.assertEqual([name for name, entry in commands.items() if word in template_words(entry)], [])
-        self.assertEqual(len(TEMPLATE_WORDS_NO_PARSER), 5)
+        self.assertEqual(len(TEMPLATE_WORDS_NO_PARSER), 6)
         for identifier, word in TEMPLATE_WORDS_NO_PARSER:
             self.assertIn(word, template_words(commands[identifier]))
             self.assertEqual([name for name, under in RUNNER_OF.items()
@@ -559,8 +564,8 @@ class Failures(_Rows):
         document[SECTION]["tools/sweep_classifier.py"]["reason"] = ""
         self.assert_red(self.problems(options, self.loads(document)), [("tools/sweep_classifier.py", None)])
         document = self.document()
-        del document["manifest_commands"]["excluded"]["view"]
-        self.assert_red(self.problems(options, self.loads(document)), [("view.py", None)])
+        del document["manifest_commands"]["excluded"]["converge"]
+        self.assert_red(self.problems(options, self.loads(document)), [("tools/convergence.py", None)])
 
     def test_f8(self):
         """In both places: a reason given to a word that the template keeps."""
@@ -572,12 +577,12 @@ class Failures(_Rows):
         """A file put under a `command` that is an id of the runner's table (`run`, `mesh`: both are
         keys of manifest_commands.excluded too): red, the file."""
         options = self.head()
-        for command in ("run", "mesh"):
+        for command in ("run",):
             with self.subTest(command=command):
                 document = self.document()
                 self.assertIn(command, document["manifest_commands"]["excluded"])
-                document[SECTION]["view.py"]["command"] = command
-                self.assert_red(self.problems(options, self.loads(document)), [("view.py", None)])
+                document[SECTION]["tools/convergence.py"]["command"] = command
+                self.assert_red(self.problems(options, self.loads(document)), [("tools/convergence.py", None)])
 
     def test_n2b(self):
         """The pairs of template words no parser holds: a pair left out (one problem for EACH file
@@ -616,15 +621,15 @@ class Failures(_Rows):
                     surface.check_parser_options(options, document, NEVER_PARAMETERS, TEMPLATE_WORDS_NO_PARSER)
                 self.assertEqual(raised.exception.kind, "manifest")
                 self.assertIn("[manifest] the coverage document:", str(raised.exception))
-        words = list(TABLE_A["view.py"])
-        for name, entry in (("view.py", []), ("view.py", {}), ("view.py", "x"), ("view.py", None),
-                            ("view.py", {"command": "view"}),
-                            ("view.py", {"command": "view", "words": "--geometry"}),
-                            ("view.py", {"command": "view", "words": [*words, 5]}),
-                            ("view.py", {"command": "frobnicate", "words": words}),
-                            ("view.py", {"command": ["view"], "words": words}),
-                            ("view.py", {"command": "view", "words": words, "reason": "x"}),
-                            ("view.py", {"reason": "x", "reasons": {}}),
+        words = list(TABLE_A["tools/convergence.py"])
+        for name, entry in (("tools/convergence.py", []), ("tools/convergence.py", {}), ("tools/convergence.py", "x"), ("tools/convergence.py", None),
+                            ("tools/convergence.py", {"command": "converge"}),
+                            ("tools/convergence.py", {"command": "converge", "words": "--sizes"}),
+                            ("tools/convergence.py", {"command": "converge", "words": [*words, 5]}),
+                            ("tools/convergence.py", {"command": "frobnicate", "words": words}),
+                            ("tools/convergence.py", {"command": ["converge"], "words": words}),
+                            ("tools/convergence.py", {"command": "converge", "words": words, "reason": "x"}),
+                            ("tools/convergence.py", {"reason": "x", "reasons": {}}),
                             ("run.py", {"runner_id": "run"}),
                             ("run.py", {"runner_id": "run", "reasons": []}),
                             ("run.py", {"runner_id": "frobnicate", "reasons": {}}),
@@ -833,7 +838,7 @@ class StaysGreen(_Rows):
             reordered[name] = entry
         document[SECTION] = reordered
         self.assertEqual(list(document[SECTION]), before[::-1])
-        self.assertEqual(document[SECTION]["view.py"]["words"], section["view.py"]["words"][::-1])
+        self.assertEqual(document[SECTION]["tools/convergence.py"]["words"], section["tools/convergence.py"]["words"][::-1])
         self.assertEqual(list(document[SECTION]["run.py"]["reasons"]), list(section["run.py"]["reasons"])[::-1])
         self.assert_green(self.head(), self.loads(document))
 

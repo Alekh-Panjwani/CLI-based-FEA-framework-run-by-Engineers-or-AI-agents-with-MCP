@@ -7,7 +7,7 @@
   "check_bare_usage": {
     "code": 1,
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stdout_sha256": "6164852c06dd61e39d205ed949ccdb74d1a6a284ef77d38c9dadaed310986b56"
+    "stdout_sha256": "cd636929af43c9bd895e59fc6ea7ff1e64e1f41ca5c7ef62a496af36d65e3ba5"
   },
   "check_no_solved_run": {
     "code": 1,
@@ -37,12 +37,12 @@
   "help_flag": {
     "code": 0,
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stdout_sha256": "789c19bf56774ba6473d6f59558fbd721e3171fe340514b6b77a3218d314565b"
+    "stdout_sha256": "7248c0c8c80558666d0f6e7f67f44238216e0c357617d8d1a77447a54e28e8f9"
   },
   "help_word": {
     "code": 0,
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stdout_sha256": "789c19bf56774ba6473d6f59558fbd721e3171fe340514b6b77a3218d314565b"
+    "stdout_sha256": "7248c0c8c80558666d0f6e7f67f44238216e0c357617d8d1a77447a54e28e8f9"
   },
   "list": {
     "code": 0,
@@ -72,7 +72,7 @@
   "summary_bare_usage": {
     "code": 1,
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stdout_sha256": "6164852c06dd61e39d205ed949ccdb74d1a6a284ef77d38c9dadaed310986b56"
+    "stdout_sha256": "cd636929af43c9bd895e59fc6ea7ff1e64e1f41ca5c7ef62a496af36d65e3ba5"
   },
   "summary_extra_arg": {
     "code": 2,

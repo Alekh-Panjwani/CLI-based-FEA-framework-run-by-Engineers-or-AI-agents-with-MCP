@@ -61,13 +61,15 @@ MESH_CLI = "tools/mesh_cli.py"
 NAMES_FILE = "core/names.py"
 SETUP_CONFIG = "tagging/setup_config.py"
 SETUP_RUN = "tagging/setup_run.py"
+VIEW = "view.py"
 P, H, T = "parsed", "handed_on", "text"
 
-# Table W: the 65 pairs (file, function, word) in 7 files, each with its class and, for the class
+# Table W: the 66 pairs (file, function, word) in 7 files, each with its class and, for the class
 # `parsed`, the commands or the door it is parsed for.
 TABLE_W = {
     # cli.py, the command side: 22 pairs in 11 functions
     (CLI, "execute", "--json"): (P, ("run",)),
+    (CLI, "view_json_command", "--json"): (H, None),
     (CLI, "tag_json_command", "--list"): (P, ("tag",)),
     (CLI, "tag_json_command", "--list-edges"): (P, ("tag",)),
     (CLI, "tag_json_command", "--json"): (H, None),
@@ -114,7 +116,8 @@ TABLE_W = {
     # cli.py, main: 11 pairs
     (CLI, "main", "--help"): (P, ("help",)),
     (CLI, "main", "--step"): (P, ("new",)),
-    (CLI, "main", "--json"): (P, ("list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup")),
+    (CLI, "main", "--json"): (P, ("list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup",
+                                 "view")),
     (CLI, "main", "--project-error"): (H, None),
     (CLI, "main", "--run"): (P, ("untag",)),
     (CLI, "main", "--list"): (P, ("tag",)),
@@ -137,8 +140,8 @@ TABLE_W = {
     (PLASTIC, "mesh_runs", "--size"): (H, None),
 }
 PAIRS_W = set(TABLE_W)
-PAIRS_OF_FILE = {CLI: 53, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1}
-CLASSES_OF_FILE = {(CLI, P): 28, (CLI, H): 24, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,
+PAIRS_OF_FILE = {CLI: 54, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1}
+CLASSES_OF_FILE = {(CLI, P): 28, (CLI, H): 25, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,
                    (PICK, T): 2, (CHECK, P): 2, (PLASTIC, H): 1}
 
 # Table H: the pairs (command or door, word) parsed by hand: 36 under 18 command words and 1 door.
@@ -164,14 +167,14 @@ TABLE_H = {
     ("tag", "--json"), ("tag", "--list"), ("tag", "--list-edges"), ("tag", "--tag"), ("tag", "--tag-edge"),
     ("mesh", "--json"), ("reaction", "--json"), ("presolve-check", "--json"), ("check", "--json"),
     ("tagging.resolve", "--json"), ("help", "--help"),
-    ("new", "--json"), ("setup", "--json"),
+    ("new", "--json"), ("setup", "--json"), ("view", "--json"),
 }
 
 # The ten ids of runner.commands and their 15 pairs of Table H: 12 in an argv template, 3 with a reason.
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
-           "status", "materials", "new", "setup")
+           "status", "materials", "new", "setup", "view")
 IN_TEMPLATE = {
-    ("new", "--step"), ("new", "--json"), ("setup", "--json"),
+    ("new", "--step"), ("new", "--json"), ("setup", "--json"), ("view", "--json"),
     ("list", "--json"), ("summary", "--json"), ("status", "--json"), ("materials", "--json"),
     ("reaction", "--json"), ("presolve-check", "--json"), ("mesh", "--json"), ("tagging.resolve", "--json"),
     ("run", "--json"), ("tag", "--json"), ("tag", "--list"), ("tag", "--list-edges"),
@@ -181,10 +184,11 @@ NEED_REASON = {("run", "--verbose"), ("tag", "--tag"), ("tag", "--tag-edge")}
 # Table J: the 7 files that take `--json` out of argv by hand, each with its ways; the four files
 # the done_test names; and the form of the seven entries (the names of `for`, or None: a reason).
 TABLE_J = {CLI: ["own"], HELPER: ["own"], RUN: ["own"], CHECK: ["own"],
-           PICK: ["helper"], RESOLVE: ["helper"], MESH_CLI: ["helper"], SETUP_RUN: ["helper"]}
+           PICK: ["helper"], RESOLVE: ["helper"], MESH_CLI: ["helper"], SETUP_RUN: ["helper"],
+           VIEW: ["helper"]}
 FOUR_FILES = (MESH_CLI, PICK, RESOLVE, CHECK)
 TAKERS = {MESH_CLI: ("mesh",), PICK: ("tag",), RESOLVE: ("tagging.resolve",), CHECK: ("check",),
-          RUN: ("run",), CLI: None, HELPER: None, SETUP_RUN: ("setup",)}
+          RUN: ("run",), CLI: None, HELPER: None, SETUP_RUN: ("setup",), VIEW: ("view",)}
 
 TOP_LEVEL_KEYS = ("schema", "note", "runner", "manifest_commands", "manifest_parser_options",
                   "manifest_run_config", "manifest_hand_options", "manifest_status")
@@ -405,25 +409,25 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_literals(self):
         """The hand-written tables agree with their own counts (no reader, no manifest)."""
-        self.assertEqual(len(TABLE_W), 65)
+        self.assertEqual(len(TABLE_W), 66)
         self.assertEqual({file: sum(1 for pair in TABLE_W if pair[0] == file) for file in PAIRS_OF_FILE}, PAIRS_OF_FILE)
-        self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 29)
+        self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 30)
         self.assertEqual(len({word for _, _, word in TABLE_W}), 37)
-        self.assertEqual(sum(1 for _, _, word in TABLE_W if word == "--json"), 13)
+        self.assertEqual(sum(1 for _, _, word in TABLE_W if word == "--json"), 14)
         counts = {}
         for (file, _, _), (key, names) in TABLE_W.items():
             counts[(file, key)] = counts.get((file, key), 0) + 1
             self.assertEqual(names is None, key != P)
         self.assertEqual(counts, CLASSES_OF_FILE)
-        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [33, 28, 4])
+        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [33, 29, 4])
         given = {(name, word) for (_, _, word), (key, names) in TABLE_W.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual((len(TABLE_H), len(H1)), (38, 23))
+        self.assertEqual((len(TABLE_H), len(H1)), (39, 23))
         self.assertLess(H1, TABLE_H)
-        self.assertEqual(len({name for name, _ in TABLE_H}), 20)
+        self.assertEqual(len({name for name, _ in TABLE_H}), 21)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
-        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (15, 3))
-        self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (8, 4))
+        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (16, 3))
+        self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (9, 4))
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))
 
@@ -432,10 +436,10 @@ class OnTheTree(_Rows):
         pairs = self.pairs(ROOT)
         self.assertEqual(sorted(pairs - PAIRS_W), [], "pairs the reader lists and Table W does not hold")
         self.assertEqual(sorted(PAIRS_W - pairs), [], "pairs of Table W the reader does not list")
-        self.assertEqual(len(pairs), 65)
+        self.assertEqual(len(pairs), 66)
         self.assertEqual({file: sum(1 for pair in pairs if pair[0] == file) for file in {pair[0] for pair in pairs}},
                          PAIRS_OF_FILE)
-        self.assertEqual(len(self.files()), 104)
+        self.assertEqual(len(self.files()), 106)
 
     def test_e2(self):
         """Table J by literal: 7 files, 4 by a literal of their own, 3 through the helper; the four
@@ -443,7 +447,7 @@ class OnTheTree(_Rows):
         takers = self.takers(ROOT)
         self.assertEqual(takers, TABLE_J)
         self.assertEqual(sorted(file for file, ways in takers.items() if ways == ["own"]), sorted([CLI, HELPER, RUN, CHECK]))
-        self.assertEqual(sorted(file for file, ways in takers.items() if ways == ["helper"]), sorted([PICK, RESOLVE, MESH_CLI, SETUP_RUN]))
+        self.assertEqual(sorted(file for file, ways in takers.items() if ways == ["helper"]), sorted([PICK, RESOLVE, MESH_CLI, SETUP_RUN, VIEW]))
         for file in FOUR_FILES:
             self.assertIn(file, takers)
 
@@ -464,10 +468,10 @@ class OnTheTree(_Rows):
                     held[(file, function, word)] = (key, tuple(sorted(value)) if key == P else None)
         expected = {pair: (key, None if names is None else tuple(sorted(names))) for pair, (key, names) in TABLE_W.items()}
         self.assertEqual(held, expected)
-        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [33, 28, 4])
+        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [33, 29, 4])
         given = {(name, word) for (_, _, word), (key, names) in held.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual(len(given), 38)
+        self.assertEqual(len(given), 39)
         self.assertLess(H1, given)
         commands = document["runner"]["commands"]
         self.assertEqual(sorted(commands), sorted(TEN_IDS))
@@ -507,7 +511,7 @@ class OnTheTree(_Rows):
                               cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
         answer = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual((answer["pairs"], answer["distinct"]), (65, 65))
+        self.assertEqual((answer["pairs"], answer["distinct"]), (66, 66))
         self.assertEqual(answer["takers"], sorted(TABLE_J))
         self.assertEqual(answer["problems"], [])
         self.assertIn("mcp_server", answer["loaded"])
@@ -649,8 +653,8 @@ class Failures(_Rows):
             self.assert_problem(self.problems(root), RESOLVE, "json_takers")
         with self.subTest(case="file added"):
             document = self.document()
-            document[SECTION]["json_takers"]["view.py"] = {"for": ["view"]}
-            self.assert_problem(self.problems(ROOT, document), "view.py", "json_takers")
+            document[SECTION]["json_takers"]["tools/convergence.py"] = {"for": ["converge"]}
+            self.assert_problem(self.problems(ROOT, document), "tools/convergence.py", "json_takers")
 
     def test_f11(self):
         """A new file whose bytes hold no two dashes side by side: two literals that Python joins
@@ -762,8 +766,8 @@ class SectionForm(_Rows):
             self.assert_problem(self.problems(ROOT, document), CLI, "`no_such_function`")
         with self.subTest(case="file"):
             document = self.document()
-            document[SECTION]["pairs"]["view.py"] = {}
-            self.assert_problem(self.problems(ROOT, document), "view.py")
+            document[SECTION]["pairs"]["tools/convergence.py"] = {}
+            self.assert_problem(self.problems(ROOT, document), "tools/convergence.py")
 
     def test_k5(self):
         """The reasons of an id that are no object."""

@@ -81,10 +81,11 @@ T_MATERIALS = "cli.py:MATERIALS_EXIT_CODES"
 T_NEW = "tools/new_status.py:FOO_EXIT_CODES"
 T_NEW_PROJECT = "cli.py:NEW_EXIT_CODES"
 T_SETUP = "tagging/setup_config.py:SETUP_EXIT_CODES"
+T_VIEW = "core/view_json.py:EXIT_CODES"
 T_ANALYSIS = "solving/analysis_options.py:ALLOWED_KEYS"
 
-# Table T: every binding, in a walked file, of a name that ends in EXIT_CODES: 9 tables in 6
-# files, 51 pairs (word, code).
+# Table T: every binding, in a walked file, of a name that ends in EXIT_CODES: 10 tables in 7
+# files, 58 pairs (word, code).
 TABLE_T = {
     T_RUN: {"ok": 0, "untrusted": 2, "resource_stop": 3, "error": 1, "unknown_run": 1, "usage_error": 2,
             "unknown_project": 1, "ambiguous_run": 1},
@@ -99,16 +100,18 @@ TABLE_T = {
     T_NEW_PROJECT: {"created": 0, "error": 1, "step_missing": 4, "not_a_step_file": 5, "step_is_folder": 6,
                     "name_taken": 7, "usage_error": 9, "bad_name": 10, "copy_failed": 11},
     T_SETUP: {"written": 0, "refused": 1, "resource_stop": 3, "error": 1, "usage_error": 2},
+    T_VIEW: {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_project": 1, "unknown_run": 1, "error": 1,
+             "usage_error": 2},
 }
 NEW_TABLE = {"ok": 0, "foo": 7}
 
 # Table C: the tie of each table (ONE id of runner.commands), and the three ids with no table.
 TIES = {T_RUN: "run", T_MESH: "mesh", T_PICK: "tag", T_RESOLVE: "tagging.resolve",
         T_PRESOLVE: "presolve-check", T_STATUS: "status", T_MATERIALS: "materials",
-        T_NEW_PROJECT: "new", T_SETUP: "setup"}
+        T_NEW_PROJECT: "new", T_SETUP: "setup", T_VIEW: "view"}
 NO_TABLE = ("list", "summary", "reaction")
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
-           "status", "materials", "new", "setup")
+           "status", "materials", "new", "setup", "view")
 
 PARTS = ("commands", "parser_options", "hand_options", "run_config", "status")
 
@@ -403,7 +406,7 @@ class _Rows(unittest.TestCase):
         """The 7 tables and the 37 pairs."""
         tables = self.tables(root)
         self.assertEqual(tables, TABLE_T)
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (9, 51))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (10, 58))
 
     def assert_green(self, root=ROOT, document=None) -> None:
         """The 7 tables, the 37 pairs and no problem."""
@@ -465,20 +468,20 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_literals(self):
         """The hand-written tables agree with their own counts (no reader, no manifest)."""
-        self.assertEqual(len(TABLE_T), 9)
-        self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in TABLE_T}), 6)
+        self.assertEqual(len(TABLE_T), 10)
+        self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in TABLE_T}), 7)
         self.assertEqual(len({identifier.rsplit(":", 1)[1] for identifier in TABLE_T}), 7)
         self.assertEqual([len(TABLE_T[key]) for key in (T_RUN, T_MESH, T_PICK, T_RESOLVE, T_PRESOLVE, T_STATUS,
                                                         T_MATERIALS)], [8, 7, 4, 6, 4, 4, 4])
         codes = [code for table in TABLE_T.values() for code in table.values()]
-        self.assertEqual(len(codes), 51)
-        self.assertEqual([codes.count(code) for code in range(5)], [9, 22, 8, 4, 2])
-        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 24)
+        self.assertEqual(len(codes), 58)
+        self.assertEqual([codes.count(code) for code in range(5)], [10, 27, 9, 4, 2])
+        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 26)
         self.assertEqual(TABLE_T[T_STATUS], TABLE_T[T_PICK])
         self.assertEqual(set(TIES), set(TABLE_T))
-        self.assertEqual(len(set(TIES.values())), 9)
+        self.assertEqual(len(set(TIES.values())), 10)
         self.assertEqual(sorted([*TIES.values(), *NO_TABLE]), sorted(TEN_IDS))
-        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 12))
+        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 13))
 
     def test_e1(self):
         """Table T by literal: 9 tables in 6 files, 51 pairs, 0 more, 0 fewer, no error."""
@@ -487,8 +490,8 @@ class OnTheTree(_Rows):
         self.assertEqual(sorted(set(TABLE_T) - set(tables)), [], "tables of Table T the reader does not give")
         for identifier in TABLE_T:
             self.assertEqual(tables[identifier], TABLE_T[identifier], identifier)
-        self.assertEqual(sum(len(table) for table in tables.values()), 51)
-        self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in tables}), 6)
+        self.assertEqual(sum(len(table) for table in tables.values()), 58)
+        self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in tables}), 7)
 
     def test_e2(self):
         """The gate is green and the section holds exactly the ties of Table C: 7 tables each tied
@@ -524,7 +527,7 @@ class OnTheTree(_Rows):
             for code in held.values():
                 self.assertIs(type(code), int, name)
             pairs += len(held)
-        self.assertEqual(pairs, 51)
+        self.assertEqual(pairs, 58)
         self.assertEqual(sum(len(commands[name]["statuses"]) for name in NO_TABLE), 11)
         self.assertEqual(self.problems(ROOT, document), [])
 
@@ -956,13 +959,13 @@ class Green(_Rows):
         self.assert_green(self.copy({CLI: text}))
 
     def test_g9(self):
-        """The reason branch: a new table with a reason: 10 tables, 53 pairs, no problem."""
+        """The reason branch: a new table with a reason: 11 tables, 60 pairs, no problem."""
         root = self.new_table_root()
         document = self.document()
         document[SECTION]["tables"][T_NEW] = {"reason": "x"}
         tables = self.tables(root)
         self.assertEqual(tables, {**TABLE_T, T_NEW: NEW_TABLE})
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (10, 53))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (11, 60))
         self.assertEqual(self.problems(root, document), [])
 
     def test_g10(self):
@@ -1020,7 +1023,7 @@ class ZEntry(_Rows):
             self.assertEqual(head[part], readers[part], part)
         self.assertEqual(sorted(head["hand_options"]), ["json_takers", "pairs"])
         self.assertEqual(head["status"], TABLE_T)
-        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (65, 8))
+        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (66, 9))
         self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
         self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
                          (14, 70))

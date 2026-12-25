@@ -32,12 +32,12 @@ from mcp_server import coverage, envelope, runner
 
 # The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
-              "project_status", "list_materials", "new_project", "setup_run")
+              "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report")
 
 # The ONE tuple of the tools that WRITE. A command with "writes": true is offered only when its
 # tool stands here; every other tool slot on a writing command is a ToolTableError (tool_table).
 # A tool named here does not carry the read-only sentence: its own text says what it writes.
-WRITING_TOOLS = ("new_project", "setup_run")
+WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -69,6 +69,11 @@ _ENVELOPE_TAIL = (
 _ENVELOPE = _ENVELOPE_HEAD + _READ_ONLY + _ENVELOPE_TAIL
 # The closing text of a WRITING tool: the same, without the read-only sentence.
 _ENVELOPE_WRITING = _ENVELOPE_KEYS + _ENVELOPE_WORDS_WRITING + _ENVELOPE_REST + _ENVELOPE_TAIL
+# The closing text of mesh_run and render_report (GM.3.2.b): their own sentence on resource_stop.
+_ENVELOPE_WORDS_MESH_REPORT = (
+    "'error' or 'refused'; mesh_run can also answer 'resource_stop' (a resource limit stopped "
+    "the command, exit_code 3), render_report never does. ")
+_ENVELOPE_MESH_REPORT = _ENVELOPE_KEYS + _ENVELOPE_WORDS_MESH_REPORT + _ENVELOPE_REST + _ENVELOPE_TAIL
 
 # The name check of a run (mcp_server.names_guard.run_folder), said once for the tools that take one.
 _RUN_WORD = (
@@ -240,6 +245,68 @@ DESCRIPTIONS = {
         "entry .creating_<run> in the project folder, or the run itself, moved into place a moment "
         "before the limit. The run is not meshed and not solved by "
         "this tool." + _ENVELOPE_WRITING),
+    "mesh_run": (
+        "WRITES. Build the mesh of an existing run (command `fea mesh <project> <run> [--hex] "
+        "[--size S | --target-nodes N] --json`, the same code and the same checks as at the "
+        "terminal). Arguments: project, run (both exact names of an existing project and run), hex "
+        "(REQUIRED, true or false: true = swept hexahedra, HEX20/C3D20R, rectangular prisms only; "
+        "false = free tetrahedra, order 2, C3D10; there is no default, because the command without "
+        "the word builds tetrahedra also on a run that was meshed with hexahedra), size (optional, "
+        "the element size in mm, a positive number), target_nodes (optional, a positive whole "
+        "number: the node count the sizing procedure aims at). Give size or target_nodes, not both. "
+        "With neither, the command's own default holds: the sizing procedure aims at 20,000 nodes "
+        "for a linear run and 10,000 for a nonlinear run. What size means: on tet it is the size "
+        "the mesh is built with; on hex it is the element size asked for or found by the sizing, "
+        "the mesh is built from whole element counts (data.divisions = [axial, across side a, "
+        "across side b]) and mesh_state.json stores the mean edge length of the built elements, so "
+        "that number can differ from data.size. data.thinnest is on tet the smallest span of the "
+        "part as the sizing measures it and on hex the smaller side of the rectangular "
+        "cross-section only; data.elements_across is thinnest / size, not taken from the mesh. "
+        "What it writes and REPLACES without a question: the run's mesh file and its mesh state "
+        "(mesh_state.json), and project files that are missing. Results and a report of an EARLIER "
+        "mesh are not removed: they stay on disk beside the new mesh and belong to the old one, so "
+        "solve again before any result is read. With status 'ok', data.nodes is the node count of "
+        "the built mesh, data.mesher 'tet' or 'hex', data.size, data.iterations, data.note why the "
+        "sizing ended, data.mesh_path and data.mesh_state_path the files. What stops it: a "
+        "resource limit (the node ceiling, the memory budget, a mesh too coarse for the part's "
+        "thickness, a target that cannot be reached) is status 'resource_stop', exit_code 3: "
+        "data.stop = {reason, message, before_build, record_written, detail} and data.message "
+        "carry the stop text. With before_build true the stop came before the requested mesh was "
+        "built; with before_build false a mesh WAS built and replaced the earlier one, and it is "
+        "the refused mesh. A stop can write a stop record into mesh_state.json "
+        "(data.stop.record_written). This tool has NO override of a resource stop: change the size "
+        "or the model. Other data.status words, all status 'error': 'error' (1), 'usage_error' "
+        "(2), 'unknown_project' (1), 'unknown_run' (1), 'ambiguous_run' (1). The call WAITS until "
+        "the command ends; time limit 3600 s. A call that the limit ends answers status 'error' "
+        "with exit_code null and the `next` text of an interrupted writer: the run folder may then "
+        "hold a part-made or refused mesh, so check the run (project_status) before anything is "
+        "read from it. The run is not solved by this tool." + _RUN_WORD + _ENVELOPE_MESH_REPORT),
+    "render_report": (
+        "WRITES. Write the HTML report of a solved run, with one picture per field, without a "
+        "window and without a web browser (command `fea view <project> <run> --report --no-open "
+        "[--fields F] [--increment N] [--scale S] [--no-undeformed] --json`, the same code as at "
+        "the terminal). Arguments: project, run (both exact names), fields (optional, ONE text of "
+        "field keys joined by commas, such as \"S_Mises,U\", or \"all\"; letters, digits, "
+        "underscore and comma only; left out = S_Mises,U; which keys the result file holds is the "
+        "command's answer), increment (optional, a positive whole number; left out = the last "
+        "increment), scale (optional: \"default\", \"true\", \"auto\" or a positive number; left "
+        "out = the view saved for that field, else the default rule), no_undeformed (optional, "
+        "true or false: true hides the undeformed outline). What it writes and REPLACES without a "
+        "question: the run's report files (the HTML and its JSON data file) and the pictures of "
+        "the fields rendered, and a VTU result file when none stands. It changes no mesh and no "
+        "result. It renders the results of the last solve and does not check that they belong to "
+        "the mesh on disk: after mesh_run, solve again before a report. With status 'ok', "
+        "data.report_path is the HTML file, data.report_data_path its data file, data.images the "
+        "pictures, data.fields the keys rendered, data.increment the increment rendered. Under "
+        "status 'error', data.status says why: 'no_results' (the run holds no results), "
+        "'solve_failed' (the last solve of the run failed; nothing is rendered), "
+        "'unknown_project', 'unknown_run', 'error' (everything else the command words itself: an "
+        "unknown field key, which data.message names with the keys that exist; an increment the "
+        "run does not hold; a result file under another job name; an old run layout), all exit "
+        "code 1, and 'usage_error' (2). The call WAITS until the command ends; time limit 900 s, "
+        "PROVISIONAL (not measured). A call that the limit ends answers status 'error' with "
+        "exit_code null and the `next` text of an interrupted writer, and can leave a report or a "
+        "picture half written." + _RUN_WORD + _ENVELOPE_MESH_REPORT),
 }
 
 # Parameter type of the coverage table -> its JSON schema.
@@ -256,6 +323,8 @@ _SCHEMA_OF = {
     "new_run_name": {"type": "string"},
     "step_path": {"type": "string"},
     "stdin_json": {"type": "object"},
+    "field_list": {"type": "string"},
+    "report_scale": {"type": ["string", "number"]},
 }
 
 

@@ -69,7 +69,7 @@
         "writes": true
       },
       "mesh": {
-        "tool": null,
+        "tool": "mesh_run",
         "entry": "cli",
         "module": null,
         "argv": ["mesh", {"value": "project"}, {"value": "run"}, {"flag": "hex", "word": "--hex"},
@@ -78,7 +78,7 @@
         "parameters": {
           "project": {"type": "project", "required": true},
           "run": {"type": "run", "required": true},
-          "hex": {"type": "flag", "required": false},
+          "hex": {"type": "flag", "required": true},
           "size": {"type": "positive_number", "required": false},
           "target_nodes": {"type": "positive_int", "required": false}
         },
@@ -273,6 +273,37 @@
         "path_keys": ["run_config"],
         "timeout_s": 120,
         "writes": true
+      },
+      "view": {
+        "tool": "render_report",
+        "entry": "cli",
+        "module": null,
+        "argv": ["view", {"value": "project"}, {"value": "run"}, "--report", "--no-open",
+                 {"option": "--fields", "value": "fields"}, {"option": "--increment", "value": "increment"},
+                 {"option": "--scale", "value": "scale"}, {"flag": "no_undeformed", "word": "--no-undeformed"},
+                 "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "fields": {"type": "field_list", "required": false},
+          "increment": {"type": "positive_int", "required": false},
+          "scale": {"type": "report_scale", "required": false},
+          "no_undeformed": {"type": "flag", "required": false}
+        },
+        "exclusive": [],
+        "body": {"command": "view", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "no_results": {"exit_code": 1, "envelope": "error"},
+          "solve_failed": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": ["report_path", "report_data_path"],
+        "timeout_s": 900,
+        "writes": true
       }
     }
   },
@@ -280,11 +311,9 @@
     "excluded": {
       "help": "It prints the usage text.",
       "run": "No tool is built for this word yet.",
-      "view": "No tool is built for this word yet.",
       "untag": "No tool is built for this word yet.",
       "converge": "No tool is built for this word yet.",
       "check": "No tool is built for this word yet.",
-      "mesh": "No tool is built for this word yet.",
       "open-report": "It can open the saved report of a run in a web browser.",
       "copy-run": "It can create a new run folder.",
       "edit-run": "It can replace the run_config.py of a run.",
@@ -305,6 +334,9 @@
       },
       "setup": {
         "guided": "It can ask questions at the terminal and start the native Gmsh application."
+      },
+      "view": {
+        "window": "It can open a window of Gmsh, of PyVista or of ParaView, or a web browser."
       }
     }
   },
@@ -319,10 +351,19 @@
       }
     },
     "view.py": {
-      "command": "view",
-      "words": ["--geometry", "--tags", "--mesh", "--results", "--report", "--paraview", "--export-vtu",
-                "--quality", "--field", "--fields", "--scale", "--increment", "--no-undeformed", "--no-open",
-                "--screenshot", "--report-only"]
+      "runner_id": "view",
+      "reasons": {
+        "--geometry": "It can open a Gmsh window.",
+        "--tags": "It can open a Gmsh window.",
+        "--mesh": "It can open a Gmsh window.",
+        "--quality": "It stands with --mesh, which can open a Gmsh window.",
+        "--results": "It can open a PyVista window.",
+        "--field": "It stands with --results, which can open a PyVista window.",
+        "--screenshot": "It stands with --results; no tool parameter is built for this option yet.",
+        "--report-only": "It stands with --results; the tool passes --report, which does the same.",
+        "--paraview": "It can start the ParaView application.",
+        "--export-vtu": "No tool parameter is built for this option yet."
+      }
     },
     "tagging/pick.py": {
       "runner_id": "tag",
@@ -509,6 +550,9 @@
         "setup_json_command": {
           "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tagging.setup_run."}
         },
+        "view_json_command": {
+          "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for view.py."}
+        },
         "_project_action": {
           "--geometry": {"handed_on": "The menu can put this word into the word list it starts view.py with."}
         },
@@ -541,7 +585,7 @@
         "main": {
           "--help": {"parsed": ["help"]},
           "--step": {"parsed": ["new"]},
-          "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup"]},
+          "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup", "view"]},
           "--project-error": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.presolve_check."},
           "--run": {"parsed": ["untag"]},
           "--list": {"parsed": ["tag"]},
@@ -600,6 +644,7 @@
       "tagging/pick.py": {"for": ["tag"]},
       "tagging/resolve.py": {"for": ["tagging.resolve"]},
       "tagging/setup_run.py": {"for": ["setup"]},
+      "view.py": {"for": ["view"]},
       "tools/check_solver_determinism.py": {"for": ["check"]},
       "run.py": {"for": ["run"]},
       "cli.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."},
@@ -625,7 +670,8 @@
       "cli.py:STATUS_EXIT_CODES": {"id": "status"},
       "cli.py:MATERIALS_EXIT_CODES": {"id": "materials"},
       "cli.py:NEW_EXIT_CODES": {"id": "new"},
-      "tagging/setup_config.py:SETUP_EXIT_CODES": {"id": "setup"}
+      "tagging/setup_config.py:SETUP_EXIT_CODES": {"id": "setup"},
+      "core/view_json.py:EXIT_CODES": {"id": "view"}
     },
     "no_table": {
       "list": "The status words and the exit code of this command are written in cli.py, in the function list_json.",

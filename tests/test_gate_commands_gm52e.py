@@ -61,12 +61,14 @@ NEVER_WORDS = ("open-report", "delete-run", "delete-study", "delete-project", "r
 NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup", "guided"),
                 ("untag", "by-name"))
 
-# Table T: where each item stands. 9 words under a tool; 17 items in the section; three routes.
-TOOL_WORDS = ("list", "summary", "tag", "reaction", "presolve-check", "status", "materials", "new", "setup")
-SECTION_ITEMS = ("run", "mesh", "view", "untag", "converge", "check", "open-report",
+# Table T: where each item stands. 11 words under a tool; 15 items in the section; four routes
+# (`mesh` and `view` carry a tool since GM.3.2.b).
+TOOL_WORDS = ("list", "summary", "tag", "reaction", "presolve-check", "status", "materials", "new", "setup",
+              "mesh", "view")
+SECTION_ITEMS = ("run", "untag", "converge", "check", "open-report",
                  "copy-run", "edit-run", "delete-run", "delete-study", "delete-project", "rename-run",
                  "rename-project", "help", "python -m mcp_server", "(no word)")
-SECTION_ROUTES = {"tag": ["click"], "new": ["picker"], "setup": ["guided"]}
+SECTION_ROUTES = {"tag": ["click"], "new": ["picker"], "setup": ["guided"], "view": ["window"]}
 
 FIVE_SECTIONS = ("manifest_commands", "manifest_parser_options", "manifest_hand_options",
                  "manifest_run_config", "manifest_status")
@@ -235,7 +237,7 @@ class OnTheTree(_Rows):
 
     def test_e3(self):
         """The gate on the tree is green: no problem; the section stands at the top level and holds
-        exactly the 17 items and the three routes; 9 words stand under a tool; the three exempt items
+        exactly the 15 items and the four routes; 11 words stand under a tool; the three exempt items
         stand where Table T has them."""
         words = self.words(ROOT)
         document = self.document()
@@ -243,12 +245,12 @@ class OnTheTree(_Rows):
         self.assertNotIn("manifest_commands", document["runner"])
         section = document["manifest_commands"]
         self.assertEqual(sorted(section), ["excluded", "excluded_routes"])
-        self.assertEqual(len(set(SECTION_ITEMS)), 17)
+        self.assertEqual(len(set(SECTION_ITEMS)), 15)
         self.assertEqual(sorted(section["excluded"]), sorted(SECTION_ITEMS))
         self.assertEqual({word: sorted(routes) for word, routes in section["excluded_routes"].items()}, SECTION_ROUTES)
         items = {SPELLINGS.get(word, word) for word in words}
         commands = document["runner"]["commands"]
-        self.assertEqual(len(set(TOOL_WORDS)), 9)
+        self.assertEqual(len(set(TOOL_WORDS)), 11)
         self.assertEqual(sorted(name for name, entry in commands.items() if type(entry["tool"]) is str and name in items),
                          sorted(TOOL_WORDS))
         self.assertEqual(sorted(TOOL_WORDS + tuple(item for item in SECTION_ITEMS if item not in EXEMPT)), sorted(items))
@@ -261,7 +263,7 @@ class OnTheTree(_Rows):
 
     def test_e4(self):
         """The runner's table is not changed by the section: the loader gives the same table for
-        the built file and for a copy of it without the section (12 ids, 10 tool names, 2 null)."""
+        the built file and for a copy of it without the section (13 ids, 12 tool names, 1 null)."""
         built = ROOT / "mcp_server" / "coverage.json"
         document = self.document()
         del document["manifest_commands"]
@@ -270,9 +272,9 @@ class OnTheTree(_Rows):
         table = coverage.load(built)
         self.assertEqual(table, coverage.load(bare))
         self.assertEqual(table, coverage.load())
-        self.assertEqual(len(table), 12)
+        self.assertEqual(len(table), 13)
         tools = [entry["tool"] for entry in table.values()]
-        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (10, 2))
+        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (12, 1))
 
     def test_n5(self):
         """SECTIONS is the tuple of the five names; the note of coverage.json names each of them and
@@ -554,9 +556,9 @@ class Failures(_Rows):
         route."""
         words = self.words(ROOT)
         document = self.document()
-        self.assertNotIn("view", document["runner"]["commands"])
-        document["manifest_commands"]["excluded_routes"]["view"] = {"window": "x"}
-        self.assert_red(self.problems(words, document), "view")
+        self.assertNotIn("untag", document["runner"]["commands"])
+        document["manifest_commands"]["excluded_routes"]["untag"] = {"by-name": "x"}
+        self.assert_red(self.problems(words, document), "untag")
 
         document = self.document()
         document["manifest_commands"]["excluded_routes"]["tag"]["frob"] = "x"

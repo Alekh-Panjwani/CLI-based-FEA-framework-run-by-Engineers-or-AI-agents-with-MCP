@@ -48,6 +48,10 @@ from mcp_server import coverage, envelope, names_guard
 CLI_SCRIPT_NAME = "cli.py"
 GRACE_S = 5.0       # PROVISIONAL: wait for the pipes and the exit status after the group was ended
 TAG_NAME = re.compile(r"[A-Za-z0-9_]+")
+# The field keys of a report, joined by commas (or the one word "all"): letters, digits and
+# underscore only. Which keys a result file holds is the command's answer, not this door's.
+FIELD_LIST = re.compile(r"[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*")
+SCALE_WORDS = ("default", "true", "auto")     # the words of `--scale` of view.py, restated: view.py is never imported
 ENV_NO_GUI = "FEA_NO_GUI"
 ENV_WORKSPACE = "FEA_WORKSPACE"
 ENV_ENCODING = "PYTHONIOENCODING"
@@ -113,6 +117,19 @@ def _plain_text(name: str, spec: dict, value):
         if type(value) is not str or TAG_NAME.fullmatch(value) is None:
             _refuse(f"parameter '{name}' must be a tag name (letters, digits, underscore)")
         return value
+    if kind == "field_list":
+        if type(value) is not str or FIELD_LIST.fullmatch(value) is None:
+            _refuse(f"parameter '{name}' must be ONE text of field keys joined by commas, or 'all' "
+                    f"(letters, digits, underscore and comma only; no blank)")
+        return value
+    if kind == "report_scale":
+        if type(value) is str:
+            if value not in SCALE_WORDS:
+                _refuse(f"parameter '{name}' must be one of {list(SCALE_WORDS)} or a positive finite number")
+            return value
+        if not _finite(value) or value <= 0:
+            _refuse(f"parameter '{name}' must be one of {list(SCALE_WORDS)} or a positive finite number")
+        return _number_text(value)
     if kind == "vector3":
         if type(value) not in (list, tuple) or len(value) != 3 or not all(_finite(part) for part in value):
             _refuse(f"parameter '{name}' must be three finite numbers")
@@ -363,8 +380,8 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
     """Run one command of the coverage table and return its envelope (schema: envelope.build).
 
     command        a command id of coverage.json ("list", "summary", "run", "mesh", "tag", "reaction",
-                   "presolve-check", "tagging.resolve", "status", "materials", "new", "setup");
-                   any other word is refused
+                   "presolve-check", "tagging.resolve", "status", "materials", "new", "setup",
+                   "view"); any other word is refused
     params         {name: value} of that command's typed parameters; an unknown or extra name, a
                    missing required one, a wrong type or a criteria nested deeper than the limit of
                    core.tagging_json is refused before any process
