@@ -77,7 +77,7 @@ def _fake_run(exit_codes=None, values=None, plastic=True, state=None, passed=Non
 def _study(project, sizes, **kwargs):
     with mock.patch("run.run", side_effect=_fake_run(**kwargs)), \
          mock.patch("tools.mesh_menu.build_run_mesh"), \
-         mock.patch("meshing.mesh_run_state.load_state", return_value={"element_size": 3.5}):
+         mock.patch("meshing.mesh_run_state.load_state", return_value={"element_size": 3.5, "mesher_type": "tet"}):
         return convergence.run_convergence_study(project, BASE_RUN, sizes)
 
 

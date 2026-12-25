@@ -49,7 +49,7 @@ def _fake_run(exit_codes: dict[float, int]):
 def _study(project: Path, sizes: list[float], exit_codes: dict[float, int]):
     with mock.patch("run.run", side_effect=_fake_run(exit_codes)), \
          mock.patch("tools.mesh_menu.build_run_mesh"), \
-         mock.patch("meshing.mesh_run_state.load_state", return_value={"element_size": 3.5}):
+         mock.patch("meshing.mesh_run_state.load_state", return_value={"element_size": 3.5, "mesher_type": "tet"}):
         return convergence.run_convergence_study(project, BASE_RUN, sizes)
 
 
@@ -80,7 +80,7 @@ class ConvergenceExitCodeTests(unittest.TestCase):
             with mock.patch("run.run", side_effect=_fake_run({3.0: 2})), \
                  mock.patch("tools.mesh_menu.build_run_mesh"), \
                  mock.patch("meshing.mesh_run_state.load_state",
-                            return_value={"element_size": 3.5}), \
+                            return_value={"element_size": 3.5, "mesher_type": "tet"}), \
                  mock.patch("core.logging_setup.setup_logging"):
                 code = convergence.main([str(project), BASE_RUN, "--sizes", "5,4,3"])
             self.assertEqual(code, 2)

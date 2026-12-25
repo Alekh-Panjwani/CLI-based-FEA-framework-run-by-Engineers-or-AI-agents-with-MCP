@@ -71,6 +71,105 @@ A convergence study is easy to start and expensive to finish. Estimating the
 finest mesh before solving anything, and stopping if it looks unreasonable, is
 better than discovering the problem two solves in."""
 
+HEX_ELEMENT_WORDS = "20-node hexahedra"
+"""The element type of the size runs of a hex study, as the summary and the report name it."""
+
+HEX_NO_ESTIMATE_LINE = ("No extrapolated value is given for a hex study: the typed sizes are not "
+                        "the refinement ratio of a hex mesh.")
+"""The one line a hex study prints in place of every extrapolated value (G6.8.2.a)."""
+
+HEX_NULL_REASON = "hex_study"
+"""Why an estimate is null in a hex study (manifest `peeq_extrapolation_null_reason`, report data)."""
+
+
+def is_hex_study(records: list[dict[str, Any]]) -> bool:
+    """THE one rule on which study is a hex study: a record that says `mesher_type` "hex".
+
+    Every site that would give an extrapolated value asks here (through `_estimate`): the
+    manifest, the summary, the plots, plastic strain and the report. A tet record holds no
+    `mesher_type` key (a tet manifest keeps exactly its earlier keys).
+    """
+    return any(record.get("mesher_type") == "hex" for record in records)
+
+
+def _estimate(records: list[dict[str, Any]], sizes: list[float], values: list[float]) -> dict | None:
+    """richardson_extrapolate, and None for a hex study: there the typed sizes are not the
+    refinement ratio of the meshes (the counts across a slender part stay at 4 while the size
+    halves), so no extrapolated value is given (see HEX_NO_ESTIMATE_LINE)."""
+    if is_hex_study(records):
+        return None
+    return richardson_extrapolate(sizes, values)
+
+
+def _divisions_text(divisions) -> str:
+    return " x ".join(str(int(count)) for count in divisions)
+
+
+def plan_hex_children(geometry: dict[str, Any], sizes: list[float]) -> list[dict[str, Any]]:
+    """The plan of a hex study, made before any build: for each typed size the divisions
+    (along the length, across a, across b) by the rule of `fea mesh --hex --size`
+    (meshing.mesh_sizing.hex_divisions_for_size) and the exact node count of that mesh.
+
+    Args:
+        geometry: what meshing.mesh_sizing.hex_geometry returns (lengths and curve tags).
+        sizes: typed element sizes, mm, in the order of the study.
+    """
+    from meshing import mesh_sizing
+
+    plan = []
+    for size in sizes:
+        if not size > 0:
+            raise PipelineError(f"No size run was built: an element size must be positive, got {size:g} mm.")
+        divisions = mesh_sizing.hex_divisions_for_size(
+            size, geometry["axial_length"], geometry["side_a_length"], geometry["side_b_length"])
+        plan.append({"size": size, "divisions": [int(count) for count in divisions],
+                     "nodes": int(mesh_sizing.hex_node_count(*divisions))})
+    return plan
+
+
+def hex_repeats(plan: list[dict[str, Any]], kept_records: list[dict[str, Any]]) -> list[str]:
+    """Every pair that is ONE mesh under two typed sizes, as text: two sizes of this call, or a
+    size of this call and a child the study keeps (one this call does not solve again). The base
+    run is not compared: it is a reference, not a point of the study."""
+    found = []
+    for index, entry in enumerate(plan):
+        for other in plan[index + 1:]:
+            if other["divisions"] == entry["divisions"]:
+                found.append(f"{entry['size']:g} mm and {other['size']:g} mm both give "
+                             f"{_divisions_text(entry['divisions'])} divisions")
+        for record in kept_records:
+            if list(record.get("divisions") or []) == entry["divisions"]:
+                found.append(f"{entry['size']:g} mm gives {_divisions_text(entry['divisions'])} "
+                             f"divisions, the mesh of the {record['element_size']:g} mm size run "
+                             f"already in the study")
+    return found
+
+
+def hex_refinement(records: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """What the LAST refinement of a hex study changed, read from the `divisions` of its last
+    two records: {"note": one sentence, "all_directions": True only when all three counts
+    rose}. None for a tet study, for fewer than two records, or when a record has no divisions."""
+    if not is_hex_study(records) or len(records) < 2:
+        return None
+    before, after = records[-2].get("divisions"), records[-1].get("divisions")
+    if not before or not after or len(before) != 3 or len(after) != 3:
+        return None
+    rose = [after[i] > before[i] for i in range(3)]
+    if all(rose):
+        return {"all_directions": True,
+                "note": (f"Refined in all three directions ({_divisions_text(before)} -> "
+                         f"{_divisions_text(after)} elements, along the length x across x across).")}
+    if rose[0] and list(after[1:]) == list(before[1:]):
+        return {"all_directions": False,
+                "note": (f"Refined along the length only ({before[0]} -> {after[0]} elements, "
+                         f"{before[1]} x {before[2]} across in both): convergence is shown along the "
+                         f"length only; the cross-section was not refined.")}
+    return {"all_directions": False,
+            "note": (f"The last refinement changed the divisions from {_divisions_text(before)} to "
+                     f"{_divisions_text(after)} (along the length x across x across): not all three "
+                     f"directions were refined; convergence is shown only in the directions whose "
+                     f"count rose.")}
+
 
 def _study_manifest_path(project_dir: Path, run_name: str) -> Path:
     return run_layout.study_manifest_file(run_layout.run_root(project_dir, run_name))
@@ -434,6 +533,9 @@ def peeq_extrapolation(records: list[dict[str, Any]]) -> tuple[dict | None, str 
     plastic = [r for r in records if "max_peeq" in r]
     if not plastic:
         return None, None
+    if is_hex_study(records):
+        # No extrapolated value for a hex study (is_hex_study, HEX_NO_ESTIMATE_LINE).
+        return None, HEX_NULL_REASON
     if len(plastic) != len(records):
         # A plastic study that also holds records made without plastic output (older
         # code or a non-plastic child): the series is not one quantity, so no estimate.
@@ -486,7 +588,7 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
     sizes = [record["element_size"] for record in records]
     displacements = [record["max_displacement"] for record in records]
 
-    disp_extrap = richardson_extrapolate(sizes, displacements)
+    disp_extrap = _estimate(records, sizes, displacements)
 
     fig, ax = plt.subplots(figsize=(7, 5))
     ax.plot(sizes, displacements, "o-", color="#1f6feb", label="solved values")
@@ -521,7 +623,7 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
         # from all of them" - distinct from None, which means unknown or
         # unavailable, not confirmed either way).
         stress_extrap = (
-            richardson_extrapolate(sizes, stresses) if on_boundaries == [] else None
+            _estimate(records, sizes, stresses) if on_boundaries == [] else None
         )
 
         fig, ax = plt.subplots(figsize=(7, 5))
@@ -695,7 +797,9 @@ def run_convergence_study(
         the record. An empty list means every size of this call was recorded.
     """
     import run as run_module
+    from core import resource_policy
     from meshing import mesh_run_state
+    from meshing import mesh_sizing
     from tools import mesh_menu
 
     project_dir = Path(project_dir).resolve()
@@ -718,6 +822,21 @@ def run_convergence_study(
             f"against. Build its mesh first."
         )
     base_size = float(base_state["element_size"])
+    # The size runs take the mesher of the base run (G6.8.2.a). No default (hard rule 13): a
+    # record whose `mesher_type` is absent or not one of VALID_MESHER_TYPES is refused before
+    # any build, as `fea run` refuses it; it is never read as "tet".
+    _missing = object()
+    base_mesher = base_state.get("mesher_type", _missing)
+    if base_mesher is _missing or base_mesher not in mesh_run_state.VALID_MESHER_TYPES:
+        found = "missing" if base_mesher is _missing else repr(base_mesher)
+        accepted = " or ".join(f'"{word}"' for word in mesh_run_state.VALID_MESHER_TYPES)
+        raise PipelineError(
+            f"No size run was built: the mesh record of {project_dir.name}/{run_name} has no usable "
+            f"mesher_type (found: {found}). A convergence study builds its size runs with the mesher "
+            f"of the base run ({accepted}) and does not guess. Build the mesh of the base run again "
+            f"(fea mesh {project_dir.name} {run_name}), then repeat."
+        )
+    hex_base = base_mesher == mesh_run_state.MESHER_HEX
 
     sizes_sorted_raw = sorted(sizes, reverse=True)
     reordered = sizes_sorted_raw != list(sizes)
@@ -750,6 +869,37 @@ def run_convergence_study(
             f"record yet, and only {sizes_to_solve} mm was given."
         )
 
+    # One study, one mesher: the records this call KEEPS (it does not solve them again) must be
+    # of the base run's mesher. A study made under a hex base before G6.8.2.a holds tet children.
+    kept_records = [
+        record for record in (existing_manifest or {}).get("records", [])
+        if record["element_size"] not in set(sizes_to_solve)
+    ]
+    if any((record.get("mesher_type") == mesh_run_state.MESHER_HEX) != hex_base
+           for record in kept_records):
+        on_record, base_word = ("tet", "hex") if hex_base else ("hex", "tet")
+        raise PipelineError(
+            f"The study on record was made with {on_record} meshes and the base run is {base_word}: "
+            f"delete the study (`fea delete-study {project_dir.name} {run_name} --yes`) and run it again."
+        )
+
+    # Hex base: the geometry is read ONCE and every child is PLANNED before any folder exists.
+    hex_plan: list[dict[str, Any]] = []
+    hex_geometry: dict[str, Any] = {}
+    repeats: list[str] = []
+    if hex_base:
+        from meshing import mesh_state
+        # The STEP file the hex build door itself reads (tools.mesh_menu.build_run_hex_mesh), so
+        # the two curve tags name the same curves in the plan and in every build.
+        step_path = mesh_state.current_fingerprint_for_run(project_dir, run_name)["step_path"]
+        try:
+            hex_geometry = mesh_sizing.hex_geometry(step_path)
+        except PipelineError as exc:
+            raise PipelineError(
+                f"No size run was built: the hex mesher refuses this part: {exc}") from exc
+        hex_plan = plan_hex_children(hex_geometry, sizes_to_solve)
+        repeats = hex_repeats(hex_plan, kept_records)
+
     print()
     print("=" * 70)
     print(f"  MESH CONVERGENCE  -  {project_dir.name} / {run_name}")
@@ -761,7 +911,11 @@ def run_convergence_study(
         for size in sorted(set(duplicates_seen), reverse=True):
             print(f"  Note: {size:g}mm was entered twice; solving it once.")
         print()
-    print(f"  Reference: this run's own current ELEMENT_SIZE is {base_size:g} mm.")
+    if hex_base:
+        print(f"  Reference: this run's own mesh is hex ({HEX_ELEMENT_WORDS}); the mean edge "
+              f"length of its elements is {base_size:g} mm.")
+    else:
+        print(f"  Reference: this run's own current ELEMENT_SIZE is {base_size:g} mm.")
     if reordered:
         print(f"  Sizes to solve this time, reordered to coarsest-first: "
               f"{', '.join(f'{s:g}' for s in sizes_to_solve)} mm")
@@ -777,14 +931,43 @@ def run_convergence_study(
     # requested size, since that is where an actual solved node count
     # already exists to scale from.
     finest_size = min(sizes_to_solve)
-    growth = (base_size / finest_size) ** 3
-    print(f"  The finest mesh being solved this time ({finest_size:g} mm) will "
-          f"have roughly {growth:.1f}x the elements of the current run's own "
-          f"mesh.")
-    print()
+    growth = 0.0
+    if hex_base:
+        # A hex mesh is structured: the plan holds the divisions and the EXACT node count of
+        # every size, so nothing is estimated by the cube law here.
+        print("  Plan of the hex size runs (typed size: divisions along the length x across x "
+              "across, exact node count):")
+        for entry in hex_plan:
+            print(f"    {entry['size']:g} mm: {_divisions_text(entry['divisions'])}, "
+                  f"{entry['nodes']:,} nodes")
+        print()
+        if repeats:
+            raise PipelineError(
+                "No size run was built: " + "; ".join(repeats) + ". Two sizes with the same "
+                "divisions are ONE mesh (the divisions follow the rule of `fea mesh --hex --size`), "
+                "and one mesh cannot be two points of a study. Change one of the two sizes and repeat."
+            )
+        largest = max(hex_plan, key=lambda entry: entry["nodes"])
+        if largest["nodes"] > NODE_CEILING and not force:
+            raise PipelineError(
+                f"The finest hex mesh being solved this time ({largest['size']:g} mm, "
+                f"{_divisions_text(largest['divisions'])} divisions) would have "
+                f"{largest['nodes']:,} nodes, above the {NODE_CEILING:,} ceiling.\n"
+                f"\n"
+                f"That is likely to be very slow, and may exhaust memory and "
+                f"have the solver killed.\n"
+                f"\n"
+                f"Request coarser sizes, or pass --force to attempt it anyway."
+            )
+    else:
+        growth = (base_size / finest_size) ** 3
+        print(f"  The finest mesh being solved this time ({finest_size:g} mm) will "
+              f"have roughly {growth:.1f}x the elements of the current run's own "
+              f"mesh.")
+        print()
 
     existing_results = run_layout.parsed_results_file(run_layout.results_dir(base_run_dir))
-    if existing_results.is_file() and not force:
+    if existing_results.is_file() and not force and not hex_base:
         try:
             current_nodes = int(len(np.load(existing_results)["node_ids"]))
             projected = current_nodes * growth
@@ -809,13 +992,27 @@ def run_convergence_study(
     # The resource guard (core/resource_policy.py) is applied to EVERY requested
     # size: a size whose predicted node count would exceed the ceiling or the
     # memory budget is refused and reported, and the other sizes still run.
-    from core import resource_policy
-    from meshing import mesh_sizing
     guard_kind = mesh_sizing.run_kind(project_dir, run_name)
     base_nodes = int((base_state.get("stats") or {}).get("nodes") or 0)
 
     for index, size in enumerate(sizes_to_solve):
-        if base_nodes > 0:
+        planned = hex_plan[index] if hex_base else None
+        if planned is not None:
+            # Hex: the guard takes the exact planned count, before the child's folder exists.
+            try:
+                resource_policy.check_nodes(
+                    planned["nodes"], "hex", guard_kind,
+                    what=(f"A hex mesh of {size:g} mm "
+                          f"({_divisions_text(planned['divisions'])} divisions)"),
+                    command="`fea converge`")
+            except resource_policy.ResourceStop as exc:
+                failed.append({"element_size": size, "run_name": "(not created)",
+                               "exit_code": resource_policy.EXIT_CODE_RESOURCE_STOP,
+                               "reason": str(exc)})
+                print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...  REFUSED "
+                      f"(resource policy, {planned['nodes']:,} nodes planned)")
+                continue
+        elif base_nodes > 0:
             predicted = resource_policy.predicted_nodes_from_base(base_nodes, base_size, size)
             try:
                 resource_policy.check_nodes(int(predicted), "tet", guard_kind,
@@ -834,11 +1031,19 @@ def run_convergence_study(
 
         # run.py no longer meshes implicitly (Part 2) - each persisted
         # size-run needs its own mesh built explicitly first, via the same
-        # tet build path the "Mesh (Create/Edit)" menu itself uses.
+        # build path the "Mesh (Create/Edit)" menu itself uses: the tet door for a
+        # tet base, the hex door (with the planned divisions) for a hex base. Both
+        # doors hold the one-writer lock of the child's folder themselves.
         try:
-            mesh_menu.build_run_mesh(
-                project_dir, persisted_name, mesh_run_state.MESHER_TET, size,
-            )
+            if planned is not None:
+                mesh_menu.build_run_hex_mesh(
+                    project_dir, persisted_name, planned["divisions"][0], planned["divisions"][1],
+                    planned["divisions"][2], hex_geometry["side_a_tag"], hex_geometry["side_b_tag"],
+                )
+            else:
+                mesh_menu.build_run_mesh(
+                    project_dir, persisted_name, mesh_run_state.MESHER_TET, size,
+                )
             exit_code = run_module.run(
                 project_dir=project_dir,
                 run_name=persisted_name,
@@ -889,6 +1094,10 @@ def run_convergence_study(
             "nodes": int(len(data["node_ids"])),
             "max_displacement": float(np.max(data["disp_magnitude"])),
         }
+        if planned is not None:
+            # Hex records only (a tet record keeps exactly its earlier keys).
+            record["mesher_type"] = mesh_run_state.MESHER_HEX
+            record["divisions"] = list(planned["divisions"])
 
         # Plastic children only: the all-node and boundary-excluded max PEEQ, read
         # from the child's own report files. An elastic child adds nothing.
@@ -904,7 +1113,17 @@ def run_convergence_study(
         # be computed (e.g. a run with no CONSTRAINTS at all).
         clean = None
         if "mises" in data:
-            clean = _clean_peak_stress(target_dir, run_layout.results_dir(target_dir), size)
+            stress_size = size
+            if planned is not None:
+                # A hex child's own report (run.py) uses the size STORED in its mesh record
+                # (the mean edge length), not the typed size: the study uses the same value.
+                child_state = mesh_run_state.load_built_state(target_dir)
+                if child_state is None:
+                    raise PipelineError(
+                        f"The size run {persisted_name} has no mesh record after its build, so "
+                        f"the element size of its stress figure cannot be read.")
+                stress_size = float(child_state["element_size"])
+            clean = _clean_peak_stress(target_dir, run_layout.results_dir(target_dir), stress_size)
         if clean is not None and not clean["all_excluded"]:
             record["peak_mises"] = clean["peak_clean"]
             record["peak_node"] = clean["peak_clean_node"]
@@ -972,7 +1191,10 @@ def run_convergence_study(
         # Every size failed and nothing was carried over: there is no study
         # to plot, extrapolate or write. The manifest (if any) is left as it
         # was.
-        return {"records": [], "report": "", "plots": {}, "failed": failed}
+        outcome = {"records": [], "report": "", "plots": {}, "failed": failed}
+        if hex_base:
+            outcome["hex_plan"] = hex_plan
+        return outcome
 
     plot_paths = generate_convergence_plots(records, run_layout.study_dir(base_run_dir))
 
@@ -983,14 +1205,16 @@ def run_convergence_study(
     # rather than a report consumer needing to re-import and re-run this
     # module's own extrapolation logic a second time. Always computed
     # against the FULL merged record, per the additive model above.
-    displacement_extrapolation = richardson_extrapolate(
+    displacement_extrapolation = _estimate(
+        records,
         [record["element_size"] for record in records],
         [record["max_displacement"] for record in records],
     )
     peak_on_boundaries = records[-1].get("peak_on_boundaries")
     stress_records = [r for r in records if r.get("peak_mises") is not None]
     stress_extrapolation = (
-        richardson_extrapolate(
+        _estimate(
+            records,
             [record["element_size"] for record in stress_records],
             [record["peak_mises"] for record in stress_records],
         )
@@ -1022,12 +1246,19 @@ def run_convergence_study(
         # Plastic studies only; an elastic manifest keeps exactly its old key set.
         manifest["peeq_extrapolation"] = peeq_estimate
         manifest["peeq_extrapolation_null_reason"] = peeq_null_reason
+    if is_hex_study(records):
+        # Hex studies only: what the last refinement changed (None with fewer than two records).
+        refinement = hex_refinement(records)
+        manifest["refinement_note"] = refinement["note"] if refinement else None
     run_layout.ensure_parent(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     report = (build_report(records) if len(records) >= 2 else
               "  Fewer than two sizes were recorded, so there is no convergence verdict.")
-    return {"records": records, "report": report, "plots": plot_paths,
-            "failed": failed}
+    outcome = {"records": records, "report": report, "plots": plot_paths,
+               "failed": failed}
+    if hex_base:
+        outcome["hex_plan"] = hex_plan
+    return outcome
 
 
 def manifest_plot_entries(plot_paths: dict[str, Path], run_dir: Path) -> dict[str, str]:
@@ -1281,6 +1512,18 @@ def build_report(records: list[dict[str, Any]]) -> str:
             f"{record['max_displacement']:>11.6g} mm  {change:>9}"
         )
 
+    hex_study = is_hex_study(records)
+    if hex_study:
+        lines += [
+            "",
+            f"  Element type of the size runs: {HEX_ELEMENT_WORDS} (a hex study).",
+            "  Divisions of each mesh (along the length x across x across):",
+        ]
+        for record in records:
+            divisions = record.get("divisions")
+            lines.append(f"  {record['element_size']:>11g} mm  "
+                         f"{_divisions_text(divisions) if divisions else 'n/a'}")
+
     if records[-1].get("peak_mises") is not None:
         lines += [
             "",
@@ -1318,7 +1561,17 @@ def build_report(records: list[dict[str, Any]]) -> str:
         / records[-2]["max_displacement"]
     ) if records[-2]["max_displacement"] else 0.0
 
-    if final_change <= DISPLACEMENT_TOLERANCE:
+    refinement = hex_refinement(records)
+    if final_change <= DISPLACEMENT_TOLERANCE and hex_study and not (
+            refinement and refinement["all_directions"]):
+        # Hex: the sentence that the coarsest mesh is adequate is printed only when the last
+        # refinement raised all three counts.
+        lines += [
+            f"  DISPLACEMENT HAS CONVERGED. The last refinement moved it by "
+            f"{final_change:.2%},",
+            f"  within the {DISPLACEMENT_TOLERANCE:.0%} threshold.",
+        ]
+    elif final_change <= DISPLACEMENT_TOLERANCE:
         lines += [
             f"  DISPLACEMENT HAS CONVERGED. The last refinement moved it by "
             f"{final_change:.2%},",
@@ -1335,7 +1588,13 @@ def build_report(records: list[dict[str, Any]]) -> str:
             "  further and repeat before relying on this result.",
         ]
 
-    disp_extrap = richardson_extrapolate(
+    if refinement:
+        lines += ["", f"  {refinement['note']}"]
+    if hex_study:
+        lines += ["", f"  {HEX_NO_ESTIMATE_LINE}"]
+
+    disp_extrap = _estimate(
+        records,
         [record["element_size"] for record in records],
         [record["max_displacement"] for record in records],
     )
@@ -1405,7 +1664,8 @@ def build_report(records: list[dict[str, Any]]) -> str:
         # itself be exactly the confident wrong number this project exists
         # to prevent.
         if on_boundaries == []:
-            stress_extrap = richardson_extrapolate(
+            stress_extrap = _estimate(
+                records,
                 [record["element_size"] for record in stress_records],
                 [record["peak_mises"] for record in stress_records],
             )

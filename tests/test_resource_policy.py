@@ -306,7 +306,7 @@ class ConvergenceGuardTests(unittest.TestCase):
             run_layout.run_root(project, "base").mkdir(parents=True)
             run_layout.config_file(run_layout.run_root(project, "base")).write_text('MATERIAL = "ss304"\n', encoding="utf-8")
             beam.install_tags(run_layout.run_root(project, "base"))
-            state = {"element_size": 5.0, "stats": {"nodes": 10000}}
+            state = {"element_size": 5.0, "mesher_type": "tet", "stats": {"nodes": 10000}}
             with mock.patch("run.run", side_effect=fake_run), \
                  mock.patch("tools.mesh_menu.build_run_mesh", side_effect=lambda *a, **k: built.append(a[3])), \
                  mock.patch("meshing.mesh_run_state.load_state", return_value=state), \
@@ -343,7 +343,8 @@ class ConvergenceGuardTests(unittest.TestCase):
             beam.install_tags(run_layout.run_root(project, "base"))
             with mock.patch("run.run", side_effect=fake_run), \
                  mock.patch("tools.mesh_menu.build_run_mesh"), \
-                 mock.patch("meshing.mesh_run_state.load_state", return_value={"element_size": 5.0}):
+                 mock.patch("meshing.mesh_run_state.load_state",
+                            return_value={"element_size": 5.0, "mesher_type": "tet"}):
                 outcome = convergence.run_convergence_study(project, "base", [6.0, 5.0, 4.0, 3.0])
             # the runtime stop at 4 mm ends the study: 3 mm is NOT started
             self.assertEqual([r["element_size"] for r in outcome["records"]], [6.0, 5.0])

@@ -897,7 +897,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     matching the same convention _data_symmetry() already uses for a run
     with no declared symmetry_plane.
     """
-    from tools.convergence import DISPLACEMENT_TOLERANCE
+    from tools.convergence import (
+        DISPLACEMENT_TOLERANCE, HEX_ELEMENT_WORDS, HEX_NO_ESTIMATE_LINE, HEX_NULL_REASON,
+        hex_refinement, is_hex_study)
 
     manifest_path = run_layout.study_manifest_file(run_dir)
     if not manifest_path.is_file():
@@ -924,6 +926,12 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     # every boundary) - never recomputed or second-guessed here, and never
     # displayed under any framing when it is null.
     stress_extrapolation = manifest.get("stress_extrapolation")
+    # A hex study gives no extrapolated value (tools.convergence.is_hex_study is the one rule;
+    # the study writes null there): nothing a manifest holds is shown as an estimate.
+    hex_study = is_hex_study(records)
+    if hex_study:
+        displacement_extrapolation = None
+        stress_extrapolation = None
 
     plots = manifest.get("plots", {})
     run_dir_resolved = Path(run_dir).resolve()
@@ -968,7 +976,10 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     # is not simply noise-level flat). Computed here, once, as a real,
     # named field - never left for a reader to infer from a bare null.
     stress_extrapolation_null_reason: str | None = None
-    if stress_extrapolation is None:
+    if hex_study:
+        # In place of the reasons below: they speak of a trend that a hex study never fits.
+        stress_extrapolation_null_reason = HEX_NULL_REASON
+    elif stress_extrapolation is None:
         if is_singularity:
             stress_extrapolation_null_reason = "boundary_singularity"
         elif peak_on_boundaries == []:
@@ -1016,6 +1027,15 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         "stress_plot_path": _relative_plot_path("stress"),
         "created_at": manifest.get("created_at"),
     }
+    refinement = hex_refinement(records) if hex_study else None
+    if hex_study:
+        # Hex studies only; a tet study's data keep exactly their earlier keys.
+        data["mesher_type"] = "hex"
+        data["element_type"] = HEX_ELEMENT_WORDS
+        data["divisions"] = [record.get("divisions") for record in records]
+        data["refinement_note"] = manifest.get("refinement_note") or (
+            refinement["note"] if refinement else None)
+        data["extrapolation_note"] = HEX_NO_ESTIMATE_LINE
 
     # Plastic studies only (records carry "max_peeq"): the plastic-strain series, copied
     # from the manifest as it is. An elastic study's data and HTML gain nothing.
@@ -1112,6 +1132,11 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
 
     detail_parts = [_CONVERGENCE_DETAIL]
 
+    if hex_study:
+        detail_parts.append(f"The size runs of this study are meshes of {HEX_ELEMENT_WORDS}.")
+        if data["refinement_note"]:
+            detail_parts.append(data["refinement_note"])
+
     if displacement_percent_spread is not None:
         detail_parts.append(
             f"Displacement varied by {displacement_percent_spread:.2%} in total "
@@ -1180,6 +1205,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             "before a trend is clear."
         )
 
+    if hex_study:
+        detail_parts.append(HEX_NO_ESTIMATE_LINE)
+
     if peeq_sentence is not None:
         detail_parts.append(peeq_sentence)
 
@@ -1198,6 +1226,17 @@ def _html_convergence(section: dict[str, Any] | None) -> str:
 
     data = section["data"]
     parts = [f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>']
+
+    if data.get("divisions"):
+        # Hex studies only: the divisions of each mesh as built (a tet section is unchanged).
+        parts.append(
+            '<table class="data"><thead><tr><th>Element size (mm)</th>'
+            "<th>Divisions (along the length x across x across)</th></tr></thead><tbody>"
+        )
+        for size, divisions in zip(data["sizes_mm"], data["divisions"]):
+            cell = " x ".join(str(count) for count in divisions) if divisions else "-"
+            parts.append(f"<tr><td>{size:g}</td><td>{cell}</td></tr>")
+        parts.append("</tbody></table>")
 
     parts.append(
         '<table class="data"><thead><tr><th>Element size (mm)</th><th>Nodes</th>'
