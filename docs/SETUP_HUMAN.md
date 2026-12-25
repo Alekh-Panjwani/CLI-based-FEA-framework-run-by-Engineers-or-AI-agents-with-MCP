@@ -401,6 +401,93 @@ enough?`.
 
 Direct equivalent: `fea converge my_part run_01`
 
+### Letting an AI program work the pipeline (MCP)
+
+An AI program that supports MCP can work this pipeline itself: create projects,
+and set up, mesh, solve and report runs. You connect it once. The pipeline
+prints a small block of text; you put that block into the AI program's
+configuration.
+
+Status: tested here with the pipeline's own test client only. No AI program was
+connected.
+
+Trust: the AI program can create and change projects in the workspace. Connect
+only a program you trust.
+
+**1. Get the block.**
+
+From the menu: `fea` → under `OTHERS`, pick `Connect an AI program (MCP)`. The
+screen shows the block. Copy it from the first `{` to the last `}`. Press Enter
+to go back.
+
+Direct equivalent: `fea mcp --print-config`
+
+If `fea` is not installed as a command, open a Terminal in the pipeline folder
+and type `./fea mcp --print-config` instead. Either way nothing is started. The
+block is printed, and one more line says what it is for. The block looks like
+this, with the real paths of your machine in place of the two `/path/to/...`
+entries:
+
+```json
+{
+  "mcpServers": {
+    "fea": {
+      "command": "/path/to/fea_pipeline/fea",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "FEA_WORKSPACE": "/path/to/fea_workspace"
+      }
+    }
+  }
+}
+```
+
+`command` is the `fea` launcher of the pipeline that printed the block.
+`FEA_WORKSPACE` is the workspace in use when the block was printed. A line
+`CCX_PATH` stands under `env` only when that variable is set on your machine.
+Use the block as it is printed. Do not type the paths by hand.
+
+**2. Put the block into the AI program's configuration.**
+
+The AI program must start one process: the `command` of the block, with its
+`args`, and with the variables of `env` set. Where that is written depends on
+the program:
+
+- A program that reads an `mcpServers` object from its configuration file: put the block in as it stands. If the file already holds an `mcpServers` object, add only the entry `"fea": { ... }` to it.
+- Claude Desktop: the file is `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS and `%APPDATA%\Claude\claude_desktop_config.json` on Windows; it holds an `mcpServers` object (from the program's documentation, read 2026-12-25; not run here).
+- Claude Code, first form: `claude mcp add --env <KEY>=<value> --transport stdio <name> -- <command> [args...]` (from the program's documentation, read 2026-12-25; not run here).
+- Claude Code, second form: `claude mcp add-json <name> '<json object with command, args, env>'` (from the program's documentation, read 2026-12-25; not run here).
+
+In the last two lines `<name>` is `fea`, `<KEY>=<value>` is each entry of the
+block's `env`, `<command>` and `[args...]` are the block's `command` and `args`,
+and the json object is the part of the block inside `"fea":`.
+
+**3. Start the AI program again.**
+
+Close the AI program and open it again. It starts the pipeline's server itself.
+You start nothing by hand, and no Terminal has to stay open.
+
+**4. Check.**
+
+Ask the AI program which tools of the pipeline it sees. It should name the
+pipeline's tools, among them `new_project`, `setup_run`, `mesh_run`,
+`start_run`, `run_status` and `render_report`. The list the AI program
+itself shows is the full one: the pipeline's server answers it.
+`OPERATOR_MANUAL.md`, section 2b, row `python -m mcp_server`, says what the
+server offers and names some of the tools, not all. If it names none,
+the block is not in the place the program reads, or a path in it is wrong: print
+the block again (step 1) and compare.
+
+**5. What the AI is told first.**
+
+Nothing has to be explained to it. The server offers the prompt `run_analysis`:
+it names the steps of a whole analysis in order, and what to ask you instead of
+guessing. The server also offers the operator manual as resources
+(`fea://manual/preamble`, `fea://manual/1` to `fea://manual/9`) and the material
+library (`fea://materials`). The AI program reads them itself.
+
 ---
 
 ## 6. When something goes wrong

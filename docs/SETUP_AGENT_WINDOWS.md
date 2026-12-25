@@ -200,6 +200,8 @@ mesh in a copy of the run folder must give 4.14149 mm and a clean peak of
 146.173 MPa to the printed digits. The exact steps are PART 4 of
 `tests_windows\t10_end_to_end.py`. Only do this if asked.
 
+Connecting an AI program (MCP), only when the user asks: follow that section of `SETUP_AGENT.md`, with `.\fea.bat mcp --print-config` as the command; the block then names `fea.bat`. Untested on Windows (tag W-081 in `cli.py`).
+
 ---
 
 ## Known cosmetic issues - do not "fix" them

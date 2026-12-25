@@ -331,6 +331,8 @@ Project and run names may use letters, digits, `_` and `-`; the pipeline
 refuses names Windows cannot create (for example `con`, `aux`, `nul`, `com1`)
 and says why. **[CI]**
 
+Letting an AI program work the pipeline (MCP): follow that part of section 5 of `SETUP_HUMAN.md`, with `.\fea.bat mcp --print-config` as the command; the block then names `fea.bat`. Untested on Windows. **[not checked]**
+
 ---
 
 ## 10. When something goes wrong

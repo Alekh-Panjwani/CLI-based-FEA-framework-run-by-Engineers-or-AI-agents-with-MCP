@@ -323,6 +323,92 @@ a regression check.
 
 ---
 
+## Connecting an AI program (MCP) — only when the user asks
+
+Not part of the installation, and not a verification gate. The pipeline has an
+MCP server; an AI client program starts it itself from a block that the
+pipeline prints. Status: tested here with the pipeline's own test client only.
+No AI program was connected. The AI program can create and change projects in
+the workspace: connect one only on the user's word.
+
+**M1. Print the block.** From the pipeline folder:
+
+```bash
+./fea mcp --print-config
+```
+
+This starts no server and writes no file.
+
+- Standard output: ONE JSON document and nothing else. Take it whole.
+- Standard error: one line that says what the block is for (and a `NOTE:` when
+  `CCX_PATH` is set to a path that is not absolute). It is not part of the block.
+- Exit code 0: the JSON document was printed on standard output.
+- Exit code 1: the block cannot be given (the `fea` launcher file is absent, or
+  `FEA_WORKSPACE` is a relative path). One line on standard error, nothing on
+  standard output. Stop and report the line.
+- Exit code 2: anything else after `mcp` (an unknown option, a further word).
+  The words are named on standard error, nothing on standard output.
+
+The document has this shape. The paths below are placeholders; use the values
+the command printed, never these:
+
+```json
+{
+  "mcpServers": {
+    "fea": {
+      "command": "/path/to/fea_pipeline/fea",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "FEA_WORKSPACE": "/path/to/fea_workspace"
+      }
+    }
+  }
+}
+```
+
+`command` is the absolute path of this pipeline's `fea` launcher. `env` holds
+`FEA_WORKSPACE` (the absolute path of the workspace in use at the time of the
+command) and `CCX_PATH` only when that variable is set. To connect another
+workspace, set `FEA_WORKSPACE` to its absolute path before the command.
+
+**M2. Where the block goes.** The client program must start one process: the
+block's `command`, with its `args`, with the variables of its `env` set, and
+speak MCP with it on standard input and output. The command writes the block
+into no client's configuration; that is done once, by the user or on their word:
+
+- A client that reads an `mcpServers` object from its configuration file: the block as it stands; when the file already holds an `mcpServers` object, only the entry `"fea"` is added to it.
+- Claude Desktop: `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows, an object `mcpServers` (from the program's documentation, read 2026-12-25; not run here).
+- Claude Code: `claude mcp add --env <KEY>=<value> --transport stdio <name> -- <command> [args...]` (from the program's documentation, read 2026-12-25; not run here).
+- Claude Code: `claude mcp add-json <name> '<json object with command, args, env>'` (from the program's documentation, read 2026-12-25; not run here).
+
+`<name>` is `fea`; `<KEY>=<value>` is each entry of the block's `env`;
+`<command>` and `[args...]` are the block's `command` and `args`; the json
+object is the value of `"fea"` in the block.
+
+**M3. The client program is started again** by the user. It starts the server
+(`fea mcp`) itself. Do not start `fea mcp` by hand and leave it running, and do
+not start a client program yourself to try it.
+
+**M4. Check.** A process started from the block's `command`, `args` and `env`
+answers the MCP requests `initialize` and `tools/list`; that listing, which the server itself answers, is the authority
+for the tool names (among them `new_project`, `setup_run`, `mesh_run`,
+`start_run`, `run_status`, `render_report`). `OPERATOR_MANUAL.md`, section 2b,
+row `python -m mcp_server`, says what the server offers and names some of the
+tools, not all. In the client program the user asks which tools of the
+pipeline it sees.
+
+**M5. What the connected AI reads first.** The server offers the prompt
+`run_analysis` and the resources `fea://manual/preamble`, `fea://manual/1` to
+`fea://manual/9` (the operator manual, read from `OPERATOR_MANUAL.md` at the
+time of the read) and `fea://materials`. Nothing else has to be handed to it.
+
+When reporting back, say which of M1 to M4 were done and by whom. Do not report
+that an AI program works with the pipeline unless the user saw it list the tools.
+
+---
+
 ## Module map
 
 ```
