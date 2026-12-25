@@ -3113,6 +3113,53 @@ def reaction_probe_menu(project: str, run: str) -> None:
     print(reaction_probe.format_text(result))
 
 
+MCP_MENU_LABEL = "Connect an AI program (MCP)"
+
+
+def mcp_connect_screen() -> None:
+    """The menu's screen of `fea mcp --print-config`: the block an AI program needs, built by the
+    one function mcp_client_config and printed in the command's own form, from column 1. It starts
+    nothing (no server, no child process) and writes nothing to disk. The screen is held with the
+    hint line: Enter, /b or b goes back; /q or q quits."""
+    print()
+    print(MCP_MENU_LABEL)
+    print("-" * max(len(MCP_MENU_LABEL), 40))
+    notes: list = []
+    try:
+        block = mcp_client_config(notes)
+    except (McpConfigError, workspace.WorkspaceError) as exc:
+        print("  The block cannot be given:")
+        print(f"  fea mcp --print-config: {exc}")
+    else:
+        print("  An AI program that supports MCP (for example Claude Desktop) can work this")
+        print("  pipeline itself: create projects, and set up, mesh, solve and report runs.")
+        print(f"  Workspace: {block['mcpServers']['fea']['env'][workspace.ENV_VAR]}")
+        print()
+        print("  What to do: copy the block below, from the first { to the last }, into the")
+        print("  configuration of the AI program. That program then starts the pipeline's")
+        print("  server itself. Nothing is started from this menu.")
+        print("  The AI program can create and change projects in this workspace: connect")
+        print("  only a program you trust.")
+        print()
+        print("  $ fea mcp --print-config")
+        print()
+        print(json.dumps(block, indent=2))     # the same form as mcp_command prints
+        print()
+        for note in notes:
+            print(f"  NOTE: {note}.")
+        print("  Not tested with an AI program yet.")
+    print()
+    prompts.print_hint(show_back=True)
+    print()
+    while True:
+        answer = prompts.default_reader("  > ").strip().lower()
+        if prompts.command_of(answer) == "quit" or answer in prompts.MENU_QUIT_WORDS:
+            raise SystemExit(0)
+        if prompts.command_of(answer) == "back" or answer in prompts.MENU_BACK_WORDS or answer == "":
+            return
+        print("  Enter or /b to go back, or /q to quit.")
+
+
 def interactive() -> int:
     projects = list_projects()
 
@@ -3132,9 +3179,14 @@ def interactive() -> int:
             detail = f"{len(runs)} run(s)" + (f", {solved} solved" if solved else "")
             labels.append((project, f"{project:<24} {detail}"))
         labels.append(("__new__", "Create a new project"))
-        project = choose("Which project?", labels, show_back=False)
+        labels.append(("__mcp__", MCP_MENU_LABEL))
+        project = choose("Which project?", labels, show_back=False,
+                         headings={"__mcp__": "OTHERS"})
         if project is None:
             return 0
+        if project == "__mcp__":
+            mcp_connect_screen()
+            continue
         if project == "__new__":
             def _create() -> None:
                 print()

@@ -39,7 +39,8 @@ class NoProjectsMenuTests(unittest.TestCase):
         text = out.getvalue()
         self.assertNotIn("No projects found", text)
         self.assertIn("1. Create a new project", text)
-        self.assertNotIn("2.", text)
+        self.assertIn("  OTHERS\n   2. Connect an AI program (MCP)\n", text)
+        self.assertNotIn("3.", text)
         self.assertIn("/q quit", text)
         self.assertNotIn("/b back", text)
 

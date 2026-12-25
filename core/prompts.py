@@ -235,7 +235,8 @@ def choose(prompt: str, options: list[tuple[str, str]], *,
         first_heading = True
         for index, (key, label) in enumerate(options, start=1):
             if headings and key in headings:
-                if not first_heading:
+                # a blank line above every heading but one that opens the list
+                if not first_heading or index > 1:
                     print()
                 first_heading = False
                 print(f"  {headings[key]}")
