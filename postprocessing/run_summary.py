@@ -35,6 +35,10 @@ table, phrase <-> word. run.py sets the phrase where the outcome is decided and 
 here, so the word of a run is never worked out from an exit number (exit 2 is also a usage error)."""
 
 
+NO_SOLVE_SENTENCE = "No solve ran to its end in this run."
+"""The whole SOLVER block of a summary when the run holds no solver log (G-H.14.2.b2)."""
+
+
 def _solver_facts(results_dir: Path) -> dict[str, str]:
     """Elapsed time, peak memory, the memory figure, the counted guard passes and the exit
     status from the solver log header (the keys solving/solve_runner.py writes; a log of an
@@ -151,12 +155,21 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
                     f"{rec.get('mesh_effective_curvature')}")
     out += _lines_for("MESH", mesh)
 
-    facts = _solver_facts(run_layout.results_dir(run_dir))
-    solver = [f"Solver time   : {facts.get('elapsed', 'not available')} s",
-              f"Peak memory   : {facts.get('peak_mb', 'not available')} MB (solver process)",
-              f"Memory figure : {facts.get('memory_figure', 'not available')}",
-              f"Memory passes : {facts.get('memory_passes', 'not available')}",
-              f"Solver status : {facts.get('exit_status', 'not available')}"]
+    # G-H.14.2.b2: a run start removes the solver log of the earlier solve (run.py, G-H.14.2.b1), so
+    # a solver log in the run is the log of THIS run. With none (the start was refused before the
+    # solve, or the solve was interrupted before its log was written) the whole block is ONE
+    # sentence: no line of it can then carry a figure of an earlier solve. A solve that ran to its
+    # end, also one that failed, prints its own time, memory and status.
+    results_dir = run_layout.results_dir(run_dir)
+    if not run_layout.solver_log_files(results_dir):
+        solver = [NO_SOLVE_SENTENCE]
+    else:
+        facts = _solver_facts(results_dir)
+        solver = [f"Solver time   : {facts.get('elapsed', 'not available')} s",
+                  f"Peak memory   : {facts.get('peak_mb', 'not available')} MB (solver process)",
+                  f"Memory figure : {facts.get('memory_figure', 'not available')}",
+                  f"Memory passes : {facts.get('memory_passes', 'not available')}",
+                  f"Solver status : {facts.get('exit_status', 'not available')}"]
     out += _lines_for("SOLVER", solver)
 
     res = rec.get("results")
