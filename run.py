@@ -190,7 +190,8 @@ def run(
     """Run one analysis end to end; run_summary.txt is REMOVED at the start and written at the end.
 
     The start step has ONE order (G-H.14.2.b1), before anything else of the run: (0) a run of the
-    old layout and a run without its manifest are refused with NOTHING changed, the earlier summary
+    old layout, a run without its manifest and a run whose results folder or report folder is a
+    link (_refuse_linked_folders) are refused with NOTHING changed, the earlier summary
     included (read only; no summary is written for them); (1) the run_summary.txt of an earlier run
     is removed (_clear_earlier_summary): a run that is killed, or whose summary write fails, can
     then leave no earlier summary that reads as its own. A removal that fails is a PipelineError
@@ -232,6 +233,7 @@ def run(
     # The start step has ONE order (G-H.14.2.b1; docstring of _start_run).
     run_layout.require_current_layout(run_dir)              # (0) read only: a run that can never be
     run_layout.require_manifest(run_dir)                    #     started is refused, NOTHING changed
+    _refuse_linked_folders(run_dir)                         #     (step (4) deletes inside these folders)
     _clear_earlier_summary(run_dir)                         # (1) refused here, nothing of the run is changed
     _write_not_completed_marker(run_dir)                    # (2) from here no door shows results
     stop_file.unlink(missing_ok=True)                       # (3) a stale stop record must never be read
@@ -284,6 +286,25 @@ def run(
                 rec["_summary_path"] = str(written)      # the mark: only after the write returned
         except Exception as exc:  # noqa: BLE001 - never mask the run's own outcome
             print(f"  (run_summary.txt could not be written: {exc})", file=sys.stderr)
+
+
+LINKED_FOLDER_LINE = ("This run was not started: its {what} folder is a link to another folder ({path}). "
+                      "A run start deletes the files of the earlier solve inside the results folder "
+                      "and the report folder, and it never deletes through a link. Nothing of the run "
+                      "was changed. Replace the link by a real folder, then run again.")
+
+
+def _refuse_linked_folders(run_dir: Path) -> None:
+    """Part of step (0) of the start (read only): refuse a run whose results folder or report
+    folder is itself a LINK (G-H.14.2.b1, work review C-1). Step (4) walks these two folders and
+    deletes every file in them; through a link it would delete files OUTSIDE the run folder, the
+    opposite of core.fs_safety.remove_tree, which refuses a link. A link placed INSIDE the folders
+    is no reason to refuse: step (4) removes it as a link and never enters its target."""
+    for what, folder in (("results", run_layout.results_dir(run_dir)),
+                         ("report", run_layout.report_dir(run_dir))):
+        # WINDOWS-UNTESTED [W-GH142B1-2]: an NTFS directory junction is no symbolic link for Path.is_symlink; os.path.isjunction (Python 3.12, always False on macOS and Linux) is asked too | RISK: MEDIUM | VERIFY: on Windows make the results folder of a scratch run a junction (mklink /J) to a folder that holds a file, start the run: it is refused with this line and the file stands
+        if folder.is_symlink() or os.path.isjunction(folder):
+            raise PipelineError(LINKED_FOLDER_LINE.format(what=what, path=folder))
 
 
 def _clear_earlier_summary(run_dir: Path) -> None:

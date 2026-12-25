@@ -505,6 +505,32 @@ class NeverStartedTests(_Base):
         self.assertNotIn("_summary_path", record)
 
 
+    def test_c1_a_results_or_report_folder_that_is_a_link_is_refused_and_the_outside_file_stands(self):
+        for what, folder in (("results", self.res), ("report", run_layout.report_dir(self.run_dir))):
+            with self.subTest(folder=what):
+                outside = self.projects / f"outside_{what}"
+                folder.rename(outside)                       # the earlier files now live OUTSIDE the run
+                (outside / "deep").mkdir()
+                (outside / "deep" / "X.txt").write_text("a file outside the run folder\n", encoding="utf-8")
+                folder.symlink_to(outside, target_is_directory=True)
+                before_run = all_bytes(self.run_dir)
+                before_outside = all_bytes(outside)
+                listing = sorted(str(p) for p in self.run_dir.rglob("*"))
+                with mock.patch.object(run_module, "_run_core") as core:
+                    caught, _, _ = self.start(record := {})
+                self.assertIsInstance(caught, PipelineError)
+                self.assertEqual(str(caught), run_module.LINKED_FOLDER_LINE.format(what=what, path=folder))
+                core.assert_not_called()
+                self.assertEqual(all_bytes(outside), before_outside)        # the outside files stand
+                self.assertEqual(all_bytes(self.run_dir), before_run)       # nothing of the run changed
+                self.assertEqual(sorted(str(p) for p in self.run_dir.rglob("*")), listing)
+                self.assertTrue(folder.is_symlink())
+                self.assertTrue(run_layout.summary_file(self.run_dir).is_file())   # step (1) was not reached
+                self.assertNotIn("_summary_path", record)
+                folder.unlink()                              # back to a real folder for the next subtest
+                outside.rename(folder)
+
+
 class SolveTests(_Base):
     def test_t4_t12_a_solve_that_completes_removes_the_marker_and_gets_the_earlier_time(self):
         seen = {}
