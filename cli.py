@@ -28,6 +28,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea delete-run <project> <run> [--yes]
     fea delete-study <project> <run> [--yes]
     fea delete-project <project> [--yes] [--confirm-name NAME]
+    fea mcp [--print-config]
 
 Project and run names may be given bare - `beam_cantilever` rather than
 `projects/beam_cantilever` - since projects always live in the same place: the workspace
@@ -5364,6 +5365,14 @@ fea - FEA pipeline
                                not `fea check`). exit 0 = checks passed, 1 = checks failed,
                                2 = usage, 3 = config could not be loaded or the project is
                                unknown / ambiguous / left out, 4 = internal error
+  fea mcp [--print-config]     start the MCP server of this pipeline on standard input
+                               and output, from any folder (for an AI client program:
+                               standard output carries protocol lines only; it ends
+                               when its input is closed). --print-config starts no
+                               server: it prints ONE JSON document, the block a client
+                               program needs to start the server (command, args, env).
+                               exit 0 = served to the end / block printed, 1 = the
+                               block cannot be given, 2 = usage (nothing on stdout)
 
 Anything after the project and run is passed straight through, so the
 underlying options still work:
@@ -5404,6 +5413,90 @@ def _new_with_step_args(rest: list[str], made: dict | None = None) -> int:
         print(f"\n  What should the project be called?  {usage}\n")
         return STEP_EXIT_USAGE
     return new_project_with_step(name, step, made=made)
+
+
+MCP_USAGE = "Usage: fea mcp [--print-config]"
+
+
+class McpConfigError(RuntimeError):
+    """The block for a client program cannot be given as a true one."""
+
+
+def mcp_client_config(notes: list | None = None) -> dict:
+    """The block an MCP client program needs to start THIS pipeline's server: the ONE function that
+    builds it (`fea mcp --print-config` prints it; a menu entry prints the same object).
+
+        {"mcpServers": {"fea": {"command": <absolute path of the `fea` launcher of this pipeline>,
+                                "args": ["mcp"],
+                                "env": {"FEA_WORKSPACE": <the absolute workspace in use>,
+                                        "CCX_PATH": <its value, ONLY when the variable is set>}}}}
+
+    Every value is read at the time of the call; nothing is guessed: a launcher file that is absent
+    raises McpConfigError (a path that does not exist is never printed). FEA_NO_GUI is not in `env`:
+    the server sets it for every command it starts. A CCX_PATH that is no absolute path is given as
+    it is set, and a sentence that says so is appended to `notes` when a list is handed in. The shape
+    (mcpServers / command / args / env) is the usual one of a stdio entry; it was NOT tested with a
+    client program here."""
+    # WINDOWS-UNTESTED [W-081]: on win32 the launcher is taken to be fea.bat beside cli.py, and a client
+    # program is assumed to start a .bat file given as `command` with the standard streams handed on to
+    # the Python child (fea.bat runs it as a child, it does not replace itself) | RISK: MEDIUM |
+    # VERIFY: on Windows, `fea mcp --print-config` prints the path of fea.bat with escaped backslashes,
+    # and a process started from that command, args and env answers initialize with `{` as first byte
+    launcher = PROJECT_ROOT / ("fea.bat" if sys.platform == "win32" else "fea")
+    if not launcher.is_file():
+        raise McpConfigError(f"the launcher of this pipeline is absent: {launcher} is no file, so no "
+                             f"command that starts the server can be given")
+    env = {workspace.ENV_VAR: str(workspace.workspace_dir())}
+    solver = os.environ.get("CCX_PATH", "")
+    if solver.strip():
+        env["CCX_PATH"] = solver
+        if notes is not None and not os.path.isabs(solver):
+            notes.append(f"CCX_PATH is set to '{solver}', which is no absolute path: it is printed as it "
+                         f"is set, and a client program started elsewhere may not find the solver with it")
+    return {"mcpServers": {"fea": {"command": str(launcher), "args": ["mcp"], "env": env}}}
+
+
+def mcp_command(rest: list[str]) -> int:
+    """`fea mcp [--print-config]`.
+
+    No word after `mcp`: the MCP server of this pipeline on standard input and output, the same
+    server as `python -m mcp_server` from the pipeline folder, by calling that module's own main
+    (ONE start order: the standard-output guard FIRST, only then the server and its SDK). This
+    function and cli.main write NOTHING on standard output before that call (no banner, no usage
+    text): standard output belongs to the protocol. Returns 0 when the client closes the input.
+
+    `--print-config` alone: no server, no guard; ONE strict JSON document on standard output (the
+    object of mcp_client_config), one line on standard error that says what it is for; returns 0, or
+    1 with one line on standard error and nothing on standard output when the block cannot be given.
+
+    Anything else after `mcp` (an unknown option, a further word, the option twice, --help): a usage
+    error, decided BEFORE the guard: the words named on standard error, NOTHING on standard output,
+    returns 2, no server.
+
+    A relative FEA_WORKSPACE never reaches this function: cli.py ends at its import (exit code 1,
+    the text of core.workspace on standard error, nothing on standard output)."""
+    option = "--print-config"     # the one option word of `fea mcp`, parsed here by hand
+    if rest == [option]:
+        notes: list = []
+        try:
+            block = mcp_client_config(notes)
+        except (McpConfigError, workspace.WorkspaceError) as exc:
+            print(f"fea mcp {option}: {exc}", file=sys.stderr)
+            return 1
+        line = ("fea mcp: the JSON block on standard output is what an MCP client program needs to start "
+                "this pipeline's server (put it into the client's configuration); not tested with a "
+                "client program here.")
+        for note in notes:
+            line += f" NOTE: {note}."
+        print(line, file=sys.stderr)
+        print(json.dumps(block, indent=2))
+        return 0
+    if rest:
+        print(f"fea mcp: cannot be used with {' '.join(repr(word) for word in rest)}: the only "
+              f"option is {option}, alone. {MCP_USAGE}", file=sys.stderr)
+        return 2
+    from mcp_server.__main__ import main as serve_mcp     # imports the guard only, not the SDK
+    return serve_mcp()
 
 
 def main(argv: list[str]) -> int:
@@ -5480,6 +5573,12 @@ def main(argv: list[str]) -> int:
         # job. Answered here, above the lines that print "Which project?": with --json ONE JSON
         # object on every path.
         return job_command(command, rest)
+
+    if command == "mcp":
+        # `fea mcp [--print-config]` (GM.6.2.b): the MCP server on standard input and output.
+        # Answered here, above every line that prints: nothing may reach standard output
+        # before the server's own guard is installed (mcp_command).
+        return mcp_command(rest)
 
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",

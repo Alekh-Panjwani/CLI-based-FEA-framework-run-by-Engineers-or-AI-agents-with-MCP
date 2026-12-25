@@ -44,7 +44,8 @@ W = "frobnicate"    # the invented command word of the F and G rows
 # Table W: the 26 texts cli.main compares `command` with (3 spellings of `help`, 4 words above the
 # tuple, the 19 words of the tuple in the order of the source).
 HELP_SPELLINGS = ("-h", "--help", "help")
-ABOVE_THE_TUPLE = ("new", "list", "status", "materials", "start-run", "run-status", "stop-run")   # the last three: GM.4.2.b
+ABOVE_THE_TUPLE = ("new", "list", "status", "materials", "start-run", "run-status", "stop-run",   # these three: GM.4.2.b
+                   "mcp")                                                                       # GM.6.2.b
 TUPLE_WORDS = ("run", "view", "tag", "untag", "setup", "converge", "check", "mesh", "reaction",
                "presolve-check", "summary", "open-report", "copy-run", "edit-run", "delete-run",
                "delete-study", "delete-project", "rename-run", "rename-project")
@@ -67,7 +68,8 @@ TOOL_WORDS = ("list", "summary", "tag", "reaction", "presolve-check", "status", 
               "edit-run", "untag")
 SECTION_ITEMS = ("run", "converge", "check", "open-report",
                  "delete-run", "delete-study", "delete-project",
-                 "help", "python -m mcp_server", "(no word)")
+                 "help", "python -m mcp_server", "(no word)",
+                 "mcp")                                       # GM.6.2.b: the word that starts the server
 SECTION_ROUTES = {"tag": ["click"], "new": ["picker"], "setup": ["guided"], "view": ["window"]}
 
 FIVE_SECTIONS = ("manifest_commands", "manifest_parser_options", "manifest_hand_options",
@@ -215,7 +217,7 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_e1(self):
         """On the tree the reader gives exactly the 26 texts of Table W."""
-        self.assertEqual(len(set(TABLE_W)), 29)
+        self.assertEqual(len(set(TABLE_W)), 30)     # 29 before GM.6.2.b (`mcp`)
         words = self.words(ROOT)
         self.assertEqual(words, sorted(TABLE_W))
         records = surface.command_compares(ROOT)
@@ -233,7 +235,7 @@ class OnTheTree(_Rows):
         from tests import test_operator_manual_g312a as manual_guard
         items = {SPELLINGS.get(word, word) for word in self.words(ROOT)}
         self.assertEqual(items, manual_guard.dispatched_words())
-        self.assertEqual(len(items), 27)
+        self.assertEqual(len(items), 28)     # 27 before GM.6.2.b (`mcp`)
 
     def test_e3(self):
         """The gate on the tree is green: no problem; the section stands at the top level and holds
@@ -245,7 +247,7 @@ class OnTheTree(_Rows):
         self.assertNotIn("manifest_commands", document["runner"])
         section = document["manifest_commands"]
         self.assertEqual(sorted(section), ["excluded", "excluded_routes"])
-        self.assertEqual(len(set(SECTION_ITEMS)), 10)
+        self.assertEqual(len(set(SECTION_ITEMS)), 11)     # 10 before GM.6.2.b (`mcp`)
         self.assertEqual(sorted(section["excluded"]), sorted(SECTION_ITEMS))
         self.assertEqual({word: sorted(routes) for word, routes in section["excluded_routes"].items()}, SECTION_ROUTES)
         items = {SPELLINGS.get(word, word) for word in words}
@@ -309,7 +311,7 @@ class PlaceAndForm(_Rows):
             f"problems = surface.check_commands(words, document, {EXEMPT!r}, {NEVER_WORDS!r}, {NEVER_ROUTES!r},\n"
             f"                                  {SPELLINGS!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = (len(words) != 29 or problems or 'cli.py' not in files\n"
+            "wrong = (len(words) != 30 or problems or 'cli.py' not in files\n"
             "         or 'mcp_server/surface.py' not in files)\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )

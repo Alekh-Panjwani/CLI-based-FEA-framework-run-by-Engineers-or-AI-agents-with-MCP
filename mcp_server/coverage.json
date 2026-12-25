@@ -533,6 +533,7 @@
       "delete-run": "It can remove a run folder.",
       "delete-study": "It can remove the convergence study folder of a run.",
       "delete-project": "It can remove a whole project folder.",
+      "mcp": "It can start the MCP server.",
       "python -m mcp_server": "It can start the MCP server.",
       "(no word)": "It can start the interactive menu."
     },
@@ -768,6 +769,9 @@
           "--json": {"parsed": ["start-run", "run-status", "stop-run"]},
           "--job": {"parsed": ["run-status", "stop-run"]},
           "--accept-resource-risk": {"parsed": ["start-run"]}
+        },
+        "mcp_command": {
+          "--print-config": {"parsed": ["mcp"]}
         },
         "_project_action": {
           "--geometry": {"handed_on": "The menu can put this word into the word list it starts view.py with."}

@@ -1050,7 +1050,7 @@ class ZEntry(_Rows):
             self.assertEqual(head[part], readers[part], part)
         self.assertEqual(sorted(head["hand_options"]), ["json_takers", "pairs"])
         self.assertEqual(head["status"], TABLE_T)
-        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (69, 9))
+        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (70, 9))     # 69 before GM.6.2.b (cli.mcp_command)
         self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
         self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
                          (14, 70))
