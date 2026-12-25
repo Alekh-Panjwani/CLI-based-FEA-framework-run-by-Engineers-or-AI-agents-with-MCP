@@ -271,7 +271,10 @@ class T7VerdictAndEstimate(ProjectCase):
     def test_length_only_refinement_is_named_and_not_called_adequate(self):
         report = convergence.build_report([_hex_record(10.0, [40, 4, 4], 10.10),
                                            _hex_record(5.0, [80, 4, 4], 10.11)])
-        self.assertIn("DISPLACEMENT HAS CONVERGED", report)
+        self.assertIn("DISPLACEMENT: CONVERGENCE NOT ESTABLISHED. The last refinement moved it by "
+                      "0.10%, within the 2% threshold, but did not refine all three directions.",
+                      report)
+        self.assertNotIn("HAS CONVERGED", report)
         self.assertIn("Refined along the length only (40 -> 80 elements, 4 x 4 across in both): "
                       "convergence is shown along the length only; the cross-section was not refined.",
                       report)
@@ -283,8 +286,47 @@ class T7VerdictAndEstimate(ProjectCase):
         report = convergence.build_report([_hex_record(5.0, [80, 4, 4], 10.10),
                                            _hex_record(2.5, [160, 8, 8], 10.11)])
         self.assertIn("adequate for displacement", report)
+        self.assertIn("DISPLACEMENT HAS CONVERGED. The last refinement moved it by 0.10%,", report)
         self.assertIn("Refined in all three directions (80 x 4 x 4 -> 160 x 8 x 8 elements", report)
         self.assertEqual(report.count(NO_ESTIMATE), 1)
+
+    def test_stress_and_plastic_strain_carry_the_limit_of_the_last_refinement(self):
+        def records(last_divisions, mesher="hex"):
+            out = []
+            for size, divisions, v in ((10.0, [40, 4, 4], 10.00), (5.0, [80, 4, 4], 10.05),
+                                       (2.5, last_divisions, 10.06)):
+                record = dict(_hex_record(size, divisions, v), peak_mises=10 * v, max_peeq=0.01 * v,
+                              peeq_clean=0.01 * v, peeq_clean_status="ok")
+                if mesher == "tet":
+                    del record["mesher_type"], record["divisions"]
+                out.append(record)
+            return out
+
+        length_only = records([160, 4, 4])
+        report = convergence.build_report(length_only)
+        self.assertIn("PEAK STRESS: CONVERGENCE NOT ESTABLISHED, moving 0.10% on the last "
+                      "refinement (not all three directions were refined).", report)
+        self.assertNotIn("HAS CONVERGED", report)
+        verdict = convergence.peeq_clean_assessment(length_only)
+        self.assertEqual(verdict["state"], "provisional")
+        self.assertEqual(verdict["why"], ["the last refinement did not refine all three directions"])
+        self.assertIn("convergence is NOT established (PROVISIONAL): the last refinement did not "
+                      "refine all three directions.", report)
+        self.assertIs(convergence.refined_all_directions(length_only), False)
+
+        all_three = records([160, 8, 8])
+        report = convergence.build_report(all_three)
+        self.assertIn("PEAK STRESS HAS CONVERGED, moving 0.10% on the last refinement.", report)
+        self.assertEqual(convergence.peeq_clean_assessment(all_three)["state"], "converged")
+        self.assertIs(convergence.refined_all_directions(all_three), True)
+
+        tet = records(None, mesher="tet")
+        report = convergence.build_report(tet)
+        self.assertIn("DISPLACEMENT HAS CONVERGED", report)
+        self.assertIn("PEAK STRESS HAS CONVERGED, moving 0.10% on the last refinement.", report)
+        self.assertEqual(convergence.peeq_clean_assessment(tet)["state"], "converged")
+        self.assertIsNone(convergence.refined_all_directions(tet))
+        self.assertIsNone(convergence.refined_all_directions(length_only[:1]))
 
     def test_three_hex_records_give_no_estimate_and_the_same_values_as_tet_do(self):
         hex_records = [_hex_record(s, [int(400 / s), 4, 4], v) for s, v in self.VALUES]
@@ -327,6 +369,10 @@ class T7VerdictAndEstimate(ProjectCase):
         self.assertEqual(section["data"]["stress_extrapolation_null_reason"], "hex_study")
         self.assertIsNone(section["data"]["displacement_extrapolated_mm"])
         self.assertEqual(section["data"]["divisions"], [[40, 4, 4], [80, 4, 4], [100, 4, 4]])
+        # the last refinement (80 -> 100 along the length only): the flag and the headline
+        self.assertIs(section["data"]["refined_all_directions"], False)
+        self.assertIsNot(section["data"]["displacement_converged"], True)
+        self.assertNotEqual(section["narrative"]["headline"], "Displacement has converged")
         self.assertIn("40 x 4 x 4", report_writer._html_convergence(section))
 
 

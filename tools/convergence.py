@@ -171,6 +171,22 @@ def hex_refinement(records: list[dict[str, Any]]) -> dict[str, Any] | None:
                      f"count rose.")}
 
 
+# The reason a plastic verdict of a hex study is "provisional" when the last refinement did
+# not raise all three counts (peeq_clean_assessment).
+HEX_NOT_ALL_DIRECTIONS_WHY = "the last refinement did not refine all three directions"
+
+
+def refined_all_directions(records: list[dict[str, Any]]) -> bool | None:
+    """ONE rule for every verdict of a hex study: True only when the divisions of the last two
+    records show that all three counts rose; False when they do not show it (also when a record
+    has no divisions: not seen is not refined). None for a tet study and for fewer than two
+    records: nothing there is limited by this rule."""
+    if not is_hex_study(records) or len(records) < 2:
+        return None
+    refinement = hex_refinement(records)
+    return bool(refinement and refinement["all_directions"])
+
+
 def _study_manifest_path(project_dir: Path, run_name: str) -> Path:
     return run_layout.study_manifest_file(run_layout.run_root(project_dir, run_name))
 
@@ -1364,6 +1380,10 @@ def peeq_clean_assessment(records: list[dict[str, Any]]) -> dict[str, Any] | Non
         why.append("the series is not monotone")
     if grows:
         why.append("successive changes do not shrink")
+    if refined_all_directions(records) is False:
+        # Hex only: a change inside the threshold for a refinement of fewer than three
+        # directions does not establish convergence (state "provisional").
+        why.append(HEX_NOT_ALL_DIRECTIONS_WHY)
     if last_change > PEEQ_TOLERANCE:
         state = "not_settled"
     elif why:
@@ -1562,14 +1582,14 @@ def build_report(records: list[dict[str, Any]]) -> str:
     ) if records[-2]["max_displacement"] else 0.0
 
     refinement = hex_refinement(records)
-    if final_change <= DISPLACEMENT_TOLERANCE and hex_study and not (
-            refinement and refinement["all_directions"]):
-        # Hex: the sentence that the coarsest mesh is adequate is printed only when the last
-        # refinement raised all three counts.
+    not_all_directions = refined_all_directions(records) is False
+    if final_change <= DISPLACEMENT_TOLERANCE and not_all_directions:
+        # Hex: "converged" and the sentence that the coarsest mesh is adequate are printed only
+        # when the last refinement raised all three counts.
         lines += [
-            f"  DISPLACEMENT HAS CONVERGED. The last refinement moved it by "
-            f"{final_change:.2%},",
-            f"  within the {DISPLACEMENT_TOLERANCE:.0%} threshold.",
+            f"  DISPLACEMENT: CONVERGENCE NOT ESTABLISHED. The last refinement moved it by "
+            f"{final_change:.2%}, within the {DISPLACEMENT_TOLERANCE:.0%} threshold, but did "
+            f"not refine all three directions.",
         ]
     elif final_change <= DISPLACEMENT_TOLERANCE:
         lines += [
@@ -1617,7 +1637,12 @@ def build_report(records: list[dict[str, Any]]) -> str:
         on_boundaries = records[-1].get("peak_on_boundaries")
 
         lines.append("")
-        if stress_change <= STRESS_TOLERANCE:
+        if stress_change <= STRESS_TOLERANCE and not_all_directions:
+            lines.append(
+                f"  PEAK STRESS: CONVERGENCE NOT ESTABLISHED, moving {stress_change:.2%} on the "
+                f"last refinement (not all three directions were refined)."
+            )
+        elif stress_change <= STRESS_TOLERANCE:
             lines.append(
                 f"  PEAK STRESS HAS CONVERGED, moving {stress_change:.2%} on the last "
                 f"refinement."

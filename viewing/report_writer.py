@@ -899,7 +899,7 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     """
     from tools.convergence import (
         DISPLACEMENT_TOLERANCE, HEX_ELEMENT_WORDS, HEX_NO_ESTIMATE_LINE, HEX_NULL_REASON,
-        hex_refinement, is_hex_study)
+        hex_refinement, is_hex_study, refined_all_directions)
 
     manifest_path = run_layout.study_manifest_file(run_dir)
     if not manifest_path.is_file():
@@ -1036,6 +1036,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         data["refinement_note"] = manifest.get("refinement_note") or (
             refinement["note"] if refinement else None)
         data["extrapolation_note"] = HEX_NO_ESTIMATE_LINE
+        # True only when all three counts rose on the last refinement; null with fewer than
+        # two records. `displacement_converged` below is never true while this is false.
+        data["refined_all_directions"] = refined_all_directions(records)
 
     # Plastic studies only (records carry "max_peeq"): the plastic-strain series, copied
     # from the manifest as it is. An elastic study's data and HTML gain nothing.
@@ -1118,13 +1121,19 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         previous = records[-2]["max_displacement"]
         current = records[-1]["max_displacement"]
         final_disp_change = abs((current - previous) / previous) if previous else None
-    displacement_converged = (
+    inside_threshold = (
         final_disp_change is not None and final_disp_change <= DISPLACEMENT_TOLERANCE
     )
+    # Hex: a change inside the threshold is "converged" only when the last refinement raised
+    # all three counts (tools.convergence.refined_all_directions; None for a tet study).
+    not_all_directions = hex_study and refined_all_directions(records) is False
+    displacement_converged = inside_threshold and not not_all_directions
     data["displacement_converged"] = displacement_converged if final_disp_change is not None else None
 
     if displacement_converged:
         headline = "Displacement has converged"
+    elif inside_threshold:
+        headline = "Displacement: convergence not established (not all directions were refined)"
     elif final_disp_change is not None:
         headline = "Displacement has not settled"
     else:
