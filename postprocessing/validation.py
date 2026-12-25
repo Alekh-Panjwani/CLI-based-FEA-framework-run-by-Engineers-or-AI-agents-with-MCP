@@ -1346,12 +1346,17 @@ def _load_control_run_results(
         The control run's parsed results dict (same shape as
         frd_parser.parse_frd's return value, restricted to array entries -
         see frd_parser.save_results), or None if project_dir/control_run_name
-        is not given or the file does not exist or fails to load.
+        is not given or the file does not exist or fails to load, or the marker of a
+        run not completed stands in the control run (run_layout.solve_failed_file: no
+        solve of it has completed since its last start, so a file left there is not
+        its result).
     """
     if project_dir is None or not control_run_name:
         return None
-    npz_path = run_layout.parsed_results_file(
-        run_layout.results_dir(run_layout.run_root(project_dir, control_run_name)))
+    control_results = run_layout.results_dir(run_layout.run_root(project_dir, control_run_name))
+    if run_layout.solve_failed_file(control_results).is_file():
+        return None
+    npz_path = run_layout.parsed_results_file(control_results)
     if not npz_path.is_file():
         return None
     try:

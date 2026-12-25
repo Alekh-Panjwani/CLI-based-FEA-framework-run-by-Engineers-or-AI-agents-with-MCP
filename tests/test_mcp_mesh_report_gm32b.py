@@ -363,7 +363,9 @@ class T5DoorAsAProcess(_Case):
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("the solver ended with exit code 201\n", encoding="utf-8")
         body = self.body(["view", "beam", "r1", "--report", "--json"], "solve_failed", 1)
-        self.assertIn("The last solve for this run failed", body["message"])
+        # G-H.14.2.b1: the door prints the marker's OWN text, then the one fixed line
+        self.assertTrue(body["message"].startswith("the solver ended with exit code 201"), body["message"])
+        self.assertIn("Nothing of this run is shown or converted until a solve completes.", body["message"])
 
     def test_w4_a_result_file_of_another_job_name_is_error_and_names_the_file(self):
         results = run_layout.results_dir(run_layout.run_root(self.project, "r1"))

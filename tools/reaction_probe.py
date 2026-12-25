@@ -201,6 +201,13 @@ def probe(project_dir: Path, run: str, tag: str, about: list[float] | None = Non
 
     results = run_layout.results_dir(run_dir)
     npz_path = run_layout.parsed_results_file(results)
+    # The marker of a run not completed (G-H.14.2.b1): files of an EARLIER solve may still stand
+    # beside it (a deletion that failed, a kill during it). They are never read as this run's.
+    from tagging import run_record   # the one reader of the marker text
+    not_completed = run_record.not_completed_first_line(results)
+    if not_completed is not None:
+        return _refused("no_results", f"Run {run_id} has no results: {not_completed} "
+                        "Solve the run first.", **base)
     if not npz_path.is_file():
         return _refused("no_results", f"Run {run_id} has no results yet ({npz_path} is missing). "
                         "Solve the run first.", **base)

@@ -364,6 +364,11 @@ def mesh_files(run_folder) -> list[Path]:
 # ----------------------------------------------------------------------------- results
 # The functions of this section take the RESULTS folder (results_dir(run_folder)).
 def solve_failed_file(results_folder) -> Path:
+    """The marker of a run NOT COMPLETED (G-H.14.2.b1; the file keeps its name). run.py writes it
+    when a run is started and removes it only where a solve has completed and its results were
+    saved; a solve that fails writes its failure text into it. While it stands no solve has
+    completed since the last start of the run: it failed, was ended, was refused before its
+    solve, or is still running."""
     return _result(results_folder, "solve_failed")
 
 

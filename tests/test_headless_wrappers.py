@@ -291,7 +291,9 @@ class RunRejectsBadSymmetryPlaneTests(unittest.TestCase):
                 run_module.run(project, "r1", export_vtu=False, quiet=True)
             self.assertIn("SYMMETRY_PLANE 'xy'", str(ctx.exception))
             self.assertIn("Nothing was meshed or solved", str(ctx.exception))
-            self.assertFalse((run_layout.solve_failed_file(run_layout.results_dir(run_layout.run_root(project, "r1")))).exists())
+            # G-H.14.2.b1: a start refused before the solve now LEAVES the marker of a run not completed
+            marker = run_layout.solve_failed_file(run_layout.results_dir(run_layout.run_root(project, "r1")))
+            self.assertTrue(marker.read_text(encoding="utf-8").startswith("RUN NOT COMPLETED: this run was started at "))
 
 
 class MeshCommandTests(unittest.TestCase):

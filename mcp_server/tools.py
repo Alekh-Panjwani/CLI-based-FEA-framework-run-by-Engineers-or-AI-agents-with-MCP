@@ -80,11 +80,18 @@ _RUN_WORD = (
     " A run is named by its exact name; the form \"<run>/<study child>\" passes the name check when "
     "that study child exists under the run.")
 
+# What the marks 'solved' and 'report' say since G-H.14.2.b1, said once for the two tools that give marks.
+_COMPLETED_WORD = (
+    " 'solved' and 'report' say that a solve COMPLETED: the result file (for 'report' the saved "
+    "report) is there AND the marker of a run not completed does not stand. They are absent after "
+    "a solve that failed, was ended or was refused before its solve, and while a run is still "
+    "solving. A run start removes the result and report files of the earlier solve.")
+
 DESCRIPTIONS = {
     "list_projects": (
         "List every project of the workspace with its runs (command `fea list --json`). No argument. "
         "data.projects = [{name, has_geometry, has_manifest, runs: [{name, marks}]}]; marks are the "
-        "words 'meshed', 'solved', 'summary', 'report' ([] = not run). An empty workspace is status "
+        "words 'meshed', 'solved', 'summary', 'report' ([] = not run)." + _COMPLETED_WORD + " An empty workspace is status "
         "'error' with data.status 'no_projects'." + _ENVELOPE),
     "list_geometry": (
         "List the faces (and, with list_edges true, the edges) of a project's STEP geometry (command "
@@ -134,7 +141,7 @@ DESCRIPTIONS = {
         "mesh_before_build, mesh_error}]}. name, has_geometry, has_manifest and each run's name and "
         "marks are built by the code that builds the project's entry of list_projects. marks are "
         "the words 'meshed', 'solved', 'summary', 'report', each a test that a file exists: 'meshed' "
-        "is also true for a mesh whose mesh_state is STOPPED or STALE. mesh_state is NO_STATE, "
+        "is also true for a mesh whose mesh_state is STOPPED or STALE." + _COMPLETED_WORD + " mesh_state is NO_STATE, "
         "FILE_MISSING, STALE, CANNOT_CHECK, CURRENT or STOPPED, or null. Status 'ok' does NOT mean "
         "that the mesh state of every run was established: a run whose state check raised has "
         "mesh_state null and the error text in mesh_error. With mesh_state STOPPED and "
@@ -299,7 +306,9 @@ DESCRIPTIONS = {
         "data.report_path is the HTML file, data.report_data_path its data file, data.images the "
         "pictures, data.fields the keys rendered, data.increment the increment rendered. Under "
         "status 'error', data.status says why: 'no_results' (the run holds no results), "
-        "'solve_failed' (the last solve of the run failed; nothing is rendered), "
+        "'solve_failed' (the marker of a run not completed stands: no solve has completed since "
+        "the last start of this run (it failed, was ended, was refused before its solve, or is "
+        "still running); nothing is rendered), "
         "'unknown_project', 'unknown_run', 'error' (everything else the command words itself: an "
         "unknown field key, which data.message names with the keys that exist; an increment the "
         "run does not hold; a result file under another job name; an old run layout), all exit "

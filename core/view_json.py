@@ -38,8 +38,10 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
         status            "ok"               the report was written (exit code 0)
                           "no_results"       the run holds no results: no results folder, or no
                                              result file of this run and none of another job name (1)
-                          "solve_failed"     the marker of a failed solve stands in the results
-                                             folder; nothing was rendered (1)
+                          "solve_failed"     the marker of a run not completed stands: no solve has
+                                             completed since the last start of this run (it failed,
+                                             was ended, was refused before its solve, or is still
+                                             running); nothing is rendered (1)
                           "unknown_project"  no project word, a word that is no project, or a
                                              project folder that does not exist (1)
                           "unknown_run"      the project has no complete run of that name (1)

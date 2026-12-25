@@ -82,7 +82,8 @@ class VtuRecoveryTests(unittest.TestCase):
             path, text = self._call()
         conv.assert_not_called()
         self.assertIsNone(path)
-        self.assertIn("last solve for this run failed", text)
+        # G-H.14.2.b1: the menu prints the marker's OWN text, then the one fixed line
+        self.assertIn("boom\n  Nothing of this run is shown or converted until a solve completes.", text)
         self.assertEqual(list(run_layout.raw_of_results(self.results).glob("*.vtu")), [])
 
     def test_conversion_error_is_plain_message(self):

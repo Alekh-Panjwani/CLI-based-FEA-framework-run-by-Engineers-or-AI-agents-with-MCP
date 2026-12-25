@@ -20,6 +20,9 @@ def _make_run(project: Path, ref: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     if "/" in ref:
         run_layout.config_file(folder).write_text("# stub\n", encoding="utf-8")
+    # G-H.14.2.b1: run.run refuses a run without its tag manifest BEFORE anything of it is changed
+    # (it used to refuse it inside _run_core, which this test replaces), so the stub run has one.
+    run_layout.ensure_parent(run_layout.manifest_file(folder)).write_text("{}\n", encoding="utf-8")
     return folder
 
 

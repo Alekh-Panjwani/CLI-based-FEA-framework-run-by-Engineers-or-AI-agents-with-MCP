@@ -513,8 +513,9 @@ def has_summary(project: str, run: str) -> bool:
 
 
 def has_report(project: str, run: str) -> bool:
-    """Whether the run has a saved HTML report (report_<run>.html)."""
-    return run_layout.report_file(run_dir_of(project, run), run).is_file()
+    """Whether the run has a saved HTML report (report_<run>.html) AND the marker of a run not
+    completed does not stand (the one rule: run_record.run_has_report)."""
+    return run_record.run_has_report(run_dir_of(project, run), run)
 
 
 def run_marks(project: str, run: str) -> list[str]:
@@ -684,8 +685,11 @@ def status_json(words: list[str]) -> tuple[dict, int]:
                    run_marks gives, each a test that a file exists, no file is opened:
                    "meshed" = the run's mesh file (mesh/mesh.msh) is a file, also when that mesh is
                    STOPPED, STALE or was never checked; "solved" = at least one results/raw/*.frd
-                   exists, also after a solve that failed; "summary" = the run's run_summary.txt is a
-                   file; "report" = the run's saved HTML report is a file.
+                   exists AND the marker of a run not completed (results/SOLVE_FAILED.txt) does not
+                   stand: a solve that completed, not one that failed, was ended, was refused
+                   before its solve, or is still running; "summary" = the run's run_summary.txt is a
+                   file; "report" = the run's saved HTML report is a file AND that marker does not
+                   stand.
             and on each run five more keys, from ONE call of mesh_status(project, run), passed on
             unchanged (no word is mapped or reworded):
             mesh_state         "NO_STATE" (no mesh record) | "FILE_MISSING" (a record that names a
@@ -966,6 +970,11 @@ def open_saved_report(project: str, run: str, opener=None) -> Path | None:
     it. Returns the report path, or None (with a message) when there is none.
     `opener` replaces webbrowser.open (used by the tests)."""
     path = run_layout.report_file(run_dir_of(project, run), run)
+    # The marker of a run not completed is read FIRST (G-H.14.2.b1): nothing is opened.
+    not_completed = run_record.not_completed_text(run_layout.results_dir(run_dir_of(project, run)))
+    if not_completed is not None:
+        print("\n  " + not_completed.replace("\n", "\n  ") + "\n")
+        return None
     if not path.is_file():
         print(f"\n  {project}/{run} has no saved report. Use 'Generate report' first.\n")
         return None
@@ -2711,17 +2720,15 @@ def _ensure_vtu(project: str, run: str) -> Path | None:
     jobname = run_layout.jobname(PROJECTS_DIR / project, run)
     manual = f"python view.py {_shown(project_path(project))} {run} --export-vtu"
 
+    # The marker of a run not completed is read FIRST, before a .vtu that stands (G-H.14.2.b1):
+    # its own text, then the one fixed line.
+    not_completed = run_record.not_completed_text(results_dir)
+    if not_completed is not None:
+        print("\n  " + not_completed.replace("\n", "\n  "))
+        return None
+
     if vtu_export.list_increments(results_dir, jobname):
         return vtu_export.find_vtu(results_dir, jobname=jobname)
-
-    marker = run_layout.solve_failed_file(results_dir)
-    if marker.is_file():
-        print(
-            f"\n  The last solve for this run failed. The results folder holds "
-            f"only partial output and nothing here is displayed or converted.\n"
-            f"  See {marker} for the error, and re-run the analysis."
-        )
-        return None
 
     frd_path = run_layout.frd_file(results_dir, jobname)
     if not frd_path.is_file():
@@ -3970,11 +3977,7 @@ def delete_run_menu(project: str) -> None:
 
     options = []
     for run in runs:
-        marks = []
-        if has_mesh(project, run):
-            marks.append("meshed")
-        if has_results(project, run):
-            marks.append("solved")
+        marks = run_marks(project, run)          # the same marks as `fea list` (one rule)
         options.append((run, f"{run}" + (f"   ({', '.join(marks)})" if marks else "")))
 
     chosen = choose("Which run should be deleted?", options)

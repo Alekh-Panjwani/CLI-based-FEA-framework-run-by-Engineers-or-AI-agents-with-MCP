@@ -132,9 +132,51 @@ def replicate_manifest(source_run_dir: Path, target_run_dir: Path) -> Path:
 
 
 def run_has_results(run_dir: Path) -> bool:
-    """True when the run holds a solver result file (results/raw/*.frd), the same test the menu
-    uses to mark a run as solved."""
-    return any(run_layout.frd_files(run_layout.results_dir(run_dir)))
+    """The ONE rule of the mark "solved" (G-H.14.2.b1): the run holds a solver result file
+    (results/raw/*.frd) AND the marker of a run not completed does not stand
+    (run_layout.solve_failed_file). So: a solve that completed; not one that failed, was ended, was
+    refused before its solve, or is still running. No file is opened; a partial result file with
+    no marker still counts. The menus, `fea list`, `fea status`, delete-run and the tag-edit
+    refusal all ask here."""
+    results = run_layout.results_dir(run_dir)
+    return any(run_layout.frd_files(results)) and not run_layout.solve_failed_file(results).is_file()
+
+
+def run_has_report(run_dir: Path, ref: str | None = None) -> bool:
+    """The ONE rule of the mark "report": the run's saved HTML report is a file AND the marker of a
+    run not completed does not stand (see run_has_results)."""
+    run_dir = Path(run_dir)
+    return (run_layout.report_file(run_dir, ref).is_file()
+            and not run_layout.solve_failed_file(run_layout.results_dir(run_dir)).is_file())
+
+
+RUN_NOT_COMPLETED_PREFIX = "RUN NOT COMPLETED:"
+"""The first words of the marker's first line as a run start writes it (run.py)."""
+
+NOT_SHOWN_LINE = ("Nothing of this run is shown or converted until a solve completes. If the run is "
+                  "still solving, wait for it; otherwise run the analysis again.")
+"""The ONE fixed line every door prints after the marker's own text."""
+
+
+def not_completed_text(results_folder) -> str | None:
+    """None when the marker of a run not completed (run_layout.solve_failed_file) does not stand.
+    Else the marker's own text (stripped; a marker that cannot be read or is empty gives its path
+    in its place) and NOT_SHOWN_LINE, as the doors print it (`fea view`, `fea open-report`, the
+    menu's View results)."""
+    marker = run_layout.solve_failed_file(results_folder)
+    if not marker.is_file():
+        return None
+    try:
+        text = marker.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        text = ""
+    return (text or f"The marker of a run not completed stands: {marker}") + "\n" + NOT_SHOWN_LINE
+
+
+def not_completed_first_line(results_folder) -> str | None:
+    """The first line of not_completed_text, or None when the marker does not stand."""
+    text = not_completed_text(results_folder)
+    return None if text is None else text.splitlines()[0]
 
 
 def refuse_tag_edit_if_results(run_dir: Path) -> None:

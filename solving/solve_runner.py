@@ -821,7 +821,8 @@ def _follow_solver(
 
 def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM_THREADS,
          verbose: bool = False, quiet: bool = False,
-         time_limit_s: float | None = None, memory_limit_bytes: int | None = None) -> Path:
+         time_limit_s: float | None = None, memory_limit_bytes: int | None = None,
+         previous_elapsed_s: float | None = None) -> Path:
     """
     Write the CalculiX input file and run the solver.
 
@@ -847,6 +848,10 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             _run_with_elapsed_indicator()'s own docstring. Does not affect
             logging verbosity (that is `verbose`, above) - this only
             changes the live progress line's own display.
+        previous_elapsed_s: this run's own earlier solve time in seconds, handed in by run.py,
+            which reads it from the earlier solver log BEFORE a run start removes that log
+            (G-H.14.2.b1). A positive value is used as the reference of the progress line in
+            place of the read of the solver log here; None (the default) reads the log as before.
 
     Returns:
         Path to the produced .frd result file.
@@ -882,7 +887,11 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     # Read this same run's own previous solve time BEFORE the write below
     # overwrites the same log path - reading after would read back the
     # current solve's own not-yet-known duration instead of the previous one.
-    reference_seconds = _read_previous_elapsed(solver_log)
+    # A time handed in by the caller wins: run.py removes the earlier log at the run start.
+    if previous_elapsed_s is not None and previous_elapsed_s > 0:
+        reference_seconds = float(previous_elapsed_s)
+    else:
+        reference_seconds = _read_previous_elapsed(solver_log)
 
     log.info(
         "Running CalculiX: %d assembly thread(s), %d equation-solver thread(s)",

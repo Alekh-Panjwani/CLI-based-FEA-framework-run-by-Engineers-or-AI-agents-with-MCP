@@ -32,6 +32,7 @@ Usage
 """
 
 import argparse
+import datetime
 import json
 import logging
 import os
@@ -188,11 +189,17 @@ def run(
 ) -> int:
     """Run one analysis end to end; run_summary.txt is REMOVED at the start and written at the end.
 
-    At the start (the run exists; before the stop record is removed and before anything else of
-    the run) the run_summary.txt of an earlier run is removed (_clear_earlier_summary): a run that
-    is killed, or whose summary write fails, can then leave no earlier summary that reads as its
-    own. A removal that fails is a PipelineError that names the file, raised before anything of
-    the run was changed (the earlier file and the stop record stay as they were).
+    The start step has ONE order (G-H.14.2.b1), before anything else of the run: (0) a run of the
+    old layout and a run without its manifest are refused with NOTHING changed, the earlier summary
+    included (read only; no summary is written for them); (1) the run_summary.txt of an earlier run
+    is removed (_clear_earlier_summary): a run that is killed, or whose summary write fails, can
+    then leave no earlier summary that reads as its own. A removal that fails is a PipelineError
+    that names the file, raised before anything of the run was changed (the earlier file and the
+    stop record stay as they were); (2) the marker of a run not completed is written
+    (_write_not_completed_marker); (3) the stop record is removed; (4) every file the earlier
+    solve left under results/ and report/ is removed (_remove_earlier_solve), after the run's own
+    earlier solve time was read for the progress line. The marker is removed only in _run_core,
+    after the results of a completed solve were saved.
     At the end the summary is written on a pass (exit 0), an untrusted result
     (2), a resource stop (3) or an error (1). The exception, if any, is re-raised
     after the write was tried. accept_resource_risk: the resource stops the user
@@ -222,8 +229,13 @@ def run(
     rec.update({"project": project_dir.name, "run": run_name, "_collector": collector,
                 "_accepted": tuple(accept_resource_risk), "_run_folder": str(run_dir)})
     stop_file = run_layout.resource_stop_file(run_dir)
-    _clear_earlier_summary(run_dir)                         # first: refused here, nothing of the run is changed
-    stop_file.unlink(missing_ok=True)                       # a stale stop record must never be read
+    # The start step has ONE order (G-H.14.2.b1; docstring of _start_run).
+    run_layout.require_current_layout(run_dir)              # (0) read only: a run that can never be
+    run_layout.require_manifest(run_dir)                    #     started is refused, NOTHING changed
+    _clear_earlier_summary(run_dir)                         # (1) refused here, nothing of the run is changed
+    _write_not_completed_marker(run_dir)                    # (2) from here no door shows results
+    stop_file.unlink(missing_ok=True)                       # (3) a stale stop record must never be read
+    _remove_earlier_solve(project_dir, run_name, rec)       # (4) nothing of the earlier solve is left
     logging.getLogger().addHandler(collector)
     try:
         try:
@@ -296,6 +308,107 @@ def _clear_earlier_summary(run_dir: Path) -> None:
             f"the file, then run again.") from exc
 
 
+REMOVED_LINE = ("{count} file{s} of the earlier solve {were} removed; to keep results, copy the run "
+                "and solve the copy")
+
+
+def _write_not_completed_marker(run_dir: Path) -> None:
+    """Step (2) of a run start: write the marker of a run NOT COMPLETED (G-H.14.2.b1).
+
+    The marker (run_layout.solve_failed_file; the file keeps its name) is written BEFORE anything
+    of the earlier solve is deleted, so a run that is killed at any later moment, or is refused
+    before its solve, leaves it standing; while it stands the marks "solved" and "report" are off
+    and `fea view`, `fea open-report`, the menu's View results and `fea reaction` refuse. It is
+    removed at ONE place: _run_core, after the results of a completed solve were saved. A start
+    that cannot write it is a PipelineError: the earlier summary was removed (step 1), nothing
+    else of the run was changed.
+    """
+    results_dir = run_layout.results_dir(run_dir)
+    marker = run_layout.solve_failed_file(results_dir)
+    started = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    from tagging import run_record
+    text = (f"{run_record.RUN_NOT_COMPLETED_PREFIX} this run was started at {started} and has not "
+            f"completed a solve since.\n"
+            f"Result and report files of an earlier solve, if any, are removed at that start.\n")
+    try:
+        results_dir.mkdir(parents=True, exist_ok=True)
+        marker.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise PipelineError(
+            f"The marker of a run not completed could not be written, so this run was not started: "
+            f"{marker} ({type(exc).__name__}: {exc}). The run_summary.txt of the earlier run was "
+            f"removed; nothing else of the run was changed. Make the results folder writable, "
+            f"then run again.") from exc
+
+
+def _remove_earlier_solve(project_dir: Path, run_name: str, rec: dict) -> None:
+    """Step (4) of a run start: delete every file the earlier solve left (G-H.14.2.b1).
+
+    Deleted: every file under the run's results folder and under its report folder
+    (_earlier_solve_files: the solver's input and output, the parsed results, the result
+    texts, the VTU files, the logs, the report page with its data and pictures). NOT touched: the
+    marker, view_settings.json, mesh/, setup/, studies/, run_config.py. Folders stay.
+    BEFORE the deletion the run's own earlier solve time is read from its solver log
+    (solve_runner._read_previous_elapsed) into rec["_previous_solve_seconds"]: the solve's progress
+    line keeps "(est., based on Ns last time)". rec["_removed_files"] holds the count (the run's own
+    pipeline log is removed and not counted: every start writes it anew); when it is not 0
+    _run_core says it where the progress lines go and in the pipeline log.
+    The deletion goes on past a file it cannot delete and then refuses the start with ONE
+    PipelineError that names every file left; the marker stands, so no door shows what is left.
+    """
+    run_dir = run_layout.run_root(project_dir, run_name)
+    results_dir = run_layout.results_dir(run_dir)
+    try:
+        from solving import solve_runner
+        rec["_previous_solve_seconds"] = solve_runner._read_previous_elapsed(
+            run_layout.solver_log_file(results_dir, run_layout.jobname(project_dir, run_name)))
+    except Exception:  # noqa: BLE001 - a display figure never stops a start
+        rec["_previous_solve_seconds"] = None
+    # The run's own pipeline log is removed like every other file, but it is NOT counted: every start
+    # writes it anew (as before this leaf), also a start that was refused before any solve, so a
+    # run that never solved would otherwise be told that "1 file of the earlier solve" was removed.
+    own_log = run_layout.pipeline_log_file(run_dir, run_name)
+    removed, left = 0, []
+    for path in _earlier_solve_files(run_dir):
+        try:
+            # WINDOWS-UNTESTED [W-GH142B1-1]: unlink of a file another program holds open (ParaView, a browser) or of a read-only file is refused on Windows and allowed on POSIX, where the folder's rights decide | RISK: MEDIUM | VERIFY: on Windows start a solved run again while its .vtu is open in ParaView: the start is refused with the line below naming that file, the marker stands, and `fea list` shows the run without "solved"
+            path.unlink()
+            removed += 0 if path == own_log else 1
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            left.append(f"{path} ({type(exc).__name__})")
+    rec["_removed_files"] = removed
+    if left:
+        raise PipelineError(
+            f"This run was not started: {len(left)} file{'s' if len(left) != 1 else ''} of the earlier "
+            f"solve could not be removed: {'; '.join(left)}. {removed} other file"
+            f"{'s were' if removed != 1 else ' was'} removed and the run_summary.txt of the earlier run "
+            f"too. The marker of a run not completed stands, so nothing of this run is shown as "
+            f"results. Remove or release the file{'s' if len(left) != 1 else ''} named, then run again.")
+
+
+def _earlier_solve_files(run_dir: Path) -> list[Path]:
+    """Every file a run start removes: all files under the results folder and under the report
+    folder, at any depth, but the marker (run_layout.solve_failed_file) and the user's saved view
+    (run_layout.view_settings_file: stale by its own hash rule, never deleted silently). Folders
+    are not listed. Not under these two folders, so never listed: mesh/, setup/, studies/,
+    run_config.py."""
+    results = run_layout.results_dir(run_dir)
+    keep = {run_layout.solve_failed_file(results), run_layout.view_settings_file(run_dir)}
+    found: list[Path] = []
+    for folder in (results, run_layout.report_dir(run_dir)):
+        if folder.is_dir():
+            found += [p for p in sorted(folder.rglob("*"))
+                      if p not in keep and (p.is_symlink() or not p.is_dir())]
+    return found
+
+
+def removed_line(count: int) -> str:
+    """The one line a run start says about the files it removed (count >= 1)."""
+    return REMOVED_LINE.format(count=count, s="" if count == 1 else "s", were="was" if count == 1 else "were")
+
+
 def _write_report(project_dir: Path, run_name: str) -> None:
     """The menu's report (view.py --report, default fields) with no browser."""
     import view
@@ -348,12 +461,12 @@ def _run_core(
     results_dir = run_layout.results_dir(run_dir)
     run_layout.raw_dir(run_dir).mkdir(parents=True, exist_ok=True)
 
-    # A failed solve must be unmistakable from outside this process (e.g. to
-    # view.py, run later and separately) - not just absent from a clean exit
-    # code nobody checked. Cleared at the start of every run so a SUCCESSFUL
-    # re-run of a previously-failed one removes the stale marker.
+    # The marker of a run not completed (G-H.14.2.b1). run() wrote it at the start of this run; it
+    # is NOT removed here. A solve that fails writes its failure text into it (below); it is
+    # removed at ONE place, after the results of a completed solve were saved (below), so a run
+    # that is refused before its solve, is ended or is still solving is unmistakable from outside
+    # this process (view.py, the marks, the reaction probe).
     solve_failed_marker = run_layout.solve_failed_file(results_dir)
-    solve_failed_marker.unlink(missing_ok=True)
 
     import logging as _logging
     pipeline_log = run_layout.pipeline_log_file(run_dir, run_name)
@@ -370,6 +483,10 @@ def _run_core(
     log.stage("FEA PIPELINE - %s / %s", project_dir.name, run_name)
     log.stage("Unit system: %s", cfg.UNIT_SYSTEM)
     log.stage("=" * 70)
+    if rec.get("_removed_files"):
+        # where the progress lines go (stdout; stderr under --json) and, by log.stage, the pipeline log
+        log.stage(removed_line(rec["_removed_files"]))
+        print(f"  {removed_line(rec['_removed_files'])}")      # also when quiet: files were deleted
 
     run_config = load_config_module(run_layout.config_file(run_dir), "run_config")
 
@@ -579,10 +696,15 @@ def _run_core(
         }
 
         try:
+            # the run's own earlier solve time, read by run() before the earlier solver log was
+            # removed; handed on only when there is one (a call without it behaves as before)
+            earlier = ({"previous_elapsed_s": rec["_previous_solve_seconds"]}
+                       if rec.get("_previous_solve_seconds") else {})
             frd_path = solve_runner.solve(
                 model, results_dir, jobname, verbose=verbose, quiet=quiet,
                 time_limit_s=preflight.time_limit_s,
                 memory_limit_bytes=preflight.budget_bytes,
+                **earlier,
             )
         except PipelineError as exc:
             solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
@@ -601,6 +723,7 @@ def _run_core(
     frd_parser.save_results(parsed, results_dir, material=material,
                              clean_stress_text=clean_stress_text,
                              clean_result=clean_result)
+    solve_failed_marker.unlink(missing_ok=True)   # the ONE place: a solve completed, its results are saved
 
     # Nonlinear solve report: nlgeom runs and plastic runs ONLY (both are
     # solved incrementally). A linear run's summary.txt and console output

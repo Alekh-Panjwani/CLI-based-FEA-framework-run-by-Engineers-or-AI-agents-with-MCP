@@ -318,13 +318,12 @@ def main(argv: list[str] | None = None, outcome: dict | None = None) -> int:
     if not results_dir.is_dir():
         raise NoResults(f"No results directory at {results_dir}. Run the analysis first.")
 
-    solve_failed_marker = run_layout.solve_failed_file(results_dir)
-    if solve_failed_marker.is_file():
-        raise SolveFailed(
-            f"The last solve for this run failed. The results folder holds only "
-            f"partial output and nothing here is displayed or converted.\n"
-            f"See {solve_failed_marker} for the error, and re-run the analysis."
-        )
+    # The marker of a run not completed is read FIRST (G-H.14.2.b1): its own text, then the one
+    # fixed line. Nothing is shown, converted or written while it stands.
+    from tagging import run_record
+    not_completed = run_record.not_completed_text(results_dir)
+    if not_completed is not None:
+        raise SolveFailed(not_completed)
 
     jobname = run_layout.jobname(project_dir, args.run_name) if args.run_name else None
 
