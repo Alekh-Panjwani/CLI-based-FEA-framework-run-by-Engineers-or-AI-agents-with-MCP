@@ -106,10 +106,13 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
           ambiguous_run), put NO human text on stderr: their text is in message only. With --json
           the line `$ python run.py ...` that the human command prints first is not printed at all.
         - Read the summary of THIS command only at the body's summary_path. When summary_path is
-          null, a run_summary.txt on disk in the run folder is not this command's: it can be the
-          record of an earlier run and still say "COMPLETED - result trusted" (also after a body
-          from the net, for example when run.py was killed). `fea summary <project> <run> --json`
-          returns the file on disk, whichever command wrote it.
+          null, a run_summary.txt on disk in the run folder is not this command's. run.run removes
+          the earlier file when it starts a run, so after a run that was started and then killed,
+          or whose summary write failed before the file was opened, the folder holds none. An
+          earlier file can still be there, and still say "COMPLETED - result trusted", when the
+          command ended before that point (for example an unknown run, a usage error, a run.py
+          killed before it) or when the removal itself was refused (the message names the file).
+          `fea summary <project> <run> --json` returns the file on disk, whichever command wrote it.
 
     Raises ValueError for anything outside the schema: an unknown status word, an exit code that does
     not belong to the status, a message with ok or none without it, an extra key with the wrong status

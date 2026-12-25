@@ -186,11 +186,16 @@ def run(
     accept_resource_risk: tuple = (),
     record: dict | None = None,
 ) -> int:
-    """Run one analysis end to end and ALWAYS leave run_summary.txt in the run folder.
+    """Run one analysis end to end; run_summary.txt is REMOVED at the start and written at the end.
 
-    The summary is written whatever happens: a pass (exit 0), an untrusted result
+    At the start (the run exists; before the stop record is removed and before anything else of
+    the run) the run_summary.txt of an earlier run is removed (_clear_earlier_summary): a run that
+    is killed, or whose summary write fails, can then leave no earlier summary that reads as its
+    own. A removal that fails is a PipelineError that names the file, raised before anything of
+    the run was changed (the earlier file and the stop record stay as they were).
+    At the end the summary is written on a pass (exit 0), an untrusted result
     (2), a resource stop (3) or an error (1). The exception, if any, is re-raised
-    after the file is written. accept_resource_risk: the resource stops the user
+    after the write was tried. accept_resource_risk: the resource stops the user
     knowingly accepted for THIS run only (core.resource_policy.OVERRIDABLE_REASONS);
     never persisted, recorded in the summary. With report=True the HTML report is then written by
     the same code the menu uses (view.py --report) WITHOUT opening a browser; a
@@ -203,7 +208,7 @@ def run(
     are set only by this call:
     "_run_folder" (the run was started: the run exists and its record was created) and
     "_summary_path" (set only AFTER the summary write returned; absent when the write failed or was
-    skipped, whatever file an earlier run left on disk).
+    skipped, and absent when the start was refused because the earlier summary could not be removed).
     """
     rec: dict = {} if record is None else record
     rec.clear()                    # first: a caller that reuses one dict never keeps an earlier call's facts
@@ -217,6 +222,7 @@ def run(
     rec.update({"project": project_dir.name, "run": run_name, "_collector": collector,
                 "_accepted": tuple(accept_resource_risk), "_run_folder": str(run_dir)})
     stop_file = run_layout.resource_stop_file(run_dir)
+    _clear_earlier_summary(run_dir)                         # first: refused here, nothing of the run is changed
     stop_file.unlink(missing_ok=True)                       # a stale stop record must never be read
     logging.getLogger().addHandler(collector)
     try:
@@ -266,6 +272,28 @@ def run(
                 rec["_summary_path"] = str(written)      # the mark: only after the write returned
         except Exception as exc:  # noqa: BLE001 - never mask the run's own outcome
             print(f"  (run_summary.txt could not be written: {exc})", file=sys.stderr)
+
+
+def _clear_earlier_summary(run_dir: Path) -> None:
+    """Remove the run_summary.txt an earlier run left in run_dir (G-H.14.2.a); no file is no fault.
+
+    The summary is written at the END of a run. Without this step a run that is started again and
+    then killed, or whose summary write fails, leaves the EARLIER text on disk, and `fea summary`,
+    its --json form and the mark "summary" show it as this run's. A removal that fails is a
+    PipelineError that names the file: a run never goes on beside a summary it could not clear.
+    """
+    summary = run_layout.summary_file(run_dir)
+    try:
+        # WINDOWS-UNTESTED [W-GH142A-1]: unlink removes a read-only file and a file another program
+        # holds open (POSIX: the folder's rights decide) | RISK: MEDIUM | VERIFY: on Windows a
+        # read-only or open run_summary.txt gives the PipelineError below, and the run is not started
+        summary.unlink(missing_ok=True)
+    except OSError as exc:
+        raise PipelineError(
+            f"The run_summary.txt of an earlier run could not be removed, so this run was not "
+            f"started: {summary} ({type(exc).__name__}: {exc}). Nothing of the run was changed. "
+            f"That file is the record of the EARLIER run, not of this command. Remove or release "
+            f"the file, then run again.") from exc
 
 
 def _write_report(project_dir: Path, run_name: str) -> None:

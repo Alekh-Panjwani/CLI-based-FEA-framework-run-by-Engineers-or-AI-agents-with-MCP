@@ -470,8 +470,15 @@ def run_dir_of(project: str, run: str) -> Path:
     return run_layout.run_root(PROJECTS_DIR / project, run)
 
 
+# What `fea summary` and its --json form say of a run that has no run_summary.txt (G-H.14.2.a). It
+# states the rule only: the code cannot see WHY the file is absent (never run, killed, write failed).
+NO_SUMMARY_TEXT = ("has no run_summary.txt (the file is removed when a run is started and written "
+                   "when that run ends).")
+
+
 def has_summary(project: str, run: str) -> bool:
-    """Whether the run has a run_summary.txt (written by run.py at the end of every run)."""
+    """Whether the run has a run_summary.txt (run.py removes it when it starts a run and writes it
+    when that run ends)."""
     return run_layout.summary_file(run_dir_of(project, run)).is_file()
 
 
@@ -499,8 +506,7 @@ def show_run_summary(project: str, run: str) -> bool:
     Non-interactive: the menu entry "Run Summary" calls exactly this."""
     path = run_layout.summary_file(run_dir_of(project, run))
     if not path.is_file():
-        print(f"\n  {project}/{run} has no run_summary.txt (it is written at the end of "
-              f"every run made with this version).\n")
+        print(f"\n  {project}/{run} {NO_SUMMARY_TEXT}\n")
         return False
     print()
     print(path.read_text(encoding="utf-8").rstrip())
@@ -915,8 +921,7 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
     fields = {"project": project, "run": run, "summary_path": str(path), "summary_text": None}
     if not path.is_file():
         return _json_refusal("summary", "no_summary", 1,
-                             f"{project}/{run} has no run_summary.txt (it is written at the end of "
-                             f"every run made with this version).", **fields)
+                             f"{project}/{run} {NO_SUMMARY_TEXT}", **fields)
     try:
         text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:

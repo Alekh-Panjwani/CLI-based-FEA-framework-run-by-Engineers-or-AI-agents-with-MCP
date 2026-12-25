@@ -82,7 +82,7 @@
   "summary_no_summary": {
     "code": 1,
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stdout_sha256": "e02a6b947067d91221d93f55b1da97b5b408e387815c3534fe4d1a6545fe547c"
+    "stdout_sha256": "a676f03ca63c742c7e6115a0fe137f233bbc91481ff47aa532ea1ba5d0e4fe6d"
   },
   "summary_ok": {
     "code": 0,

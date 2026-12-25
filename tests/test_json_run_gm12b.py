@@ -548,16 +548,19 @@ class RunRecordTests(unittest.TestCase):
         assert_trusted_summary(self.summary)
         old = self.summary.read_bytes()
         # Then its configuration is changed so that the next command ends in an error of its own (a
-        # pre-solve refusal), and the summary of THAT command cannot be written.
+        # pre-solve refusal), and the summary of THAT command cannot be written. G-H.14.2.a CHANGED
+        # THIS ON PURPOSE: the earlier summary used to stay on disk (bytes equal); run.run now removes
+        # it when the run starts, so a failed write leaves NO summary.
         run_layout.config_file(self.run_dir).write_text(PRESOLVE_TEXT, encoding="utf-8")
         with mock.patch.object(run_summary, "write_run_summary", side_effect=OSError("disk full")):
             body, err = self.body(self.argv())
         self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
-        self.assertIsNone(body["summary_path"])                      # the old file is on disk all the same
+        self.assertIsNone(body["summary_path"])                      # no summary of this command
         self.assertEqual(body["run_folder"], str(self.run_dir))
         self.assertIn(ERROR_BLOCK + body["message"] + "\n\n", err)   # the message is this run's own error text
         self.assertEqual(body["check_id"], "SYMMETRY_PLANE_INVALID")
-        self.assertEqual(self.summary.read_bytes(), old)             # still the trusted summary of the earlier run
+        self.assertTrue(old)                                         # there WAS a trusted summary before
+        self.assertFalse(self.summary.exists())                      # and it is gone: removed at the start
         self.assertIn("run_summary.txt could not be written: disk full", err)
 
     def test_unknown_run_is_decided_by_the_existence_test_not_by_the_message(self):
@@ -822,26 +825,27 @@ class RealProcessTests(unittest.TestCase):
         self.assertEqual(bodies[0], bodies[2])
         self.assertEqual((bodies[0]["status"], bodies[0]["run"]), ("error", "nomesh"))
 
-    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0,
-                     "needs a user for whom a read-only file refuses a write")
-    def test_u12_a_failed_summary_write_leaves_the_old_file_and_reports_no_path(self):
-        # The run was REALLY solved once: its real summary (trusted, exit code 0) is on disk. Then its
-        # configuration is changed so that the next command ends in an error of its own (a pre-solve
-        # refusal), and the summary of THAT command cannot be written (the file is read-only).
+    @unittest.skipIf(not hasattr(os, "geteuid"),
+                     "POSIX only: there the folder's rights decide whether a read-only file is removed")
+    def test_u12_a_read_only_earlier_summary_is_removed_and_the_run_writes_its_own(self):
+        # The run was REALLY solved once: its real summary (trusted, exit code 0) is on disk and is
+        # made read-only. Then its configuration is changed so that the next command ends in an
+        # error of its own (a pre-solve refusal). G-H.14.2.a CHANGED THIS ON PURPOSE: the read-only
+        # file used to refuse the write and stay as the earlier run's trusted record; run.run now
+        # removes the earlier file when the run starts, so the command writes its OWN summary.
         old = solve_once(self.workspace, "beamcopy", "nowrite")
         summary = run_layout.summary_file(self.run_dir("nowrite"))
         run_layout.config_file(self.run_dir("nowrite")).write_text(PRESOLVE_TEXT, encoding="utf-8")
         summary.chmod(0o444)
-        self.addCleanup(summary.chmod, 0o644)
         done, body, err = self.fea_json("beamcopy", "nowrite", "--json", extra={"check_id"})
         self.assertEqual((body["status"], done.returncode), ("error", 1))
-        self.assertIsNone(body["summary_path"])
+        self.assertEqual(body["summary_path"], str(summary))
         self.assertEqual(body["run_folder"], str(self.run_dir("nowrite")))
         self.assertIn(ERROR_BLOCK + body["message"] + "\n\n", err)   # the message is this run's own error text
         self.assertEqual(body["check_id"], "SYMMETRY_PLANE_INVALID")
-        self.assertEqual(summary.read_bytes(), old)
-        assert_trusted_summary(summary)                  # on disk: still the trusted record of the earlier run
-        self.assertIn("(run_summary.txt could not be written:", err)
+        self.assertNotEqual(summary.read_bytes(), old)
+        self.assertEqual(summary_line(summary, STATUS_PREFIX), "ERROR - run NOT completed")   # this command's own
+        self.assertNotIn("(run_summary.txt could not be written:", err)
 
     def test_u13_a_presolve_refusal_carries_the_check_id_of_the_stderr_line(self):
         done, body, err = self.fea_json("beamcopy", "presolve", "--json", extra={"check_id"})
