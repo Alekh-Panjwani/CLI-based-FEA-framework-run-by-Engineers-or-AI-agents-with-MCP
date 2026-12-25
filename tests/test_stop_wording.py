@@ -213,7 +213,10 @@ def _solver_stop(reason):
     stopped = _subprocess.CompletedProcess(args=[], returncode=-15, stdout="", stderr="")
     stopped.total_elapsed = 301.0
     stopped.stopped_reason = reason
-    stopped.peak_rss_bytes = 5 * GIB
+    stopped.peak_memory_bytes = 5 * GIB
+    stopped.memory_figure = solve_runner.FIGURE_FOOTPRINT_AND_PS
+    stopped.ps_only_passes = 0
+    stopped.no_figure_passes = 0
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         with mock.patch.object(solve_runner, "check_solver_available", return_value="ccx"), \

@@ -206,7 +206,7 @@ class SolverTerminationTests(unittest.TestCase):
         result, elapsed = self._run(code, memory_limit_bytes=100 * 1024 * 1024)
         self.assertEqual(result.stopped_reason, "memory_exceeded")
         self.assertLess(elapsed, 20)
-        self.assertGreater(result.peak_rss_bytes, 100 * 1024 * 1024)
+        self.assertGreater(result.peak_memory_bytes, 100 * 1024 * 1024)
 
     def test_a_normal_process_is_untouched_and_reports_peak_memory(self):
         result, _ = self._run("print('ok')", time_limit_s=60, memory_limit_bytes=8 * GIB)
@@ -227,7 +227,10 @@ class SolverTerminationTests(unittest.TestCase):
         stopped = subprocess.CompletedProcess(args=[], returncode=-15, stdout="", stderr="")
         stopped.total_elapsed = 301.0
         stopped.stopped_reason = "time_limit"
-        stopped.peak_rss_bytes = 123456789
+        stopped.peak_memory_bytes = 123456789
+        stopped.memory_figure = solve_runner.FIGURE_FOOTPRINT_AND_PS
+        stopped.ps_only_passes = 0
+        stopped.no_figure_passes = 0
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             with mock.patch.object(solve_runner, "check_solver_available", return_value="ccx"), \
@@ -238,7 +241,7 @@ class SolverTerminationTests(unittest.TestCase):
             self.assertIn("TIME LIMIT EXCEEDED", str(ctx.exception))
             self.assertIn("INCOMPLETE", str(ctx.exception))
             log = run_layout.solver_log_file(folder, "job").read_text(encoding="utf-8")
-            self.assertIn("peak resident MB: 118", log)
+            self.assertIn("peak memory MB: 118", log)
 
 
 class RunPreflightTests(unittest.TestCase):

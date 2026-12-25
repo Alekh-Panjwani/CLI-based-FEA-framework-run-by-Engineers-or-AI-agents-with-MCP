@@ -80,7 +80,9 @@ def _solver_stop(reason):
                 "*HEADING\n", encoding="utf-8")
 
     stopped = subprocess.CompletedProcess(args=[], returncode=-15, stdout="", stderr="")
-    stopped.total_elapsed, stopped.stopped_reason, stopped.peak_rss_bytes = 301.0, reason, 5 * GIB
+    stopped.total_elapsed, stopped.stopped_reason, stopped.peak_memory_bytes = 301.0, reason, 5 * GIB
+    stopped.memory_figure, stopped.ps_only_passes, stopped.no_figure_passes = (
+        solve_runner.FIGURE_FOOTPRINT_AND_PS, 0, 0)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         with mock.patch.object(solve_runner, "check_solver_available", return_value="ccx"), \

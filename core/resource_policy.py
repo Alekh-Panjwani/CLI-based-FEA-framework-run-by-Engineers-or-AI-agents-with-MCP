@@ -75,13 +75,14 @@ is this fraction of installed RAM (5.6 GiB on an 8 GiB machine; it applies to
 every machine, it is a fraction and not a local value). RISK: on 8 GiB machines
 the 2026-10 measurements showed a 2.0 mm tet solve needing 4.0 GB resident plus
 8.2 GB swap, so a 70 percent budget leaves little for the operating system. The
-swap watchdog and the time limits still apply and are not affected."""
+memory guard of the solve (solving/solve_runner.py: it ends a solver whose
+memory passes this budget) and the time limits still apply and are not affected."""
 
 OVERRIDABLE_REASONS = ("memory_budget", "node_ceiling")
 """The only stops the user may knowingly accept for ONE run (run.py
 --accept-resource-risk REASON). NEVER overridable: ram_minimum (checked before
 any other limit, in solver_budget_bytes), the per-solve time limit and the
-resident-memory watchdog (both in solving/solve_runner.py, which has no access
+memory guard of the solve (both in solving/solve_runner.py, which has no access
 to this override)."""
 
 REASON_MESH_STOPPED = "mesh_stopped"
@@ -470,8 +471,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
     if estimate > budget and "memory_budget" not in accepted:
         raise ResourceStop(
             stop_message(
-                f"MEMORY BUDGET EXCEEDED. {what} is {verdict}, so that the machine "
-                f"never swaps.",
+                f"MEMORY BUDGET EXCEEDED. {what} is {verdict}.",
                 f"{nodes:,} nodes ({mesher}); estimated {estimate / GIB:.2f} GiB",
                 f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
                 f"{ram / GIB:.1f} GiB installed)",

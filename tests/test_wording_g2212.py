@@ -101,7 +101,8 @@ class MeshStopSites(unittest.TestCase):
         self.assertEqual(ctx.exception.reason, "memory_budget")
         text = str(ctx.exception)
         assert_mesh_wording(self, text)
-        self.assertIn("is NOT accepted for solving, so that the machine never swaps", text)
+        self.assertIn("is NOT accepted for solving.\n  Measured", text)
+        self.assertNotIn("never swaps", text)
 
     def test_unknown_step_is_refused(self):
         with self.assertRaises(ValueError):

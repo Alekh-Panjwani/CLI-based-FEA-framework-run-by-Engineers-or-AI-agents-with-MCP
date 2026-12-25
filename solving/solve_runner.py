@@ -12,10 +12,13 @@ solver itself, so that the full solver log is captured to disk and every known
 failure signature is checked before any result is read.
 """
 
+import ctypes
+import ctypes.util
 import os
 import re
 import select
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -52,6 +55,92 @@ a warning nobody will read again.
 _CCX_DEFAULT_NAME = "ccx"
 # Names tried, in this order, only when no explicit path was given.
 _CCX_CANDIDATE_NAMES = ("ccx", "ccx_static", "ccx_2.23")
+
+
+# THE MEMORY GUARD OF THE SOLVE (G-H.34.2.a). Every pass of the guard thread in
+# _follow_solver reads two figures for the solver's pid and compares the LARGER
+# with the limit: the physical footprint (macOS only; it counts pages that were
+# compressed or swapped out, which `ps` does not show) and the RSS of `ps`.
+FIGURE_FOOTPRINT_AND_PS = "footprint_and_ps"
+FIGURE_PS = "ps"
+FIGURE_NONE = "none"
+MEMORY_FIGURE_TEXT = {
+    FIGURE_FOOTPRINT_AND_PS: "the larger of physical footprint and ps RSS (macOS)",
+    FIGURE_PS: "ps RSS alone (no footprint reading on this system)",
+    FIGURE_NONE: "none (memory is not sampled on this system)",
+}
+"""result.memory_figure -> the words of the solver log line `memory figure:`, of the
+run summary and of the memory stop text. One table, so the three cannot part."""
+
+RUSAGE_INFO_V4 = 4
+"""The flavor handed to libproc's proc_pid_rusage (macOS <sys/resource.h>)."""
+RUSAGE_INFO_V4_BYTES = 296
+"""sizeof(struct rusage_info_v4): the call writes this many bytes into the buffer."""
+PHYS_FOOTPRINT_OFFSET = 72
+"""Byte offset of the 8-byte field ri_phys_footprint in that record (after ri_uuid[16]
+and seven 8-byte fields; ri_resident_size is the field before it, at 64)."""
+PS_TIMEOUT_S = 5
+"""Seconds one `ps` call of the guard may take (unchanged figure)."""
+
+_LIBPROC: list = []
+
+
+def memory_figure_of(platform: str) -> str:
+    """Which figure the guard compares on a platform (a key of MEMORY_FIGURE_TEXT)."""
+    if platform == "win32":
+        return FIGURE_NONE
+    return FIGURE_FOOTPRINT_AND_PS if platform == "darwin" else FIGURE_PS
+
+
+def _guard_platform() -> str:
+    return sys.platform
+
+
+def _proc_pid_rusage():
+    """libproc's proc_pid_rusage, loaded at first use and kept; None where it cannot be had."""
+    if not _LIBPROC:
+        function = None
+        # WINDOWS-UNTESTED [W-079]: libproc and its call proc_pid_rusage exist on macOS only; this branch is run on darwin alone, Linux and win32 do NOT run it (the guard never asks for the footprint there: Linux compares `ps` alone, win32 samples nothing), and what `ps` leaves out under swap on Linux is not measured | RISK: LOW | VERIFY: on a real Windows machine and on Linux, importing solving.solve_runner and solving a run loads no libproc and raises nothing; the solver log line `memory figure:` names the figure of that system
+        if sys.platform == "darwin":
+            try:
+                library = ctypes.CDLL(ctypes.util.find_library("proc") or "libproc.dylib",
+                                      use_errno=True)
+                function = library.proc_pid_rusage
+                function.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+                function.restype = ctypes.c_int
+            except (OSError, AttributeError):
+                function = None
+        _LIBPROC.append(function)
+    return _LIBPROC[0]
+
+
+def physical_footprint_bytes(pid: int) -> int | None:
+    """The physical footprint of a process in bytes (macOS: ri_phys_footprint of
+    proc_pid_rusage, flavor RUSAGE_INFO_V4), or None when it cannot be read (no
+    libproc, no such pid, no permission). Never raises. Unlike the RSS of `ps` it
+    counts the pages of the process that the system compressed or swapped out."""
+    function = _proc_pid_rusage()
+    if function is None:
+        return None
+    try:
+        record = (ctypes.c_ubyte * RUSAGE_INFO_V4_BYTES)()
+        if function(int(pid), RUSAGE_INFO_V4, record) != 0:
+            return None
+        return int(struct.unpack_from("=Q", record, PHYS_FOOTPRINT_OFFSET)[0])
+    except (OSError, ValueError, TypeError, OverflowError, ctypes.ArgumentError, struct.error):
+        return None
+
+
+def ps_rss_bytes(pid: int) -> int | None:
+    """The resident set size of a process in bytes as `ps -o rss= -p <pid>` prints it
+    (KiB x 1024), or None when `ps` gives no figure (the process has ended, `ps`
+    failed or ran into PS_TIMEOUT_S). Never raises."""
+    try:
+        out = subprocess.run(["ps", "-o", "rss=", "-p", str(int(pid))], capture_output=True,
+                             text=True, timeout=PS_TIMEOUT_S).stdout.strip()
+        return int(out) * 1024 if out else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 # WINDOWS-UNTESTED [W-010]: a CCX_PATH set with the commands shown in the Windows not-found message reaches the solver discovery when fea is started through fea.bat; the commands set the variable as typed, and check_solver_available finds the executable from that same shell, in real cmd.exe and PowerShell on Windows Server 2025 and Windows Server 2022 | RISK: LOW | VERIFY: on a real Windows machine set CCX_PATH with the shown command, start fea.bat from the same window, and confirm a run finds the solver
@@ -503,11 +592,16 @@ def _run_with_elapsed_indicator(
 
     time_limit_s / memory_limit_bytes: the resource policy's limits
     (core/resource_policy.py). When the elapsed time exceeds the first, or the
-    solver's resident memory (sampled with `ps`, POSIX only) exceeds the second,
-    the solver process is terminated and the result carries .stopped_reason
-    ("time_limit" or "memory_exceeded"); solve() turns that into a clean
-    ResourceStop. None means no limit. The result also carries
-    .peak_rss_bytes (None where memory cannot be sampled).
+    solver's memory exceeds the second, the solver process is terminated and the
+    result carries .stopped_reason ("time_limit" or "memory_exceeded"); solve()
+    turns that into a clean ResourceStop. None means no limit. The memory figure
+    of a pass is the LARGER of physical_footprint_bytes (macOS only) and
+    ps_rss_bytes (macOS and Linux); win32 samples nothing. The result also carries
+    .peak_memory_bytes (the peak of the compared figure; None when no pass had a
+    figure), .memory_figure (a key of MEMORY_FIGURE_TEXT), .ps_only_passes (macOS:
+    passes that compared `ps` alone because the footprint could not be read) and
+    .no_figure_passes (passes in which no figure could be read while the solver
+    was alive: nothing was compared in them).
 
     Returns an object exposing the same .returncode, .stdout and .stderr
     attributes subprocess.run(capture_output=True) would have returned, plus
@@ -562,24 +656,50 @@ def _follow_solver(
 
     stop_ticking = threading.Event()
     start_time = time.monotonic()
-    watch = {"stopped_reason": None, "peak_rss": None}
+    figure_kind = memory_figure_of(_guard_platform())
+    watch = {"stopped_reason": None, "peak": None, "ps_only": 0, "no_figure": 0}
 
     def watch_limits() -> None:
-        # WINDOWS-UNTESTED [W-037]: the resident memory of the solver is sampled with `ps -o rss= -p <pid>`, which exists on macOS and Linux only; on win32 no sampling is done (peak memory is reported as unavailable and only the time limit is enforced), and the time-limit stop uses Popen.terminate() then kill(), which on Windows call TerminateProcess: neither is exercised on Windows | RISK: MEDIUM | VERIFY: on a real Windows machine solve a run with core.resource_policy.TIME_LIMIT_LINEAR_S temporarily set to 1 second in a scratch copy and confirm the run stops with the TIME LIMIT message and no CalculiX process is left in Task Manager
-        sample = sys.platform != "win32"
+        # WINDOWS-UNTESTED [W-037]: the memory of the solver is sampled with the physical footprint (macOS only, W-079) and with `ps -o rss= -p <pid>`, which exists on macOS and Linux only; on win32 no sampling is done (peak memory is reported as unavailable, the solver log says `memory figure: none`, and only the time limit is enforced), and the time-limit stop uses Popen.terminate() then kill(), which on Windows call TerminateProcess: neither is exercised on Windows | RISK: MEDIUM | VERIFY: on a real Windows machine solve a run with core.resource_policy.TIME_LIMIT_LINEAR_S temporarily set to 1 second in a scratch copy and confirm the run stops with the TIME LIMIT message and no CalculiX process is left in Task Manager
+        sample = figure_kind != FIGURE_NONE
+        with_footprint = figure_kind == FIGURE_FOOTPRINT_AND_PS
         while not stop_ticking.is_set() and process.poll() is None:
             elapsed = time.monotonic() - start_time
             if sample:
-                try:
-                    out = subprocess.run(["ps", "-o", "rss=", "-p", str(process.pid)],
-                                         capture_output=True, text=True, timeout=5).stdout.strip()
-                    rss = int(out) * 1024 if out else None
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    rss = None
-                if rss is not None:
-                    watch["peak_rss"] = max(watch["peak_rss"] or 0, rss)
-                    if memory_limit_bytes is not None and rss > memory_limit_bytes:
+                # The footprint is read first (no new process). When it alone is above
+                # the limit the solver is ended without waiting for `ps`, which may take
+                # up to PS_TIMEOUT_S under the very pressure the guard is for. Both
+                # readings are looked up by their module name at every pass.
+                footprint = physical_footprint_bytes(process.pid) if with_footprint else None
+                over = (memory_limit_bytes is not None and footprint is not None
+                        and footprint > memory_limit_bytes)
+                rss = None if over else ps_rss_bytes(process.pid)
+                figures = [value for value in (footprint, rss) if value is not None]
+                if figures:
+                    figure = max(figures)
+                    watch["peak"] = max(watch["peak"] or 0, figure)
+                    if with_footprint and footprint is None:
+                        # The weaker figure (the one every solve had before the
+                        # footprint) is compared, and the run says so: counted, the
+                        # count goes to the solver log and the summary, ONE warning.
+                        watch["ps_only"] += 1
+                        if watch["ps_only"] == 1:
+                            log.warning(
+                                "Memory guard: the physical footprint of the solver could not "
+                                "be read; such a pass compares the ps figure alone, which does "
+                                "not show compressed or swapped memory. The solver log counts "
+                                "these passes.")
+                    if memory_limit_bytes is not None and figure > memory_limit_bytes:
                         watch["stopped_reason"] = "memory_exceeded"
+                elif process.poll() is None:
+                    # No figure at all while the solver is alive: nothing is compared
+                    # in this pass, and that is counted and said, never silent.
+                    watch["no_figure"] += 1
+                    if watch["no_figure"] == 1:
+                        log.warning(
+                            "Memory guard: no memory figure of the solver could be read while "
+                            "it was running; such a pass compares nothing. The solver log "
+                            "counts these passes.")
             if watch["stopped_reason"] is None and time_limit_s is not None and elapsed > time_limit_s:
                 watch["stopped_reason"] = "time_limit"
             if watch["stopped_reason"] is not None:
@@ -668,7 +788,10 @@ def _follow_solver(
     )
     result.total_elapsed = total
     result.stopped_reason = watch["stopped_reason"]
-    result.peak_rss_bytes = watch["peak_rss"]
+    result.peak_memory_bytes = watch["peak"]
+    result.memory_figure = figure_kind
+    result.ps_only_passes = watch["ps_only"]
+    result.no_figure_passes = watch["no_figure"]
     return result
 
 
@@ -693,6 +816,8 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         time_limit_s, memory_limit_bytes: the resource policy's per-solve limits
             (core/resource_policy.py); None for no limit. A solve that exceeds
             one is terminated and raises ResourceStop - a clean stop, not a crash.
+            The memory compared is the figure the solver log names in its line
+            `memory figure:` (see _run_with_elapsed_indicator).
         quiet: Replaces the percentage/elapsed-time progress ticker with a
             plain "Solving..." indicator - see
             _run_with_elapsed_indicator()'s own docstring. Does not affect
@@ -751,12 +876,16 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         memory_limit_bytes=memory_limit_bytes,
     )
 
+    figure_text = MEMORY_FIGURE_TEXT[completed.memory_figure]
     solver_log.write_text(
         f"command: {ccx} -i {jobname}\n"
         f"cwd: {solver_dir}\n"
         f"exit status: {completed.returncode}\n"
         f"elapsed seconds: {completed.total_elapsed:.3f}\n"
-        f"peak resident MB: {'unavailable' if completed.peak_rss_bytes is None else format(completed.peak_rss_bytes / 1024 ** 2, '.0f')}\n"
+        f"peak memory MB: {'unavailable' if completed.peak_memory_bytes is None else format(completed.peak_memory_bytes / 1024 ** 2, '.0f')}\n"
+        f"memory figure: {figure_text}\n"
+        f"memory passes: {completed.ps_only_passes} compared ps alone (footprint unreadable), "
+        f"{completed.no_figure_passes} with no figure\n"
         f"OMP_NUM_THREADS: {num_threads}\n"
         f"CCX_NPROC_EQUATION_SOLVER: {cfg.CCX_EQUATION_SOLVER_THREADS}\n"
         f"{'=' * 70}\nSTDOUT\n{'=' * 70}\n{completed.stdout}\n"
@@ -791,9 +920,9 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             )
         raise ResourceStop(
             stop_message(
-                f"MEMORY BUDGET EXCEEDED: the solver was stopped, so that the machine "
-                f"never swaps. The run is INCOMPLETE. See {solver_log}.",
-                f"{(completed.peak_rss_bytes or 0) / 1024 ** 3:.2f} GiB resident",
+                f"MEMORY BUDGET EXCEEDED: the solver was stopped. The run is INCOMPLETE. "
+                f"See {solver_log}.",
+                f"{(completed.peak_memory_bytes or 0) / 1024 ** 3:.2f} GiB, {figure_text}",
                 f"{(memory_limit_bytes or 0) / 1024 ** 3:.2f} GiB solver budget",
                 ["use a machine with more RAM (the budget fraction is fixed in the pipeline; "
                  "no setting or flag of `fea run` changes it)",

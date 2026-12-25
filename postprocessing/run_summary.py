@@ -36,7 +36,9 @@ here, so the word of a run is never worked out from an exit number (exit 2 is al
 
 
 def _solver_facts(results_dir: Path) -> dict[str, str]:
-    """Elapsed time, peak memory and exit status from the solver log header."""
+    """Elapsed time, peak memory, the memory figure, the counted guard passes and the exit
+    status from the solver log header (the keys solving/solve_runner.py writes; a log of an
+    older run that holds only `peak resident MB` shows no peak here: clean break)."""
     facts: dict[str, str] = {}
     logs = run_layout.solver_log_files(results_dir)
     if not logs:
@@ -45,7 +47,8 @@ def _solver_facts(results_dir: Path) -> dict[str, str]:
         head = logs[-1].read_text(encoding="utf-8", errors="replace")[:4000]
     except OSError:
         return facts
-    for key, label in (("elapsed seconds", "elapsed"), ("peak resident MB", "peak_mb"),
+    for key, label in (("elapsed seconds", "elapsed"), ("peak memory MB", "peak_mb"),
+                       ("memory figure", "memory_figure"), ("memory passes", "memory_passes"),
                        ("exit status", "exit_status"), ("solver", "solver")):
         match = re.search(rf"^{key}\s*:\s*(.+)$", head, re.MULTILINE | re.IGNORECASE)
         if match:
@@ -151,6 +154,8 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     facts = _solver_facts(run_layout.results_dir(run_dir))
     solver = [f"Solver time   : {facts.get('elapsed', 'not available')} s",
               f"Peak memory   : {facts.get('peak_mb', 'not available')} MB (solver process)",
+              f"Memory figure : {facts.get('memory_figure', 'not available')}",
+              f"Memory passes : {facts.get('memory_passes', 'not available')}",
               f"Solver status : {facts.get('exit_status', 'not available')}"]
     out += _lines_for("SOLVER", solver)
 
