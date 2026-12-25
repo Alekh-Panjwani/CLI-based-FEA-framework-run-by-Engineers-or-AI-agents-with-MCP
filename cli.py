@@ -633,6 +633,27 @@ def job_body(door: str, project: str, run: str) -> dict:
     return job_command(door, [project, run], give_body=True)
 
 
+def release_job_lock(argv: list[str]) -> None:
+    """The last act of this process on EVERY way out when it is the LEADING process of a
+    background job (GM.20.2.b2, round 2): the job's lock is removed when no child of this process
+    ever adopted it (a child that ended before its first act on the run: a word its parser
+    rejects, a refusal before the lock, an import error, a kill; or an answer this process gave
+    itself before it started a child). core.run_lock.release_unadopted holds the rule: only a
+    lock that holds the job's token AND whose holder is this process. Without the token in the
+    environment (every command at a terminal) nothing is read and nothing is done. The run folder
+    comes from the job's own words, `run|converge <project> <run> ...` as job_command above
+    builds them (the project by its full name, the run by its exact name); words of another form
+    name no run folder and nothing is done. Never raises: how the job ended is never masked."""
+    if not os.environ.get(run_lock.TOKEN_ENV):
+        return
+    try:
+        if len(argv) < 3 or argv[1].startswith("-") or argv[2].startswith("-"):
+            return
+        run_lock.release_unadopted(run_layout.run_root(PROJECTS_DIR / argv[1], argv[2]))
+    except Exception:  # noqa: BLE001 - the last act of a job's leader; its exit code stands
+        pass
+
+
 def execute_module(module: str, arguments: list[str]) -> int:
     command = [sys.executable, "-m", module, *arguments]
     printable = " ".join(["python", "-m", module, *map(_shown, arguments)])
@@ -2368,6 +2389,13 @@ def delete_study_command(args: list[str]) -> int:
                 raise _DeleteRunRefused(
                     f"The {label} '{folder}' is a symbolic link; the command never deletes "
                     f"through it.")
+        try:
+            # Never under a live study, solve or mesh build (GM.20.2.b2): the base run and each
+            # size run; read only. Refused also as a dry run. Read BEFORE the manifest is looked
+            # for (round 2): a study that is being written has no manifest yet.
+            run_lock.refuse_if_locked(run_dir)
+        except run_lock.RunLocked as locked:
+            raise _DeleteRunRefused(str(locked)) from None
         manifest_path = run_layout.study_manifest_file(run_dir)
         if (not study_folder.is_dir() or _is_link_or_junction(manifest_path)
                 or not manifest_path.is_file()):
@@ -2383,12 +2411,6 @@ def delete_study_command(args: list[str]) -> int:
         except (OSError, ValueError) as error:
             raise _DeleteRunRefused(f"the study manifest cannot be read: {error}") from None
         sizes = _validate_study_manifest(manifest, run, project_dir, study_folder.resolve())
-        try:
-            # Never under a live study, solve or mesh build (GM.20.2.b2): the base run and each
-            # size run; read only. Refused also as a dry run.
-            run_lock.refuse_if_locked(run_dir)
-        except run_lock.RunLocked as locked:
-            raise _DeleteRunRefused(str(locked)) from None
     except _DeleteRunRefused as error:
         print(f"\n  REFUSED: {error}\n  Nothing was deleted.\n")
         return 1
@@ -6081,16 +6103,20 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(sys.argv[1:]))
-    except SystemExit:
-        raise
-    except KeyboardInterrupt:
-        print()
-        sys.exit(130)
-    except (prompts.GoBack, prompts.ChainCancelled):
-        # A direct command (fea new ...) cancelled with /b or /q.
-        print("\n  Cancelled.\n")
-        sys.exit(0)
-    except BrokenPipeError:
-        # Output was piped into something that closed early, such as `head`.
-        sys.exit(0)
+        try:
+            sys.exit(main(sys.argv[1:]))
+        except SystemExit:
+            raise
+        except KeyboardInterrupt:
+            print()
+            sys.exit(130)
+        except (prompts.GoBack, prompts.ChainCancelled):
+            # A direct command (fea new ...) cancelled with /b or /q.
+            print("\n  Cancelled.\n")
+            sys.exit(0)
+        except BrokenPipeError:
+            # Output was piped into something that closed early, such as `head`.
+            sys.exit(0)
+    finally:
+        # The leading process of a background job: the job's lock, when no child adopted it.
+        release_job_lock(sys.argv[1:])

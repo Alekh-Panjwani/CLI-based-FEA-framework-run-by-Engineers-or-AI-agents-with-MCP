@@ -17,6 +17,12 @@ mesher and no solver can start (fail closed: with no mesh record there is nothin
 What no test here reaches: the real run.run and the real mesh doors inside a study job (the lock
 of a CHILD taken by run.run after the base lock was adopted), and a real study that goes on to
 build and solve as a job.
+Round 2 (LockAfterEveryEnding): a job whose child ends BEFORE it adopted the job's lock leaves no
+lock on the run. Each case starts the REAL leading process (cli.py as the job's command); its
+child is the real one where that child is refused before anything is built (a size that is not
+finite, a sizes word a parser rejects, an option `fea run` rejects), or is replaced by a child
+that fails at once (real_leader below: an import error, a kill). And delete-study on a HELD base
+run that has no study answers with the lock's line.
 
 Scratch: the folder named by FEA_TEST_SCRATCH when it is set, else the system's temporary folder.
 
@@ -119,6 +125,26 @@ def standin_leader(*words: str) -> None:
     sys.stdout.buffer.write(done.stdout)
     sys.stdout.flush()
     sys.exit(done.returncode)
+
+
+def real_leader(mode: str, *words: str) -> None:
+    """The REAL leading process of a job: cli.py run as `__main__` with the job's words (its
+    relay, its exit and its last act are the shipped code). Only the study child it starts is
+    replaced, in this process, by one that ends before it touches the run. mode: import_error
+    (the child ends with an ImportError, no body) | killed (the child ends itself with SIGKILL)."""
+    import runpy
+    child = {"import_error": "raise ImportError('stand-in: the study module could not be imported')",
+             "killed": "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"}[mode]
+    real = subprocess.run
+
+    def run(command, *args, **kwargs):
+        if "tools.convergence" in command:
+            command = [sys.executable, "-c", child]
+        return real(command, *args, **kwargs)
+
+    subprocess.run = run
+    sys.argv = [str(PIPELINE / "cli.py"), *words]
+    runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 def standin_command(mode: str, projects):
@@ -359,6 +385,7 @@ class J3EndedWords(_Base):
         self.assertEqual((ended["status"], ended["exit_code"]), ("refused", 1))
         self.assertEqual(ended["result"]["message"], convergence.NOT_FINITE_SIZE.format(size=float("inf")))
         self.assertEqual((self.children(), self.calls()), ([], []))
+        self.assertFalse(os.path.lexists(self.lock), "the lock of the base run was left")
 
     def test_no_study_body_is_lost(self):
         self.start("5,4", "nobody")
@@ -543,6 +570,29 @@ class J9DeleteStudy(_Base):
         self.assertEqual(code, 0, text)
         self.assertFalse(run_layout.study_dir(self.run_dir).exists())
 
+    def test_a_held_base_run_with_no_study_answers_with_the_lock(self):
+        # Round 2 (row D1): the lock is read BEFORE the refusal for a missing manifest.
+        process = self.holder(self.run_dir)
+        before = sha_tree(self.run_dir)
+        for more in (("--yes",), ()):
+            code, text = self.delete(*more)
+            self.assertEqual(code, 1)
+            self.assertIn("REFUSED", text)
+            self.assertIn("is in use", text)
+            self.assertIn(str(self.lock), text)
+            self.assertNotIn("No convergence study exists", text)
+        with self.assertRaises(run_lock.RunLocked) as refused:                # the menu's delete
+            convergence.delete_convergence_study(self.project, BASE_RUN)
+        self.assertIn("is in use", str(refused.exception))
+        self.assertEqual(sha_tree(self.run_dir), before)
+        self.end(process)
+        code, text = self.delete("--yes")                    # the holder is gone: the line as before
+        self.assertEqual(code, 1)
+        self.assertIn("No convergence study exists", text)
+        with self.assertRaises(PipelineError) as none:
+            convergence.delete_convergence_study(self.project, BASE_RUN)
+        self.assertIn("No convergence study exists", str(none.exception))
+
 
 class J10MenuTexts(_Base):
 
@@ -703,6 +753,85 @@ class RealJobCommand(unittest.TestCase):
         self.assertFalse(run_layout.studies_dir(run_dir).exists())
         self.assertEqual(sha_tree(run_dir, skip=(run_layout.job_dir(run_dir).name,)), before)
         self.assertEqual(run_job.group_members(group), [])
+
+
+@unittest.skipIf(sys.platform == "win32", "a background job needs a POSIX process group")
+class LockAfterEveryEnding(unittest.TestCase):
+    """Round 2 (R2-1): a job whose child ends BEFORE it adopted the job's lock. After each such
+    ending no lock file stands on the run, and the next start is taken with no notice of a
+    replaced lock. The leading process is the REAL one in every case; no mesher, no solver."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=_scratch())
+        self.addCleanup(tmp.cleanup)
+        self.workspace = Path(tmp.name).resolve()
+        self.projects = self.workspace / "projects"
+        self.projects.mkdir()
+        self.project = _make_project(self.projects)
+        (self.project / "project_config.py").write_text("", encoding="utf-8")
+        self.run_dir = run_layout.run_root(self.project, BASE_RUN)
+        self.lock = run_layout.lock_file(self.run_dir)
+        self.addCleanup(self.end_job)
+
+    def end_job(self):
+        record = run_job.read_record(self.run_dir)
+        if record is not None and run_job.job_alive(record, self.run_dir) == "alive":   # proven the job's
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(record["pid"], signal.SIGKILL)       # nothing is left when the case held
+        for process in list(run_job._STARTED):
+            with contextlib.suppress(Exception):
+                process.wait(timeout=30)
+            run_job._STARTED.remove(process)
+
+    def fea(self, words, leader=None):
+        """(the body, what the command wrote on stderr). leader: a mode of real_leader, or None
+        for the job command as shipped."""
+        command = run_job.job_command if leader is None else (
+            lambda job_words: [sys.executable, "-c", ME + "t.real_leader(*sys.argv[1:])", leader, *job_words])
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"FEA_WORKSPACE": str(self.workspace)}), \
+                mock.patch.object(cli, "PROJECTS_DIR", self.projects), \
+                mock.patch.object(run_job, "job_command", command), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cli.main([*words, "--json"])
+        return json.loads(out.getvalue()), err.getvalue()
+
+    def ending(self, words, status, leader=None):
+        before = sha_tree(self.run_dir)
+        for attempt in ("the first start", "the start after it"):
+            with self.subTest(words=words, leader=leader, attempt=attempt):
+                start, said = self.fea(words, leader)
+                self.assertEqual((start["status"], start["exit_code"]), ("started", 0), start)
+                self.assertNotIn("was replaced", said)          # no lock was left by the job before
+                group = run_job.read_record(self.run_dir)["pid"]
+                deadline = time.monotonic() + LIMIT
+                ended, _ = self.fea(["run-status", PROJECT, BASE_RUN])
+                while ended["status"] == "running" and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    ended, _ = self.fea(["run-status", PROJECT, BASE_RUN])
+                self.assertEqual((ended["status"], ended["exit_code"]), (status, 1), ended)
+                self.assertEqual(run_job.group_members(group), [])
+                self.assertFalse(os.path.lexists(self.lock), "the lock of the run was left")
+                self.assertFalse(run_layout.studies_dir(self.run_dir).exists())
+                self.assertEqual(sha_tree(self.run_dir, skip=(run_layout.job_dir(self.run_dir).name,)), before)
+
+    def test_a_size_that_is_not_finite(self):                  # refused by the study, real child
+        self.ending(["start-study", PROJECT, BASE_RUN, "--sizes", "5,inf"], "refused")
+
+    def test_a_sizes_word_that_is_no_list_of_numbers(self):    # the study's reading of --sizes, real child
+        self.ending(["start-study", PROJECT, BASE_RUN, "--sizes", "abc"], "refused")
+
+    def test_a_sizes_word_the_parser_of_the_study_rejects(self):   # usage_error of the real child
+        self.ending(["start-study", PROJECT, BASE_RUN, "--sizes=-inf,5"], "error")
+
+    def test_an_import_error_of_the_study_module(self):
+        self.ending(["start-study", PROJECT, BASE_RUN, "--sizes", "5,4"], "error", leader="import_error")
+
+    def test_the_child_killed_before_it_adopts(self):
+        self.ending(["start-study", PROJECT, BASE_RUN, "--sizes", "5,4"], "error", leader="killed")
+
+    def test_a_run_job_with_an_option_fea_run_rejects(self):   # usage_error of the real run.py
+        self.ending(["start-run", PROJECT, BASE_RUN, "--accept-resource-risk", "bogus"], "error")
 
 
 if __name__ == "__main__":

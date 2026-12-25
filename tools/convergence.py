@@ -270,14 +270,17 @@ def delete_convergence_study(project_dir: Path, run_name: str) -> None:
     """
     project_dir = Path(project_dir).resolve()
     manifest_path = _study_manifest_path(project_dir, run_name)
+
+    # Never under a live study, solve or mesh build (GM.20.2.b2): the lock of the base run and of
+    # each size run is read FIRST, before the manifest is looked for (round 2: a study that is
+    # being written has no manifest yet); RunLocked (a PipelineError, the lock's one line),
+    # nothing removed.
+    run_lock.refuse_if_locked(run_layout.run_root(project_dir, run_name))
+
     if not manifest_path.is_file():
         raise PipelineError(
             f"No convergence study exists for '{run_name}' - nothing to delete."
         )
-
-    # Never under a live study, solve or mesh build (GM.20.2.b2): the lock of the base run and of
-    # each size run is read first; RunLocked (a PipelineError, the lock's one line), nothing removed.
-    run_lock.refuse_if_locked(run_layout.run_root(project_dir, run_name))
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for size_entry in manifest.get("sizes", []):
@@ -799,30 +802,31 @@ def run_convergence_study(
     under the lock of the BASE run (GM.20.2.b2). A study writes under `studies/` of its base run,
     so it is a writer of that run for its whole length.
 
-    A size that is not finite (inf, -inf, nan) is refused first, before anything is read or
-    written (StudyRefused, NOT_FINITE_SIZE). Then the lock: a process that carries the token of
-    a background job adopts the job's lock on the base run (run_lock.adopt_job, BEFORE the first
-    child solve), and the base run is held (what = "study") until the study has ended on any
-    way out, KeyboardInterrupt included. A base run held by another live process, or a lock that
-    cannot be checked: StudyLocked with the lock's own line, nothing read or written. Args and
-    result: see `_study`."""
+    First a process that carries the token of a background job adopts the job's lock on the base
+    run (run_lock.adopt_job; round 2: BEFORE every refusal, so the job's lock is released on
+    each way out of this door; without a token, the terminal and the menu, it does nothing).
+    Then a size that is not finite (inf, -inf, nan) is refused, before anything is read or
+    written and before the lock of the base run is taken (StudyRefused, NOT_FINITE_SIZE). Then
+    the base run is held (what = "study") until the study has ended on any way out,
+    KeyboardInterrupt included. A base run held by another live process, or a lock that cannot
+    be checked: StudyLocked with the lock's own line, nothing read or written. Args and result:
+    see `_study`."""
     project_dir = Path(project_dir).resolve()
     base_run_dir = run_layout.require_existing_run(project_dir, run_name)
-    for size in sizes:
-        if not math.isfinite(size):
-            raise StudyRefused(NOT_FINITE_SIZE.format(size=size))
-    adopted = None
+    adopted = hold = None
     try:
-        adopted = run_lock.adopt_job(base_run_dir)
-        hold = run_lock.take(base_run_dir, run_lock.WHAT_STUDY)
-    except run_lock.RunLocked as locked:
-        if adopted is not None:
-            run_lock.release(adopted)
-        raise StudyLocked(str(locked)) from None
-    try:
+        try:
+            adopted = run_lock.adopt_job(base_run_dir)
+            for size in sizes:
+                if not math.isfinite(size):
+                    raise StudyRefused(NOT_FINITE_SIZE.format(size=size))
+            hold = run_lock.take(base_run_dir, run_lock.WHAT_STUDY)
+        except run_lock.RunLocked as locked:
+            raise StudyLocked(str(locked)) from None
         return _study(project_dir, run_name, sizes, force)
     finally:
-        run_lock.release(hold)
+        if hold is not None:
+            run_lock.release(hold)
         if adopted is not None:
             run_lock.release(adopted)
 

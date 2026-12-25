@@ -56,11 +56,19 @@ when the run ends. The token is taken out of the environment at that first readi
 so no child of run.py gets it. Without its token in the lock the job's run.py is a writer like
 any other and is refused by a live lock; NO lock file while the token is in the environment is a
 fault (a PipelineError), never a free run. `_record_bytes` is the one writer of a record's text.
+A job whose run.py (or study) ends BEFORE it has adopted the lock would leave it with the job's
+leading process as holder: that process (cli.py) therefore calls release_unadopted as its last
+act on every way out. It READS the token (it never takes it out of the environment: its child
+must inherit it), waits for the hand-over as adopt_job does, and removes the lock only while it
+holds the job's token AND its holder is still the leading process itself; a lock a child has
+adopted is never removed by it. Left, named: a signal that ends the leading process itself (no
+code of it runs): the stale path; `fea stop-run` removes by the token.
 
 A convergence study (GM.20.2.b2) is a writer of its BASE run: tools.convergence.run_convergence_study
-holds the base run's lock (what = "study"; as a background job it adopts the job's lock first)
-for the whole study, and each child solve and mesh build takes the child's own lock inside it.
-delete-study and the menu's delete of a study are refused by refuse_if_locked.
+holds the base run's lock (what = "study"; as a background job it adopts the job's lock first,
+as its first act on the run, before any refusal of its own) for the whole study, and each child
+solve and mesh build takes the child's own lock inside it. delete-study and the menu's delete of
+a study are refused by refuse_if_locked, read BEFORE they look for the study's manifest.
 
 Not closed, named: a door that takes no lock is not stopped by one (`fea check`, tag with a
 run: the manual names them; untag of a named tag is refused by refuse_if_locked since GM.20.2.b1). The check of refuse_if_locked and the act that follows it are two steps:
@@ -364,6 +372,40 @@ def adopt_job(run_dir) -> "Hold | None":
     _rewrite(run_dir, path, WHAT_JOB, os.getpid(), own_identity(), token)
     _HELD[str(path)] = token
     return Hold(path, token, True)
+
+
+def release_unadopted(run_dir) -> bool:
+    """The last act of a job's LEADING process (cli.py) on every way out (GM.20.2.b2, round 2):
+    remove the job's lock when no child ever adopted it. True: it was removed. The token is READ
+    from the environment and stays there (job_token is never called here: it would take the token
+    from the child). No token (the terminal door), no lock file, or a lock that does not hold
+    this token: False, nothing read further and nothing changed. While the record still reads
+    "job-start" the start door has not handed the lock over: wait as adopt_job does (at most
+    HAND_OVER_WAIT_S), or the start door's hand_over would find its lock gone. Then, INSIDE the
+    guard, the lock is read again and removed only if it holds this token AND its holder is this
+    process (the pid of the record); a lock whose holder is another process (a child that adopted
+    it and was killed; a start door that never handed over) is left as it is. Never raises."""
+    token = os.environ.get(TOKEN_ENV) or None
+    if token is None:
+        return False
+    try:
+        path = run_layout.lock_file(run_dir)
+        deadline = time.monotonic() + HAND_OVER_WAIT_S
+        while True:
+            data, record = _read(path)
+            if data is None or record is None or record["token"] != token:
+                return False
+            if record.get("what") != WHAT_JOB_START or time.monotonic() >= deadline:
+                break                            # handed over, or the start door never will
+            time.sleep(READ_STEP_S)
+        with _guard(run_dir):
+            record = _parse(path.read_bytes())
+            if record is not None and record["token"] == token and record["pid"] == os.getpid():
+                path.unlink()
+                return True
+    except (OSError, _NoJobFolder, RunLocked):
+        pass
+    return False
 
 
 def remove_by_token(run_dir, token: str) -> bool:
