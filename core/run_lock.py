@@ -20,12 +20,25 @@ A lock found by another process is
         names the lock file and says to remove it by hand only when no pipeline process works on
         that run. A lock is never taken from a holder that may be alive.
   STALE only when `ps` says that no such pid exists, or gives that pid ANOTHER identity. The door
-        replaces it and says so in one line on stderr. Replacing is atomic: the lock is renamed
-        to a name of the door's own, read there, and removed only if it is byte for byte the
-        record that was judged stale; the door then takes the lock by the ordinary exclusive
-        create, which it may lose (it is then refused like any second writer). A moved file that
-        is NOT that record is put back with os.link (never over an existing file) and the door is
-        refused. Never unlink-then-create, never os.replace onto a lock the door does not hold.
+        replaces it and says so in one line on stderr. Replacing is exclusive for any number
+        of doors (GM.4.2.b1): the door judges WITHOUT the guard; for a stale verdict it enters
+        the GUARD (below), reads the lock file again, and removes it (os.unlink) only if it is
+        byte for byte the record that was judged stale; it leaves the guard and takes the lock
+        by the ordinary exclusive create, which it may lose (it is then refused like any second
+        writer). Other bytes, or no file: nothing is removed and the lock is judged anew. The
+        lock file is never renamed or moved, and no door removes a record it did not judge.
+
+The GUARD (`_guard`, ONE context manager, never nested) is a KERNEL lock, not the existence of a
+file: fcntl.flock, exclusive and not blocking, on the file core.run_layout.lock_guard_file(run
+folder), beside the lock. The kernel gives it to one process and drops it when that process
+ends or dies, so a guard is never judged, renamed or removed by a door that does not hold it;
+the guard file holds no record, and a file left by a door that died blocks nobody. Every change
+of the lock file that is NOT the exclusive create or the release by its live holder is made
+inside the guard: the removal of a stale lock, the rewrite of the holder for a job (`_rewrite`)
+and the removal by token (`remove_by_token`); the last two read the token again inside it. A
+guard another process holds for longer than GUARD_WAIT_S, or a volume that gives no such lock
+(flock fails with another error), refuses the door with one line that names the guard file;
+a door never goes on without the guard.
 
 The doors that DELETE, RENAME or REWRITE a run take no lock: they call refuse_if_locked (ONE
 function) and are refused while a live lock of another process stands; a stale lock does not
@@ -50,17 +63,13 @@ the manual names them). The check of refuse_if_locked and the act that follows i
 a writer that starts between them is not seen. A folder on a network or synced drive: the
 exclusive create is assumed to hold there, not tested.
 
-Not closed, named (GM.4.2.a work review, ruling (a) and C-22): replacing a STALE lock is safe for
-TWO doors that arrive together and is NOT closed beyond that. (1) With THREE doors at one stale
-lock inside one reading of the process listing, a door can move away the fresh lock of the door
-that won; it then puts that lock back with os.link, but when the third door has created a lock
-meanwhile the put-back finds a file and the moved lock is removed: two doors then both believe
-they hold the run. (2) While a door has moved a lock away, the lock's path is empty for an
-instant: a deleting door, or an inner door of the holder itself, that looks in that instant sees
-"no lock". (3) On a file system without hard links (exFAT, FAT, some network shares) os.link
-always fails, so there two doors at one stale lock are enough to leave the winner with no lock
-file for the whole of its work. No door of the pipeline starts writers in parallel; a person or
-a script that starts three at once on a run whose last writer was killed can meet (1).
+Replacing a STALE lock (GM.4.2.b1; the race named by the GM.4.2.a work review, C-22, is closed
+by the guard): of any number of doors that arrive together at one stale lock exactly one takes
+it; the lock file of a live holder is never moved away, and os.link is no longer used. Between
+the removal of the stale lock and the exclusive create no holder exists, so a door that sees
+"no lock" in that instant is right. Not closed, named: flock on a network or synced drive is
+assumed, not tested (a system that refuses flock gives the refusal; a share that accepts flock
+without excluding cannot be seen by this code).
 
 A lock whose record could NOT be written (the write after the exclusive create failed: a full
 disk) is removed by the door that created it, and that door is refused with one line that names
@@ -112,6 +121,14 @@ wait covers the instant between the two. No measured basis."""
 READ_STEP_S = 0.02
 """PROVISIONAL: the pause between two such readings."""
 
+GUARD_WAIT_S = 2.0
+"""PROVISIONAL: how long a door waits for the guard (`_guard`) while another process holds it. A
+door holds the guard for one read, one compare and one unlink or rename. No measured basis."""
+
+GUARD_OPEN_TRIES = 3
+"""PROVISIONAL: how often the open of the guard file is made before a failure of it refuses the
+door, while the job folder is there. No measured basis for the number."""
+
 LOCKED_LINE = ("Run '{run}' is in use: {what} (process {pid} on {host}, since {at}) is writing into "
                "it and holds its lock ({path}). Nothing was changed. Wait until that process has "
                "ended, then try again.")
@@ -120,6 +137,12 @@ UNCHECKED_LINE = ("Run '{run}' may be in use: its lock file {path} could not be 
                   "works on this run.")
 REPLACED_LINE = ("The lock of run '{run}' was left by a process that no longer exists ({what}, "
                  "process {pid}); it was replaced.")
+GUARD_BUSY_LINE = ("Run '{run}' may be in use: its lock could not be checked, because another "
+                   "process held the guard file {path} beside it for longer than {wait:g} s. "
+                   "Nothing was changed. Give the command again.")
+GUARD_REFUSED_LINE = ("Run '{run}' cannot be guarded: the system gave no file lock (flock) on the "
+                      "guard file {path} beside the run's lock ({why}). Nothing was changed but that empty file. The "
+                      "run folder may lie on a volume without file locks; work on a local disk.")
 
 
 class RunLocked(PipelineError):
@@ -188,19 +211,109 @@ def is_job_process() -> bool:
     return job_token() is not None
 
 
+class _NoJobFolder(Exception):
+    """`_guard` found no job folder: there is no lock file either, and nothing was created."""
+
+
+@contextlib.contextmanager
+def _guard(run_dir):
+    """The GUARD of a run's lock (GM.4.2.b1, MEND C-1): `with _guard(run folder):` holds the
+    kernel lock fcntl.flock (exclusive) on the guard file for the body. NEVER nested. The file is
+    opened with O_CREAT | O_RDWR (never O_EXCL); a flock another process holds is asked for again
+    every READ_STEP_S for at most GUARD_WAIT_S, then RunLocked (GUARD_BUSY_LINE); any other
+    OSError of flock is RunLocked (GUARD_REFUSED_LINE) at once, with no fallback. Holding the
+    flock it makes sure that the file it locked is still the file at that path (a door that
+    left the guard meanwhile has removed its file); otherwise it opens again. At its end it
+    removes the guard file FIRST and closes the descriptor after it; it removes no folder (an
+    empty job folder is left when a holder ended in the instant another door held the guard;
+    the next door that takes the lock removes it). No job folder: _NoJobFolder, nothing created
+    (there is then no lock file either). An open that fails with another OSError: no job
+    folder when the folder is not there then, else the open is made again, GUARD_OPEN_TRIES
+    times in all, before the refusal (MEASURED on macOS, APFS: an open with O_CREAT in a folder
+    that another process removes in that instant fails with EINVAL in place of ENOENT)."""
+    if sys.platform == "win32":
+        # WINDOWS-UNTESTED [W-GM42B1-1]: win32 has no fcntl.flock; the guard does nothing there. No lock is judged stale on win32 (W-GM42A-1) and `fea start-run` is refused there, so no door reaches a change of the lock file that needs the guard | RISK: LOW | VERIFY: on Windows a lock left by a killed `fea mesh` is refused with the "could not be checked" line and is never removed by a door; `fea start-run` answers error and creates nothing
+        yield
+        return
+    import fcntl
+    run_dir = Path(run_dir)
+    path = run_layout.lock_guard_file(run_dir)
+    deadline = time.monotonic() + GUARD_WAIT_S
+    tries = 0
+
+    def refused(line: str, **words) -> RunLocked:
+        return RunLocked(line.format(run=run_layout.ref_of(run_dir), path=path, **words), checked=False)
+
+    while True:
+        try:
+            descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+        except (FileNotFoundError, NotADirectoryError):
+            raise _NoJobFolder() from None
+        except OSError as error:
+            if not path.parent.is_dir():
+                raise _NoJobFolder() from None
+            tries += 1
+            if tries < GUARD_OPEN_TRIES:
+                continue
+            raise refused(GUARD_REFUSED_LINE, why=f"the file could not be opened: {error}") from error
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(descriptor)
+            if time.monotonic() >= deadline:
+                raise refused(GUARD_BUSY_LINE, wait=GUARD_WAIT_S) from None
+            time.sleep(READ_STEP_S)
+            continue
+        except OSError as error:
+            os.close(descriptor)
+            raise refused(GUARD_REFUSED_LINE, why=str(error)) from error
+        try:
+            mine, there = os.fstat(descriptor), os.stat(path)
+            same = (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
+        except OSError:
+            same = False                         # the path is gone: the file locked was removed
+        if same:
+            break
+        os.close(descriptor)
+        if time.monotonic() >= deadline:
+            raise refused(GUARD_BUSY_LINE, wait=GUARD_WAIT_S)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)                      # FIRST: the next door then opens a new file
+        os.close(descriptor)
+
+
 def _rewrite(run_dir: Path, path: Path, what: str, pid: int, identity: str | None, token: str) -> None:
-    """Rewrite the holder of a lock whose token this process knows: a temp file and os.replace,
-    then the file is read back. A PipelineError when the lock then does not hold this token and
-    this holder (another door moved or replaced it): never taken as a free run."""
+    """Rewrite the holder of a lock whose token this process knows: a temp file written outside
+    the guard; INSIDE the guard the lock is read again, and only if it holds this token is
+    os.replace made (MEND C-2); then the file is read back. A PipelineError when the lock does
+    not hold this token (another door removed or replaced it; nothing is changed then), or does
+    not hold this token and this holder afterwards: never taken as a free run. A guard that
+    could not be had: the RunLocked of `_guard`, nothing changed."""
+    changed = PipelineError(f"The lock file {path} did not keep the record written for the background "
+                            f"job (another process changed it). The run was not started.")
     temp = run_layout.job_record_temp_file(run_dir, f"lock.{os.getpid()}.{token}")
-    temp.write_bytes(_record_bytes(what, pid, identity, token))
-    os.replace(temp, path)
+    try:
+        temp.write_bytes(_record_bytes(what, pid, identity, token))
+        with _guard(run_dir):
+            now = None
+            with contextlib.suppress(OSError):
+                now = _parse(path.read_bytes())
+            if now is None or now["token"] != token:
+                raise changed
+            os.replace(temp, path)
+    except _NoJobFolder:
+        raise changed from None
+    finally:
+        with contextlib.suppress(OSError):
+            temp.unlink()                        # left only when the replace was not made
     back = None
     with contextlib.suppress(OSError):
         back = _parse(path.read_bytes())
     if back is None or back["token"] != token or back["pid"] != int(pid):
-        raise PipelineError(f"The lock file {path} did not keep the record written for the background "
-                            f"job (another process changed it). The run was not started.")
+        raise changed
 
 
 def hand_over(hold: "Hold", run_dir, pid: int, identity: str | None) -> None:
@@ -250,14 +363,17 @@ def adopt_job(run_dir) -> "Hold | None":
 
 def remove_by_token(run_dir, token: str) -> bool:
     """Remove the lock of a run only if it holds this token (`fea stop-run`, after no process of
-    the job is left). True: it was removed."""
+    the job is left). True: it was removed. The read, the compare of the token and the unlink
+    are made INSIDE the guard (MEND C-2). No job folder, or no guard (held by another process
+    for GUARD_WAIT_S, or refused by the system): False, nothing created or removed."""
     path = run_layout.lock_file(run_dir)
     try:
-        record = _parse(path.read_bytes())
-        if record is not None and record["token"] == token:
-            path.unlink()
-            return True
-    except OSError:
+        with _guard(run_dir):
+            record = _parse(path.read_bytes())
+            if record is not None and record["token"] == token:
+                path.unlink()
+                return True
+    except (OSError, _NoJobFolder, RunLocked):
         pass
     return False
 
@@ -387,29 +503,23 @@ def _create(path: Path, data: bytes) -> bool:
     raise PipelineError(f"The lock file {path} could not be created: its folder keeps disappearing.")
 
 
-def _replace_stale(run_dir: Path, path: Path, judged: bytes, token: str) -> None:
-    """Take a lock judged stale out of the way (rename, compare, remove). Raises RunLocked when
-    the file moved was not the record judged stale; it is then put back, never over another."""
-    moved = run_layout.lock_moved_file(run_dir, f"{os.getpid()}.{token}")
+def _replace_stale(run_dir: Path, path: Path, judged: bytes) -> None:
+    """Take a lock judged stale out of the way (GM.4.2.b1, MEND C-1): INSIDE the guard the lock
+    file is read again and removed with os.unlink only if it is byte for byte the record that
+    was judged stale. Other bytes, no file or no job folder: nothing is removed; the caller goes
+    back to the exclusive create and judges the lock anew. Never a rename, never os.link.
+    Raises the RunLocked of `_guard` when the guard could not be had (nothing changed)."""
     try:
-        os.rename(path, moved)
-    except FileNotFoundError:
-        return                                   # another door took it away: go to the create
-    try:
-        same = moved.read_bytes() == judged
-    except OSError:
-        same = False
-    if same:
-        moved.unlink(missing_ok=True)
-        return
-    # Not the record that was judged: a lock another door created meanwhile. Put it back.
-    with contextlib.suppress(FileExistsError, OSError):
-        os.link(moved, path)
-    moved.unlink(missing_ok=True)
-    data, record = _read(path)
-    verdict, why = _judge(record) if data is not None else ("unchecked", "it changed while it was checked")
-    raise _refusal(run_dir, path, record, "live" if verdict == "live" else "unchecked",
-                   why or "it changed while it was checked")
+        with _guard(run_dir):
+            try:
+                now = path.read_bytes()
+            except OSError:
+                return                           # no file (another door removed it), or not readable
+            if now == judged:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+    except _NoJobFolder:
+        return                                   # no folder, so no lock: go to the create
 
 
 def take(run_dir, what: str, err=None) -> Hold:
@@ -437,7 +547,7 @@ def take(run_dir, what: str, err=None) -> Hold:
         verdict, why = _judge(record)
         if verdict != "stale":
             raise _refusal(run_dir, path, record, verdict, why)
-        _replace_stale(run_dir, path, data, token)
+        _replace_stale(run_dir, path, data)
         replaced = record
     data, record = _read(path)
     verdict, why = _judge(record) if data is not None else ("unchecked", "")

@@ -45,6 +45,9 @@ _LAYOUT = {
     # The lock of the ONE writer of a run (core/run_lock.py, GM.4.2.a). The folder and the file stand
     # only while a door writes into the run; after a door has ended normally neither is left.
     "lock":              ((".job",), "lock.json"),
+    # The guard of that lock (GM.4.2.b1): a file a door holds a kernel lock (flock) on while it
+    # removes a stale lock or changes the lock file for a job. It holds no record.
+    "lock_guard":        ((".job",), "lock.guard"),
     # The background job of a run (core/run_job.py, GM.4.2.b): its record, the ONE JSON body its
     # `fea run --json` wrote (the job's standard output) and what it wrote on standard error. They
     # outlive the job, and are removed by the next door that takes the run's lock and writes.
@@ -280,6 +283,13 @@ def lock_file(run_folder) -> Path:
     return _file(run_folder, "lock")
 
 
+def lock_guard_file(run_folder) -> Path:
+    """The guard file beside the lock of a run (core/run_lock.py, `_guard`): the door that holds
+    the kernel lock (flock) on it is the only one that may remove a stale lock or change the lock
+    file for a job. It holds no record and is removed by the door that held it."""
+    return _file(run_folder, "lock_guard")
+
+
 def job_record_file(run_folder) -> Path:
     """The record of a run's background job (core/run_job.py): job id, pid and identity of the
     job's leading process, start time."""
@@ -302,8 +312,9 @@ def job_record_temp_file(run_folder, own: str) -> Path:
 
 
 def lock_moved_file(run_folder, own: str) -> Path:
-    """The name a door moves a STALE lock to before it removes it (core/run_lock.py); `own` is a
-    text only that door has, so two doors never move to one name."""
+    """NO LONGER USED by core/run_lock.py since GM.4.2.b1 (a stale lock is removed in place, under
+    the guard, and never moved); kept because tests/test_run_lock_gm42a.py names it. It was the
+    name a door moved a STALE lock to before it removed it; `own` is a text only that door has."""
     return job_dir(run_folder) / f"lock.stale.{own}.json"
 
 
