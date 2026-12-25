@@ -1,0 +1,207 @@
+"""The ONE JSON body of `fea converge <project> [run] --sizes a,b[,c] [--force] --json` (GM.20.2.b).
+
+tools/convergence.py (the process that runs the study) and cli.py (the refusals it makes before a
+child exists, and the safety net around the child) all build their body with build_body() below.
+The schema (every key, the nine status words and their exit codes) is the docstring of
+build_body(): it stands there and nowhere else. Nothing in this module prints, reads a file or
+imports another pipeline module.
+"""
+
+import json
+
+COMMAND = "converge"
+
+OK = "ok"
+SIZE_FAILED = "size_failed"
+RESOURCE_STOP = "resource_stop"
+REFUSED = "refused"
+ERROR = "error"
+USAGE_ERROR = "usage_error"
+UNKNOWN_PROJECT = "unknown_project"
+UNKNOWN_RUN = "unknown_run"
+AMBIGUOUS_RUN = "ambiguous_run"
+
+EXIT_CODES = {OK: 0, SIZE_FAILED: 2, RESOURCE_STOP: 3, REFUSED: 1, ERROR: 1, USAGE_ERROR: 2,
+              UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, AMBIGUOUS_RUN: 1}
+"""The exit code that belongs to each status word (the exit codes of tools/convergence.py and of
+cli.py's refusals, as they were before --json existed). build_body() refuses a pair that is not in
+this table; the status is never looked up FROM a code."""
+
+STATUS_WORDS = tuple(EXIT_CODES)
+
+CONVERGED = "converged"
+NOT_SETTLED = "not_settled"
+NOT_ESTABLISHED = "not_established"
+VERDICT_WORDS = (CONVERGED, NOT_SETTLED, NOT_ESTABLISHED)
+"""The three verdict words of a study (displacement_verdict, stress_verdict). The human report of
+tools/convergence.py takes its headline from the same word (ONE decision)."""
+
+STUDY_STATUSES = (OK, SIZE_FAILED, RESOURCE_STOP)
+"""The statuses of a study that was started: only these carry the study keys."""
+
+_UNSET = object()
+
+
+def build_body(status: str, exit_code: int, message: str, *, project: str | None = None,
+               run: str | None = None, sizes=_UNSET, failed=_UNSET, manifest_path=_UNSET,
+               manifest=_UNSET, displacement_verdict=_UNSET, stress_verdict=_UNSET,
+               hex_plan=_UNSET, child_exit_code: int | None = None) -> dict:
+    """The body of `fea converge <project> [run] --sizes a,b[,c] [--force] --json` for one outcome.
+    This docstring is the schema.
+
+    The command (also `python -m tools.convergence <project_dir> <run> --sizes ... --json`) writes
+    ONE JSON object and one newline to stdout and nothing else. Every other byte (progress, the
+    report, the PIPELINE ERROR or RESOURCE STOP block, anything a mesh build, a solve or a child
+    process writes to standard output) goes to stderr, content unchanged. The word --json may
+    stand anywhere after `converge`; only the exact word selects it. The command is NOT read-only:
+    it builds size runs, solves them and writes the study into the run folder.
+
+    Keys on EVERY body
+        command      "converge"
+        status       one of the nine words below. It is set where the outcome is decided and is
+                     never worked out from the exit number.
+        exit_code    the process exit code; fixed per status (EXIT_CODES), so exit 1 and exit 2
+                     alone are ambiguous: read status
+        message      narrative text; "" when status is ok
+        project      the project folder name; null when no project was established
+        run          the base run name; null when no existing run was established
+
+    Status words (exit code)
+        ok               (0)  every asked size was solved and RECORDED in the study. It does NOT
+                              say that the study has converged: displacement_verdict and
+                              stress_verdict say that.
+        size_failed      (2)  at least one asked size was not recorded (its solve ended non-zero),
+                              none of them by a resource stop; the other sizes are recorded
+        resource_stop    (3)  the resource policy refused or stopped at least one size (two shapes,
+                              below)
+        refused          (1)  the pipeline refused the study BEFORE anything was built or written
+                              (no size run, no manifest change); message is the reason line, the
+                              same text the command without --json prints in its PIPELINE ERROR
+                              block
+        error            (1)  any other fault, also one after a first size run was built; nothing
+                              is said about what is on disk. A body from the safety net in cli.py
+                              carries child_exit_code.
+        usage_error      (2)  the command line was not accepted by the option parser (the usage
+                              text is on stderr); nothing was started
+        unknown_project  (1)  no project word, no such project, or several match
+        unknown_run      (1)  the project has no such run
+        ambiguous_run    (1)  no run was named and the project has none or several
+
+    Study keys (present with ok, size_failed and resource_stop, and only with them)
+        sizes                 the element sizes as asked, mm (a list of numbers, in the order typed)
+        failed                the sizes of THIS call that were not recorded: a list of objects
+                              {element_size, run_name, exit_code[, reason]} as the study itself
+                              keeps them; [] when every asked size was recorded
+        manifest_path         the study manifest (convergence_study.json) relative to the project
+                              folder, forward slashes; null when this call wrote none
+        manifest              the parsed content of that file as this call wrote it, whole and
+                              unchanged (records, sizes, plots, extrapolations): the study ON
+                              RECORD after this call. It can hold sizes of an EARLIER call beside
+                              the sizes asked now. null when this call wrote none. There is no
+                              second list of records in the body.
+        displacement_verdict  "converged" | "not_settled" | "not_established" | null (the report
+                              gives none of the three headlines, e.g. fewer than two records)
+        stress_verdict        the same four values, for the peak stress
+        hex_plan              only for a hex base run: the plan of the size runs, a list of
+                              {size, divisions [along, across a, across b], nodes}
+
+    The two shapes of resource_stop
+        (i)  a size was refused or stopped and the study still returned its outcome: every study
+             key as above; failed holds that size with exit_code 3. failed is never [] here.
+        (ii) a resource stop left the study with NO outcome: sizes as asked; failed,
+             manifest_path, manifest and both verdicts are null (null = not known, NOT "none");
+             message is the stop's own text; no hex_plan key.
+
+    Extra key
+        child_exit_code   with error, only in a body written by the safety net in cli.py: the
+                          study process did not deliver one body that matches its exit code; this
+                          is its raw return code (negative = ended by that signal, POSIX only).
+                          Such a body says nothing about the study.
+
+    The text form (dumps) is strict JSON, ASCII only.
+
+    Raises ValueError for anything outside the schema: an unknown status word, an exit code that
+    does not belong to the status, a message with ok or none without it, a study key with a status
+    that has none or a missing one, an unknown verdict word, failed empty with resource_stop."""
+    if not isinstance(status, str) or status not in EXIT_CODES:
+        raise ValueError(f"unknown status word {status!r}")
+    if type(exit_code) is not int or exit_code != EXIT_CODES[status]:
+        raise ValueError(f"exit code {exit_code!r} does not belong to status {status!r} "
+                         f"(expected {EXIT_CODES[status]})")
+    if not isinstance(message, str) or (status == OK) != (message == ""):
+        raise ValueError(f"status {status!r} with message {message!r}: the message is empty for ok "
+                         f"and only for ok")
+    if status != ERROR and child_exit_code is not None:
+        raise ValueError(f"child_exit_code belongs to status error only (status {status!r})")
+    if child_exit_code is not None and type(child_exit_code) is not int:
+        raise ValueError(f"child_exit_code must be a whole number, not {child_exit_code!r}")
+
+    study_keys = {"sizes": sizes, "failed": failed, "manifest_path": manifest_path,
+                  "manifest": manifest, "displacement_verdict": displacement_verdict,
+                  "stress_verdict": stress_verdict}
+    body = {"command": COMMAND, "status": status, "exit_code": exit_code, "message": message,
+            "project": project, "run": run}
+    if status not in STUDY_STATUSES:
+        given = [key for key, value in study_keys.items() if value is not _UNSET]
+        if given or hex_plan is not _UNSET:
+            raise ValueError(f"study keys {given or ['hex_plan']} do not belong to status {status!r}")
+    else:
+        missing = [key for key, value in study_keys.items() if value is _UNSET]
+        if missing:
+            raise ValueError(f"status {status!r} needs the study keys {missing}")
+        if not isinstance(sizes, (list, tuple)) or not sizes:
+            raise ValueError(f"sizes must be the list of sizes as asked, not {sizes!r}")
+        for key in ("displacement_verdict", "stress_verdict"):
+            if study_keys[key] is not None and study_keys[key] not in VERDICT_WORDS:
+                raise ValueError(f"{key} {study_keys[key]!r} is not one of {VERDICT_WORDS} or null")
+        if failed is not None and not isinstance(failed, (list, tuple)):
+            raise ValueError(f"failed must be a list or null, not {failed!r}")
+        if failed is None and status != RESOURCE_STOP:
+            raise ValueError("failed is null only in the second shape of resource_stop")
+        if status == OK and failed:
+            raise ValueError("status ok with a failed size")
+        if status != OK and failed is not None and not failed:
+            raise ValueError(f"status {status!r} with an empty failed list")
+        if (manifest is None) != (manifest_path is None):
+            raise ValueError("manifest and manifest_path are null together or not at all")
+        if status == OK and manifest is None:
+            raise ValueError("status ok without the manifest this call wrote")
+        body["sizes"] = [float(size) for size in sizes]
+        body["failed"] = None if failed is None else [dict(entry) for entry in failed]
+        body["manifest_path"] = manifest_path
+        body["manifest"] = manifest
+        body["displacement_verdict"] = displacement_verdict
+        body["stress_verdict"] = stress_verdict
+        if hex_plan is not _UNSET:
+            body["hex_plan"] = hex_plan
+    if child_exit_code is not None:
+        body["child_exit_code"] = child_exit_code
+    return body
+
+
+def dumps(body: dict) -> str:
+    """The text written to stdout: the object and ONE newline. Strict JSON (a NaN is refused, not
+    written) and ASCII only."""
+    return json.dumps(body, indent=2, allow_nan=False) + "\n"
+
+
+def read_child_body(data: bytes, returncode: int) -> dict | None:
+    """The body a `tools.convergence ... --json` child wrote, or None when its stdout cannot be
+    passed on.
+
+    Passed on only when the bytes are exactly ONE JSON object with command "converge", a known
+    status word, and an exit_code that is a whole number, equals the child's return code and
+    belongs to that status. Everything else is None: the safety net in cli.py then writes its own
+    error body."""
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(body, dict) or body.get("command") != COMMAND:
+        return None
+    status, code = body.get("status"), body.get("exit_code")
+    if not isinstance(status, str) or status not in EXIT_CODES:
+        return None
+    if type(code) is not int or code != returncode or code != EXIT_CODES[status]:
+        return None
+    return body

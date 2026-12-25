@@ -62,7 +62,7 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import mesh_json, prompts, run_json, run_layout, run_lock, tagging_json, view_json, workspace
+from core import mesh_json, prompts, run_json, run_layout, run_lock, study_json, tagging_json, view_json, workspace
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 from tagging import run_record
@@ -365,6 +365,76 @@ def mesh_json_command(words: list[str]) -> int:
     return execute_module("tools.mesh_cli", [project_path(project), run, *remainder, "--json"])
 
 
+def _emit_study_json(body: dict) -> int:
+    """Write one `fea converge ... --json` body in the text form of core/study_json.py; returns its exit code."""
+    _write_stdout(study_json.dumps(body).encode("ascii"))
+    return body["exit_code"]
+
+
+def _relay_study_json(command: list[str], printable: str) -> int:
+    """The safety net of `fea converge <project> [run] --sizes ... --json` (GM.20.2.b): start
+    tools.convergence with its stdout captured (its stderr passes through live) and write ONE JSON
+    object on stdout whatever the child did. No banner is printed.
+
+    When the child's stdout is exactly one body of core/study_json.build_body whose exit_code is the
+    child's return code (study_json.read_child_body), those bytes are passed on unchanged and that
+    code is returned. Anything else: what the child wrote goes to stderr, and the net writes its own
+    body, ALWAYS status "error" with exit code 1 and child_exit_code = the child's raw return code.
+    The net never writes ok, size_failed or resource_stop, and no file is read here."""
+    done = subprocess.run(command, cwd=str(PROJECT_ROOT), stdout=subprocess.PIPE)
+    data = done.stdout if isinstance(done.stdout, bytes) else b""
+    if study_json.read_child_body(data, done.returncode) is not None:
+        _write_stdout(data)
+        return done.returncode
+    if data:
+        sys.stderr.write(data.decode("utf-8", errors="replace"))
+        sys.stderr.flush()
+    # WINDOWS-UNTESTED [W-083]: a negative return code means "ended by that signal" on POSIX only; on Windows a killed child gives a positive code and the message then says "ended with exit code" | RISK: LOW | VERIFY: a Windows run that ends the tools.convergence child of `fea converge ... --json` must still give ONE body with status error, exit code 1 and the child's raw code in child_exit_code
+    how = (f"was ended by signal {-done.returncode}" if done.returncode < 0
+           else f"ended with exit code {done.returncode}")
+    return _emit_study_json(study_json.build_body(
+        study_json.ERROR, 1,
+        f"tools.convergence {how} without writing exactly one JSON body that matches it "
+        f"(child_exit_code {done.returncode}); this body says nothing about the study: size runs "
+        f"may or may not have been built and the study record may or may not have changed. Whatever "
+        f"tools.convergence wrote on stdout was passed to stderr. Command: {printable}",
+        child_exit_code=done.returncode))
+
+
+def converge_json_command(words: list[str]) -> int:
+    """`fea converge <project> [run] --sizes a,b[,c] [--force] --json` (GM.20.2.b): words = what
+    stands after `converge` with the exact word --json taken out (it may stand anywhere). ONE JSON
+    object on stdout on every path, in the body of core/study_json.build_body (command "converge"),
+    with the exit codes of the form without --json.
+
+    No project word, an unknown project or several matches: status unknown_project, exit 1. No run
+    named and not exactly one run: status ambiguous_run, exit 1. Otherwise tools.convergence is
+    started with --json behind the safety net (execute_module -> _relay_study_json)."""
+    build = study_json.build_body
+    typed = words[0] if words and not words[0].startswith("-") else ""
+    reason = None if typed else "no project was given. Try:  fea list"
+    project = None
+    if typed:
+        try:
+            project = resolve_project(typed)
+        except SystemExit as exc:
+            reason = str(exc.code)
+    if reason is not None:
+        return _emit_study_json(build(study_json.UNKNOWN_PROJECT, 1, reason))
+    remainder = words[1:]
+    run = None
+    if remainder and not remainder[0].startswith("-"):
+        run, remainder = remainder[0], remainder[1:]
+    if run is None:
+        runs = list_runs(project)
+        if len(runs) != 1:
+            return _emit_study_json(build(
+                study_json.AMBIGUOUS_RUN, 1,
+                f"Which run? {project} has: {', '.join(runs) or 'none'}", project=project))
+        run = runs[0]
+    return execute_module("tools.convergence", [project_path(project), run, *remainder, "--json"])
+
+
 def setup_json_command(words: list[str]) -> int:
     """`fea setup <project> <run> --config FILE|- [--no-physical-defaults] --json` (words = what
     stands after `setup`, without --json). The body is built by tagging.setup_run in a child
@@ -542,9 +612,13 @@ def execute_module(module: str, arguments: list[str]) -> int:
     if module == "tagging.pick" and "--json" in arguments:
         return _relay_pick_json(command, printable)
     # `fea mesh ... --json` (tools.mesh_cli with the exact word --json): the same promise and the same
-    # treatment, through _relay_mesh_json. GM.1.2.e. (tools.convergence with --json keeps its banner.)
+    # treatment, through _relay_mesh_json. GM.1.2.e.
     if module == "tools.mesh_cli" and "--json" in arguments:
         return _relay_mesh_json(command, printable)
+    # `fea converge ... --json` (tools.convergence with the exact word --json): the same promise and
+    # the same treatment, through _relay_study_json. GM.20.2.b.
+    if module == "tools.convergence" and "--json" in arguments:
+        return _relay_study_json(command, printable)
     # `fea reaction ... --json` promises PURE JSON on stdout (it is piped into a parser), so this one
     # command prints no banner when --json is given. Every other command keeps its banner as before.
     # `fea presolve-check <unknown project> <run>` hands the resolver's message to the tool with the internal
@@ -5312,7 +5386,7 @@ fea - FEA pipeline
   fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]
                                headless mesh of a run (sizing procedure, tet by
                                default); prints one line; exit 3 = resource stop
-  fea converge <project> [run] --sizes 5,4,3,2.5   solve at custom mesh sizes
+  fea converge <project> [run] --sizes 5,4,3,2.5 [--json]   solve at custom mesh sizes
   fea check <project> [run]    solver determinism self-test
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
                                Summary shows); exit 0 = shown, 1 = none / unknown
@@ -5746,6 +5820,12 @@ def main(argv: list[str]) -> int:
         # `fea view <project> <run> --report ... --json` (GM.3.2.b): ONE JSON object on every path,
         # so the refusal cli.py makes itself (the project) is JSON too; no banner, no browser.
         return view_json_command([a for a in rest if a != "--json"])
+
+    if command == "converge" and "--json" in rest:
+        # `fea converge <project> [run] --sizes a,b --json` (GM.20.2.b): ONE JSON object on every
+        # path, so it is answered here, above the lines that print "Which project?": the refusals
+        # cli.py makes itself are JSON too and no banner is printed.
+        return converge_json_command([a for a in rest if a != "--json"])
 
     if not rest:
         print(f"Which project? Try:  fea list\n{USAGE}")

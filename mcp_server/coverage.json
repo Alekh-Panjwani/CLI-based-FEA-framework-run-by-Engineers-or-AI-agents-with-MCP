@@ -527,7 +527,7 @@
     "excluded": {
       "help": "It prints the usage text.",
       "run": "It waits until the solve has ended. An agent starts a run with the tool start_run (the command start-run), which starts this command as a background job.",
-      "converge": "No tool is built for this word yet.",
+      "converge": "It waits until every size of the study is meshed and solved, which can take from minutes to hours, and the runner ends the process group of a call at its time limit. No tool is built for this word yet: the study as a background job and its tool are the next leaf (GM.20.2.b2).",
       "check": "No tool is built for this word yet.",
       "open-report": "It can open the saved report of a run in a web browser.",
       "delete-run": "It can remove a run folder.",
@@ -625,7 +625,7 @@
     },
     "tools/convergence.py": {
       "command": "converge",
-      "words": ["--sizes", "--force"]
+      "words": ["--sizes", "--force", "--json"]
     },
     "fixtures/make_le10_plate.py": {
       "reason": "It can be started by hand as a script."
@@ -722,8 +722,11 @@
         "mesh_json_command": {
           "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.mesh_cli."}
         },
+        "converge_json_command": {
+          "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.convergence."}
+        },
         "execute_module": {
-          "--json": {"parsed": ["tag", "mesh", "reaction", "presolve-check", "check"]},
+          "--json": {"parsed": ["tag", "mesh", "reaction", "presolve-check", "check", "converge"]},
           "--project-error": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.presolve_check."}
         },
         "_status_build": {
@@ -806,7 +809,7 @@
           "--help": {"parsed": ["help"]},
           "--step": {"parsed": ["new"]},
           "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup", "view",
-                                "copy-run", "rename-run", "rename-project", "edit-run", "untag"]},
+                                "copy-run", "rename-run", "rename-project", "edit-run", "untag", "converge"]},
           "--project-error": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.presolve_check."},
           "--run": {"parsed": ["untag"]},
           "--list": {"parsed": ["tag"]},
@@ -854,6 +857,11 @@
           "--json": {"parsed": ["check"]}
         }
       },
+      "tools/convergence.py": {
+        "main": {
+          "--json": {"parsed": ["converge"]}
+        }
+      },
       "tools/make_plastic_ld_benchmark.py": {
         "mesh_runs": {
           "--size": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.mesh_cli."}
@@ -867,6 +875,7 @@
       "tagging/setup_run.py": {"for": ["setup"]},
       "view.py": {"for": ["view"]},
       "tools/check_solver_determinism.py": {"for": ["check"]},
+      "tools/convergence.py": {"for": ["converge"]},
       "run.py": {"for": ["run"]},
       "cli.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."},
       "core/json_stdout.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."}
@@ -906,6 +915,7 @@
       "cli.py:NEW_EXIT_CODES": {"id": "new"},
       "tagging/setup_config.py:SETUP_EXIT_CODES": {"id": "setup"},
       "core/view_json.py:EXIT_CODES": {"id": "view"},
+      "core/study_json.py:EXIT_CODES": {"reason": "The command converge has no tool, so no id of the runner carries these status words: the table is the status table of `fea converge --json` (nine words), and the study as a tool is the next leaf (GM.20.2.b2)."},
       "core/job_json.py:START_EXIT_CODES": {"id": "start-run"},
       "core/job_json.py:STATUS_EXIT_CODES": {"id": "run-status"},
       "core/job_json.py:STOP_EXIT_CODES": {"id": "stop-run"},

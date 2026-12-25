@@ -49,7 +49,8 @@ LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seco
 
 SECTION = "manifest_parser_options"
 
-# Table A: every file with an `.add_argument(` call and its option words (18 files, 66 pairs).
+# Table A: every file with an `.add_argument(` call and its option words (18 files, 67 pairs;
+# 66 before GM.20.2.b gave tools/convergence.py the word --json).
 TABLE_A = {
     "run.py": ("--no-vtu", "--verbose", "--no-report", "--accept-resource-risk", "--json"),
     "view.py": ("--geometry", "--tags", "--mesh", "--results", "--report", "--paraview", "--export-vtu",
@@ -63,7 +64,7 @@ TABLE_A = {
     "tools/presolve_check.py": ("--json", "--project-error"),
     "tools/reaction_probe.py": ("--about", "--json"),
     "tools/check_solver_determinism.py": ("--threads", "--trials", "--sweep", "--unpinned"),
-    "tools/convergence.py": ("--sizes", "--force"),
+    "tools/convergence.py": ("--sizes", "--force", "--json"),
     "fixtures/make_le10_plate.py": ("--output",),
     "fixtures/make_symmetric_plate.py": ("--length", "--height", "--width", "--output"),
     "fixtures/make_test_beam.py": ("--length", "--height", "--width", "--output"),
@@ -323,7 +324,7 @@ class OnTheTree(_Rows):
 
     def test_e1(self):
         """On the tree the reader gives exactly Table A: the 18 files, and for each its words."""
-        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (18, 66, 66))
+        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (18, 67, 67))
         options = self.options(ROOT)
         self.assertEqual(sorted(options), sorted(TABLE_A))
         self.assertNotIn("mcp_server/surface.py", options)
@@ -406,7 +407,7 @@ class OnTheTree(_Rows):
                 self.assertNotIn(command, commands)
                 self.assertEqual(sorted(entry["words"]), sorted(TABLE_A[name]))
                 covered += len(entry["words"])
-        self.assertEqual(covered, 6)
+        self.assertEqual(covered, 7)     # 6 before GM.20.2.b (`--json` of converge)
         for name in ONE_REASON:
             with self.subTest(file=name):
                 self.assertEqual(sorted(section[name]), ["reason"])
@@ -436,7 +437,7 @@ class OnTheTree(_Rows):
             f"problems = surface.check_parser_options(options, document, {NEVER_PARAMETERS!r},\n"
             f"                                        {TEMPLATE_WORDS_NO_PARSER!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = len(options) != 18 or sum(len(records) for records in options.values()) != 66 or problems\n"
+            "wrong = len(options) != 18 or sum(len(records) for records in options.values()) != 67 or problems\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )
         done = self.child(code)
@@ -849,7 +850,7 @@ class StaysGreen(_Rows):
         text = self.above_line(self.text(name), PARSE, FOO)
         options = self.options(self.copy({name: text}))
         self.assertEqual(pairs(options), sorted(PAIRS_A + [(name, "--foo")]))
-        self.assertEqual(len(pairs(options)), 67)
+        self.assertEqual(len(pairs(options)), 68)     # Table A (67) and the one option this test adds
         self.assertEqual(self.problems(options), [])
 
     def test_n2d(self):

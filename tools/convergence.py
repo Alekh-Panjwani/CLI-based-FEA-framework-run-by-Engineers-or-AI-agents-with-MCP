@@ -43,8 +43,18 @@ import numpy as np
 from core import run_layout
 from core.fs_safety import remove_file, remove_tree
 from core.logging_setup import PipelineError, get_logger
+from core.study_json import CONVERGED, NOT_ESTABLISHED, NOT_SETTLED
 
 log = get_logger(__name__)
+
+
+class StudyRefused(PipelineError):
+    """The study was refused BEFORE anything was built or written (no size run, no manifest
+    change). `fea converge --json` answers it with status "refused" (core/study_json.py); the
+    command without --json prints it as any PipelineError. GM.20.2.b."""
+
+
+NOT_POSITIVE_SIZE = "No size run was built: an element size must be positive, got {size:g} mm."
 
 DISPLACEMENT_TOLERANCE = 0.02
 """Change below 2% between successive refinements counts as converged."""
@@ -119,7 +129,7 @@ def plan_hex_children(geometry: dict[str, Any], sizes: list[float]) -> list[dict
     plan = []
     for size in sizes:
         if not size > 0:
-            raise PipelineError(f"No size run was built: an element size must be positive, got {size:g} mm.")
+            raise StudyRefused(NOT_POSITIVE_SIZE.format(size=size))
         divisions = mesh_sizing.hex_divisions_for_size(
             size, geometry["axial_length"], geometry["side_a_length"], geometry["side_b_length"])
         plan.append({"size": size, "divisions": [int(count) for count in divisions],
@@ -822,7 +832,7 @@ def run_convergence_study(
     base_config = run_layout.config_file(run_layout.require_existing_run(project_dir, run_name))
 
     if len(sizes) < 1:
-        raise PipelineError("A convergence study needs at least one mesh size.")
+        raise StudyRefused("A convergence study needs at least one mesh size.")
 
     # The base run's own current element size is now read from its tracked
     # mesh state (meshing.mesh_run_state), not from run_config.py - that
@@ -832,7 +842,7 @@ def run_convergence_study(
     base_run_dir = run_layout.run_root(project_dir, run_name)
     base_state = mesh_run_state.load_built_state(base_run_dir)
     if base_state is None:
-        raise PipelineError(
+        raise StudyRefused(
             f"{run_name} has no mesh built yet (via 'Mesh (Create/Edit)'), so "
             f"there is no reference element size to report a convergence study "
             f"against. Build its mesh first."
@@ -846,7 +856,7 @@ def run_convergence_study(
     if base_mesher is _missing or base_mesher not in mesh_run_state.VALID_MESHER_TYPES:
         found = "missing" if base_mesher is _missing else repr(base_mesher)
         accepted = " or ".join(f'"{word}"' for word in mesh_run_state.VALID_MESHER_TYPES)
-        raise PipelineError(
+        raise StudyRefused(
             f"No size run was built: the mesh record of {project_dir.name}/{run_name} has no usable "
             f"mesher_type (found: {found}). A convergence study builds its size runs with the mesher "
             f"of the base run ({accepted}) and does not guess. Build the mesh of the base run again "
@@ -879,7 +889,7 @@ def run_convergence_study(
         existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     if existing_manifest is None and len(sizes_to_solve) < 2:
-        raise PipelineError(
+        raise StudyRefused(
             "A convergence study needs at least two distinct mesh densities "
             "to say anything about convergence - this run has no existing "
             f"record yet, and only {sizes_to_solve} mm was given."
@@ -894,7 +904,7 @@ def run_convergence_study(
     if any((record.get("mesher_type") == mesh_run_state.MESHER_HEX) != hex_base
            for record in kept_records):
         on_record, base_word = ("tet", "hex") if hex_base else ("hex", "tet")
-        raise PipelineError(
+        raise StudyRefused(
             f"The study on record was made with {on_record} meshes and the base run is {base_word}: "
             f"delete the study (`fea delete-study {project_dir.name} {run_name} --yes`) and run it again."
         )
@@ -911,10 +921,17 @@ def run_convergence_study(
         try:
             hex_geometry = mesh_sizing.hex_geometry(step_path)
         except PipelineError as exc:
-            raise PipelineError(
+            raise StudyRefused(
                 f"No size run was built: the hex mesher refuses this part: {exc}") from exc
         hex_plan = plan_hex_children(hex_geometry, sizes_to_solve)
         repeats = hex_repeats(hex_plan, kept_records)
+    else:
+        # A size that is not positive is refused on a tet base too, before the first line the
+        # study prints (GM.20.2.b, A1): a zero size divided by zero below and a negative one
+        # went on to the loop. The hex base refuses it in plan_hex_children, with the same text.
+        for size in sizes_to_solve:
+            if not size > 0:
+                raise StudyRefused(NOT_POSITIVE_SIZE.format(size=size))
 
     print()
     print("=" * 70)
@@ -958,14 +975,14 @@ def run_convergence_study(
                   f"{entry['nodes']:,} nodes")
         print()
         if repeats:
-            raise PipelineError(
+            raise StudyRefused(
                 "No size run was built: " + "; ".join(repeats) + ". Two sizes with the same "
                 "divisions are ONE mesh (the divisions follow the rule of `fea mesh --hex --size`), "
                 "and one mesh cannot be two points of a study. Change one of the two sizes and repeat."
             )
         largest = max(hex_plan, key=lambda entry: entry["nodes"])
         if largest["nodes"] > NODE_CEILING and not force:
-            raise PipelineError(
+            raise StudyRefused(
                 f"The finest hex mesh being solved this time ({largest['size']:g} mm, "
                 f"{_divisions_text(largest['divisions'])} divisions) would have "
                 f"{largest['nodes']:,} nodes, above the {NODE_CEILING:,} ceiling.\n"
@@ -988,7 +1005,7 @@ def run_convergence_study(
             current_nodes = int(len(np.load(existing_results)["node_ids"]))
             projected = current_nodes * growth
             if projected > NODE_CEILING:
-                raise PipelineError(
+                raise StudyRefused(
                     f"The finest mesh being solved this time ({finest_size:g} mm) "
                     f"would have roughly {projected:,.0f} nodes, above the "
                     f"{NODE_CEILING:,} ceiling.\n"
@@ -1207,7 +1224,8 @@ def run_convergence_study(
         # Every size failed and nothing was carried over: there is no study
         # to plot, extrapolate or write. The manifest (if any) is left as it
         # was.
-        outcome = {"records": [], "report": "", "plots": {}, "failed": failed}
+        outcome = {"records": [], "report": "", "plots": {}, "failed": failed,
+                   "manifest_path": None}
         if hex_base:
             outcome["hex_plan"] = hex_plan
         return outcome
@@ -1270,8 +1288,10 @@ def run_convergence_study(
 
     report = (build_report(records) if len(records) >= 2 else
               "  Fewer than two sizes were recorded, so there is no convergence verdict.")
+    # "manifest_path": the manifest file THIS call wrote (None when it wrote none); the --json
+    # door reads the file itself, so the body holds the content on disk and no second copy.
     outcome = {"records": records, "report": report, "plots": plot_paths,
-               "failed": failed}
+               "failed": failed, "manifest_path": manifest_path}
     if hex_base:
         outcome["hex_plan"] = hex_plan
     return outcome
@@ -1508,6 +1528,40 @@ def _peeq_report_lines(records: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def displacement_verdict(records: list[dict[str, Any]]) -> str | None:
+    """The verdict word for displacement (core/study_json.py: converged, not_settled,
+    not_established), or None with fewer than two records. build_report takes its DISPLACEMENT
+    headline from this word: ONE decision for the report and for `fea converge --json`."""
+    if len(records) < 2:
+        return None
+    final_change = abs(
+        (records[-1]["max_displacement"] - records[-2]["max_displacement"])
+        / records[-2]["max_displacement"]
+    ) if records[-2]["max_displacement"] else 0.0
+    if final_change > DISPLACEMENT_TOLERANCE:
+        return NOT_SETTLED
+    # Hex: "converged" only when the last refinement raised all three counts.
+    return NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED
+
+
+def stress_verdict(records: list[dict[str, Any]]) -> str | None:
+    """The verdict word for the peak stress, or None when the report gives no PEAK STRESS
+    headline (fewer than two records with a stress value, or none on the finest record).
+    build_report takes its PEAK STRESS headline from this word."""
+    if len(records) < 2:
+        return None
+    stress_records = [r for r in records if r.get("peak_mises") is not None]
+    if records[-1].get("peak_mises") is None or len(stress_records) < 2:
+        return None
+    previous_stress = stress_records[-2]["peak_mises"]
+    stress_change = abs(
+        (records[-1]["peak_mises"] - previous_stress) / previous_stress
+    ) if previous_stress else 0.0
+    if stress_change > STRESS_TOLERANCE:
+        return NOT_SETTLED
+    return NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED
+
+
 def build_report(records: list[dict[str, Any]]) -> str:
     """Render the comparison and a verdict."""
     lines = [
@@ -1582,8 +1636,8 @@ def build_report(records: list[dict[str, Any]]) -> str:
     ) if records[-2]["max_displacement"] else 0.0
 
     refinement = hex_refinement(records)
-    not_all_directions = refined_all_directions(records) is False
-    if final_change <= DISPLACEMENT_TOLERANCE and not_all_directions:
+    displacement_word = displacement_verdict(records)
+    if displacement_word == NOT_ESTABLISHED:
         # Hex: "converged" and the sentence that the coarsest mesh is adequate are printed only
         # when the last refinement raised all three counts.
         lines += [
@@ -1591,7 +1645,7 @@ def build_report(records: list[dict[str, Any]]) -> str:
             f"{final_change:.2%}, within the {DISPLACEMENT_TOLERANCE:.0%} threshold, but did "
             f"not refine all three directions.",
         ]
-    elif final_change <= DISPLACEMENT_TOLERANCE:
+    elif displacement_word == CONVERGED:
         lines += [
             f"  DISPLACEMENT HAS CONVERGED. The last refinement moved it by "
             f"{final_change:.2%},",
@@ -1637,12 +1691,13 @@ def build_report(records: list[dict[str, Any]]) -> str:
         on_boundaries = records[-1].get("peak_on_boundaries")
 
         lines.append("")
-        if stress_change <= STRESS_TOLERANCE and not_all_directions:
+        stress_word = stress_verdict(records)
+        if stress_word == NOT_ESTABLISHED:
             lines.append(
                 f"  PEAK STRESS: CONVERGENCE NOT ESTABLISHED, moving {stress_change:.2%} on the "
                 f"last refinement (not all three directions were refined)."
             )
-        elif stress_change <= STRESS_TOLERANCE:
+        elif stress_word == CONVERGED:
             lines.append(
                 f"  PEAK STRESS HAS CONVERGED, moving {stress_change:.2%} on the last "
                 f"refinement."
@@ -1716,11 +1771,8 @@ def build_report(records: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_parser():
     import argparse
-    import sys
-
-    from core.logging_setup import setup_logging
 
     parser = argparse.ArgumentParser(
         description="Solve a set of mesh sizes and merge them into the run's "
@@ -1738,14 +1790,163 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true",
                         help="Attempt the study even if the finest newly-"
                              "solved mesh looks unreasonably large.")
-    args = parser.parse_args(argv)
+    parser.add_argument("--json", action="store_true",
+                        help="Write ONE JSON object to stdout (schema: core/study_json.py, "
+                             "build_body); progress and the report go to stderr.")
+    return parser
 
+
+def _parse_sizes(text: str) -> list[float]:
     try:
-        sizes = [float(part.strip()) for part in args.sizes.split(",") if part.strip()]
+        return [float(part.strip()) for part in text.split(",") if part.strip()]
     except ValueError:
-        raise PipelineError(
-            f"--sizes must be a comma-separated list of numbers, got: {args.sizes!r}"
+        raise StudyRefused(
+            f"--sizes must be a comma-separated list of numbers, got: {text!r}"
         )
+
+
+def _study_body(words: list[str]) -> dict:
+    """The body of `--json` for one command line (core/study_json.build_body). Called with
+    standard output already turned to stderr: everything printed here is human text."""
+    import sys
+    import traceback
+
+    from core import resource_policy, study_json
+    from core.logging_setup import setup_logging
+
+    build = study_json.build_body
+
+    def block(title: str, text) -> None:
+        print(f"\n{'=' * 70}\n{title}\n{'=' * 70}\n{text}\n", file=sys.stderr)
+
+    class _Usage(Exception):
+        pass
+
+    def refuse_usage(message: str):
+        raise _Usage(message)
+
+    parser = _build_parser()
+    parser.error = refuse_usage
+    try:
+        args = parser.parse_args(words)
+    except _Usage as exc:
+        parser.print_usage(sys.stderr)
+        print(f"{parser.prog}: error: {exc}", file=sys.stderr)
+        return build(study_json.USAGE_ERROR, 2, f"The command line was not accepted: {exc}")
+    except SystemExit:
+        # --help: argparse printed the help (it is on stderr here) and asked to leave.
+        return build(study_json.USAGE_ERROR, 2,
+                     "--help was given with --json: the usage text is on stderr; nothing was started.")
+
+    project_dir = Path(args.project_dir).resolve()
+    project, run = project_dir.name, args.run_name
+    if not project_dir.is_dir():
+        message = f"The project folder is not a directory: {project_dir}"
+        block("PIPELINE ERROR", message)
+        return build(study_json.UNKNOWN_PROJECT, 1, message)
+    try:
+        run_layout.require_existing_run(project_dir, run)
+    except PipelineError as exc:
+        block("PIPELINE ERROR", exc)
+        return build(study_json.UNKNOWN_RUN, 1, str(exc), project=project)
+
+    sizes: list[float] = []
+    try:
+        sizes = _parse_sizes(args.sizes)
+        setup_logging()
+        outcome = run_convergence_study(project_dir=project_dir, run_name=run, sizes=sizes,
+                                        force=args.force)
+    except StudyRefused as exc:
+        block("PIPELINE ERROR", exc)
+        return build(study_json.REFUSED, 1, str(exc), project=project, run=run)
+    except resource_policy.ResourceStop as exc:
+        # The second shape of resource_stop: the study has no outcome (null = not known).
+        block("RESOURCE STOP", exc)
+        return build(study_json.RESOURCE_STOP, 3, str(exc), project=project, run=run,
+                     sizes=sizes, failed=None, manifest_path=None, manifest=None,
+                     displacement_verdict=None, stress_verdict=None)
+    except PipelineError as exc:
+        block("PIPELINE ERROR", exc)
+        return build(study_json.ERROR, 1, str(exc), project=project, run=run)
+    except Exception as exc:
+        traceback.print_exc(file=sys.stderr)
+        return build(study_json.ERROR, 1, f"{type(exc).__name__}: {exc}", project=project, run=run)
+
+    print(outcome["report"])
+    failed = outcome["failed"]
+    if failed:
+        print(failure_summary(failed))
+    manifest_file = outcome.get("manifest_path")
+    manifest = relative = None
+    if manifest_file is not None:
+        manifest = json.loads(Path(manifest_file).read_text(encoding="utf-8"))
+        relative = Path(manifest_file).relative_to(project_dir).as_posix()
+    records = outcome["records"]
+    extra = {"hex_plan": outcome["hex_plan"]} if "hex_plan" in outcome else {}
+    if not failed:
+        status, code, message = study_json.OK, 0, ""
+    elif any(entry["exit_code"] == resource_policy.EXIT_CODE_RESOURCE_STOP for entry in failed):
+        status, code, message = (study_json.RESOURCE_STOP, resource_policy.EXIT_CODE_RESOURCE_STOP,
+                                 failure_summary(failed).strip())
+    else:
+        status, code, message = study_json.SIZE_FAILED, 2, failure_summary(failed).strip()
+    return build(status, code, message, project=project, run=run, sizes=sizes, failed=failed,
+                 manifest_path=relative, manifest=manifest,
+                 displacement_verdict=displacement_verdict(records),
+                 stress_verdict=stress_verdict(records), **extra)
+
+
+def _main_json(words: list[str]) -> int:
+    """`--json`: ONE JSON object and one newline on stdout, whatever the study did. File
+    descriptor 1 is turned to stderr for the whole study (so a print, a mesh build, run.run or a
+    child process cannot write into the answer) and the body is written after it is put back."""
+    import os
+    import sys
+
+    from core import study_json
+
+    out = sys.stdout
+    out.flush()
+    # WINDOWS-UNTESTED [W-082]: os.dup / os.dup2 on file descriptors 1 and 2 turn the standard output of this process and of its children to stderr while the study runs | RISK: MEDIUM | VERIFY: on Windows `fea converge <project> <run> --sizes a,b --json` must put exactly one JSON object on stdout and the progress text on stderr
+    saved = os.dup(1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    try:
+        try:
+            body = _study_body(words)
+            text = study_json.dumps(body)
+        except Exception as exc:    # a fault of this door itself: still one body
+            body = study_json.build_body(study_json.ERROR, 1, f"{type(exc).__name__}: {exc}")
+            text = study_json.dumps(body)
+    finally:
+        sys.stderr.flush()
+        sys.stdout = out
+        os.dup2(saved, 1)
+        os.close(saved)
+    raw = getattr(out, "buffer", None)
+    if raw is None:
+        out.write(text)
+    else:
+        raw.write(text.encode("ascii"))
+    out.flush()
+    return body["exit_code"]
+
+
+def main(argv: list[str] | None = None) -> int:
+    import sys
+
+    from core.logging_setup import setup_logging
+
+    words = list(sys.argv[1:] if argv is None else argv)
+    if "--json" in words:
+        return _main_json(words)
+    parser = _build_parser()
+    args = parser.parse_args(words)
+    if args.json:
+        # Only the exact word --json selects the JSON answer (cli.py looks for that word).
+        parser.error("write the word --json in full")
+
+    sizes = _parse_sizes(args.sizes)
 
     setup_logging()
     from core import resource_policy

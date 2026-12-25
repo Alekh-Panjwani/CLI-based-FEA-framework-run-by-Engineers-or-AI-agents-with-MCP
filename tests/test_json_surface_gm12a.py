@@ -90,9 +90,20 @@ class HumanOutputUnchangedTests(unittest.TestCase):
         with mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=0)), \
                 contextlib.redirect_stdout(out):
             cli.execute_module("tools.check_solver_determinism", ["projects/p", "r1", "--json"])
-            cli.execute_module("tools.convergence", ["projects/p", "r1", "--json"])
+            cli.execute_module("tools.presolve_check", ["projects/p", "r1"])
         self.assertNotIn("check_solver_determinism", out.getvalue())
-        self.assertIn("tools.convergence", out.getvalue())
+        self.assertIn("tools.presolve_check", out.getvalue())
+
+    def test_banner_dropped_for_convergence_with_json(self):
+        # GM.20.2.b: the converge command with --json goes through the safety net and prints no banner
+        # (until then tools.convergence with --json kept its banner, and this file pinned that).
+        out = io.StringIO()
+        done = subprocess.CompletedProcess(["x"], 0, stdout=b"")
+        with mock.patch.object(cli.subprocess, "run", return_value=done), \
+                contextlib.redirect_stdout(out):
+            cli.execute_module("tools.convergence", ["projects/p", "r1", "--json"])
+        self.assertNotIn("$ python", out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["command"], "converge")
 
     def test_child_argv_without_json_is_exactly_as_before(self):
         with tempfile.TemporaryDirectory() as tmp:
