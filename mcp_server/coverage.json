@@ -358,7 +358,9 @@
           "other_job": {"exit_code": 1, "envelope": "error"},
           "unknown_project": {"exit_code": 1, "envelope": "error"},
           "unknown_run": {"exit_code": 1, "envelope": "error"},
-          "usage_error": {"exit_code": 2, "envelope": "error"}
+          "usage_error": {"exit_code": 2, "envelope": "error"},
+          "size_failed": {"exit_code": 2, "envelope": "error"},
+          "refused": {"exit_code": 1, "envelope": "error"}
         },
         "path_keys": [],
         "timeout_s": 120,
@@ -528,7 +530,8 @@
     "excluded": {
       "help": "It prints the usage text.",
       "run": "It waits until the solve has ended. An agent starts a run with the tool start_run (the command start-run), which starts this command as a background job.",
-      "converge": "It waits until every size of the study is meshed and solved, which can take from minutes to hours, and the runner ends the process group of a call at its time limit. No tool is built for this word yet: the study as a background job and its tool are the next leaf (GM.20.2.b2).",
+      "converge": "It waits until every size of the study is meshed and solved, which can take from minutes to hours, and the runner ends the process group of a call at its time limit. No tool is built for this word: the study runs as a background job through the command start-study (GM.20.2.b2), and the tool that starts it is the leaf GM.20.2.b3.",
+      "start-study": "It starts the convergence study of a run as the background job of that run. No tool is built for this word yet: the tool that starts a study is the leaf GM.20.2.b3. The tools run_status and stop_run read and end a study job that was started at the terminal.",
       "check": "No tool is built for this word yet.",
       "open-report": "It can open the saved report of a run in a web browser.",
       "delete-run": "It can remove a run folder.",
@@ -770,9 +773,11 @@
           "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for view.py."}
         },
         "job_command": {
-          "--json": {"parsed": ["start-run", "run-status", "stop-run"]},
+          "--json": {"parsed": ["start-run", "run-status", "stop-run", "start-study"]},
           "--job": {"parsed": ["run-status", "stop-run"]},
-          "--accept-resource-risk": {"parsed": ["start-run"]}
+          "--accept-resource-risk": {"parsed": ["start-run"]},
+          "--sizes": {"parsed": ["start-study"]},
+          "--force": {"parsed": ["start-study"]}
         },
         "mcp_command": {
           "--print-config": {"parsed": ["mcp"]}
@@ -916,10 +921,11 @@
       "cli.py:NEW_EXIT_CODES": {"id": "new"},
       "tagging/setup_config.py:SETUP_EXIT_CODES": {"id": "setup"},
       "core/view_json.py:EXIT_CODES": {"id": "view"},
-      "core/study_json.py:EXIT_CODES": {"reason": "The command converge has no tool, so no id of the runner carries these status words: the table is the status table of `fea converge --json` (nine words), and the study as a tool is the next leaf (GM.20.2.b2)."},
+      "core/study_json.py:EXIT_CODES": {"reason": "The command converge has no tool, so no id of the runner carries these status words: the table is the status table of `fea converge --json` (ten words; `locked` since GM.20.2.b2), and the tool that starts a study is the leaf GM.20.2.b3."},
       "core/job_json.py:START_EXIT_CODES": {"id": "start-run"},
       "core/job_json.py:STATUS_EXIT_CODES": {"id": "run-status"},
       "core/job_json.py:STOP_EXIT_CODES": {"id": "stop-run"},
+      "core/job_json.py:START_STUDY_EXIT_CODES": {"reason": "The command start-study has no tool, so no id of the runner carries these status words: the table is the status table of `fea start-study --json`, word for word that of start-run, and the tool that starts a study is the leaf GM.20.2.b3."},
       "cli.py:COPY_RUN_EXIT_CODES": {"id": "copy-run"},
       "cli.py:RENAME_RUN_EXIT_CODES": {"id": "rename-run"},
       "cli.py:RENAME_PROJECT_EXIT_CODES": {"id": "rename-project"},

@@ -1,6 +1,7 @@
-"""The ONE JSON body of `fea start-run`, `fea run-status` and `fea stop-run` (GM.4.2.b).
+"""The ONE JSON body of `fea start-run`, `fea run-status` and `fea stop-run` (GM.4.2.b), and of
+`fea start-study` (GM.20.2.b2: the convergence study as a background job).
 
-build_body() builds every body of the three commands and its docstring is the schema.
+build_body() builds every body of these commands and its docstring is the schema.
 core/run_job.py (the commands) and cli.py (its own refusals) build every body with it. Nothing in
 this module prints, reads a file or imports another pipeline module: a body holds only what its
 caller established and handed in.
@@ -11,6 +12,7 @@ import json
 START = "start-run"
 STATUS = "run-status"
 STOP = "stop-run"
+START_STUDY = "start-study"
 
 STARTED = "started"
 LOCKED = "locked"
@@ -21,6 +23,8 @@ OK = "ok"
 UNTRUSTED = "untrusted"
 RESOURCE_STOP = "resource_stop"
 ERROR = "error"
+SIZE_FAILED = "size_failed"
+REFUSED = "refused"
 LOST = "lost"
 STOPPED = "stopped"
 NOT_RUNNING = "not_running"
@@ -36,10 +40,13 @@ START_EXIT_CODES = {STARTED: 0, LOCKED: 1, BUSY: 1, STUDY_CHILD: 1, ERROR: 1, UN
 changed (`error` after the job's process could not be started: nothing is left of the job)."""
 
 STATUS_EXIT_CODES = {RUNNING: 4, OK: 0, UNTRUSTED: 2, RESOURCE_STOP: 3, ERROR: 1, LOST: 1, STOPPED: 1,
-                     NO_JOB: 1, OTHER_JOB: 1, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, USAGE_ERROR: 2}
+                     NO_JOB: 1, OTHER_JOB: 1, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, USAGE_ERROR: 2,
+                     SIZE_FAILED: 2, REFUSED: 1}
 """`fea run-status`: 0 ONLY when the job has ended and its result is trusted. `running` has the
 exit code 4, which no other status of the command uses (MEND C-5): a script that goes on after
-exit 0 never reads the files of an EARLIER solve as this job's."""
+exit 0 never reads the files of an EARLIER solve as this job's. `size_failed` (2) and `refused`
+(1) are the words of a job that is a convergence study (GM.20.2.b2): the study's own word and
+code; a plain run never answers them."""
 
 STOP_EXIT_CODES = {STOPPED: 0, NOT_RUNNING: 1, NO_JOB: 1, OTHER_JOB: 1, ERROR: 1, UNKNOWN_PROJECT: 1,
                    UNKNOWN_RUN: 1, USAGE_ERROR: 2}
@@ -47,6 +54,15 @@ STOP_EXIT_CODES = {STOPPED: 0, NOT_RUNNING: 1, NO_JOB: 1, OTHER_JOB: 1, ERROR: 1
 
 CODES_OF = {START: START_EXIT_CODES, STATUS: STATUS_EXIT_CODES, STOP: STOP_EXIT_CODES}
 """Command word -> its table of status words and exit codes."""
+
+START_STUDY_EXIT_CODES = {STARTED: 0, LOCKED: 1, BUSY: 1, STUDY_CHILD: 1, ERROR: 1, UNKNOWN_PROJECT: 1,
+                          UNKNOWN_RUN: 1, USAGE_ERROR: 2}
+"""`fea start-study` (GM.20.2.b2): the status words and codes of start-run, word for word (a dict
+display of its own: the gate of the MCP door reads a table only in that form). The table stands
+BESIDE CODES_OF (the three commands that have a tool at the MCP door)."""
+assert START_STUDY_EXIT_CODES == START_EXIT_CODES
+
+_TABLES = {**CODES_OF, START_STUDY: START_STUDY_EXIT_CODES}
 
 KEYS = ("command", "status", "exit_code", "project", "run", "job", "started_at", "seconds",
         "log_tail", "result", "message")
@@ -56,9 +72,9 @@ def build_body(command: str, status: str, message: str, *, project: str | None =
                run: str | None = None, job: str | None = None, started_at: str | None = None,
                seconds: float | None = None, log_tail: list | None = None,
                result: dict | None = None) -> dict:
-    """One body of a job command: the same eleven keys for the three commands, in every status.
+    """One body of a job command: the same eleven keys for every command, in every status.
 
-        command     "start-run" | "run-status" | "stop-run"
+        command     "start-run" | "run-status" | "stop-run" | "start-study"
         status      start-run:   "started" (0: the job runs in the background; `job` is its id),
                                  "locked" (1: another live process writes into the run, or its
                                  lock could not be checked; nothing changed), "busy" (1: a
@@ -67,31 +83,45 @@ def build_body(command: str, status: str, message: str, *, project: str | None =
                                  convergence-study child, "<run>/<size>"; a job is started for
                                  a run only; nothing changed),
                                  "error" (1: the job could not be started; nothing is left)
+                    start-study: the words and codes of start-run ("started": the convergence
+                                 study of the run goes on in the background as the run's job;
+                                 "study_child": a study is started for a run, not for a child)
                     run-status:  "running" (4: not finished; read NO result of this run yet),
                                  then the word and the code of the run's own answer: "ok" (0),
                                  "untrusted" (2), "resource_stop" (3), "error" (1: also every
                                  other word the run answered, which `result.status` names);
                                  "lost" (1: no process of the job is left and it left no
                                  answer), "stopped" (1: ended by stop-run)
+                                 A job that is a convergence study (started by start-study):
+                                 "running" as above, then the STUDY's own word and code: "ok"
+                                 (0: every size recorded; NOT "converged", see the verdicts
+                                 in `result`), "size_failed" (2), "resource_stop" (3),
+                                 "refused" (1: refused before anything was built or written;
+                                 `result.message` is the reason), "error" (1: also every
+                                 other word the study answered); "lost", "stopped" as above.
+                                 A RUNNING job carries no key that says "study": its message
+                                 names the study; once ended, `result.command` is "converge".
                     stop-run:    "stopped" (0: the job was ended by this call), "not_running"
                                  (1: the job had ended already; nothing was changed), "error"
                                  (1: the job could not be ended, or could not be checked)
                     run-status and stop-run: "no_job" (1: the run has no job record),
                                  "other_job" (1: the --job given is not this run's job)
-                    all three:   "unknown_project" (1), "unknown_run" (1), "usage_error" (2)
+                    all four:    "unknown_project" (1), "unknown_run" (1), "usage_error" (2)
         exit_code   the process exit code: the code of that status of that command
         project     the project name, null when none was established
         run         the run name, null when none was established
         job         the id of the run's job, null when the run has none (or none was read)
         started_at  local time "YYYY-MM-DD HH:MM:SS" of the job's start, null without a job
         seconds     run-status "running" only: whole seconds since the start; else null
-        log_tail    run-status "running" only: the last lines of the run's pipeline log (a list
-                    of texts, [] when the log is not there yet); else null
+        log_tail    run-status "running" only: the last lines of the run's pipeline log, or,
+                    for a study job, of the JOB's own log (the study's progress); a list of
+                    texts, [] when the log is not there yet; else null
         result      run-status only, when the job has ended and left an answer: the body of the
-                    job's `fea run --json`, whole and unchanged; else null
+                    job's `fea run --json` (for a study job: of its `fea converge --json`,
+                    core/study_json.py), whole and unchanged; else null
         message     one text for a person: what happened and what to do now
     """
-    codes = CODES_OF[command]
+    codes = _TABLES[command]
     if status not in codes:
         raise ValueError(f"{status!r} is no status word of {command}")
     body = {"command": command, "status": status, "exit_code": codes[status], "project": project,

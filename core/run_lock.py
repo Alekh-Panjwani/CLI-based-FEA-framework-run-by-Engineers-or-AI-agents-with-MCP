@@ -57,9 +57,13 @@ so no child of run.py gets it. Without its token in the lock the job's run.py is
 any other and is refused by a live lock; NO lock file while the token is in the environment is a
 fault (a PipelineError), never a free run. `_record_bytes` is the one writer of a record's text.
 
-Not closed, named: a door that takes no lock is not stopped by one (`fea converge` and its
-children take the lock per child run only; `fea check`, tag with a run, delete-study: the manual
-names them; untag of a named tag is refused by refuse_if_locked since GM.20.2.b1). The check of refuse_if_locked and the act that follows it are two steps:
+A convergence study (GM.20.2.b2) is a writer of its BASE run: tools.convergence.run_convergence_study
+holds the base run's lock (what = "study"; as a background job it adopts the job's lock first)
+for the whole study, and each child solve and mesh build takes the child's own lock inside it.
+delete-study and the menu's delete of a study are refused by refuse_if_locked.
+
+Not closed, named: a door that takes no lock is not stopped by one (`fea check`, tag with a
+run: the manual names them; untag of a named tag is refused by refuse_if_locked since GM.20.2.b1). The check of refuse_if_locked and the act that follows it are two steps:
 a writer that starts between them is not seen. A folder on a network or synced drive: the
 exclusive create is assumed to hold there, not tested.
 
@@ -94,6 +98,7 @@ from core.logging_setup import PipelineError
 WHAT_RUN = "run"
 WHAT_MESH = "mesh"
 WHAT_REPORT = "report"
+WHAT_STUDY = "study"             # the lock of a BASE run while a convergence study of it runs (GM.20.2.b2)
 WHAT_JOB_START = "job-start"     # the lock of a background job while `fea start-run` still holds it
 WHAT_JOB = "job"                 # the lock of a background job, held by the job
 
@@ -385,6 +390,32 @@ def record_of(run_dir) -> dict | None:
         return _parse(run_layout.lock_file(run_dir).read_bytes())
     except OSError:
         return None
+
+
+def remove_if_stale(run_dir) -> tuple[str, dict | None]:
+    """The lock of a run folder whose holder is gone is removed (`fea stop-run` on a study job,
+    for the children of that study; GM.20.2.b2). ("none", None): no lock file. ("removed",
+    record): `_judge` said "stale" and the file, read again INSIDE the guard, was byte for byte
+    the record judged (the removal of `_replace_stale`). ("kept", record): the holder is live,
+    or the lock could not be checked ("unchecked" is left like a live one), or it changed while
+    it was judged, or the guard could not be had. A lock of this process is kept. Never raises."""
+    run_dir = Path(run_dir)
+    path = run_layout.lock_file(run_dir)
+    try:
+        data, record = _read(path)
+        if data is None:
+            return "none", None
+        if _is_own(path, record):
+            return "kept", record
+        verdict, _why = _judge(record)
+        if verdict != "stale":
+            return "kept", record
+        _replace_stale(run_dir, path, data)
+    except (OSError, RunLocked):
+        return "kept", None
+    if os.path.lexists(path):
+        return "kept", record
+    return "removed", record
 
 
 def _record_bytes(what: str, pid: int, identity: str | None, token: str) -> bytes:

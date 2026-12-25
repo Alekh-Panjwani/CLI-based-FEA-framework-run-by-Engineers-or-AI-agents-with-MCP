@@ -476,10 +476,10 @@ class B11VerdictWords(unittest.TestCase):
 
 class BodyTable(unittest.TestCase):
 
-    def test_nine_words_and_their_codes(self):
+    def test_nine_words_and_their_codes(self):       # ten since GM.20.2.b2 (`locked`: the base run is held)
         self.assertEqual(study_json.EXIT_CODES, {
             "ok": 0, "size_failed": 2, "resource_stop": 3, "refused": 1, "error": 1,
-            "usage_error": 2, "unknown_project": 1, "unknown_run": 1, "ambiguous_run": 1})
+            "usage_error": 2, "unknown_project": 1, "unknown_run": 1, "ambiguous_run": 1, "locked": 1})
 
     def test_a_pair_outside_the_table_is_refused(self):
         with self.assertRaises(ValueError):

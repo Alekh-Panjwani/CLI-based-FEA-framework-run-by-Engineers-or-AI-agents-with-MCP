@@ -34,6 +34,16 @@ MCP server (a mesh build that loads Gmsh and a STEP file) can run beside the job
 A record stores no project name, run name or path, so a rename leaves nothing stale. The record
 holds the lock's token: it stands in the same folder as the lock file, which holds it too.
 
+A job is a RUN (`fea start-run`: the job is `fea run <project> <run> --json`) or a convergence
+STUDY of the run (`fea start-study`, GM.20.2.b2: the job is `fea converge <project> <run> --sizes
+... --json`). The record's `kind` says which ("run" | "study"; a record without it is a run) and
+a study record holds the `sizes` text. A study job stands in the BASE run's job folder, so the
+one-job rules hold unchanged. For a study job: status reads the body of core/study_json.py and
+gives the study's own word; the log tail is that of the JOB's log (the study's progress goes
+to standard error); stop writes NO marker into the base run's results (the study wrote none
+there), removes the base run's lock by the token and then the lock of every size run of the
+study whose holder is gone (run_lock.remove_if_stale). Nothing is deleted by stop.
+
 clear_ended is the removal of MEND C-6 (a): a door that holds the run's lock and goes on to WRITE
 removes the record, result and log of an ENDED job first, so run-status never answers with the
 body of a job whose results the door has replaced; it then says `no_job`. A door that is refused
@@ -89,6 +99,14 @@ CLI_SCRIPT_NAME = "cli.py"
 PHASE_STARTING = "starting"
 PHASE_STARTED = "started"
 
+KIND_RUN = "run"
+KIND_STUDY = "study"
+
+STUDY_RUNNING_MESSAGE = ("The background job {job}, the convergence study of run '{run}' (sizes "
+                         "{sizes}), is NOT finished (started {at}, {seconds} s ago). Ask again with "
+                         "`fea run-status`; read no result of this study meanwhile: its size runs "
+                         "and its manifest are incomplete or of an earlier study.")
+
 STOP_MARKER_LINE = ("Stopped by `fea stop-run` at {at}: the background job {job} was ended before "
                     "its run completed. The results here are incomplete or of an earlier solve.")
 RUNNING_MESSAGE = ("The background job {job} of run '{run}' is NOT finished (started {at}, {seconds} s "
@@ -131,6 +149,14 @@ def read_record(run_dir) -> dict | None:
             or record.get("phase") not in (PHASE_STARTING, PHASE_STARTED)):
         return None
     return record
+
+
+def study_sizes_of(record: dict | None) -> str | None:
+    """The sizes text of a record whose job is a convergence study, or None when the job is a run
+    (a record without `kind` is a run) or there is no record."""
+    if record is None or record.get("kind") != KIND_STUDY:
+        return None
+    return str(record.get("sizes") or "")
 
 
 def _write_record(run_dir, record: dict) -> None:
@@ -274,14 +300,20 @@ def job_command(run_words: list[str]) -> list[str]:
     return [sys.executable, str(PIPELINE_ROOT / CLI_SCRIPT_NAME), *run_words]
 
 
-def start(project_dir, run_name: str, run_words: list[str]) -> dict:
+def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_RUN,
+          sizes: str | None = None) -> dict:
     """`fea start-run`: one body of core/job_json.py (command "start-run"). run_words: the words of
-    the job's `fea run`, from the command word on."""
+    the job's `fea run`, from the command word on. kind "study" (`fea start-study`, command
+    "start-study"): run_words are the words of the job's `fea converge`, sizes its --sizes text."""
+    if kind not in (KIND_RUN, KIND_STUDY):
+        raise ValueError(f"{kind!r} is no kind of a background job")
+    study = kind == KIND_STUDY
+    command_word = job_json.START_STUDY if study else job_json.START
     project_dir = Path(project_dir)
     names = {"project": project_dir.name, "run": run_name}
 
     def body(status, message, **more):
-        return job_json.build_body(job_json.START, status, message, **names, **more)
+        return job_json.build_body(command_word, status, message, **names, **more)
 
     if "/" in run_name:
         # Work review C-32: the record of a study child lies under its base run, where the scan of
@@ -341,7 +373,9 @@ def start(project_dir, run_name: str, run_words: list[str]) -> dict:
         record = {"job": job, "phase": PHASE_STARTING, "pid": os.getpid(),
                   "identity": run_lock.own_identity(), "host": socket.gethostname(),
                   "token": hold.token, "started_at": started_at, "started_epoch": time.time(),
-                  "stopped_at": None}
+                  "stopped_at": None, "kind": kind}
+        if study:
+            record["sizes"] = str(sizes or "")
         _write_record(run_dir, record)
         # The scan again, now that this start's own record stands: of two starts in one instant
         # each sees the other's record here. Refused: the earlier record is put back as it was.
@@ -372,6 +406,14 @@ def start(project_dir, run_name: str, run_words: list[str]) -> dict:
         _write_record(run_dir, record)
         run_lock.hand_over(hold, run_dir, process.pid, record["identity"])
         handed = True
+        if study:
+            return body(job_json.STARTED,
+                        f"The background job {job}, the convergence study of run '{run_name}' "
+                        f"(sizes {record['sizes']}), was started (process {process.pid}). It goes "
+                        f"on when this terminal or the MCP server ends. Follow it with `fea "
+                        f"run-status {project_dir.name} {run_name}`; end it with `fea stop-run "
+                        f"{project_dir.name} {run_name}`. Read no result of this study before "
+                        f"run-status says that the job has ended.", job=job, started_at=started_at)
         return body(job_json.STARTED,
                     f"The background job {job} of run '{run_name}' was started (process "
                     f"{process.pid}). It goes on when this terminal or the MCP server ends. Follow "
@@ -431,6 +473,77 @@ def _result_body(run_dir) -> dict | None:
     return run_json.read_child_body(data, loaded["exit_code"])
 
 
+def _job_log_tail(run_dir) -> list[str]:
+    """The last lines of the JOB's own log (what the job wrote on standard error): the progress of
+    a study job, which writes nothing into the base run's pipeline log."""
+    try:
+        with open(run_layout.job_log_file(run_dir), "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - LOG_TAIL_BYTES))
+            text = handle.read().decode("utf-8", errors="replace")
+    except (OSError, ValueError, PipelineError):
+        return []
+    return [line for line in text.splitlines() if line.strip()][-LOG_TAIL_LINES:]
+
+
+def _study_result_body(run_dir) -> dict | None:
+    """The ONE body the job's `fea converge --json` wrote (core/study_json.read_child_body), or
+    None when the result file holds none."""
+    from core import study_json
+    try:
+        data = run_layout.job_result_file(run_dir).read_bytes()
+        loaded = json.loads(data.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(loaded, dict) or type(loaded.get("exit_code")) is not int:
+        return None
+    return study_json.read_child_body(data, loaded["exit_code"])
+
+
+def _study_status(record: dict, run_dir, project_dir: Path, run_name: str, body) -> dict:
+    """run-status for a job that is a convergence study (GM.20.2.b2). Read only."""
+    from core import study_json
+    job, sizes = record["job"], study_sizes_of(record)
+    if record.get("stopped_at"):
+        return body(job_json.STOPPED,
+                    f"The background job {job}, the convergence study of run '{run_name}' (sizes "
+                    f"{sizes}), was ended by `fea stop-run` at {record['stopped_at']} before the "
+                    f"study completed. The job wrote no study manifest; a size run it had begun "
+                    f"is incomplete. The results of run '{run_name}' itself were not touched. "
+                    f"Start the study again with `fea start-study {project_dir.name} {run_name} "
+                    f"--sizes {sizes}`.")
+    if job_alive(record, run_dir) != "gone":
+        seconds = None
+        if isinstance(record.get("started_epoch"), (int, float)):
+            seconds = max(0, int(time.time() - record["started_epoch"]))
+        return body(job_json.RUNNING,
+                    STUDY_RUNNING_MESSAGE.format(job=job, run=run_name, sizes=sizes,
+                                                 at=record.get("started_at"), seconds=seconds),
+                    seconds=seconds, log_tail=_job_log_tail(run_dir))
+    result = _study_result_body(run_dir)
+    if result is None:
+        return body(job_json.LOST,
+                    f"No process of the background job {job} (the convergence study of run "
+                    f"'{run_name}', sizes {sizes}) is left and it left no answer of a study: it "
+                    f"was ended from outside, or the machine was restarted. Its size runs and its "
+                    f"manifest may be incomplete. What the job wrote on standard error: "
+                    f"{run_layout.job_log_file(run_dir)}")
+    word = result["status"]
+    own = {study_json.OK: job_json.OK, study_json.SIZE_FAILED: job_json.SIZE_FAILED,
+           study_json.RESOURCE_STOP: job_json.RESOURCE_STOP, study_json.REFUSED: job_json.REFUSED,
+           study_json.ERROR: job_json.ERROR}
+    if word in own:
+        return body(own[word],
+                    f"The background job {job} has ended; its convergence study (sizes {sizes}) "
+                    f"answered {word!r}" + (f": {result['message']}" if result.get("message") else "."),
+                    result=result)
+    return body(job_json.ERROR,
+                f"The background job {job} has ended; its convergence study (sizes {sizes}) "
+                f"answered {word!r} (exit code {result['exit_code']}): {result.get('message') or ''}",
+                result=result)
+
+
 def _job_refusal(command: str, run_dir, job, names: dict):
     """(record, None) or (None, body of no_job / other_job) for run-status and stop-run."""
     record = read_record(run_dir)
@@ -460,6 +573,8 @@ def status(project_dir, run_name: str, job: str | None = None) -> dict:
     def body(word, message, **more):
         return job_json.build_body(job_json.STATUS, word, message, **facts, **more)
 
+    if record.get("kind") == KIND_STUDY:
+        return _study_status(record, run_dir, project_dir, run_name, body)
     if record.get("stopped_at"):
         return body(job_json.STOPPED,
                     f"The background job {record['job']} was ended by `fea stop-run` at "
@@ -553,6 +668,36 @@ def stop(project_dir, run_name: str, job: str | None = None) -> dict:
     stopped_at = _now()
     record["stopped_at"] = stopped_at
     _write_record(run_dir, record)
+    if record.get("kind") == KIND_STUDY:
+        # A study writes nothing into the BASE run's results: NO marker is put there. The base
+        # lock goes by the token; then the lock of each size run whose holder is gone. Nothing
+        # is deleted and no manifest is written.
+        sizes = study_sizes_of(record)
+        if isinstance(record.get("token"), str):
+            run_lock.remove_by_token(run_dir, record["token"])
+        removed, kept = [], []
+        try:
+            children = run_layout.study_sizes(run_dir)
+        except OSError:
+            children = []
+        for size in children:
+            word, lock = run_lock.remove_if_stale(run_layout.study_dir(run_dir) / size)
+            if word == "removed":
+                removed.append(size)
+            elif word == "kept":
+                kept.append(f"{size} (process {lock['pid']})" if lock else f"{size} (not readable)")
+        return body(job_json.STOPPED,
+                    f"The background job {record['job']}, the convergence study of run "
+                    f"'{run_name}' (sizes {sizes}), was ended; no process of it is left and the "
+                    f"lock of the run was removed. Nothing was deleted, no marker was written and "
+                    f"the job wrote no study manifest: the results of run '{run_name}' itself are "
+                    f"as they were, and a size run the study had begun is incomplete."
+                    + (f" The lock its size run left behind was removed: {', '.join(removed)}."
+                       if removed else "")
+                    + (f" A lock of a size run is still held or could not be checked and was "
+                       f"left: {', '.join(kept)}." if kept else "")
+                    + f" The study can be started again: `fea start-study {project_dir.name} "
+                      f"{run_name} --sizes {sizes}`.")
     marker = run_layout.solve_failed_file(run_layout.results_dir(run_dir))
     marked = ""
     try:

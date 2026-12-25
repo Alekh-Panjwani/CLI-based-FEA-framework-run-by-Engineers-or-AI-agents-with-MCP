@@ -121,6 +121,31 @@ _RUN_WORD_JOB = (
     " A run is named by its exact name. A background job belongs to a run, never to a "
     "convergence-study child of a run.")
 
+# The job of a run may be its convergence study (GM.20.2.b2: `fea start-study`, no tool yet), said
+# once for each of the three job tools.
+_STUDY_JOB_START = (
+    " The job of a run can also be its CONVERGENCE STUDY, started at the terminal with `fea "
+    "start-study` (no tool starts one yet): while that study runs, start_run on the same run "
+    "is answered 'busy' or 'locked'.")
+_STUDY_JOB_STATUS = (
+    " The run's job can be a CONVERGENCE STUDY, started at the terminal with `fea start-study`. "
+    "While it runs, data.message names the study and its sizes and data.log_tail holds the last "
+    "lines of the job's own log; no other key says that the job is a study. When it has ended "
+    "the answer is the study's own: status 'ok' with data.status 'ok' (exit_code 0: every size "
+    "was solved and recorded, which does NOT say that the study converged: read "
+    "data.result.displacement_verdict and data.result.stress_verdict), status 'resource_stop' "
+    "(exit_code 3), or status 'error' with data.status 'size_failed' (exit_code 2: a size was "
+    "not recorded; data.result.failed names it), 'refused' (exit_code 1: the study was refused "
+    "before anything was built; data.result.message is the reason) or 'error'. data.result is "
+    "then the whole answer of the job's `fea converge --json` and data.result.command is "
+    "'converge'. The first report, run or mesh build of the run after it removes this answer "
+    "('no_job'): the study's manifest is the lasting record.")
+_STUDY_JOB_STOP = (
+    " When the run's job is a CONVERGENCE STUDY (`fea start-study`), this tool ends the study: "
+    "NO marker of a run not completed is written and the results of the run itself are not "
+    "touched; the run's lock is removed, and the lock that a size run of the study left behind; "
+    "nothing is deleted, the study writes no manifest, and it can be started again.")
+
 # What the marks 'solved' and 'report' say since G-H.14.2.b1, said once for the two tools that give marks.
 _COMPLETED_WORD = (
     " 'solved' and 'report' say that a solve COMPLETED: the result file (for 'report' the saved "
@@ -407,7 +432,7 @@ DESCRIPTIONS = {
         "answered 'locked'. A heavy call beside the job (a mesh build of another run) shares the "
         "machine's memory with the solver: the server does not refuse it. Time limit of this "
         "call: 120 s, PROVISIONAL (it is the start alone; the job has the run's own limits)."
-        + _RUN_WORD_JOB + _ENVELOPE_JOB),
+        + _STUDY_JOB_START + _RUN_WORD_JOB + _ENVELOPE_JOB),
     "run_status": (
         "Read the state of the background job of a run (command `fea run-status <project> <run> "
         "[--job ID] --json`). It starts nothing and writes nothing. Arguments: project, run (both "
@@ -434,7 +459,7 @@ DESCRIPTIONS = {
         "stop_run), 'no_job' (the run has no job: none was started, or a later command that "
         "wrote into the run, such as mesh_run or a run at the terminal, removed the record of "
         "the ended job), 'other_job', 'unknown_project', 'unknown_run'; 'usage_error' (2). Time "
-        "limit: 120 s, PROVISIONAL." + _RUN_WORD_JOB + _ENVELOPE_STATUS),
+        "limit: 120 s, PROVISIONAL." + _STUDY_JOB_STATUS + _RUN_WORD_JOB + _ENVELOPE_STATUS),
     "stop_run": (
         "WRITES. End the background job of a run (command `fea stop-run <project> <run> [--job ID] "
         "--json`). Arguments: project, run (both exact names), job (optional: the id start_run "
@@ -459,7 +484,7 @@ DESCRIPTIONS = {
         "be read, or the processes found could not be shown to be this job's: then nothing was "
         "signalled; lock and record are left as they are; data.message says which), "
         "'unknown_project', 'unknown_run'; 'usage_error' (2). Time limit: 120 s, PROVISIONAL."
-        + _RUN_WORD_JOB + _ENVELOPE_JOB),
+        + _STUDY_JOB_STOP + _RUN_WORD_JOB + _ENVELOPE_JOB),
     "copy_run": (
         "WRITES. Copy an existing run of a project under a new run name (command `fea copy-run "
         "<project> <source run> <new run> [--keep-mesh | --new-mesh] --json`, the same code and "

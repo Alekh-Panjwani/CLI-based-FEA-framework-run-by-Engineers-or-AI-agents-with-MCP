@@ -2,7 +2,7 @@
 
 tools/convergence.py (the process that runs the study) and cli.py (the refusals it makes before a
 child exists, and the safety net around the child) all build their body with build_body() below.
-The schema (every key, the nine status words and their exit codes) is the docstring of
+The schema (every key, the ten status words and their exit codes) is the docstring of
 build_body(): it stands there and nowhere else. Nothing in this module prints, reads a file or
 imports another pipeline module.
 """
@@ -15,6 +15,7 @@ OK = "ok"
 SIZE_FAILED = "size_failed"
 RESOURCE_STOP = "resource_stop"
 REFUSED = "refused"
+LOCKED = "locked"
 ERROR = "error"
 USAGE_ERROR = "usage_error"
 UNKNOWN_PROJECT = "unknown_project"
@@ -22,7 +23,7 @@ UNKNOWN_RUN = "unknown_run"
 AMBIGUOUS_RUN = "ambiguous_run"
 
 EXIT_CODES = {OK: 0, SIZE_FAILED: 2, RESOURCE_STOP: 3, REFUSED: 1, ERROR: 1, USAGE_ERROR: 2,
-              UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, AMBIGUOUS_RUN: 1}
+              UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, AMBIGUOUS_RUN: 1, LOCKED: 1}
 """The exit code that belongs to each status word (the exit codes of tools/convergence.py and of
 cli.py's refusals, as they were before --json existed). build_body() refuses a pair that is not in
 this table; the status is never looked up FROM a code."""
@@ -58,7 +59,7 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
 
     Keys on EVERY body
         command      "converge"
-        status       one of the nine words below. It is set where the outcome is decided and is
+        status       one of the ten words below. It is set where the outcome is decided and is
                      never worked out from the exit number.
         exit_code    the process exit code; fixed per status (EXIT_CODES), so exit 1 and exit 2
                      alone are ambiguous: read status
@@ -78,6 +79,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               (no size run, no manifest change); message is the reason line, the
                               same text the command without --json prints in its PIPELINE ERROR
                               block
+        locked           (1)  the BASE run is in use: another live process writes into it and
+                              holds its lock (a solve, a mesh build, a report, a background job,
+                              another study), or the lock could not be checked. Nothing was read
+                              or written; message is the lock's own line (GM.20.2.b2)
         error            (1)  any other fault, also one after a first size run was built; nothing
                               is said about what is on disk. A body from the safety net in cli.py
                               carries child_exit_code.
@@ -91,7 +96,9 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         sizes                 the element sizes as asked, mm (a list of numbers, in the order typed)
         failed                the sizes of THIS call that were not recorded: a list of objects
                               {element_size, run_name, exit_code[, reason]} as the study itself
-                              keeps them; [] when every asked size was recorded
+                              keeps them; [] when every asked size was recorded. After a stop by
+                              the time limit or the memory guard the sizes that were NOT STARTED
+                              stand in neither list: not in `failed` and not in the manifest
         manifest_path         the study manifest (convergence_study.json) relative to the project
                               folder, forward slashes; null when this call wrote none
         manifest              the parsed content of that file as this call wrote it, whole and
@@ -101,7 +108,9 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               second list of records in the body.
         displacement_verdict  "converged" | "not_settled" | "not_established" | null (the report
                               gives none of the three headlines, e.g. fewer than two records)
-        stress_verdict        the same four values, for the peak stress
+        stress_verdict        the same four values, for the peak stress. A plastic study has a
+                              THIRD verdict (the plastic strain away from boundaries); the body
+                              does not carry it: it stands in the report text only
         hex_plan              only for a hex base run: the plan of the size runs, a list of
                               {size, divisions [along, across a, across b], nodes}
 

@@ -16,6 +16,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea start-run <project> <run> [--accept-resource-risk REASON] [--json]
     fea run-status <project> <run> [--job ID] [--json]
     fea stop-run <project> <run> [--job ID] [--json]
+    fea start-study <project> <run> --sizes a,b[,c] [--force] [--json]
     fea view <project> [run]
     fea tag <project>
     fea check <project> [run] [--json]
@@ -502,11 +503,12 @@ def view_json_command(words: list[str]) -> int:
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
 
-JOB_COMMANDS = ("start-run", "run-status", "stop-run")
+JOB_COMMANDS = ("start-run", "run-status", "stop-run", "start-study")
 JOB_USAGE = {
     "start-run": "Usage:  fea start-run <project> <run> [--accept-resource-risk REASON] [--json]",
     "run-status": "Usage:  fea run-status <project> <run> [--job ID] [--json]",
     "stop-run": "Usage:  fea stop-run <project> <run> [--job ID] [--json]",
+    "start-study": "Usage:  fea start-study <project> <run> --sizes a,b[,c] [--force] [--json]",
 }
 
 
@@ -524,18 +526,27 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
     start-run returns at once: the job is a process of its own that goes on when this terminal
     ends. run-status starts nothing and writes nothing.
 
+    `fea start-study <project> <run> --sizes a,b[,c] [--force]` (GM.20.2.b2): the convergence
+    study of the run as the run's background job. The door checks only that --sizes has a value;
+    the text goes unchanged to the job, which is `fea converge <project> <run> --sizes <text>
+    [--force] --json`. Its status words and codes are those of start-run. run-status and stop-run
+    read and end that job as they do a run's. A door this function does not know is an error
+    (ValueError), never a stop.
+
     give_body=True (the menu's entries of a background run, GM.4.3.b1, through job_body): the
     same words, the same rules and the same body on every path; the body is RETURNED and nothing
     is printed, so the menu words its own screen and holds no rule of its own."""
     from core import job_json, run_job
+    if door not in JOB_USAGE:
+        raise ValueError(f"job_command: {door!r} is no job command ({', '.join(JOB_USAGE)})")
     as_json = "--json" in words
     words = [word for word in words if word != "--json"]
-    positional, accept, job, fault = [], [], None, None
+    positional, accept, job, fault, sizes, force = [], [], None, None, None, False
     at = 0
     while at < len(words) and fault is None:
         word, value = words[at], None
         name, joined, text = word.partition("=")
-        if name == "--job" and door != "start-run":
+        if name == "--job" and door in ("run-status", "stop-run"):
             value = text if joined else (words[at + 1] if at + 1 < len(words) else None)
             if value is None or run_job.JOB_ID.fullmatch(value) is None:
                 fault = f"--job needs a job id as start-run gave it (job-YYYYMMDD-HHMMSS-xxxxxx), got {value!r}."
@@ -545,6 +556,13 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
             if not value or value.startswith("-"):
                 fault = "--accept-resource-risk needs the reason word of the stop to accept."
             accept.append(value)
+        elif name == "--sizes" and door == "start-study":
+            value = text if joined else (words[at + 1] if at + 1 < len(words) else None)
+            if not value:
+                fault = "--sizes needs the element sizes of the study, e.g. --sizes 5,4"
+            sizes = value
+        elif word == "--force" and door == "start-study":
+            force = True
         elif word.startswith("-"):
             fault = f"fea {door} does not take the option {word!r}."
         else:
@@ -552,6 +570,8 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
         at += 1 if (value is None or joined) else 2
     if fault is None and len(positional) != 2:
         fault = f"fea {door} needs exactly <project> and <run>."
+    if fault is None and door == "start-study" and sizes is None:
+        fault = "fea start-study needs --sizes a,b[,c] (the element sizes of the study, mm)."
 
     def answer(body: dict):
         if give_body:
@@ -586,10 +606,20 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
             for reason in accept:
                 run_words += ["--accept-resource-risk", reason]
             body = run_job.start(project_dir, run, [*run_words, "--json"])
+        elif door == "start-study":
+            # The job is `fea converge <project> <run> --sizes <text> [--force] --json`: the sizes
+            # text as typed; every check of it is the study's own, in the job.
+            study_words = ["converge", project, run, "--sizes", sizes]
+            if force:
+                study_words.append("--force")
+            body = run_job.start(project_dir, run, [*study_words, "--json"],
+                                 kind=run_job.KIND_STUDY, sizes=sizes)
         elif door == "run-status":
             body = run_job.status(project_dir, run, job)
-        else:
+        elif door == "stop-run":
             body = run_job.stop(project_dir, run, job)
+        else:
+            raise ValueError(f"job_command: no branch for {door!r}")
     except Exception as exc:  # noqa: BLE001 - ONE body on every path; the fault is named, never guessed away
         text = str(exc) if isinstance(exc, PipelineError) else f"UNEXPECTED ERROR: {type(exc).__name__}: {exc}"
         body = job_json.build_body(door, job_json.ERROR, text, project=project, run=run)
@@ -2353,6 +2383,12 @@ def delete_study_command(args: list[str]) -> int:
         except (OSError, ValueError) as error:
             raise _DeleteRunRefused(f"the study manifest cannot be read: {error}") from None
         sizes = _validate_study_manifest(manifest, run, project_dir, study_folder.resolve())
+        try:
+            # Never under a live study, solve or mesh build (GM.20.2.b2): the base run and each
+            # size run; read only. Refused also as a dry run.
+            run_lock.refuse_if_locked(run_dir)
+        except run_lock.RunLocked as locked:
+            raise _DeleteRunRefused(str(locked)) from None
     except _DeleteRunRefused as error:
         print(f"\n  REFUSED: {error}\n  Nothing was deleted.\n")
         return 1
@@ -2659,7 +2695,7 @@ def _run_line(project: str, run: str) -> str:
     if run_layout.is_old_layout(run_dir_of(project, run)):
         return f"{run:<24} {run_layout.OLD_LAYOUT_LABEL}"
     job = job_state(project, run)
-    mark = job_project_mark(job) if job is not None else None
+    mark = job_project_mark(job, job_study(project, run)) if job is not None else None
     if mark is not None:
         # A background run that works, was stopped, failed or did not finish stands IN THE PLACE
         # of the marks (one status on the line; beside the marks it could contradict them).
@@ -2723,11 +2759,56 @@ def job_running(job: dict | None) -> bool:
     return job is not None and job["status"] == job_json.RUNNING
 
 
-def job_ended_lines(job: dict) -> list[str]:
+def job_study(project: str, run: str) -> str | None:
+    """The sizes text when the run's job is a convergence study (`fea start-study`, GM.20.2.b2),
+    else None (a plain run, or no job). Read from the job's record: the body of run-status
+    carries no key for it."""
+    from core import run_job
+    try:
+        return run_job.study_sizes_of(run_job.read_record(run_dir_of(project, run)))
+    except (OSError, PipelineError):
+        return None
+
+
+def study_ended_lines(job: dict, sizes: str) -> list[str]:
+    """job_ended_lines for a job that is a convergence study: the lines name the study and its
+    sizes; none says anything about the results of the run itself."""
+    from core import job_json
+    status, result = job["status"], job["result"]
+    name = f"Background study (sizes {sizes})"
+    if status == job_json.STOPPED:
+        return [f"{name} was stopped before it completed. The results of this run itself were "
+                f"not touched; start the study again when needed."]
+    if status == job_json.LOST:
+        return [f"{name} did not finish: its process ended without a result (killed, or the "
+                f"machine was restarted). Run the study again."]
+    if not isinstance(result, dict):
+        return [f"{name}: {job['message']}"]
+    word = result.get("status")
+    if word == job_json.OK:
+        return [f"{name} finished: every size was solved and recorded. Its verdict: "
+                f"\"Check mesh convergence\"."]
+    said = [line.strip() for line in str(result.get("message") or "").splitlines() if line.strip()]
+    if word == job_json.SIZE_FAILED:
+        failed = ", ".join(f"{entry.get('element_size'):g} mm" for entry in result.get("failed") or []
+                           if isinstance(entry, dict) and isinstance(entry.get("element_size"), (int, float)))
+        return [f"{name} ended with a failed size: {failed or 'see the study'} was not recorded. "
+                f"The other sizes are in the study: \"Check mesh convergence\"."]
+    head = {job_json.ERROR: f"{name} failed",
+            job_json.REFUSED: f"{name} was refused, nothing was built",
+            job_json.RESOURCE_STOP: f"{name} stopped at a resource limit",
+            }.get(word, f"{name} ended: {word}")
+    return [head + (f": {said[0]}" if said else ".")]
+
+
+def job_ended_lines(job: dict, study: str | None = None) -> list[str]:
     """The line(s) the run screen shows above its entries for a job that has ENDED, from the
     answer of `fea run-status` at that moment. They stand for as long as the job's record does
-    (the next solve, mesh build or report removes it: run_job.clear_ended)."""
+    (the next solve, mesh build or report removes it: run_job.clear_ended). study: the sizes
+    text when the job is a convergence study (job_study); the lines then name the study."""
     from core import job_json
+    if study is not None:
+        return study_ended_lines(job, study)
     status, result = job["status"], job["result"]
     if status == job_json.STOPPED:
         return ["Background run was stopped. The run has no usable results (the files on disk are "
@@ -2753,11 +2834,26 @@ def job_ended_lines(job: dict) -> list[str]:
     return lines
 
 
-def job_project_mark(job: dict) -> str | None:
+def job_project_mark(job: dict, study: str | None = None) -> str | None:
     """What stands in place of a run's marks on the project screen, or None (the ordinary marks:
-    no job to show, a job that ended ok, or a state that could not be read)."""
+    no job to show, a job that ended ok, or a state that could not be read). study: the sizes
+    text when the job is a convergence study; the mark then names the study."""
     from core import job_json
     status = job["status"]
+    if study is not None:
+        if status == job_json.RUNNING:
+            return f"convergence study running in the background since {job_since(job['started_at'])}"
+        if status == job_json.STOPPED:
+            return "background study stopped"
+        if status == job_json.LOST:
+            return "background study did not finish"
+        if not isinstance(job["result"], dict) or job["result"].get("status") == job_json.OK:
+            return None
+        if job["result"].get("status") == job_json.SIZE_FAILED:
+            return "background study ended with a failed size: open the run"
+        if job["result"].get("status") == job_json.RESOURCE_STOP:
+            return "background study stopped at a resource limit: open the run"
+        return "background study failed"
     if status == job_json.RUNNING:
         return f"running in the background since {job_since(job['started_at'])}"
     if status == job_json.STOPPED:
@@ -2808,13 +2904,23 @@ def follow_background_run(project: str, run: str) -> None:
         job = job_state(project, run)
         if not job_running(job):
             return
-        print(f"\n  {project} / {run}  -  background run (job {job['job']})")
+        study = job_study(project, run)
+        what = "run" if study is None else "study"
+        if study is None:
+            print(f"\n  {project} / {run}  -  background run (job {job['job']})")
+        else:
+            print(f"\n  {project} / {run}  -  background convergence study, sizes {study} "
+                  f"(job {job['job']})")
         print(f"  Running since {job_since(job['started_at'])} ({job_elapsed(job['seconds'])}). "
               f"It keeps running when the menu is closed.")
-        try:
-            print(f"  Log: {run_layout.pipeline_log_file(run_dir_of(project, run), run)}")
-        except PipelineError as exc:
-            print(f"  Log: {exc}")
+        if study is None:
+            try:
+                print(f"  Log: {run_layout.pipeline_log_file(run_dir_of(project, run), run)}")
+            except PipelineError as exc:
+                print(f"  Log: {exc}")
+        else:
+            # A study writes its progress into the JOB's log, not into the run's pipeline log.
+            print(f"  Log: {run_layout.job_log_file(run_dir_of(project, run))}")
         if job["log_tail"]:
             print(f"  Last lines of the log:")
             for line in job["log_tail"]:
@@ -2822,7 +2928,7 @@ def follow_background_run(project: str, run: str) -> None:
         else:
             print("  The log has no lines yet.")
         action = choose("What would you like to do?",
-                        [("again", "Read again"), ("stop", "Stop the background run")])
+                        [("again", "Read again"), ("stop", f"Stop the background {what}")])
         if action is None:
             return
         if action == "stop" and stop_background_run(project, run):
@@ -2839,18 +2945,29 @@ def stop_background_run(project: str, run: str) -> bool:
     job = job_state(project, run)
     if not job_running(job):
         return False                               # ended meanwhile: the run screen says how
-    if not prompts.ask_yes_no(f"Stop the background run of {run}? It cannot be resumed: the run "
-                              f"will have no usable results until it is solved again."):
+    study = job_study(project, run)
+    what = "run" if study is None else "study"
+    question = (f"Stop the background run of {run}? It cannot be resumed: the run "
+                f"will have no usable results until it is solved again." if study is None else
+                f"Stop the background convergence study of {run} (sizes {study})? It cannot be "
+                f"resumed: the sizes it has not finished are not recorded. The results of {run} "
+                f"itself are not touched.")
+    if not prompts.ask_yes_no(question):
         print("  Not stopped.\n")
         return False
     now = job_state(project, run)
     if not job_running(now) or now["job"] != job["job"]:
-        print("  Not stopped: the background run had already ended.\n")
+        print(f"  Not stopped: the background {what} had already ended.\n")
         return False
     print(f"  Stopping (up to {run_job.TERM_WAIT_S + run_job.GONE_WAIT_S:g} s) ...", flush=True)
     body = job_body("stop-run", project, run)
     if body["status"] == job_json.STOPPED:
-        print(f"  Stopped. {run} has no usable results; solve it again when needed.\n")
+        if study is None:
+            print(f"  Stopped. {run} has no usable results; solve it again when needed.\n")
+        else:
+            print(f"  Stopped. The convergence study of {run} (sizes {study}) was not completed; "
+                  f"the results of {run} itself were not touched. Start the study again when "
+                  f"needed.\n")
         return True
     print(f"  {body['message']}\n")                # a refusal: the command's own line
     return False
@@ -2938,12 +3055,15 @@ def run_menu(project: str, run: str) -> None:
             return
         job = job_state(project, run)
         running = job_running(job)
+        study = job_study(project, run) if job is not None else None
+        doing = "run" if study is None else "study"
         print(f"\n  {project} / {run}  -  mesh state: "
               f"{mesh_run_state.mesh_label(mesh_status(project, run))}"
-              + (f"  -  running in the background since {job_since(job['started_at'])}"
+              + (f"  -  " + ("" if study is None else f"convergence study (sizes {study}) ")
+                 + f"running in the background since {job_since(job['started_at'])}"
                  if running else ""))
         if job is not None and not running:
-            for line in job_ended_lines(job):
+            for line in job_ended_lines(job, study):
                 print(f"  {line}")
         options, headings = _flatten_groups([
             ("SETUP",
@@ -2952,8 +3072,8 @@ def run_menu(project: str, run: str) -> None:
              [("mesh_state", "Mesh")]
              + ([("mesh", "View the mesh")] if has_mesh(project, run) else [])),
             ("SOLVE",
-             [("job_follow", "Follow the background run"),
-              ("job_stop", "Stop the background run")] if running
+             [("job_follow", f"Follow the background {doing}"),
+              ("job_stop", f"Stop the background {doing}")] if running
              else ([("run", "Run an analysis")]
                    + ([("run_background", "Run in the background")]
                       if background_run_offered() else []))
@@ -5354,6 +5474,13 @@ fea - FEA pipeline
   fea stop-run <project> <run> [--job ID] [--json]
                                end that job and every process of it. Exit 0 = stopped,
                                1 = not running / no job / other job / error, 2 = usage
+  fea start-study <project> <run> --sizes a,b[,c] [--force] [--json]
+                               start the mesh convergence study of that run (fea converge)
+                               as its BACKGROUND job and return at once. run-status then
+                               gives the study's own code when it has ended (0 = every
+                               size recorded, 2 = a size failed, 3 = resource stop, 1 =
+                               refused / error / lost / stopped); stop-run ends it.
+                               Exit codes of start-study: as start-run
   fea view <project> [run]     view geometry, mesh or results
                                (fea view <project> <run> --tags shows that run's tags)
   fea view <project> <run> --report --json [--fields F] [--increment N] [--scale S] [--no-undeformed]
@@ -5694,10 +5821,10 @@ def main(argv: list[str]) -> int:
         _emit_json(body)
         return code
 
-    if command in ("start-run", "run-status", "stop-run"):
+    if command in ("start-run", "run-status", "stop-run", "start-study"):
         # `fea start-run | run-status | stop-run <project> <run>` (GM.4.2.b): a run as a background
-        # job. Answered here, above the lines that print "Which project?": with --json ONE JSON
-        # object on every path.
+        # job; `fea start-study` (GM.20.2.b2): its convergence study as that job. Answered here,
+        # above the lines that print "Which project?": with --json ONE JSON object on every path.
         return job_command(command, rest)
 
     if command == "mcp":

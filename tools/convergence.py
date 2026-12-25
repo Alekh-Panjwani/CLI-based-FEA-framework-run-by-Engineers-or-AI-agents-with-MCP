@@ -33,6 +33,7 @@ Stress away from boundary conditions converges normally and is judged normally.
 """
 
 import json
+import math
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,7 +41,7 @@ from typing import Any
 
 import numpy as np
 
-from core import run_layout
+from core import run_layout, run_lock
 from core.fs_safety import remove_file, remove_tree
 from core.logging_setup import PipelineError, get_logger
 from core.study_json import CONVERGED, NOT_ESTABLISHED, NOT_SETTLED
@@ -55,6 +56,18 @@ class StudyRefused(PipelineError):
 
 
 NOT_POSITIVE_SIZE = "No size run was built: an element size must be positive, got {size:g} mm."
+
+NOT_FINITE_SIZE = ("No size run was built: an element size must be a finite positive number, "
+                   "got {size:g} mm.")
+"""The refusal of a size that is inf, -inf or nan (G-H.59.2.a): before anything is read, built
+or written, on a tet and on a hex base alike."""
+
+
+class StudyLocked(PipelineError):
+    """The BASE run of the study is held by another live process (or its lock could not be
+    checked): the study was refused before anything was read or written. The text is the lock's
+    own line (core/run_lock.py). `fea converge --json` answers it with status "locked". GM.20.2.b2."""
+
 
 DISPLACEMENT_TOLERANCE = 0.02
 """Change below 2% between successive refinements counts as converged."""
@@ -228,6 +241,9 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
     target_dir = run_layout.run_root(project_dir, persisted_name)
     # WINDOWS-UNTESTED [W-040]: a convergence child now lives inside its base run (<run>/studies/convergence/<size>mm), which makes every path of a child about 23 characters longer than a run at the runs/ level (the file names inside it are unchanged); a long project name, run name and size on Windows could therefore reach the path length limit sooner | RISK: MEDIUM | VERIFY: on a real Windows machine run a convergence study of a run with a 40-character name in a project with a 40-character name and confirm the child is created and solved
     if target_dir.exists():
+        # Never under a live solve or mesh build of that child (GM.20.2.b2): RunLocked, a
+        # PipelineError, before the folder is removed.
+        run_lock.refuse_if_locked(target_dir)
         remove_tree(target_dir)
     target_dir.mkdir(parents=True)
 
@@ -258,6 +274,10 @@ def delete_convergence_study(project_dir: Path, run_name: str) -> None:
         raise PipelineError(
             f"No convergence study exists for '{run_name}' - nothing to delete."
         )
+
+    # Never under a live study, solve or mesh build (GM.20.2.b2): the lock of the base run and of
+    # each size run is read first; RunLocked (a PipelineError, the lock's one line), nothing removed.
+    run_lock.refuse_if_locked(run_layout.run_root(project_dir, run_name))
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for size_entry in manifest.get("sizes", []):
@@ -770,6 +790,44 @@ def _clean_peak_stress(
 
 
 def run_convergence_study(
+    project_dir: Path,
+    run_name: str,
+    sizes: list[float],
+    force: bool = False,
+) -> dict[str, Any]:
+    """The ONE door of a convergence study (terminal, menu and background job): `_study` below,
+    under the lock of the BASE run (GM.20.2.b2). A study writes under `studies/` of its base run,
+    so it is a writer of that run for its whole length.
+
+    A size that is not finite (inf, -inf, nan) is refused first, before anything is read or
+    written (StudyRefused, NOT_FINITE_SIZE). Then the lock: a process that carries the token of
+    a background job adopts the job's lock on the base run (run_lock.adopt_job, BEFORE the first
+    child solve), and the base run is held (what = "study") until the study has ended on any
+    way out, KeyboardInterrupt included. A base run held by another live process, or a lock that
+    cannot be checked: StudyLocked with the lock's own line, nothing read or written. Args and
+    result: see `_study`."""
+    project_dir = Path(project_dir).resolve()
+    base_run_dir = run_layout.require_existing_run(project_dir, run_name)
+    for size in sizes:
+        if not math.isfinite(size):
+            raise StudyRefused(NOT_FINITE_SIZE.format(size=size))
+    adopted = None
+    try:
+        adopted = run_lock.adopt_job(base_run_dir)
+        hold = run_lock.take(base_run_dir, run_lock.WHAT_STUDY)
+    except run_lock.RunLocked as locked:
+        if adopted is not None:
+            run_lock.release(adopted)
+        raise StudyLocked(str(locked)) from None
+    try:
+        return _study(project_dir, run_name, sizes, force)
+    finally:
+        run_lock.release(hold)
+        if adopted is not None:
+            run_lock.release(adopted)
+
+
+def _study(
     project_dir: Path,
     run_name: str,
     sizes: list[float],
@@ -1859,6 +1917,10 @@ def _study_body(words: list[str]) -> dict:
     except StudyRefused as exc:
         block("PIPELINE ERROR", exc)
         return build(study_json.REFUSED, 1, str(exc), project=project, run=run)
+    except StudyLocked as exc:
+        # The base run is held by another live process: nothing was read or written (GM.20.2.b2).
+        block("PIPELINE ERROR", exc)
+        return build(study_json.LOCKED, 1, str(exc), project=project, run=run)
     except resource_policy.ResourceStop as exc:
         # The second shape of resource_stop: the study has no outcome (null = not known).
         block("RESOURCE STOP", exc)

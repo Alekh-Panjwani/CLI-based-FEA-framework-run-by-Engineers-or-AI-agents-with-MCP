@@ -783,7 +783,8 @@ class HumanGoldenTests(unittest.TestCase):
     GM.6.2.b, when the entry `fea mcp` joined USAGE: the text had not followed the USAGE changes of
     the leaves before it (the entries start-run, run-status, stop-run and others) and the case was red.
     Set a sixth time in G-H.14.1.b1, from a real call of the door: the entry `fea converge` of USAGE
-    had got `[--json]` in GM.20.2.b and the case was red."""
+    had got `[--json]` in GM.20.2.b and the case was red. Set a seventh time in GM.20.2.b2, as text:
+    the entry `fea start-study` joined USAGE (stdout and stdout_sha256)."""
 
     maxDiff = None
 
