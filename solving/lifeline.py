@@ -7,17 +7,33 @@ standard input is a pipe whose other end only the starting process holds.
 
 Protocol (the starting process writes, the watcher reads):
   1. the watcher writes b"READY\\n" on the descriptor named in argv[1];
-  2. after the solver's start: "WATCH <pid> <identity>\\n";
-  3. once the starting process has SEEN the solver ended: "DONE\\n", then it
+  2. straight after the solver's start, before the starting process reads
+     anything: "WATCH <pid>\\n" (G-H.13.2.b1). At this FIRST line that names
+     the pid the watcher reads the identity itself, ONCE, before it reads its
+     pipe again; never at a later line, never at end of file;
+  3. when the starting process has read the identity: "WATCH <pid> <identity>\\n"
+     (an empty identity when it read none). A later line for the same pid
+     replaces what the watcher holds: with an identity, that one is held; with
+     none, the watcher holds NO identity (its own reading is dropped) and will
+     signal nothing. A later line with another pid is ignored;
+  4. once the starting process has SEEN the solver ended: "DONE\\n", then it
      closes the pipe.
 End of file WITHOUT "DONE" means the starting process is gone (or left the
 solve by an exception): the watcher then ends the ONE process it was given,
 SIGTERM, a wait of TERM_WAIT_S, then SIGKILL, and before EACH signal it holds
-the process's identity against the one it was handed.
+the process's identity against the one it holds (handed over, or its own
+reading of step 2 when the starting process was ended before step 3). With no
+identity held it signals nothing and says so.
 
 Not covered, named in solve_runner.py at the start site: a starting process
-that is stopped and not dead, children of the solver, the instants before
-"WATCH" arrives, a later fork without exec in the starting process.
+that is stopped and not dead, children of the solver, a later fork without
+exec in the starting process, and the instants from the solver's fork to the
+write of the pid line of step 2 (the starting process cannot write earlier,
+because subprocess.Popen returns only when the child has become the solver;
+MEASURED with a stand-in at e43fadd: 0.94 to 2.17 ms, median 1.09, by the
+Tester of run designer-20261225-1515, G-H.13.2.b1 PRE_MEASURE.md:44; not
+measured: a real solver, memory pressure level 4). An interrupt that arrives
+inside that call is in the same case.
 """
 
 import os
@@ -153,6 +169,61 @@ def parse_watch(line: str) -> tuple[int, str | None] | None:
     return pid, (parts[2].strip() or None) if len(parts) == 3 else None
 
 
+def take_line(held: tuple[int, str | None] | None, parsed: tuple[int, str | None],
+              read=read_identity) -> tuple[int, str | None]:
+    """
+    What the watcher holds after one "WATCH" line: (pid, identity or None).
+
+    The FIRST line that names a pid: when it carries no identity the watcher
+    reads the identity itself, here and only here (one reading per watcher;
+    it prints nothing). A later line for the SAME pid replaces what is held,
+    also by "no identity": the starting process then said it read none, and
+    the watcher's own reading is dropped (an unverified pid is never
+    signalled). A later line with ANOTHER pid is ignored.
+    """
+    pid, identity = parsed
+    if held is None:
+        if identity is None:
+            state, own = read(pid)
+            identity = own if state == "alive" and own else None
+        return pid, identity
+    if pid != held[0]:
+        return held
+    return pid, identity
+
+
+def follow_pipe(next_chunk, read=read_identity) -> tuple[bool, tuple[int, str | None] | None]:
+    """
+    Read the watcher's pipe to "DONE" or to end of file. `next_chunk()` gives
+    the next bytes, b"" at end of file. Returns (done, held): done is True when
+    the word "DONE" came; held is what take_line left, None when no line named
+    a pid.
+    """
+    held: tuple[int, str | None] | None = None
+    buffer = b""
+    while True:
+        chunk = next_chunk()
+        if not chunk:
+            return False, held
+        buffer += chunk
+        while b"\n" in buffer:
+            raw, buffer = buffer.split(b"\n", 1)
+            line = raw.decode("utf-8", "replace").strip()
+            if line == DONE:
+                return True, held
+            parsed = parse_watch(line)
+            if parsed is not None:
+                held = take_line(held, parsed, read)
+
+
+def watch(next_chunk, *, read=read_identity, **end_kwargs) -> int:
+    """The watcher's work after its ready sign: follow the pipe, then end the process or stand down."""
+    done, held = follow_pipe(next_chunk, read)
+    if done or held is None:
+        return EXIT_NOTHING_TO_DO
+    return end_process(held[0], held[1], read=read, **end_kwargs)
+
+
 def main(argv: list[str]) -> int:
     # Ctrl-C in a terminal reaches the whole foreground group: the watcher must
     # not die of it (nor print a traceback); the death of the starting process
@@ -162,25 +233,7 @@ def main(argv: list[str]) -> int:
     ready_fd = int(argv[1])
     os.write(ready_fd, READY)
     os.close(ready_fd)
-
-    target: tuple[int, str | None] | None = None
-    buffer = b""
-    while True:
-        chunk = os.read(0, 4096)
-        if not chunk:
-            break
-        buffer += chunk
-        while b"\n" in buffer:
-            raw, buffer = buffer.split(b"\n", 1)
-            line = raw.decode("utf-8", "replace").strip()
-            if line == DONE:
-                return EXIT_NOTHING_TO_DO
-            parsed = parse_watch(line)
-            if parsed is not None:
-                target = parsed
-    if target is None:
-        return EXIT_NOTHING_TO_DO
-    return end_process(target[0], target[1])
+    return watch(lambda: os.read(0, 4096))
 
 
 if __name__ == "__main__":

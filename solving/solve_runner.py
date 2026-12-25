@@ -478,9 +478,24 @@ def _lifeline_reap(watcher: subprocess.Popen, kill_first: bool = False,
 
 
 def _lifeline_watch(watcher: subprocess.Popen | None, process: subprocess.Popen) -> None:
-    """Hand the solver's pid and identity to the watcher (read while the solver is our own, unreaped child)."""
+    """
+    Hand the solver's pid, then its identity, to the watcher (G-H.13.2.b1).
+
+    The FIRST line is exactly "WATCH <pid>", written before any statement that
+    reads a process table or can reap the solver (no poll, wait or communicate
+    before it): the watcher reads the identity itself at that line, so a
+    starting process that is ended while its own reading below still runs (up
+    to lifeline.PS_TIMEOUT_S under load) leaves a solver the watcher can end.
+    The second line carries the identity read here (while the solver is our
+    own, unreaped child), empty when none was read: the watcher then holds no
+    identity and the warning below stays true.
+    """
     if watcher is None:
         return
+    try:
+        watcher.stdin.write(f"{_lifeline.WATCH} {process.pid}\n".encode("utf-8"))
+    except OSError:
+        pass  # a dead watcher: _lifeline_close says so, once
     state, identity = _lifeline.read_identity(process.pid)
     if state != "alive" or not identity:
         identity = ""
@@ -620,8 +635,17 @@ def _run_with_elapsed_indicator(
     # it gets no session and no group of its own. NOT covered: (1) a starting
     # process that is STOPPED and not dead keeps the pipe open, and no limit runs
     # while that lasts; (2) children of the solver are not ended (only the given
-    # pid is signalled, as in the limit stop); (3) the instants between the
-    # solver's start and the watcher learning its pid; (4) a later fork WITHOUT
+    # pid is signalled, as in the limit stop); (3) the instants from the solver's
+    # fork to the write of the pid line (the first statement of _lifeline_watch).
+    # This process cannot write earlier, because subprocess.Popen returns only
+    # when the child has become the solver. MEASURED with a stand-in at e43fadd:
+    # 0.94 to 2.17 ms, median 1.09 (Tester, run designer-20261225-1515, leaf
+    # G-H.13.2.b1, PRE_MEASURE.md:44); all 10 kills of its series A fell in these
+    # instants (PRE_MEASURE.md:33) and G-H.13.2.b1 does not change them: it took
+    # the identity reading (`ps`, up to 5 s under load) out of the unwatched
+    # time, no more. An interrupt that arrives inside the Popen call is in the
+    # same case (`process` is still None: nobody ends the child). Not measured:
+    # a real solver, memory pressure level 4; (4) a later fork WITHOUT
     # exec in this process (a process pool) would hold the pipe open and switch
     # the lifeline off with no sign; (5) on win32 there is no lifeline.
     watcher_process = _lifeline_start()
