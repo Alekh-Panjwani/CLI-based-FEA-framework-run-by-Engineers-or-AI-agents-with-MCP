@@ -65,14 +65,22 @@ EXIT_NOT_SIGNALLED = 3
 def read_identity(pid: int) -> tuple[str, str | None]:
     """
     The identity of a process: its start time as `ps -o lstart=` prints it under
-    LC_ALL=C. Returns ("alive", text), ("gone", None) when no such process
+    LC_ALL=C and TZ=UTC. Returns ("alive", text), ("gone", None) when no such process
     exists, or ("unreadable", None) when `ps` could not be run or said nothing
     usable. The starting process and the watcher both call THIS function, so the
-    two readings are made the same way in the same environment.
+    two readings are made the same way. Every reading is made in ONE fixed
+    environment (LC_ALL=C, TZ=UTC), for the own identity and for another
+    process's alike: `ps` prints the start time as LOCAL time, so two readers
+    whose TZ differ would otherwise read two texts for one live process, and
+    the lock of a run (core/run_lock.py) would take a live holder for a dead
+    one (GM.4.2.a, work review C-21).
+    LINUX-UNTESTED: procps derives the start time from the boot time, so a step
+    of the system clock can move the text of a live process there; not tested.
     """
     # WINDOWS-UNTESTED [W-075]: the identity of the solver is read with `ps -o lstart= -p <pid>`, which exists on macOS and Linux only; on win32 this function is never called because the lifeline is not started there (solve_runner._lifeline_start) | RISK: LOW | VERIFY: a Windows build of the lifeline would read the creation time of the process (GetProcessTimes) instead and show that a reused pid is told apart
     env = dict(os.environ)
     env["LC_ALL"] = "C"
+    env["TZ"] = "UTC"
     try:
         done = subprocess.run(
             ["ps", "-o", "lstart=", "-p", str(int(pid))],

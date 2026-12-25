@@ -71,10 +71,24 @@ def contender_main(run_dir: str, go: str, done: str) -> None:
 
 
 def child(function: str, *words: str) -> subprocess.Popen:
+    return child_env({}, function, *words)
+
+
+def newcomer_main(run_dir: str) -> None:
+    """A child that arrives at a run like a second writer and says what happened to it."""
+    try:
+        run_lock.take(run_dir, run_lock.WHAT_MESH)
+    except run_lock.RunLocked as refused:
+        print("REFUSED " + " ".join(str(refused).split()), flush=True)
+        return
+    print(f"WON {os.getpid()}", flush=True)
+
+
+def child_env(extra: dict, function: str, *words: str) -> subprocess.Popen:
     code = f"import sys; from tests import test_run_lock_gm42a as t; t.{function}(*sys.argv[1:])"
     return subprocess.Popen([sys.executable, "-c", code, *words], cwd=str(PIPELINE), text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env={**os.environ, "FEA_NO_GUI": "1"})
+                            env={**os.environ, "FEA_NO_GUI": "1", **extra})
 
 
 def end(process: subprocess.Popen) -> None:
@@ -246,6 +260,51 @@ class StaleAndLiveTests(_Base):
         text = self.assert_refused(True, f"(process {holder.pid} on {socket.gethostname()}, since ")
         self.assertIn(str(self.lock), text)
         self.assertIn("Run 'r1' is in use: run ", text)
+
+    def test_a2_a_live_holder_and_a_newcomer_under_another_tz_refused_never_replaced(self):
+        # Work review C-21: the identity is a start time as TEXT, printed as local time. A holder
+        # and a newcomer whose TZ differ must still read ONE text for the live holder.
+        holder = child_env({"TZ": "Asia/Kolkata"}, "holder_main", str(self.run_dir), "run")
+        self.addCleanup(end, holder)
+        self.assertEqual(holder.stdout.readline().strip(), "HELD", "the stand-in holder took no lock")
+        before = self.lock.read_bytes()
+        for zone in ("UTC", "America/New_York", "Pacific/Auckland"):
+            with self.subTest(newcomer_tz=zone):
+                newcomer = child_env({"TZ": zone}, "newcomer_main", str(self.run_dir))
+                try:
+                    said, errors = newcomer.communicate(timeout=60)
+                finally:
+                    end(newcomer)
+                self.assertTrue(said.startswith("REFUSED "), (said, errors))
+                self.assertIn(f"(process {holder.pid} on {socket.gethostname()}, since ", said)
+                self.assertNotIn("it was replaced", errors)
+                self.assertEqual(self.lock.read_bytes(), before)     # never replaced
+        self.assertIsNone(holder.poll())
+
+    def test_ps_is_started_with_tz_utc_beside_lc_all_c_for_every_identity_reading(self):
+        with mock.patch.dict(os.environ, {"TZ": "America/New_York", "LC_ALL": "de_DE.UTF-8"}), \
+                mock.patch.object(lifeline.subprocess, "run", wraps=lifeline.subprocess.run) as ps:
+            state, text = lifeline.read_identity(os.getpid())
+        self.assertEqual(state, "alive")
+        env = ps.call_args.kwargs["env"]
+        self.assertEqual((env["TZ"], env["LC_ALL"]), ("UTC", "C"))
+        self.assertEqual(text, lifeline.read_identity(os.getpid())[1])   # one text under any TZ
+
+    def test_a_lock_whose_record_could_not_be_written_is_removed_before_the_refusal(self):
+        # Work review C-23 (i): no empty lock file is left to refuse every later door.
+        for fault in (OSError(28, "No space left on device"), 0):
+            with self.subTest(fault=fault):
+                effect = {"side_effect": fault} if isinstance(fault, OSError) else {"return_value": 0}
+                with mock.patch.object(run_lock.os, "write", **effect), \
+                        self.assertRaises(PipelineError) as caught:
+                    run_lock.take(self.run_dir, run_lock.WHAT_MESH)
+                self.assertNotIsInstance(caught.exception, run_lock.RunLocked)
+                self.assertIn(str(self.lock), str(caught.exception))
+                self.assertIn("could not be written", str(caught.exception))
+                self.assert_no_lock()
+                self.assertEqual(run_lock._HELD.get(str(self.lock)), None)
+                run_lock.release(run_lock.take(self.run_dir, run_lock.WHAT_MESH))   # the next door goes on
+                self.assert_no_lock()
 
     def test_a2_an_identity_that_cannot_be_read_is_live(self):
         gone = dead_pid()

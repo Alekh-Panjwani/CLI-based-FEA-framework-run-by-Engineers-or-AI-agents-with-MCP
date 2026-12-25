@@ -40,6 +40,22 @@ children take the lock per child run only; `fea check`, tag and untag with a run
 the manual names them). The check of refuse_if_locked and the act that follows it are two steps:
 a writer that starts between them is not seen. A folder on a network or synced drive: the
 exclusive create is assumed to hold there, not tested.
+
+Not closed, named (GM.4.2.a work review, ruling (a) and C-22): replacing a STALE lock is safe for
+TWO doors that arrive together and is NOT closed beyond that. (1) With THREE doors at one stale
+lock inside one reading of the process listing, a door can move away the fresh lock of the door
+that won; it then puts that lock back with os.link, but when the third door has created a lock
+meanwhile the put-back finds a file and the moved lock is removed: two doors then both believe
+they hold the run. (2) While a door has moved a lock away, the lock's path is empty for an
+instant: a deleting door, or an inner door of the holder itself, that looks in that instant sees
+"no lock". (3) On a file system without hard links (exFAT, FAT, some network shares) os.link
+always fails, so there two doors at one stale lock are enough to leave the winner with no lock
+file for the whole of its work. No door of the pipeline starts writers in parallel; a person or
+a script that starts three at once on a run whose last writer was killed can meet (1).
+
+A lock whose record could NOT be written (the write after the exclusive create failed: a full
+disk) is removed by the door that created it, and that door is refused with one line that names
+the lock file: no empty lock is left to refuse every later door.
 """
 
 from __future__ import annotations
@@ -204,7 +220,10 @@ def _refusal(run_dir: Path, path: Path, record: dict | None, verdict: str, why: 
 
 
 def _create(path: Path, data: bytes) -> bool:
-    """The ordinary exclusive create of the lock with its record. False: the lock exists (lost)."""
+    """The ordinary exclusive create of the lock with its record. False: the lock exists (lost).
+    A record that cannot be written whole: the file this call created is removed again and the
+    door is refused with a PipelineError that names the lock file (work review C-23: an empty
+    lock would refuse every later door until a hand removal)."""
     for _ in range(50):
         try:
             path.parent.mkdir(exist_ok=True)
@@ -214,10 +233,30 @@ def _create(path: Path, data: bytes) -> bool:
             return False
         except FileNotFoundError:
             continue        # the folder was removed by a door that ended between mkdir and open
+        except OSError as error:
+            raise PipelineError(
+                f"The lock file {path} could not be created ({error}). Nothing was changed. "
+                f"Make the run folder writable, then try again.") from error
+        fault = None
         try:
-            os.write(descriptor, data)
+            written = os.write(descriptor, data)
+            if written != len(data):
+                fault = OSError(f"only {written} of {len(data)} bytes were written")
+        except OSError as error:
+            fault = error
         finally:
             os.close(descriptor)
+        if fault is not None:
+            # This call created the file (O_EXCL), so it is this door's own and holds no record
+            # another door could trust: remove it before the refusal.
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+            with contextlib.suppress(OSError):
+                os.rmdir(path.parent)            # only an empty folder goes
+            raise PipelineError(
+                f"The record of the lock file {path} could not be written ({fault}); the lock "
+                f"file was removed again. Nothing else was changed. Free space on the disk or "
+                f"make the run folder writable, then try again.") from fault
         return True
     raise PipelineError(f"The lock file {path} could not be created: its folder keeps disappearing.")
 
