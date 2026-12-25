@@ -75,6 +75,14 @@ EXPECTED = {
     "projects_root_of": (lambda: L.projects_root_of(R), "/w/projects"),
     "run_of_raw": (lambda: L.run_of_raw(RAW), "/w/projects/beam/runs/r1"),
     "run_of_results": (lambda: L.run_of_results(RES), "/w/projects/beam/runs/r1"),
+    "job_dir": (lambda: L.job_dir(R), "/w/projects/beam/runs/r1/.job"),
+    "lock_file": (lambda: L.lock_file(R), "/w/projects/beam/runs/r1/.job/lock.json"),
+    "lock_guard_file": (lambda: L.lock_guard_file(R), "/w/projects/beam/runs/r1/.job/lock.guard"),
+    "job_record_file": (lambda: L.job_record_file(R), "/w/projects/beam/runs/r1/.job/job.json"),
+    "job_result_file": (lambda: L.job_result_file(R), "/w/projects/beam/runs/r1/.job/result.json"),
+    "job_log_file": (lambda: L.job_log_file(R), "/w/projects/beam/runs/r1/.job/job.log"),
+    "job_record_temp_file": (lambda: L.job_record_temp_file(R, "x"), "/w/projects/beam/runs/r1/.job/write.x.json"),
+    "lock_moved_file": (lambda: L.lock_moved_file(R, "x"), "/w/projects/beam/runs/r1/.job/lock.stale.x.json"),
 }
 # helpers that return something other than one path: pinned below or by their own tests
 OTHER = {"list_runs", "run_folders", "all_solver_logs", "mesh_files", "solver_log_files", "frd_files",
