@@ -14,6 +14,7 @@ failure signature is checked before any result is read.
 
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from core import pipeline_config as cfg, run_layout
 from core.logging_setup import PipelineError, get_logger
+from solving import lifeline as _lifeline
 
 log = get_logger(__name__)
 
@@ -291,6 +293,167 @@ def _external_stop_message(returncode: int, platform: str, solver_log) -> str | 
     return None
 
 
+LIFELINE_READY_TIMEOUT_S = 10.0
+"""PROVISIONAL: how long the starting process waits for the watcher's ready sign
+before it refuses to start the solver. No measured basis."""
+
+LIFELINE_REAP_WAIT_S = 5.0
+"""PROVISIONAL: how long the starting process waits for the watcher (and, after an
+exception, for the solver) to end before it kills it. No measured basis."""
+
+
+def _lifeline_command(ready_fd: int) -> list[str]:
+    """The command of the watcher: this interpreter, isolated, on solving/lifeline.py."""
+    return [sys.executable, "-I", str(Path(_lifeline.__file__).resolve()), str(ready_fd)]
+
+
+def _lifeline_start() -> subprocess.Popen | None:
+    """
+    Start the lifeline watcher and wait for its ready sign. Called BEFORE the
+    solver starts: a watcher that cannot be started, that starts and exits, or
+    that gives no sign in time is a PipelineError, and the solve does not run
+    unwatched. Returns None on win32 (no lifeline there).
+    """
+    if sys.platform == "win32":
+        # WINDOWS-UNTESTED [W-077]: on win32 the lifeline watcher is NOT started and the solve runs as it did before G-H.13.2.a (never a refusal): a solver whose starting process is ended from outside runs on there | RISK: MEDIUM | VERIFY: a Windows build needs its own means (a job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE held by the starting process, or a watcher that waits on a handle of the starting process) and must show in Task Manager that no ccx is left after run.py was ended with taskkill /F
+        return None
+    ready_r, ready_w = os.pipe()
+    watcher = None
+    try:
+        try:
+            watcher = subprocess.Popen(
+                _lifeline_command(ready_w), stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL, bufsize=0, pass_fds=(ready_w,),
+            )
+        except (OSError, ValueError) as exc:
+            raise PipelineError(
+                "The lifeline watcher of the solver could not be started "
+                f"({type(exc).__name__}: {exc}). The solver was NOT started: a solve "
+                "does not run without the watcher that ends it when its starting "
+                "process is ended."
+            ) from exc
+        finally:
+            os.close(ready_w)
+        seen = b""
+        deadline = time.monotonic() + LIFELINE_READY_TIMEOUT_S
+        problem = None
+        while _lifeline.READY not in seen:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                problem = f"gave no ready sign within {LIFELINE_READY_TIMEOUT_S:g} s"
+                break
+            readable, _, _ = select.select([ready_r], [], [], left)
+            if not readable:
+                continue
+            chunk = os.read(ready_r, 64)
+            if not chunk:
+                problem = "started and ended before its ready sign"
+                break
+            seen += chunk
+        if problem is not None:
+            _lifeline_reap(watcher, kill_first=True)
+            code = watcher.returncode
+            watcher = None
+            raise PipelineError(
+                f"The lifeline watcher of the solver {problem} (exit code {code}). "
+                "The solver was NOT started: a solve does not run without the watcher "
+                "that ends it when its starting process is ended."
+            )
+        started, watcher = watcher, None
+        return started
+    finally:
+        os.close(ready_r)
+        if watcher is not None:
+            # Any other way out (an interrupt while waiting): leave no watcher.
+            _lifeline_reap(watcher, kill_first=True)
+
+
+def _lifeline_reap(watcher: subprocess.Popen, kill_first: bool = False,
+                   wait_s: float | None = None) -> None:
+    """Close the watcher's pipe and reap it with a time limit: wait, kill, wait."""
+    try:
+        if watcher.stdin is not None and not watcher.stdin.closed:
+            watcher.stdin.close()
+    except OSError:
+        pass
+    if kill_first and watcher.poll() is None:
+        watcher.kill()
+    try:
+        watcher.wait(timeout=LIFELINE_REAP_WAIT_S if wait_s is None else wait_s)
+    except subprocess.TimeoutExpired:
+        watcher.kill()
+        try:
+            watcher.wait(timeout=LIFELINE_REAP_WAIT_S)
+        except subprocess.TimeoutExpired:
+            log.warning("The lifeline watcher (pid %s) did not end after SIGKILL.", watcher.pid)
+
+
+def _lifeline_watch(watcher: subprocess.Popen | None, process: subprocess.Popen) -> None:
+    """Hand the solver's pid and identity to the watcher (read while the solver is our own, unreaped child)."""
+    if watcher is None:
+        return
+    state, identity = _lifeline.read_identity(process.pid)
+    if state != "alive" or not identity:
+        identity = ""
+        if process.poll() is None:
+            log.warning(
+                "The identity of the solver process (pid %s) could not be read: its "
+                "lifeline watcher will send it no signal if this process is ended.",
+                process.pid)
+    try:
+        watcher.stdin.write(f"{_lifeline.WATCH} {process.pid} {identity}\n".encode("utf-8"))
+    except OSError:
+        pass  # a dead watcher: _lifeline_close says so, once
+
+
+def _lifeline_close(watcher: subprocess.Popen | None, process: subprocess.Popen | None) -> None:
+    """
+    The one way out of a solve for its watcher. The word that tells the watcher
+    to stand down is written ONLY when this process has SEEN the solver ended
+    (process.poll() is not None). Otherwise the pipe is closed WITHOUT the word,
+    the watcher ends the solver, and both are reaped. Never raises after a good
+    solve: a watcher found dead is ONE warning line.
+    """
+    if watcher is None:
+        return
+    if process is None:
+        _lifeline_reap(watcher)  # no solver was started: nothing to watch
+        return
+    if process.poll() is not None:
+        if watcher.poll() is not None:
+            log.warning(
+                "The lifeline watcher of this solve was found dead (exit code %s) "
+                "before the solver ended: the solve ran without its lifeline for "
+                "some time. The result of the solve is not affected.",
+                watcher.returncode)
+        else:
+            try:
+                watcher.stdin.write(f"{_lifeline.DONE}\n".encode("utf-8"))
+            except OSError:
+                pass
+        _lifeline_reap(watcher)
+        return
+    # The solver was not seen ended: no word. The watcher ends it.
+    _lifeline_reap(watcher, wait_s=_lifeline.TERM_WAIT_S + 2 * _lifeline.PS_TIMEOUT_S)
+    try:
+        process.wait(timeout=LIFELINE_REAP_WAIT_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _end_solver_after_exception(process: subprocess.Popen) -> None:
+    """The steps of the limit stop, for a solve left by an exception: terminate, wait, kill."""
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 def _run_with_elapsed_indicator(
     command: list[str], cwd: str, env: dict,
     reference_seconds: float | None = None,
@@ -356,11 +519,46 @@ def _run_with_elapsed_indicator(
     if sys.platform == "win32":
         # WINDOWS-UNTESTED [W-048]: on Windows text=True decodes the ccx pipes with the locale code page (cp1252 on an English machine), and CalculiX echoes file and folder names, so a byte that code page cannot decode (0x81, 0x8D, 0x8F, 0x90, 0x9D) would raise UnicodeDecodeError in the reader; errors="replace" (win32 only) turns it into U+FFFD, which cannot hide or fake an ASCII gate keyword in the text that the solver log (below) and the gate scan (combined stdout and stderr) read; on every other platform the Popen call is unchanged and an undecodable byte still raises loudly | RISK: LOW | VERIFY: on a real Windows machine solve a run in a project folder with a non-ASCII letter in its name and confirm the solve completes, the solver log is written and the gate result is the same as for an ASCII folder name
         pipe_kwargs["errors"] = "replace"
-    process = subprocess.Popen(
-        command, cwd=cwd, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        **pipe_kwargs,
-    )
+    # LIFELINE (G-H.13.2.a): beside every solver start runs one watcher process
+    # (solving/lifeline.py) that ends the solver when THIS process is ended from
+    # outside (SIGKILL included) or leaves the solve by an exception. The solver's
+    # own Popen, its pid, its limits, its return code and its texts are unchanged;
+    # it gets no session and no group of its own. NOT covered: (1) a starting
+    # process that is STOPPED and not dead keeps the pipe open, and no limit runs
+    # while that lasts; (2) children of the solver are not ended (only the given
+    # pid is signalled, as in the limit stop); (3) the instants between the
+    # solver's start and the watcher learning its pid; (4) a later fork WITHOUT
+    # exec in this process (a process pool) would hold the pipe open and switch
+    # the lifeline off with no sign; (5) on win32 there is no lifeline.
+    watcher_process = _lifeline_start()
+    process = None
+    try:
+        process = subprocess.Popen(
+            command, cwd=cwd, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            **pipe_kwargs,
+        )
+        _lifeline_watch(watcher_process, process)
+        return _follow_solver(
+            process, command, reference_seconds, working_dir, mesh_path, quiet,
+            time_limit_s, memory_limit_bytes)
+    except BaseException:
+        # Any way out that is not a return (KeyboardInterrupt included): end the
+        # solver first, then the exception goes on as it was.
+        if process is not None:
+            _end_solver_after_exception(process)
+        raise
+    finally:
+        _lifeline_close(watcher_process, process)
+
+
+def _follow_solver(
+    process: subprocess.Popen, command: list[str],
+    reference_seconds: float | None, working_dir: Path | None,
+    mesh_path: Path | None, quiet: bool,
+    time_limit_s: float | None, memory_limit_bytes: int | None,
+) -> subprocess.CompletedProcess:
+    """The body of _run_with_elapsed_indicator after the solver's start (its docstring holds)."""
 
     stop_ticking = threading.Event()
     start_time = time.monotonic()
@@ -443,7 +641,10 @@ def _run_with_elapsed_indicator(
         # the log with overwritten lines, so print one plain line instead.
         print("  Solving...", flush=True)
 
-    stdout, stderr = process.communicate()
+    try:
+        stdout, stderr = process.communicate()
+    finally:
+        stop_ticking.set()
 
     stop_ticking.set()
     watcher.join(timeout=15.0)
