@@ -780,7 +780,9 @@ class HumanGoldenTests(unittest.TestCase):
     set by hand a third time when the entry `fea materials` joined USAGE, and a fourth time when
     the wording of that entry was corrected; the key `commit` was kept. Set by hand a fifth time in
     GM.6.2.b, when the entry `fea mcp` joined USAGE: the text had not followed the USAGE changes of
-    the leaves before it (the entries start-run, run-status, stop-run and others) and the case was red."""
+    the leaves before it (the entries start-run, run-status, stop-run and others) and the case was red.
+    Set a sixth time in G-H.14.1.b1, from a real call of the door: the entry `fea converge` of USAGE
+    had got `[--json]` in GM.20.2.b and the case was red."""
 
     maxDiff = None
 

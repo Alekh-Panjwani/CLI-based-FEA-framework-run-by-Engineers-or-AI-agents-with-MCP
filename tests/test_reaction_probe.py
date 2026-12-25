@@ -449,7 +449,7 @@ class BannerTests(unittest.TestCase):
 
     def test_the_reaction_banner_is_kept_without_json_and_for_other_modules(self):
         for module, args, banner in (("tools.reaction_probe", ["projects/p", "r1", "T"], True),
-                                     ("tools.convergence", ["projects/p", "r1", "--json"], True),
+                                     ("tools.convergence", ["projects/p", "r1", "--sizes", "5,4"], True),
                                      ("tools.reaction_probe", [cli.project_path("p"), "r1", "T", "--json"], False)):
             out = io.StringIO()
             with mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=0)), \
