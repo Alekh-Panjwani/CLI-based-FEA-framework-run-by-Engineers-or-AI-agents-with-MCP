@@ -134,10 +134,10 @@ A_ROWS = {
                             "error": (1, "error"), "usage_error": (2, "error")}),
     "run": ("run", {"ok": (0, "ok"), "untrusted": (2, "untrusted"), "resource_stop": (3, "resource_stop"),
                     "error": (1, "error"), "unknown_run": (1, "error"), "unknown_project": (1, "error"),
-                    "ambiguous_run": (1, "error"), "usage_error": (2, "error")}),
+                    "ambiguous_run": (1, "error"), "usage_error": (2, "error"), "locked": (1, "error")}),
     "mesh": ("mesh", {"ok": (0, "ok"), "resource_stop": (3, "resource_stop"), "error": (1, "error"),
                       "unknown_project": (1, "error"), "unknown_run": (1, "error"),
-                      "ambiguous_run": (1, "error"), "usage_error": (2, "error")}),
+                      "ambiguous_run": (1, "error"), "usage_error": (2, "error"), "locked": (1, "error")}),
     "tag": ("tagging.pick", {"ok": (0, "ok"), "unknown_project": (1, "error"), "error": (1, "error"),
                              "usage_error": (2, "error")}),
     "reaction": (None, {"ok": (0, "ok"), "refused": (1, "error")}),
@@ -157,7 +157,7 @@ A_ROWS = {
                         "error": (1, "error"), "usage_error": (2, "error")}),
     "view": ("view", {"ok": (0, "ok"), "no_results": (1, "error"), "solve_failed": (1, "error"),
                       "unknown_project": (1, "error"), "unknown_run": (1, "error"), "error": (1, "error"),
-                      "usage_error": (2, "error")}),
+                      "usage_error": (2, "error"), "locked": (1, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -233,7 +233,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 69)
+        self.assertEqual(count, 72)          # 69 before GM.4.2.a: "locked" joined run, mesh and view
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -253,7 +253,7 @@ class TableA(_Rows):
                                              "mesh": "mesh_run", "view": "render_report"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 13, "untrusted": 1, "resource_stop": 3, "error": 52})
+        self.assertEqual(split, {"ok": 13, "untrusted": 1, "resource_stop": 3, "error": 55})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json

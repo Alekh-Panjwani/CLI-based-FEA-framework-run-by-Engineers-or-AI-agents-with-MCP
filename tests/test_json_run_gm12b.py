@@ -62,7 +62,7 @@ BOOM_TEXT = 'MATERIAL = "ss304"\nCONSTRAINTS = 5\nLOADS = []\n'       # list(5):
 BASE_KEYS = {"command", "status", "exit_code", "read_only", "project", "run", "run_folder",
              "summary_path", "message", "error"}
 EXIT_OF = {"ok": 0, "untrusted": 2, "resource_stop": 3, "error": 1, "unknown_run": 1,
-           "usage_error": 2, "unknown_project": 1, "ambiguous_run": 1}
+           "usage_error": 2, "unknown_project": 1, "ambiguous_run": 1, "locked": 1}
 EXTRA_KEYS = {"untrusted": {"untrusted_reasons"}, "resource_stop": {"stop_reason"}}
 PHRASE_WORD = {"COMPLETED - result trusted": "ok", "COMPLETED - RESULT NOT TRUSTED": "untrusted",
                "RESOURCE STOP - run NOT completed": "resource_stop", "ERROR - run NOT completed": "error"}
@@ -183,12 +183,12 @@ class BodyFunctionTests(unittest.TestCase):
         self.assertEqual(run_summary.STATUS_WORD, PHRASE_WORD)
 
     def test_the_docstring_of_the_body_function_is_the_schema(self):
-        """The schema stands in the docstring of the FUNCTION that builds the body: the flag, the 8
+        """The schema stands in the docstring of the FUNCTION that builds the body: the flag, the 9
         status words (each with its exit code) and the 14 key names, each as an entry of its table."""
         doc = run_json.build_body.__doc__
         self.assertIn("--json", doc)
         self.assertIn("NOT read-only", doc)
-        self.assertEqual(len(EXIT_OF), 8)
+        self.assertEqual(len(EXIT_OF), 9)
         for word, code in EXIT_OF.items():
             with self.subTest(word):
                 self.assertEqual(len(re.findall(rf"^ +{word} +\({code}\) ", doc, re.MULTILINE)), 1)

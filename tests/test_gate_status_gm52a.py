@@ -85,12 +85,12 @@ T_VIEW = "core/view_json.py:EXIT_CODES"
 T_ANALYSIS = "solving/analysis_options.py:ALLOWED_KEYS"
 
 # Table T: every binding, in a walked file, of a name that ends in EXIT_CODES: 10 tables in 7
-# files, 58 pairs (word, code).
+# files, 61 pairs (word, code) (58 before GM.4.2.a: the word "locked" joined three tables).
 TABLE_T = {
     T_RUN: {"ok": 0, "untrusted": 2, "resource_stop": 3, "error": 1, "unknown_run": 1, "usage_error": 2,
-            "unknown_project": 1, "ambiguous_run": 1},
+            "unknown_project": 1, "ambiguous_run": 1, "locked": 1},
     T_MESH: {"ok": 0, "resource_stop": 3, "error": 1, "usage_error": 2, "unknown_project": 1, "unknown_run": 1,
-             "ambiguous_run": 1},
+             "ambiguous_run": 1, "locked": 1},
     T_PICK: {"ok": 0, "unknown_project": 1, "error": 1, "usage_error": 2},
     T_RESOLVE: {"ok": 0, "ambiguous": 1, "no_match": 1, "unknown_project": 1, "error": 1, "usage_error": 2},
     T_PRESOLVE: {"PRESOLVE_CHECKS_PASSED": 0, "PRESOLVE_CHECKS_FAILED": 1, "CONFIG_LOAD_ERROR": 3,
@@ -101,7 +101,7 @@ TABLE_T = {
                     "name_taken": 7, "usage_error": 9, "bad_name": 10, "copy_failed": 11},
     T_SETUP: {"written": 0, "refused": 1, "resource_stop": 3, "error": 1, "usage_error": 2},
     T_VIEW: {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_project": 1, "unknown_run": 1, "error": 1,
-             "usage_error": 2},
+             "usage_error": 2, "locked": 1},
 }
 NEW_TABLE = {"ok": 0, "foo": 7}
 
@@ -124,7 +124,7 @@ S = 'STATUS_EXIT_CODES = {"ok": 0, "unknown_project": 1, "usage_error": 2, "erro
 M = 'MATERIALS_EXIT_CODES = {"ok": 0, "library_error": 1, "usage_error": 2, "error": 1}'            # cli.py
 P = "EXIT_CODES = {PASSED: 0, FAILED: 1, CONFIG_LOAD_ERROR: 3, INTERNAL_ERROR: 4}"                  # tools/presolve_check.py
 PICK = "PICK_EXIT_CODES = {OK: 0, UNKNOWN_PROJECT: 1, ERROR: 1, USAGE_ERROR: 2}"                    # core/tagging_json.py
-RUN_END = "UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1}"                                                   # core/run_json.py
+RUN_END = "UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1, LOCKED: 1}"                                                   # core/run_json.py
 RUN_START = "EXIT_CODES = {OK: 0, UNTRUSTED: 2,"                                                    # core/run_json.py
 UNTRUSTED = 'UNTRUSTED = "untrusted"'                                                               # core/run_json.py
 FOO_LINE = 'FOO_EXIT_CODES = {"ok": 0, "foo": 7}'
@@ -336,7 +336,7 @@ class _Rows(unittest.TestCase):
             "parser_options": (MESH_CLI, lambda text: self.below(text, SIZE_HELP, '    parser.add_argument("--foo")')),
             "hand_options": (CLI, lambda text: self.above(text, MAIN, 'def _extra_words(words):\n    return "--foo" in words\n\n')),
             "run_config": (ANALYSIS, lambda text: self.swap(text, ALLOWED, ALLOWED[:-1] + ', "foo"}')),
-            "status": (RUN_JSON, lambda text: self.swap(text, RUN_END, 'UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1, "foo": 5}')),
+            "status": (RUN_JSON, lambda text: self.swap(text, RUN_END, 'UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1, LOCKED: 1, "foo": 5}')),
         }
         self.assertEqual(tuple(recipes), PARTS)
         line = self.line_of(self.text(MESH_CLI), SIZE_HELP) + 2        # the line number of the call put below it
@@ -406,7 +406,7 @@ class _Rows(unittest.TestCase):
         """The 7 tables and the 37 pairs."""
         tables = self.tables(root)
         self.assertEqual(tables, TABLE_T)
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (10, 58))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (10, 61))
 
     def assert_green(self, root=ROOT, document=None) -> None:
         """The 7 tables, the 37 pairs and no problem."""
@@ -472,11 +472,11 @@ class OnTheTree(_Rows):
         self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in TABLE_T}), 7)
         self.assertEqual(len({identifier.rsplit(":", 1)[1] for identifier in TABLE_T}), 7)
         self.assertEqual([len(TABLE_T[key]) for key in (T_RUN, T_MESH, T_PICK, T_RESOLVE, T_PRESOLVE, T_STATUS,
-                                                        T_MATERIALS)], [8, 7, 4, 6, 4, 4, 4])
+                                                        T_MATERIALS)], [9, 8, 4, 6, 4, 4, 4])
         codes = [code for table in TABLE_T.values() for code in table.values()]
-        self.assertEqual(len(codes), 58)
-        self.assertEqual([codes.count(code) for code in range(5)], [10, 27, 9, 4, 2])
-        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 26)
+        self.assertEqual(len(codes), 61)
+        self.assertEqual([codes.count(code) for code in range(5)], [10, 30, 9, 4, 2])
+        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 27)
         self.assertEqual(TABLE_T[T_STATUS], TABLE_T[T_PICK])
         self.assertEqual(set(TIES), set(TABLE_T))
         self.assertEqual(len(set(TIES.values())), 10)
@@ -490,7 +490,7 @@ class OnTheTree(_Rows):
         self.assertEqual(sorted(set(TABLE_T) - set(tables)), [], "tables of Table T the reader does not give")
         for identifier in TABLE_T:
             self.assertEqual(tables[identifier], TABLE_T[identifier], identifier)
-        self.assertEqual(sum(len(table) for table in tables.values()), 58)
+        self.assertEqual(sum(len(table) for table in tables.values()), 61)
         self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in tables}), 7)
 
     def test_e2(self):
@@ -527,7 +527,7 @@ class OnTheTree(_Rows):
             for code in held.values():
                 self.assertIs(type(code), int, name)
             pairs += len(held)
-        self.assertEqual(pairs, 58)
+        self.assertEqual(pairs, 61)
         self.assertEqual(sum(len(commands[name]["statuses"]) for name in NO_TABLE), 11)
         self.assertEqual(self.problems(ROOT, document), [])
 
@@ -554,8 +554,8 @@ class Failures(_Rows):
         """A word added to a code table, by a text and then by a name: run, foo."""
         text = self.text(RUN_JSON)
         by_name = self.below(text, 'AMBIGUOUS_RUN = "ambiguous_run"', 'FOO = "foo"')
-        cases = (self.swap(text, RUN_END, 'UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1, "foo": 5}'),
-                 self.swap(by_name, RUN_END, "UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1, FOO: 5}"))
+        cases = (self.swap(text, RUN_END, 'UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1, LOCKED: 1, "foo": 5}'),
+                 self.swap(by_name, RUN_END, "UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1, LOCKED: 1, FOO: 5}"))
         for number, new in enumerate(cases):
             with self.subTest(case=number):
                 root = self.copy({RUN_JSON: new})
@@ -959,13 +959,13 @@ class Green(_Rows):
         self.assert_green(self.copy({CLI: text}))
 
     def test_g9(self):
-        """The reason branch: a new table with a reason: 11 tables, 60 pairs, no problem."""
+        """The reason branch: a new table with a reason: 11 tables, 63 pairs, no problem."""
         root = self.new_table_root()
         document = self.document()
         document[SECTION]["tables"][T_NEW] = {"reason": "x"}
         tables = self.tables(root)
         self.assertEqual(tables, {**TABLE_T, T_NEW: NEW_TABLE})
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (11, 60))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (11, 63))
         self.assertEqual(self.problems(root, document), [])
 
     def test_g10(self):

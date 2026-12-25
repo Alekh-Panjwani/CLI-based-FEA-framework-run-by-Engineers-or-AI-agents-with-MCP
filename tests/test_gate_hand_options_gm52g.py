@@ -439,7 +439,7 @@ class OnTheTree(_Rows):
         self.assertEqual(len(pairs), 66)
         self.assertEqual({file: sum(1 for pair in pairs if pair[0] == file) for file in {pair[0] for pair in pairs}},
                          PAIRS_OF_FILE)
-        self.assertEqual(len(self.files()), 106)
+        self.assertEqual(len(self.files()), 107)     # 106 before GM.4.2.a (core/run_lock.py)
 
     def test_e2(self):
         """Table J by literal: 7 files, 4 by a literal of their own, 3 through the helper; the four

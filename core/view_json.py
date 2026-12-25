@@ -17,9 +17,10 @@ UNKNOWN_PROJECT = "unknown_project"
 UNKNOWN_RUN = "unknown_run"
 ERROR = "error"
 USAGE_ERROR = "usage_error"
+LOCKED = "locked"
 
 EXIT_CODES = {OK: 0, NO_RESULTS: 1, SOLVE_FAILED: 1, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, ERROR: 1,
-              USAGE_ERROR: 2}
+              USAGE_ERROR: 2, LOCKED: 1}
 """The exit code that belongs to each status word: the codes `fea view` has without --json (0 done,
 1 a refusal or an error, 2 a command line that was not accepted). A status is never looked up FROM
 a code."""
@@ -51,6 +52,10 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
                                              run word, a fault nobody foresaw (1)
                           "usage_error"      the command line was not accepted, or --json stands
                                              without --report (2)
+                          "locked"           another process is writing into this run and holds
+                                             its lock, or the lock file could not be checked
+                                             (core/run_lock.py); nothing was rendered, converted
+                                             or written (1)
                           The word is set by the PLACE in the code that met the fault, never by
                           reading a message text.
         exit_code         the code of the status word (EXIT_CODES); the process ends with it

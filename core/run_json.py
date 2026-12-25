@@ -2,7 +2,7 @@
 
 run.py (the process that runs the analysis) and cli.py (the refusals it makes before a child exists,
 and the safety net around the child) all build their body with build_body() below. The schema (the
-flag, every key, the eight status words and their exit codes) is the docstring of build_body(): it
+flag, every key, the nine status words and their exit codes) is the docstring of build_body(): it
 stands there and nowhere else. Nothing in this module prints, reads a file or imports another
 pipeline module.
 """
@@ -19,9 +19,10 @@ UNKNOWN_RUN = "unknown_run"
 USAGE_ERROR = "usage_error"
 UNKNOWN_PROJECT = "unknown_project"
 AMBIGUOUS_RUN = "ambiguous_run"
+LOCKED = "locked"
 
 EXIT_CODES = {OK: 0, UNTRUSTED: 2, RESOURCE_STOP: 3, ERROR: 1, UNKNOWN_RUN: 1, USAGE_ERROR: 2,
-              UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1}
+              UNKNOWN_PROJECT: 1, AMBIGUOUS_RUN: 1, LOCKED: 1}
 """The exit code that belongs to each status word (the exit codes of run.py and of cli.py's refusals).
 build_body() refuses a pair that is not in this table; the status is never looked up FROM a code."""
 
@@ -43,7 +44,7 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
 
     Keys on EVERY body
         command        "run"
-        status         one of the eight words below: the verdict. It is set where the outcome is
+        status         one of the nine words below: the verdict. It is set where the outcome is
                        decided and is never worked out from the exit number.
         exit_code      the process exit code; fixed per status (EXIT_CODES), so exit 2 alone is
                        ambiguous (untrusted and usage_error): read status
@@ -52,7 +53,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                        project was established (usage_error, unknown_project, a body from the net)
         run            the run name; null when no existing run was established (usage_error,
                        unknown_project, ambiguous_run, unknown_run, a body from the net)
-        run_folder     the run folder, only when THIS command started the run; else null
+        run_folder     the run folder, only when THIS command started the run; else null (also
+                       with locked: the run was not started)
         summary_path   the run_summary.txt THIS command wrote; null when it wrote none (also when
                        the write failed: a file left by an earlier run is never reported)
         message        narrative text; "" when status is ok
@@ -72,6 +74,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               was started
         ambiguous_run    (1)  no run was named and the project has none or several; nothing was
                               started
+        locked           (1)  another process is writing into this run and holds its lock, or the
+                              lock file could not be checked (core/run_lock.py): nothing was
+                              started and nothing of the run was changed; message names the holder
+                              or the lock file; project and run are given
 
     Extra keys (present only as said; no other key exists)
         untrusted_reasons   with untrusted: the reasons, in the pipeline's own words (a list of

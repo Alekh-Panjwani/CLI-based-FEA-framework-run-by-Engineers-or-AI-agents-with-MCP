@@ -45,7 +45,7 @@ PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import pipeline_config as cfg, run_json, run_layout  # noqa: E402
+from core import pipeline_config as cfg, run_json, run_layout, run_lock  # noqa: E402
 from core.config_loader import load_config_module  # noqa: E402,F401  (the one loader)
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from core import resource_policy  # noqa: E402
@@ -192,7 +192,9 @@ def run(
     The start step has ONE order (G-H.14.2.b1), before anything else of the run: (0) a run of the
     old layout, a run without its manifest and a run whose results folder or report folder is a
     link (_refuse_linked_folders) are refused with NOTHING changed, the earlier summary
-    included (read only; no summary is written for them); (1) the run_summary.txt of an earlier run
+    included (read only; no summary is written for them); then the run's lock is taken
+    (core/run_lock.py, GM.4.2.a: a run another process writes into is refused with RunLocked,
+    nothing changed, no summary written) and held to the end of the call; (1) the run_summary.txt of an earlier run
     is removed (_clear_earlier_summary): a run that is killed, or whose summary write fails, can
     then leave no earlier summary that reads as its own. A removal that fails is a PipelineError
     that names the file, raised before anything of the run was changed (the earlier file and the
@@ -234,6 +236,22 @@ def run(
     run_layout.require_current_layout(run_dir)              # (0) read only: a run that can never be
     run_layout.require_manifest(run_dir)                    #     started is refused, NOTHING changed
     _refuse_linked_folders(run_dir)                         #     (step (4) deletes inside these folders)
+    # ONE writer per run (GM.4.2.a, core/run_lock.py): the lock is taken here, by the outermost door
+    # of this process, before step (1) and OUTSIDE the `try` whose `finally` writes the summary, and
+    # released after that `finally`. A run another process writes into is refused here (RunLocked):
+    # nothing of it is changed and no summary is written for the refused call. The report door and
+    # the mesh door called inside this run find the lock held by their own process and go on.
+    with run_lock.held(run_dir, run_lock.WHAT_RUN):
+        return _run_locked(project_dir, run_name, run_dir, rec, collector, stop_file,
+                           export_vtu, verbose, quiet, report)
+
+
+def _run_locked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, collector, stop_file: Path,
+                export_vtu: bool, verbose: bool, quiet: bool, report: bool) -> int:
+    """run() from step (1) of the start to the written summary, under the run's lock (run() holds
+    it around this call; the docstring of run() is the description)."""
+    from postprocessing import run_summary
+
     _clear_earlier_summary(run_dir)                         # (1) refused here, nothing of the run is changed
     _write_not_completed_marker(run_dir)                    # (2) from here no door shows results
     stop_file.unlink(missing_ok=True)                       # (3) a stale stop record must never be read
@@ -1211,6 +1229,11 @@ def _outcome_body(record: dict, at: dict, code: int, exc: BaseException | None) 
     exception came before run() could set a phrase does the handler that caught it decide."""
     from postprocessing import run_summary
 
+    if isinstance(exc, run_lock.RunLocked):
+        # Another process writes into the run: this call started nothing and changed nothing, so
+        # the body names the run and neither a run folder nor a summary of this command.
+        return run_json.build_body(run_json.LOCKED, code, str(exc),
+                                   project=record.get("project") or at["project"], run=record.get("run"))
     if exc is not None and at["stage"] == "existence" and isinstance(exc, PipelineError):
         text = str(exc) or type(exc).__name__
         if at["project"] is None:

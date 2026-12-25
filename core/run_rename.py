@@ -17,7 +17,7 @@ import json
 import os
 from pathlib import Path
 
-from core import names, run_layout
+from core import names, run_layout, run_lock
 from core.logging_setup import PipelineError
 from core.project_files import PROJECT_CONFIG_NAME
 
@@ -115,6 +115,10 @@ def check_new_name(project_dir, old: str, new: str) -> None:
         raise RenameRefused(f"A folder named '{new}' already exists in the runs folder.")
     if (runs / old).is_symlink():
         raise RenameRefused(f"The run folder of '{old}' is a symbolic link; it is not renamed.")
+    try:                                         # one writer per run (GM.4.2.a): never under a writer
+        run_lock.refuse_if_locked(runs / old)
+    except run_lock.RunLocked as locked:
+        raise RenameRefused(str(locked)) from None
 
 
 def _rewrite_manifest(manifest: Path, old: str, new: str) -> None:
@@ -203,6 +207,10 @@ def rename_project(projects_root, old: str, new: str) -> list[tuple[Path, Path]]
         raise RenameRefused(f"'{new}' is not a valid project name: {reason}.")
     if project_dir.is_symlink():
         raise RenameRefused(f"The folder of '{old}' is a symbolic link; it is not renamed.")
+    try:                                         # one writer per run (GM.4.2.a): no run of it is being written
+        run_lock.refuse_if_project_locked(project_dir)
+    except run_lock.RunLocked as locked:
+        raise RenameRefused(str(locked)) from None
     config = project_dir / PROJECT_CONFIG_NAME
     text = config.read_text(encoding="utf-8")
     line = f'PROJECT_NAME = "{old}"\n'

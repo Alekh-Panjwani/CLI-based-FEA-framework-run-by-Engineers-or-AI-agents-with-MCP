@@ -31,7 +31,7 @@ STOP_KEYS = {"reason", "message", "before_build", "record_written", "detail"}
 KEYS = {"command", "status", "exit_code", "read_only", "project", "run", "run_folder", "mesh_path",
         "mesh_state_path", "message", "error", *MESH_FIELDS, "stop", "stop_reason", "child_exit_code"}
 EXIT = {"ok": 0, "resource_stop": 3, "error": 1, "usage_error": 2, "unknown_project": 1,
-        "unknown_run": 1, "ambiguous_run": 1}
+        "unknown_run": 1, "ambiguous_run": 1, "locked": 1}
 THICKNESS_DETAIL = {"size", "thinnest", "elements_across", "needed_size", "needed_nodes", "ceiling",
                     "kind", "mesher"}
 PREDICTED_DETAIL = {"mesher", "kind", "nodes", "ceiling"}

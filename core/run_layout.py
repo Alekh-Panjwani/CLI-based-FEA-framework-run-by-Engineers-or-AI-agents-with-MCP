@@ -42,6 +42,9 @@ _LAYOUT = {
     "mesh_building":     (("mesh",), "mesh.building.msh"),
     "mesh_view_geo":     (("mesh",), "_view_mesh.geo"),
     "study_manifest":    (("studies", "convergence"), "convergence_study.json"),
+    # The lock of the ONE writer of a run (core/run_lock.py, GM.4.2.a). The folder and the file stand
+    # only while a door writes into the run; after a door has ended normally neither is left.
+    "lock":              ((".job",), "lock.json"),
     # RESERVED, not built: a later category "exports" (files made for use outside the pipeline) will get
     # its own folder under the run root and its own entries here. No folder, function or menu line yet.
 }
@@ -77,6 +80,7 @@ _FOLDERS = {
     "report":  ("report",),
     "studies": ("studies",),
     "study":   ("studies", "convergence"),
+    "job":     (".job",),
 }
 
 
@@ -255,6 +259,23 @@ def studies_dir(run_folder) -> Path:
 def study_dir(run_folder) -> Path:
     """The folder of a run's convergence study: its manifest and its plots."""
     return Path(run_folder).joinpath(*_FOLDERS["study"])
+
+
+def job_dir(run_folder) -> Path:
+    """The folder of a run's lock (core/run_lock.py). It exists only while a door writes into the
+    run, or after a door was killed (the lock in it is then stale). No reader of a run lists it."""
+    return Path(run_folder).joinpath(*_FOLDERS["job"])
+
+
+def lock_file(run_folder) -> Path:
+    """The lock file of a run: who writes into the run folder now (core/run_lock.py)."""
+    return _file(run_folder, "lock")
+
+
+def lock_moved_file(run_folder, own: str) -> Path:
+    """The name a door moves a STALE lock to before it removes it (core/run_lock.py); `own` is a
+    text only that door has, so two doors never move to one name."""
+    return job_dir(run_folder) / f"lock.stale.{own}.json"
 
 
 # ----------------------------------------------------------------------------- run root

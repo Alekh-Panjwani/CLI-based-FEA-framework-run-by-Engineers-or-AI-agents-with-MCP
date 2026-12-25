@@ -24,7 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from core import run_layout
+from core import run_layout, run_lock
 from core.logging_setup import PipelineError, get_logger
 from meshing import mesh_run_state, mesher
 
@@ -101,7 +101,18 @@ def build_run_mesh(
     Returns:
         The stats dict from meshing.mesher.build_mesh(), plus the
         mesher_type/element_size actually used.
+
+    One writer per run (GM.4.2.a): the build holds the run's lock (core/run_lock.py); a run
+    another process writes into is refused with RunLocked before anything is changed. Every
+    mesh write passes here or build_run_hex_mesh (the menu, `fea mesh`, the convergence study).
     """
+    run_dir = _resolve_run_dir(project_dir, run_name)             # the refusals first, read only
+    with run_lock.held(run_dir, run_lock.WHAT_MESH):
+        return _build_run_mesh(project_dir, run_name, mesher_type, element_size, verbose, stop)
+
+
+def _build_run_mesh(project_dir, run_name, mesher_type, element_size, verbose, stop) -> dict[str, Any]:
+    """build_run_mesh under the run's lock."""
     from core.config_loader import load_config_module
 
     project_dir = Path(project_dir).resolve()
@@ -222,7 +233,18 @@ def build_run_hex_mesh(
         The stats dict from meshing.hex_mesher.build_hex_mesh(), plus
         mesher_type/element_size (a representative average, see
         mesh_run_state.save_state's own docstring).
+
+    One writer per run (GM.4.2.a): as build_run_mesh, the build holds the run's lock.
     """
+    run_dir = _resolve_run_dir(project_dir, run_name)             # the refusals first, read only
+    with run_lock.held(run_dir, run_lock.WHAT_MESH):
+        return _build_run_hex_mesh(project_dir, run_name, divisions_axial, divisions_cross_a,
+                                   divisions_cross_b, cross_a_tag, cross_b_tag, verbose)
+
+
+def _build_run_hex_mesh(project_dir, run_name, divisions_axial, divisions_cross_a, divisions_cross_b,
+                        cross_a_tag, cross_b_tag, verbose) -> dict[str, Any]:
+    """build_run_hex_mesh under the run's lock."""
     from meshing import hex_mesher, mesh_state
 
     run_dir = _resolve_run_dir(project_dir, run_name)

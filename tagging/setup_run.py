@@ -17,7 +17,7 @@ run has to stay reproducible from its configuration alone.
 from pathlib import Path
 from typing import Any
 
-from core import pipeline_config as cfg, run_layout
+from core import pipeline_config as cfg, run_layout, run_lock
 from core.config_loader import load_config_module
 from core import prompts
 from core.logging_setup import PipelineError, get_logger
@@ -1123,6 +1123,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         tags_run_dir = run_layout.require_existing_run(
             project_dir, run_name, "Nothing to edit. Use the plain setup flow to create it first.")
         run_layout.require_current_layout(tags_run_dir)
+        # One writer per run (GM.4.2.a): a run another process writes into is not edited; refused
+        # here, before the first question (RunLocked is a PipelineError), nothing changed.
+        run_lock.refuse_if_locked(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         existing_config = load_config_module(existing_path, "existing_run_config")
         # The guided questions keep ONE role per tag: a prescribed displacement is kept (its

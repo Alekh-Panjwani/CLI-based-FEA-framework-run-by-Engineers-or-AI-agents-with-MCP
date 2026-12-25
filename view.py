@@ -78,7 +78,7 @@ PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import json_stdout, run_layout, view_json  # noqa: E402
+from core import json_stdout, run_layout, run_lock, view_json  # noqa: E402
 from core.logging_setup import PipelineError, setup_logging  # noqa: E402
 
 
@@ -192,6 +192,17 @@ def find_frd(results_dir: Path, jobname: str | None = None) -> Path:
 
 
 def main(argv: list[str] | None = None, outcome: dict | None = None) -> int:
+    """The view command (_main). With --report (or --report-only) the run's lock is held from
+    before the first file is converted or written to the end of the call (core/run_lock.py,
+    GM.4.2.a): a run another process writes into is refused with RunLocked, nothing changed; a
+    report written inside `fea run` (the same process) finds the lock its own and goes on."""
+    import contextlib
+
+    with contextlib.ExitStack() as held:
+        return _main(argv, outcome, held)
+
+
+def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
     """outcome: None for every caller but json_body. A dict = the --json form: the parser's fault
     is raised as UsageFault instead of ending the process, only --report is accepted, no browser
     is opened, and the dict is filled with what was established (project, run, and after the
@@ -317,6 +328,12 @@ def main(argv: list[str] | None = None, outcome: dict | None = None) -> int:
 
     if not results_dir.is_dir():
         raise NoResults(f"No results directory at {results_dir}. Run the analysis first.")
+
+    # The report door WRITES into the run (the .vtu conversion below, the pictures, the page):
+    # one writer per run (GM.4.2.a). Taken before the marker is read, so a run that is solving in
+    # another process answers "locked" (wait), not "solve_failed".
+    if args.report or args.report_only:
+        held.enter_context(run_lock.held(run_dir, run_lock.WHAT_REPORT))
 
     # The marker of a run not completed is read FIRST (G-H.14.2.b1): its own text, then the one
     # fixed line. Nothing is shown, converted or written while it stands.
@@ -551,6 +568,8 @@ def json_body(argv: list[str]) -> dict:
         status, message = view_json.NO_RESULTS, str(fault)
     except SolveFailed as fault:
         status, message = view_json.SOLVE_FAILED, str(fault)
+    except run_lock.RunLocked as fault:
+        status, message = view_json.LOCKED, str(fault)
     except PipelineError as fault:
         status, message = view_json.ERROR, str(fault)
     names = {"project": outcome.get("project"), "run": outcome.get("run")}

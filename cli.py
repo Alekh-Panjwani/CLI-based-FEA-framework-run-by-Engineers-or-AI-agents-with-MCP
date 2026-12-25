@@ -58,7 +58,7 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import mesh_json, prompts, run_json, run_layout, tagging_json, view_json, workspace
+from core import mesh_json, prompts, run_json, run_layout, run_lock, tagging_json, view_json, workspace
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 from tagging import run_record
@@ -1490,6 +1490,7 @@ def edit_run_command(project: str, args: list[str]) -> int:
         config_path = run_layout.config_file(run_root)
         if not config_path.is_file():
             raise _CopyRunRefused(f"Run '{run}' has no run_config.py.")
+        run_lock.refuse_if_locked(run_root)      # one writer per run (GM.4.2.a); RunLocked is a PipelineError
         children = run_layout.study_sizes(run_root)
         if children:
             raise _CopyRunRefused(
@@ -1747,6 +1748,10 @@ def delete_run_command(args: list[str]) -> int:
                 f"Run '{run}' has convergence-study children ({', '.join(children)}). Remove the "
                 f"study with the menu (Delete study) first; in a terminal use: "
                 f"fea delete-study {project} {run}.")
+        try:                                     # one writer per run (GM.4.2.a): never under a writer
+            run_lock.refuse_if_locked(run_dir)
+        except run_lock.RunLocked as locked:
+            raise _DeleteRunRefused(str(locked)) from None
     except _DeleteRunRefused as error:
         print(f"\n  REFUSED: {error}\n  Nothing was deleted.\n")
         return 1
@@ -2074,6 +2079,10 @@ def delete_project_command(args: list[str]) -> int:
         if project_dir.resolve().parent != projects_root.resolve():
             raise _DeleteRunRefused(
                 f"'{project_dir}' is not a direct child of the projects folder '{projects_root}'.")
+        try:                                     # one writer per run (GM.4.2.a): no run of it is being written
+            run_lock.refuse_if_project_locked(project_dir)
+        except run_lock.RunLocked as locked:
+            raise _DeleteRunRefused(str(locked)) from None
     except _DeleteRunRefused as error:
         print(f"\n  REFUSED: {error}\n  Nothing was deleted.\n")
         return 1
@@ -3985,6 +3994,11 @@ def delete_run_menu(project: str) -> None:
         return
 
     run_dir = run_dir_of(project, chosen)
+    try:                                         # one writer per run (GM.4.2.a): the same refusal as `fea delete-run`
+        run_lock.refuse_if_locked(run_dir)
+    except run_lock.RunLocked as locked:
+        print(f"\n  {locked}\n  Not deleted.\n")
+        return
     print("  " + open_files_warning())
     print()
     if not prompts.ask_yes_no(
@@ -4016,6 +4030,11 @@ def delete_project_menu(project: str) -> bool:
         (project_menu) knows to return immediately rather than looping
         again to redraw a menu for a project that no longer exists.
     """
+    try:                                         # one writer per run (GM.4.2.a): the same refusal as `fea delete-project`
+        run_lock.refuse_if_project_locked(PROJECTS_DIR / project)
+    except run_lock.RunLocked as locked:
+        print(f"\n  {locked}\n  Not deleted.\n")
+        return False
     print(f"\n  This will permanently delete {project} - its geometry, tags,")
     print(f"  and every run. This cannot be undone.")
     print("  " + open_files_warning())

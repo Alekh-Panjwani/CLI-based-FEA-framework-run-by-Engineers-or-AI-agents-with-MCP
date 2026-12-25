@@ -68,16 +68,22 @@ def check_values(args) -> None:
 
 def build_mesh(args, project_dir: Path):
     """Create the project files that are missing (one line each), then size and build the mesh of
-    the run. Returns the SizingResult; raises ResourceStop or PipelineError."""
-    from core import project_files
+    the run. Returns the SizingResult; raises ResourceStop or PipelineError.
+
+    One writer per run (GM.4.2.a): the run's lock (core/run_lock.py) is held around the whole
+    sizing call, so one `fea mesh` is ONE hold (the builds inside it find the lock their own). A
+    run another process writes into is refused with RunLocked before anything is created."""
+    from core import project_files, run_layout, run_lock
     from meshing import mesh_sizing
-    for created in project_files.ensure_project_files(project_dir):
-        print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
-    if args.hex:
-        return mesh_sizing.size_hex_mesh(project_dir, args.run_name,
+    run_dir = run_layout.run_root(Path(project_dir).resolve(), args.run_name)
+    with run_lock.held(run_dir, run_lock.WHAT_MESH):
+        for created in project_files.ensure_project_files(project_dir):
+            print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
+        if args.hex:
+            return mesh_sizing.size_hex_mesh(project_dir, args.run_name,
+                                             target_nodes=args.target_nodes, size=args.size)
+        return mesh_sizing.size_tet_mesh(project_dir, args.run_name,
                                          target_nodes=args.target_nodes, size=args.size)
-    return mesh_sizing.size_tet_mesh(project_dir, args.run_name,
-                                     target_nodes=args.target_nodes, size=args.size)
 
 
 def print_report(result) -> None:
@@ -133,7 +139,7 @@ def json_body(argv: list[str]) -> dict:
     call raised (resource_stop, error) or the result it returned (ok). The stop object is a copy of
     the exception (its reason, text, detail and the attributes before_build / record_written that
     mesh_sizing sets on it); mesh_state.json is not opened, read or compared here on any path."""
-    from core import json_stdout, mesh_json, run_layout
+    from core import json_stdout, mesh_json, run_layout, run_lock
 
     build = mesh_json.build_body
     setup_logging()
@@ -165,6 +171,9 @@ def json_body(argv: list[str]) -> dict:
         state = str(run_layout.mesh_state_file(run_dir)) if stop["record_written"] is True else None
         return build(mesh_json.RESOURCE_STOP, EXIT_CODE_RESOURCE_STOP, stop["message"],
                      mesh_state_path=state, stop=stop, **known)
+    except run_lock.RunLocked as exc:            # another process writes into the run: nothing changed
+        print(error_block(exc), file=sys.stderr)
+        return build(mesh_json.LOCKED, 1, str(exc), **known)
     except PipelineError as exc:
         print(error_block(exc), file=sys.stderr)
         return build(mesh_json.ERROR, 1, str(exc), **known)

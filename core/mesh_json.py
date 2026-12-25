@@ -18,9 +18,10 @@ USAGE_ERROR = "usage_error"
 UNKNOWN_PROJECT = "unknown_project"
 UNKNOWN_RUN = "unknown_run"
 AMBIGUOUS_RUN = "ambiguous_run"
+LOCKED = "locked"
 
 EXIT_CODES = {OK: 0, RESOURCE_STOP: 3, ERROR: 1, USAGE_ERROR: 2, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1,
-              AMBIGUOUS_RUN: 1}
+              AMBIGUOUS_RUN: 1, LOCKED: 1}
 """The exit code that belongs to each status word. build_body refuses a pair that is not in this
 table; a status is never looked up FROM a code."""
 
@@ -72,7 +73,7 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
 
     Keys on EVERY body (no other key exists)
         command          "mesh"
-        status           one of the seven words below: the verdict, set from what THIS process
+        status           one of the eight words below: the verdict, set from what THIS process
                          established; never worked out from the exit number and never from a file an
                          earlier command wrote
         exit_code        the process exit code; fixed per status (the same code as without --json)
@@ -189,6 +190,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         unknown_run      (1)  the project has no such run (no run_config.py); nothing was written
         ambiguous_run    (1)  fea door only: no run was named and the project has none or several;
                               nothing was started
+        locked           (1)  another process is writing into this run and holds its lock, or the
+                              lock file could not be checked (core/run_lock.py); nothing was built
+                              and nothing of the run was changed; message names the holder or the
+                              lock file; project, run and run_folder are given
 
     No body is written when the command is interrupted (Ctrl-C), when FEA_WORKSPACE is not an
     absolute path or the `fea` wrapper finds no virtual environment. A reader first checks that
