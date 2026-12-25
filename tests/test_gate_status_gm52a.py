@@ -105,7 +105,7 @@ TABLE_T = {
     T_SETUP: {"written": 0, "refused": 1, "resource_stop": 3, "error": 1, "usage_error": 2},
     T_VIEW: {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_project": 1, "unknown_run": 1, "error": 1,
              "usage_error": 2, "locked": 1},
-    T_JOB_START: {"started": 0, "locked": 1, "busy": 1, "error": 1, "unknown_project": 1, "unknown_run": 1,
+    T_JOB_START: {"started": 0, "locked": 1, "busy": 1, "study_child": 1, "error": 1, "unknown_project": 1, "unknown_run": 1,
                   "usage_error": 2},
     T_JOB_STATUS: {"running": 4, "ok": 0, "untrusted": 2, "resource_stop": 3, "error": 1, "lost": 1,
                    "stopped": 1, "no_job": 1, "other_job": 1, "unknown_project": 1, "unknown_run": 1,
@@ -417,7 +417,7 @@ class _Rows(unittest.TestCase):
         """The 7 tables and the 37 pairs."""
         tables = self.tables(root)
         self.assertEqual(tables, TABLE_T)
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (13, 88))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (13, 89))
 
     def assert_green(self, root=ROOT, document=None) -> None:
         """The 7 tables, the 37 pairs and no problem."""
@@ -485,9 +485,9 @@ class OnTheTree(_Rows):
         self.assertEqual([len(TABLE_T[key]) for key in (T_RUN, T_MESH, T_PICK, T_RESOLVE, T_PRESOLVE, T_STATUS,
                                                         T_MATERIALS)], [9, 8, 4, 6, 4, 4, 4])
         codes = [code for table in TABLE_T.values() for code in table.values()]
-        self.assertEqual(len(codes), 88)        # 61 before GM.4.2.b (the three job tables: 27 pairs)
-        self.assertEqual([codes.count(code) for code in range(5)], [13, 48, 13, 5, 3])
-        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 35)
+        self.assertEqual(len(codes), 89)        # 61 before GM.4.2.b (the three job tables: 28 pairs; study_child in round 2)
+        self.assertEqual([codes.count(code) for code in range(5)], [13, 49, 13, 5, 3])
+        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 36)
         self.assertEqual(TABLE_T[T_STATUS], TABLE_T[T_PICK])
         self.assertEqual(set(TIES), set(TABLE_T))
         self.assertEqual(len(set(TIES.values())), 13)
@@ -501,7 +501,7 @@ class OnTheTree(_Rows):
         self.assertEqual(sorted(set(TABLE_T) - set(tables)), [], "tables of Table T the reader does not give")
         for identifier in TABLE_T:
             self.assertEqual(tables[identifier], TABLE_T[identifier], identifier)
-        self.assertEqual(sum(len(table) for table in tables.values()), 88)
+        self.assertEqual(sum(len(table) for table in tables.values()), 89)
         self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in tables}), 8)
 
     def test_e2(self):
@@ -538,7 +538,7 @@ class OnTheTree(_Rows):
             for code in held.values():
                 self.assertIs(type(code), int, name)
             pairs += len(held)
-        self.assertEqual(pairs, 88)
+        self.assertEqual(pairs, 89)
         self.assertEqual(sum(len(commands[name]["statuses"]) for name in NO_TABLE), 11)
         self.assertEqual(self.problems(ROOT, document), [])
 
@@ -976,7 +976,7 @@ class Green(_Rows):
         document[SECTION]["tables"][T_NEW] = {"reason": "x"}
         tables = self.tables(root)
         self.assertEqual(tables, {**TABLE_T, T_NEW: NEW_TABLE})
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (14, 90))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (14, 91))
         self.assertEqual(self.problems(root, document), [])
 
     def test_g10(self):

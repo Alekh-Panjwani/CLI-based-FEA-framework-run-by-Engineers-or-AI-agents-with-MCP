@@ -53,13 +53,15 @@ def standin_run(run_dir: str, status: str) -> None:
     """The stand-in of run.py inside the job: the lock is adopted as run.run does; then it sleeps
     ("sleep"), or ends with ONE body of that status as `fea run --json` writes it."""
     token_in_env = run_lock.TOKEN_ENV in os.environ
+    if status == "stubborn":                     # a run that does not end at SIGTERM
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     hold = run_lock.adopt_job(run_dir)
     marks = Path(run_dir) / "standin.json"
     marks.write_text(json.dumps({"pid": os.getpid(), "adopted": hold is not None,
                                  "token_in_env_before": token_in_env,
                                  "token_in_env_after": run_lock.TOKEN_ENV in os.environ}),
                      encoding="utf-8")
-    if status == "sleep":
+    if status in ("sleep", "stubborn"):
         time.sleep(600)
         return
     body = standin_body(status, Path(run_dir).name)
@@ -383,6 +385,153 @@ class StartStatusStopTests(_Base):
         body = json.loads(out.getvalue())
         self.assertEqual((body["status"], code), ("error", 1))
         self.assertFalse(os.path.lexists(run_layout.job_dir(self.run_dir)))
+
+
+def tree(folder) -> dict:
+    """Every name under a folder with the bytes of its files (the stand-in's own note left out)."""
+    return {str(path.relative_to(folder)): (path.read_bytes() if path.is_file() else None)
+            for path in sorted(Path(folder).rglob("*")) if path.name != "standin.json"}
+
+
+class RoundTwoTests(_Base):
+    """Round 2: row J3 of the Tester, C-31 and C-32 of the work review."""
+
+    def ended_ok_job(self):
+        self.assertEqual(self.start(standin="ok")["status"], "started")
+        ended = self.ended()
+        self.assertEqual(ended["status"], "ok")
+        return ended
+
+    def test_j3_a_refused_start_changes_nothing_of_the_run_and_its_ended_job_still_answers(self):
+        ended = self.ended_ok_job()
+        before = tree(self.run_dir)
+        self.assertIn(".job/result.json", before)
+        beam.write_run(self.project, "r2")
+        self.assertEqual(self.start("r2")["status"], "started")            # a live job of ANOTHER run
+        self.standin(run_layout.run_root(self.project, "r2"))
+        busy = self.body(["start-run", "beamcopy", "r1"])
+        self.assertEqual((busy["status"], busy["exit_code"]), ("busy", 1))
+        self.assertEqual(tree(self.run_dir), before)                        # record, result, log: byte for byte
+        again = self.body(["run-status", "beamcopy", "r1"])
+        self.assertEqual((again["status"], again["job"], again["result"]),
+                         ("ok", ended["job"], ended["result"]))
+        self.assertIn("nothing of run 'r1' was changed", busy["message"])
+        self.assertIn("you did not start", busy["message"])
+        # busy at the SECOND look (two starts in one instant): the record is put back as it was
+        live = ("beamcopy", "r2", run_job.read_record(run_layout.run_root(self.project, "r2")))
+        with mock.patch.object(run_job, "_other_live_job", side_effect=[None, live]):
+            busy = self.body(["start-run", "beamcopy", "r1"])
+        self.assertEqual(busy["status"], "busy")
+        self.assertEqual(tree(self.run_dir), before)
+        self.assertEqual(self.body(["run-status", "beamcopy", "r1"])["status"], "ok")
+        self.assertEqual(self.body(["stop-run", "beamcopy", "r2"])["status"], "stopped")
+        # any other refusal: a writer of this process holds the run, and a study child
+        hold = run_lock.take(self.run_dir, run_lock.WHAT_MESH)
+        try:
+            refused = self.body(["start-run", "beamcopy", "r1"])
+            self.assertEqual((refused["status"], refused["exit_code"]), ("error", 1))
+            self.assertEqual({k: v for k, v in tree(self.run_dir).items() if k != ".job/lock.json"}, before)
+        finally:
+            run_lock.release(hold)
+        self.assertEqual(tree(self.run_dir), before)
+        self.assertEqual(self.body(["run-status", "beamcopy", "r1"])["status"], "ok")
+        # a start that goes on replaces them
+        self.assertEqual(self.start(standin="error")["status"], "started")
+        self.assertEqual(self.ended()["status"], "error")
+
+    def foreign_group(self) -> int:
+        """A process group of live stand-ins whose first process has exited: nothing of a job."""
+        shell = subprocess.Popen(["sh", "-c", "sleep 600 &"], start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        self.groups.append(shell.pid)
+        shell.wait(timeout=30)
+        deadline = time.monotonic() + LIMIT
+        while len(group_of(shell.pid)) != 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len(group_of(shell.pid)), 1)
+        self.assertNotIn(shell.pid, group_of(shell.pid))
+        return shell.pid
+
+    def test_c31_a_foreign_group_is_never_signalled_and_is_not_running_or_busy(self):
+        group = self.foreign_group()
+        sleeper = group_of(group)
+        other_dir = beam.write_run(self.project, "r2")
+        for identity in ("Thu Jan  1 00:00:00 2026", None):
+            with self.subTest(identity=identity):
+                record = {"job": "job-20260101-000000-abcdef", "phase": "started", "pid": group,
+                          "identity": identity, "host": "h", "token": "a" * 32,
+                          "started_at": "2026-01-01 00:00:00", "started_epoch": 0.0, "stopped_at": None}
+                run_layout.ensure_parent(run_layout.job_record_file(self.run_dir)).write_text(
+                    json.dumps(record), encoding="utf-8")
+                self.assertEqual(run_job.group_proof(record, self.run_dir), ("unproven", sleeper))
+                self.assertEqual(run_job.job_alive(record, self.run_dir), "gone")
+                status = self.body(["run-status", "beamcopy", "r1"])
+                self.assertEqual((status["status"], status["exit_code"]), ("lost", 1))   # never `running`
+                self.assertIsNone(run_job._other_live_job(self.projects, other_dir))      # not `busy`
+                with mock.patch.object(run_job, "_signal_group") as signalled:
+                    stop = self.body(["stop-run", "beamcopy", "r1"])
+                signalled.assert_not_called()
+                self.assertEqual((stop["status"], stop["exit_code"]), ("error", 1))
+                stop = self.body(["stop-run", "beamcopy", "r1"])                           # for real
+                self.assertEqual((stop["status"], stop["exit_code"]), ("error", 1))
+                self.assertIn(f"group {group} cannot be shown to be those of the job", stop["message"])
+                self.assertIn("Nothing was signalled", stop["message"])
+                self.assertEqual(group_of(group), sleeper)                                 # the stand-in lives
+                self.assertIsNone(run_job.read_record(self.run_dir)["stopped_at"])
+        # a lock with the record's token whose holder is NO member of the group proves nothing
+        hold = run_lock.take(self.run_dir, run_lock.WHAT_MESH)
+        try:
+            record["token"] = hold.token
+            self.assertEqual(run_job.group_proof(record, self.run_dir)[0], "unproven")
+        finally:
+            run_lock.release(hold)
+
+    def test_c31_a_run_that_ignores_sigterm_is_proven_again_and_ended_by_sigkill(self):
+        self.start(standin="stubborn")
+        marks = self.standin()
+        group = self.groups[0]
+        with mock.patch.object(run_job, "TERM_WAIT_S", 1.0):
+            stop = self.body(["stop-run", "beamcopy", "r1"])
+        self.assertEqual((stop["status"], stop["exit_code"]), ("stopped", 0))
+        self.assertEqual(group_of(group), [])
+        self.assertNotIn(marks["pid"], group_of(group))
+        self.assertEqual(self.body(["run-status", "beamcopy", "r1"])["status"], "stopped")
+
+    def test_c31_what_is_left_after_sigterm_and_is_not_proven_gets_no_sigkill(self):
+        self.start(standin="stubborn")
+        self.standin()
+        group = self.groups[0]
+        proofs = [("proven", []), ("unproven", [])]           # no member was seen at the first proof
+        with mock.patch.object(run_job, "TERM_WAIT_S", 1.0), \
+                mock.patch.object(run_job, "group_proof", side_effect=proofs), \
+                mock.patch.object(run_job, "_signal_group", wraps=run_job._signal_group) as signalled:
+            stop = self.body(["stop-run", "beamcopy", "r1"])
+        self.assertEqual((stop["status"], stop["exit_code"]), ("error", 1))
+        self.assertIn("NO forced end was sent", stop["message"])
+        self.assertEqual([call.args[1] for call in signalled.call_args_list], [signal.SIGTERM])
+        self.assertEqual(len(group_of(group)), 1)             # the run that ignored SIGTERM lives
+
+    def test_c31_a_start_whose_own_identity_cannot_be_read_starts_nothing(self):
+        with mock.patch.object(run_lock, "own_identity", return_value=None):
+            body = self.body(["start-run", "beamcopy", "r1"])
+        self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
+        self.assertFalse(os.path.lexists(run_layout.job_dir(self.run_dir)))
+
+    def test_c32_a_study_child_is_refused_before_anything_is_created(self):
+        child = run_layout.run_root(self.project, "r1/5mm")
+        child.mkdir(parents=True)
+        run_layout.config_file(child).write_bytes(run_layout.config_file(self.run_dir).read_bytes())
+        before = tree(self.project)
+        body = self.body(["start-run", "beamcopy", "r1/5mm"])
+        self.assertEqual((body["status"], body["exit_code"], body["job"]), ("study_child", 1, None))
+        self.assertEqual((body["project"], body["run"]), ("beamcopy", "r1/5mm"))
+        self.assertIn("A background job is started for a run only", body["message"])
+        self.assertEqual(tree(self.project), before)          # no lock, no record, no job folder
+        self.assertEqual(job_json.START_EXIT_CODES["study_child"], 1)
+        self.assertNotIn("study_child", job_json.STATUS_EXIT_CODES)
+        self.assertNotIn("study_child", job_json.STOP_EXIT_CODES)
+        self.assertEqual(self.body(["start-run", "beamcopy", "r1/7mm"])["status"], "unknown_run")
 
 
 class DetachedTests(_Base):

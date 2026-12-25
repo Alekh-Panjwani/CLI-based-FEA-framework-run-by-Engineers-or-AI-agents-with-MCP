@@ -262,6 +262,15 @@ def remove_by_token(run_dir, token: str) -> bool:
     return False
 
 
+def record_of(run_dir) -> dict | None:
+    """The record of the run's lock as it stands now, or None when there is no lock file or it
+    holds no record. Read only (core/run_job.py proves a job's process group with it)."""
+    try:
+        return _parse(run_layout.lock_file(run_dir).read_bytes())
+    except OSError:
+        return None
+
+
 def _record_bytes(what: str, pid: int, identity: str | None, token: str) -> bytes:
     """The text of a lock record: the ONE writer of it (the seam of GM.4.2.b)."""
     record = {"what": what, "pid": int(pid), "identity": identity, "host": socket.gethostname(),

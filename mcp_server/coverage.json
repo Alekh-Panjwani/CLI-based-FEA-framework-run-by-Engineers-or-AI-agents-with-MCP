@@ -323,6 +323,7 @@
           "started": {"exit_code": 0, "envelope": "ok"},
           "locked": {"exit_code": 1, "envelope": "error"},
           "busy": {"exit_code": 1, "envelope": "error"},
+          "study_child": {"exit_code": 1, "envelope": "error"},
           "error": {"exit_code": 1, "envelope": "error"},
           "unknown_project": {"exit_code": 1, "envelope": "error"},
           "unknown_run": {"exit_code": 1, "envelope": "error"},

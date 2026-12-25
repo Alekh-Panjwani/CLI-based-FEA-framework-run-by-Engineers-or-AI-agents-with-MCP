@@ -15,6 +15,7 @@ STOP = "stop-run"
 STARTED = "started"
 LOCKED = "locked"
 BUSY = "busy"
+STUDY_CHILD = "study_child"
 RUNNING = "running"
 OK = "ok"
 UNTRUSTED = "untrusted"
@@ -29,9 +30,10 @@ UNKNOWN_PROJECT = "unknown_project"
 UNKNOWN_RUN = "unknown_run"
 USAGE_ERROR = "usage_error"
 
-START_EXIT_CODES = {STARTED: 0, LOCKED: 1, BUSY: 1, ERROR: 1, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1,
-                    USAGE_ERROR: 2}
-"""`fea start-run`: 0 only when the job was started."""
+START_EXIT_CODES = {STARTED: 0, LOCKED: 1, BUSY: 1, STUDY_CHILD: 1, ERROR: 1, UNKNOWN_PROJECT: 1,
+                    UNKNOWN_RUN: 1, USAGE_ERROR: 2}
+"""`fea start-run`: 0 only when the job was started. Every other status: nothing of the run was
+changed (`error` after the job's process could not be started: nothing is left of the job)."""
 
 STATUS_EXIT_CODES = {RUNNING: 4, OK: 0, UNTRUSTED: 2, RESOURCE_STOP: 3, ERROR: 1, LOST: 1, STOPPED: 1,
                      NO_JOB: 1, OTHER_JOB: 1, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, USAGE_ERROR: 2}
@@ -60,7 +62,10 @@ def build_body(command: str, status: str, message: str, *, project: str | None =
         status      start-run:   "started" (0: the job runs in the background; `job` is its id),
                                  "locked" (1: another live process writes into the run, or its
                                  lock could not be checked; nothing changed), "busy" (1: a
-                                 background job of this workspace is alive; one at a time),
+                                 background job of this workspace is alive; one at a time;
+                                 nothing changed), "study_child" (1: the run word names a
+                                 convergence-study child, "<run>/<size>"; a job is started for
+                                 a run only; nothing changed),
                                  "error" (1: the job could not be started; nothing is left)
                     run-status:  "running" (4: not finished; read NO result of this run yet),
                                  then the word and the code of the run's own answer: "ok" (0),

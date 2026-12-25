@@ -98,6 +98,12 @@ _RUN_WORD = (
     " A run is named by its exact name; the form \"<run>/<study child>\" passes the name check when "
     "that study child exists under the run.")
 
+# The run word of the three job tools (GM.4.2.b round 2, work review C-32): a background job is
+# started for a run only, so the study-child form is not offered there.
+_RUN_WORD_JOB = (
+    " A run is named by its exact name. A background job belongs to a run, never to a "
+    "convergence-study child of a run.")
+
 # What the marks 'solved' and 'report' say since G-H.14.2.b1, said once for the two tools that give marks.
 _COMPLETED_WORD = (
     " 'solved' and 'report' say that a solve COMPLETED: the result file (for 'report' the saved "
@@ -358,25 +364,34 @@ DESCRIPTIONS = {
         "says why, all exit code 1 but the last: 'locked' (another live process writes into this "
         "run, a job of this run included, or its lock could not be checked; nothing was changed; "
         "data.message names the holder), 'busy' (a background job of this workspace is alive; "
-        "data.message names its project, run and id: wait for it or stop it), 'error' (the job "
-        "could not be started; nothing is left of it), 'unknown_project', 'unknown_run', "
-        "'usage_error' (2). This tool has NO override of a resource stop: a run that a resource "
+        "data.message names its project, run and id. Wait for it with run_status. It may be a "
+        "job you did not start, the user's own or another agent's: do NOT end it with stop_run "
+        "to make room for this run; end it only when the user says so), 'study_child' (the run "
+        "word names a convergence-study child, \"<run>/<size>\": a background job is started "
+        "for a run only), 'error' (the job could not be started; nothing is left of it), "
+        "'unknown_project', 'unknown_run', 'usage_error' (2). A start that is refused changes "
+        "nothing of the run: the answer of the run's earlier, ended job stays readable with "
+        "run_status. This tool has NO override of a resource stop: a run that a resource "
         "limit refuses ends with run_status 'resource_stop'. Other tool calls can be made while "
         "the job runs; a call that writes into the SAME run (mesh_run, render_report) is then "
         "answered 'locked'. A heavy call beside the job (a mesh build of another run) shares the "
         "machine's memory with the solver: the server does not refuse it. Time limit of this "
         "call: 120 s, PROVISIONAL (it is the start alone; the job has the run's own limits)."
-        + _RUN_WORD + _ENVELOPE_JOB),
+        + _RUN_WORD_JOB + _ENVELOPE_JOB),
     "run_status": (
         "Read the state of the background job of a run (command `fea run-status <project> <run> "
         "[--job ID] --json`). It starts nothing and writes nothing. Arguments: project, run (both "
         "exact names), job (optional: the id start_run gave; when given and the run's job is "
-        "another one, data.status is 'other_job'). WHILE THE JOB RUNS the answer is status 'ok' "
+        "another one, data.status is 'other_job'). Pass job whenever you have it: a later job "
+        "of the same run is then never read as yours. Without job the answer is for the run's "
+        "current job, which may be one you did not start (the user's own, or another agent's). "
+        "WHILE THE JOB RUNS the answer is status 'ok' "
         "with exit_code 4 and data.status 'running': 'ok' then means only that the question was "
         "answered. The run is NOT finished: call again later, and read no result of this run "
         "meanwhile. data.seconds is the time since the start, data.started_at the start time, "
         "data.log_tail the last lines of the run's pipeline log ([] before the log exists). "
-        "'running' holds while ANY process of the job lives. WHEN THE JOB HAS ENDED the answer "
+        "'running' holds while ANY process of the job lives and the job's process group is "
+        "shown to be the job's. WHEN THE JOB HAS ENDED the answer "
         "is the run's own: status 'ok' with exit_code 0 and data.status 'ok' (the run finished and "
         "its result is trusted: exit_code 0 is given for nothing else), status 'untrusted' "
         "(exit_code 2), status 'resource_stop' (exit_code 3), or status 'error' with data.status "
@@ -389,24 +404,32 @@ DESCRIPTIONS = {
         "stop_run), 'no_job' (the run has no job: none was started, or a later command that "
         "wrote into the run, such as mesh_run or a run at the terminal, removed the record of "
         "the ended job), 'other_job', 'unknown_project', 'unknown_run'; 'usage_error' (2). Time "
-        "limit: 120 s, PROVISIONAL." + _RUN_WORD + _ENVELOPE_STATUS),
+        "limit: 120 s, PROVISIONAL." + _RUN_WORD_JOB + _ENVELOPE_STATUS),
     "stop_run": (
         "WRITES. End the background job of a run (command `fea stop-run <project> <run> [--job ID] "
         "--json`). Arguments: project, run (both exact names), job (optional: the id start_run "
         "gave; when given and the run's job is another one, nothing is ended and data.status is "
-        "'other_job'). The job's whole process group is ended, the solver included: a request to "
-        "end first, a forced end 5 s later (PROVISIONAL), and the call returns when no process of "
-        "the job is left. With status 'ok' (data.status 'stopped', exit_code 0) the job was ended "
+        "'other_job'). Pass job whenever you have it: a later job of the same run is then never "
+        "ended as yours. Without job this tool ends the run's current job, which may be one you "
+        "did NOT start (the user's own solve, or another agent's). WHEN NOT TO STOP: never end a "
+        "job you did not start unless the user says so, and never to make room for another run "
+        "(start_run 'busy'): wait for it with run_status instead. The job's whole process group "
+        "is ended, the solver included: a request to end first, a forced end 5 s later "
+        "(PROVISIONAL), and the call returns when no process of the job is left. A signal is "
+        "sent only to a process group that is shown to be this job's (by the identity of the "
+        "job's leading process, or by the run's lock held by the job's run), and that is shown "
+        "again before the forced end. With status 'ok' (data.status 'stopped', exit_code 0) the job was ended "
         "by this call. What it writes: the stop into the job's record, and the run's marker of a "
         "run not completed; it removes the run's lock. The results of a stopped run are "
         "incomplete or of an earlier solve: no report is made from them (render_report answers "
         "'solve_failed'), and run_status then says 'stopped'. Start the run again to get "
         "results. It removes no result file. Under status 'error', data.status says why, exit "
         "code 1: 'not_running' (the job had ended already; nothing was changed: read run_status), "
-        "'no_job', 'other_job', 'error' (the job could not be ended or its processes could not "
-        "be read; lock and record are left as they are: call again), 'unknown_project', "
-        "'unknown_run'; 'usage_error' (2). Time limit: 120 s, PROVISIONAL."
-        + _RUN_WORD + _ENVELOPE_JOB),
+        "'no_job', 'other_job', 'error' (the job could not be ended, its processes could not "
+        "be read, or the processes found could not be shown to be this job's: then nothing was "
+        "signalled; lock and record are left as they are; data.message says which), "
+        "'unknown_project', 'unknown_run'; 'usage_error' (2). Time limit: 120 s, PROVISIONAL."
+        + _RUN_WORD_JOB + _ENVELOPE_JOB),
 }
 
 # Parameter type of the coverage table -> its JSON schema.

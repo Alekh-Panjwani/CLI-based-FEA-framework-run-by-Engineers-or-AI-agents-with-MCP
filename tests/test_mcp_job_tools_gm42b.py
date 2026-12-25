@@ -95,7 +95,8 @@ class B7Words(_Case):
 
     def test_b7_the_envelope_of_each_status(self):
         rows = (("start_run", "start-run", "started", "ok"), ("start_run", "start-run", "locked", "error"),
-                ("start_run", "start-run", "busy", "error"), ("run_status", "run-status", "running", "ok"),
+                ("start_run", "start-run", "busy", "error"), ("start_run", "start-run", "study_child", "error"),
+                ("run_status", "run-status", "running", "ok"),
                 ("run_status", "run-status", "ok", "ok"), ("run_status", "run-status", "untrusted", "untrusted"),
                 ("run_status", "run-status", "resource_stop", "resource_stop"),
                 ("run_status", "run-status", "error", "error"), ("run_status", "run-status", "lost", "error"),
@@ -114,6 +115,22 @@ class B7Words(_Case):
                 self.assertIn(f"planned {word}", answer["summary"])   # the message stands in the summary
         running = body("run-status", "running")
         self.assertEqual(running["exit_code"], 4)
+
+    def test_round2_the_texts_of_the_job_tools(self):
+        """Work review C-32 and C-33: no job tool offers the study-child form; start_run names the
+        status word of its refusal; the texts say that a job may be one the caller did not start,
+        and when not to stop it."""
+        for name in ("start_run", "run_status", "stop_run"):
+            text = tools.DESCRIPTIONS[name]
+            self.assertNotIn("<study child>", text)
+            self.assertIn("never to a convergence-study child", text)
+            self.assertIn("did not start" if name != "stop_run" else "did NOT start", text)
+        self.assertIn("'study_child'", tools.DESCRIPTIONS["start_run"])
+        self.assertIn("do NOT end it with stop_run to make room", tools.DESCRIPTIONS["start_run"])
+        self.assertIn("WHEN NOT TO STOP", tools.DESCRIPTIONS["stop_run"])
+        self.assertIn("Pass job whenever you have it", tools.DESCRIPTIONS["run_status"])
+        self.assertIn("<study child>", tools.DESCRIPTIONS["mesh_run"])      # the other tools keep the form
+        self.assertIn("you did not start", run_job.NOT_YOURS_LINE)
 
     def test_b7_a_running_body_with_exit_code_0_is_an_error_never_ok(self):
         planned = body("run-status", "running")

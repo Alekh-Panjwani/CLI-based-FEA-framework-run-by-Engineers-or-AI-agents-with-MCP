@@ -14,9 +14,15 @@ start   takes the run's lock for the job (core/run_lock.py), starts the job comm
 status  starts nothing and writes nothing. `running` while ANY process of the job's group lives;
         after that the word of the run's own answer, read from the result file; `lost` when no
         process of the group is left and no answer was left; `stopped` after stop.
-stop    checks the identity of the job's leading process, sends SIGTERM to the job's process
-        group, SIGKILL after TERM_WAIT_S, waits until no process of the group is left, notes the
-        stop in the record, writes the run's marker of a run not completed and removes the lock.
+stop    PROVES that the process group of the record is the job's (group_proof), sends SIGTERM
+        to it, proves it again and sends SIGKILL after TERM_WAIT_S, waits until no process of
+        the group is left, notes the stop in the record, writes the run's marker of a run not
+        completed and removes the lock. A group that is not proven is never signalled.
+
+A start that is REFUSED (study_child, locked, busy, error before the job's process is started)
+changes nothing of the run: the record, result and log of an earlier, ended job stay, and status
+still gives that job's answer (round 2, row J3). They are replaced only by a start that goes on.
+A study child ("<run>/<size>") is refused: the one-job rule reads the records of runs only.
 
 ONE background job per workspace at a time (machine safety: the memory budget of
 core/resource_policy.py is for ONE solver): start is refused with `busy` while a job of any run
@@ -34,10 +40,11 @@ body of a job whose results the door has replaced; it then says `no_job`. A door
 before it writes does not call it (the report door on a run with no completed solve).
 
 Not closed, named: two start-run on two runs of one workspace in the same instant can BOTH be
-refused as busy (each sees the other's record; neither started: the safe side). The process
-group of a job whose every process has ended can be given to a new process later (its pid is
-then the old group id): a job is taken as gone when the process with the leader's pid has
-another identity than the record's.
+refused as busy (each sees the other's record; neither started: the safe side). A record whose
+identity could not be read at the start (`ps` failed) is proven only once the job's run holds
+the lock: for that instant the job counts as gone. Processes of a job that outlive BOTH its
+leading process and its run (a solver the watcher has not ended yet) are not proven: status
+then says `lost` and start is not `busy` while they still end.
 """
 
 from __future__ import annotations
@@ -87,6 +94,18 @@ STOP_MARKER_LINE = ("Stopped by `fea stop-run` at {at}: the background job {job}
 RUNNING_MESSAGE = ("The background job {job} of run '{run}' is NOT finished (started {at}, {seconds} s "
                    "ago). Ask again with `fea run-status`; read no result of this run meanwhile: the "
                    "result files on disk are incomplete or of an earlier solve.")
+STUDY_CHILD_LINE = ("'{run}' names a convergence-study child. A background job is started for a run "
+                    "only; a study child is solved by `fea run` or `fea converge`. Nothing was "
+                    "started and nothing was changed.")
+NOT_YOURS_LINE = ("It may be a job you did not start (the user's, or another agent's): end it only "
+                  "on the user's word, never to make room for this run.")
+UNPROVEN_LINE = ("The processes of group {group} cannot be shown to be those of the job {job}: the "
+                 "job's leading process is gone or its pid belongs to another process now, and the "
+                 "run's lock does not name a member of that group as the job's holder. Nothing was "
+                 "signalled and nothing was changed. Read `fea run-status {project} {run}`: when it "
+                 "says that the job has ended, there is nothing to stop.")
+
+PROVEN, UNPROVEN, GONE, UNREADABLE = "proven", "unproven", "gone", "unreadable"
 
 _STARTED: list = []
 """The Popen objects of the jobs this process started (kept so that none is collected while its
@@ -146,29 +165,66 @@ def group_members(group: int) -> list[int] | None:
     return members
 
 
-def job_alive(record: dict) -> str:
-    """"alive" | "gone" | "unreadable" for the job of a record. A started job is alive while ANY
-    process of its group lives (MEND C-4), not only its leader; a job that is still being started
-    is alive while the start-run process that wrote the record lives."""
-    from solving import lifeline
+def _identity_of(pid: int) -> tuple[str, str | None]:
+    """solving.lifeline.read_identity, with every fault of the reading as ("unreadable", None)."""
+    try:
+        from solving import lifeline
+        return lifeline.read_identity(pid)
+    except Exception:  # noqa: BLE001 - not readable is never taken as proven and never as gone
+        return UNREADABLE, None
+
+
+def group_proof(record: dict, run_dir) -> tuple[str, list[int]]:
+    """(word, the live members of the record's process group) for a STARTED job (work review
+    C-31). The number of a group whose processes have all ended can be given to a new process
+    later, so live members alone prove nothing. The group is the job's only when PROVEN:
+    (i)  the process with the record's pid is alive and has the record's identity, a non-empty
+         text (that pid was not given away, so the group of that number is still the job's); or
+    (ii) the run's lock holds the record's token and its holder is a member of the group whose
+         identity now is the lock record's (the job's run, after its leading process has gone).
+    "proven" | "unproven" (live members, no proof) | "gone" (no live member) | "unreadable" (the
+    process listing, or an identity a proof needed, could not be read: never taken as gone)."""
     pid, identity = record["pid"], record.get("identity")
-    if record["phase"] == PHASE_STARTING:
-        state, now = lifeline.read_identity(pid)
-        if state == "gone":
-            return "gone"
-        if state != "alive":
-            return "unreadable"
-        return "alive" if not isinstance(identity, str) or now == identity else "gone"
     members = group_members(pid)
     if members is None:
-        return "unreadable"
+        return UNREADABLE, []
     if not members:
-        return "gone"
-    if pid in members and isinstance(identity, str) and identity:
-        state, now = lifeline.read_identity(pid)
-        if state == "alive" and now != identity:
-            return "gone"                # that pid, and so that group, belongs to a newer process
-    return "alive"
+        return GONE, []
+    unread = False
+    if isinstance(identity, str) and identity:
+        state, now = _identity_of(pid)
+        if state == "alive" and now == identity:
+            return PROVEN, members
+        unread = state not in ("alive", "gone")
+    token, lock = record.get("token"), run_lock.record_of(run_dir)
+    if (lock is not None and isinstance(token, str) and token and lock["token"] == token
+            and lock["pid"] in members and isinstance(lock.get("identity"), str) and lock["identity"]):
+        state, now = _identity_of(lock["pid"])
+        if state == "alive" and now == lock["identity"]:
+            return PROVEN, members
+        unread = unread or state not in ("alive", "gone")
+    return (UNREADABLE if unread else UNPROVEN), members
+
+
+def job_alive(record: dict, run_dir) -> str:
+    """"alive" | "gone" | "unreadable" for the job of a record. A started job is alive while its
+    process group is PROVEN to be the job's (group_proof): while ANY process of it lives (MEND
+    C-4) and the proof holds. Members that are not proven count as GONE, for `running` and for
+    `busy` alike (C-31). A job that is still being started is alive while the start-run process
+    that wrote the record lives with the record's identity; a record without identity proves
+    nothing."""
+    pid, identity = record["pid"], record.get("identity")
+    if record["phase"] == PHASE_STARTING:
+        if not isinstance(identity, str) or not identity:
+            return GONE
+        state, now = _identity_of(pid)
+        if state == "gone":
+            return GONE
+        if state != "alive":
+            return UNREADABLE
+        return "alive" if now == identity else GONE
+    word, _members = group_proof(record, run_dir)
+    return {PROVEN: "alive", UNPROVEN: GONE}.get(word, word)
 
 
 def clear_ended(run_dir) -> bool:
@@ -182,7 +238,7 @@ def clear_ended(run_dir) -> bool:
     if not any(os.path.lexists(path) for path in files):
         return False
     record = read_record(run_dir)
-    if record is not None and job_alive(record) != "gone":
+    if record is not None and job_alive(record, run_dir) != "gone":
         return False
     for path in files:
         with contextlib.suppress(OSError):
@@ -207,7 +263,7 @@ def _other_live_job(projects_dir: Path, own_run_dir: Path) -> tuple[str, str, di
             if folder == own_run_dir or not os.path.lexists(run_layout.job_record_file(folder)):
                 continue
             record = read_record(folder)
-            if record is not None and job_alive(record) != "gone":
+            if record is not None and job_alive(record, folder) != "gone":
                 return project.name, run_layout.ref_of(folder), record
     return None
 
@@ -227,11 +283,19 @@ def start(project_dir, run_name: str, run_words: list[str]) -> dict:
     def body(status, message, **more):
         return job_json.build_body(job_json.START, status, message, **names, **more)
 
+    if "/" in run_name:
+        # Work review C-32: the record of a study child lies under its base run, where the scan of
+        # the one-job rule (_other_live_job) does not read; refused BEFORE anything is created.
+        return body(job_json.STUDY_CHILD, STUDY_CHILD_LINE.format(run=run_name))
     if sys.platform == "win32" or not hasattr(os, "killpg"):
         # WINDOWS-UNTESTED [W-GM42B-2]: a background job needs a session and a process group of its own (start_new_session, os.killpg) and the `ps` identity; none exists on win32, so start-run is refused there before anything is created | RISK: LOW | VERIFY: on Windows `fea start-run <project> <run>` prints this one line, exits 1 and leaves no `.job` folder
         return body(job_json.ERROR, "There is no background job on this system (it needs a POSIX "
                                     "process group). Nothing was started. Use `fea run` instead.")
     run_dir = run_layout.run_root(project_dir, run_name)
+    if run_lock.own_identity() is None:
+        return body(job_json.ERROR, "The identity of this process could not be read (`ps`), so its "
+                                    "record could not be told from that of a process that has "
+                                    "ended. Nothing was started. Give the command again.")
     try:
         hold = run_lock.take(run_dir, run_lock.WHAT_JOB_START)
     except run_lock.RunLocked as refused:
@@ -241,15 +305,36 @@ def start(project_dir, run_name: str, run_words: list[str]) -> dict:
                                     f"background job is started by a process that does not write "
                                     f"into the run itself. Nothing was started.")
     handed = False
+
+    def busy_other(other):
+        return body(job_json.BUSY,
+                    f"A background job of this workspace is alive or could not be checked: "
+                    f"{other[2]['job']} of run '{other[1]}' of project '{other[0]}' (started "
+                    f"{other[2].get('started_at')}). One background job runs at a time (the "
+                    f"memory budget is for one solver). Nothing was started and nothing of run "
+                    f"'{run_name}' was changed. Wait for it (`fea run-status {other[0]} "
+                    f"{other[1]}`). {NOT_YOURS_LINE} (`fea stop-run {other[0]} {other[1]}`)")
+
     try:
         earlier = read_record(run_dir)
-        if earlier is not None and job_alive(earlier) != "gone":
+        if earlier is not None and job_alive(earlier, run_dir) != "gone":
             return body(job_json.BUSY,
                         f"The background job {earlier['job']} of this run (started "
                         f"{earlier.get('started_at')}) is still alive or could not be checked. "
-                        f"Nothing was started. Wait for it (`fea run-status`) or end it "
-                        f"(`fea stop-run`).", job=earlier["job"], started_at=earlier.get("started_at"))
-        clear_ended(run_dir)
+                        f"Nothing was started. Wait for it (`fea run-status`). {NOT_YOURS_LINE} "
+                        f"(`fea stop-run`)", job=earlier["job"], started_at=earlier.get("started_at"))
+        # Round 2, row J3: every refusal comes BEFORE anything of the run is changed. The record,
+        # result and log of the run's earlier, ENDED job stay until this start goes on.
+        other = _other_live_job(project_dir.parent, run_dir)
+        if other is not None:
+            return busy_other(other)
+        try:
+            kept = run_layout.job_record_file(run_dir).read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            kept = None
+        except OSError as error:
+            return body(job_json.ERROR, f"The record of the run's earlier job could not be read "
+                                        f"({error}). Nothing was started and nothing was changed.")
         from solving import lifeline
         job = new_job_id()
         started_at = _now()
@@ -258,21 +343,18 @@ def start(project_dir, run_name: str, run_words: list[str]) -> dict:
                   "token": hold.token, "started_at": started_at, "started_epoch": time.time(),
                   "stopped_at": None}
         _write_record(run_dir, record)
+        # The scan again, now that this start's own record stands: of two starts in one instant
+        # each sees the other's record here. Refused: the earlier record is put back as it was.
         other = _other_live_job(project_dir.parent, run_dir)
         if other is not None:
-            _remove_job_files(run_dir)
-            return body(job_json.BUSY,
-                        f"A background job of this workspace is alive or could not be checked: "
-                        f"{other[2]['job']} of run '{other[1]}' of project '{other[0]}' (started "
-                        f"{other[2].get('started_at')}). One background job runs at a time (the "
-                        f"memory budget is for one solver). Nothing was started. Wait for it "
-                        f"(`fea run-status {other[0]} {other[1]}`) or end it (`fea stop-run "
-                        f"{other[0]} {other[1]}`).")
+            _put_back(run_dir, kept)
+            return busy_other(other)
         command = job_command(list(run_words))
         env = dict(os.environ)
         env[run_lock.TOKEN_ENV] = hold.token      # the lock passes to the job by this ONE variable
         env["FEA_NO_GUI"] = "1"                   # a job has no terminal: never a window
         try:
+            # From here the start goes on: the result and log of an earlier job are emptied.
             with open(run_layout.job_result_file(run_dir), "wb") as out, \
                     open(run_layout.job_log_file(run_dir), "wb") as err:
                 process = subprocess.Popen(command, cwd=str(PIPELINE_ROOT), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
@@ -280,7 +362,9 @@ def start(project_dir, run_name: str, run_words: list[str]) -> dict:
         except (OSError, ValueError) as error:
             _remove_job_files(run_dir)
             return body(job_json.ERROR, f"The job could not be started ({type(error).__name__}: "
-                                        f"{error}). Nothing is left of it; the lock was removed.")
+                                        f"{error}). Nothing is left of it; the lock was removed."
+                                        + (" The record, result and log of the run's earlier, ended "
+                                           "job were removed with it." if kept is not None else ""))
         _STARTED.append(process)
         state, identity = lifeline.read_identity(process.pid)
         record.update(phase=PHASE_STARTED, pid=process.pid,
@@ -304,6 +388,20 @@ def _remove_job_files(run_dir) -> None:
                  run_layout.job_log_file(run_dir)):
         with contextlib.suppress(OSError):
             path.unlink()
+
+
+def _put_back(run_dir, kept: bytes | None) -> None:
+    """A start that is refused after it wrote its own record: the record file is again what it
+    was before (the bytes of the earlier job's record, or no file). Result and log were not
+    touched yet."""
+    path = run_layout.job_record_file(run_dir)
+    if kept is None:
+        with contextlib.suppress(OSError):
+            path.unlink()
+        return
+    temp = run_layout.job_record_temp_file(run_dir, f"job.{os.getpid()}")
+    temp.write_bytes(kept)
+    os.replace(temp, path)
 
 
 def _log_tail(project_dir: Path, run_name: str) -> list[str]:
@@ -367,7 +465,7 @@ def status(project_dir, run_name: str, job: str | None = None) -> dict:
                     f"The background job {record['job']} was ended by `fea stop-run` at "
                     f"{record['stopped_at']} before its run completed. The results of this run are "
                     f"incomplete or of an earlier solve; the marker of a run not completed stands.")
-    if job_alive(record) != "gone":
+    if job_alive(record, run_dir) != "gone":
         seconds = None
         if isinstance(record.get("started_epoch"), (int, float)):
             seconds = max(0, int(time.time() - record["started_epoch"]))
@@ -410,21 +508,41 @@ def stop(project_dir, run_name: str, job: str | None = None) -> dict:
     if record["phase"] != PHASE_STARTED:
         return body(job_json.ERROR, f"The job {record['job']} is still being started by process "
                                     f"{record['pid']}. Nothing was changed. Ask again in a moment.")
-    alive = job_alive(record)
-    if alive == "gone":
+    group = record["pid"]
+    proof, members = group_proof(record, run_dir)
+    if proof == GONE:
         return body(job_json.NOT_RUNNING,
                     f"The background job {record['job']} had ended already. Nothing was changed. "
                     f"Its answer: `fea run-status {project_dir.name} {run_name}`.")
-    if alive == "unreadable":
+    if proof == UNREADABLE:
         return body(job_json.ERROR,
                     f"The processes of the job {record['job']} could not be read (the system's "
                     f"process listing failed). No signal was sent. Give the command again.")
-    # The identity was checked by job_alive: the group still belongs to the job of the record.
-    group = record["pid"]
+    if proof != PROVEN:
+        # Work review C-31: live processes with that group number that are not PROVEN to be the
+        # job's are never signalled (the number of an ended group can belong to others now).
+        return body(job_json.ERROR, UNPROVEN_LINE.format(group=group, job=record["job"],
+                                                         project=project_dir.name, run=run_name))
+    # The members of the proven group with their identities: what is left of them after SIGTERM
+    # is still the job's, also when the leading process and the run have ended by then.
+    seen = {}
+    for member in members:
+        state, text = _identity_of(member)
+        if state == "alive" and text:
+            seen[member] = text
     # WINDOWS-UNTESTED [W-GM42B-3]: SIGTERM and SIGKILL go to the job's process group with os.killpg, POSIX only; not reached on win32 (no job is started there) | RISK: LOW | VERIFY: none on Windows while start-run is refused there
     _signal_group(group, signal.SIGTERM)
     left = _wait_gone(group, TERM_WAIT_S)
     if left:
+        # Proven AGAIN before SIGKILL: by (i) or (ii) of group_proof, or by a process that was a
+        # member of the proven group before SIGTERM and still is one, under the same identity.
+        if (group_proof(record, run_dir)[0] != PROVEN
+                and not any(pid in seen and _identity_of(pid) == ("alive", seen[pid]) for pid in left)):
+            return body(job_json.ERROR,
+                        f"The job {record['job']} was asked to end (SIGTERM). The processes left in "
+                        f"group {group} ({left}) can no longer be shown to be the job's, so NO "
+                        f"forced end was sent. The lock and the record were left as they are. "
+                        f"Read `fea run-status {project_dir.name} {run_name}`.")
         _signal_group(group, signal.SIGKILL)
         left = _wait_gone(group, GONE_WAIT_S)
     if left is None or left:

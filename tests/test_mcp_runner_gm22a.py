@@ -163,6 +163,7 @@ A_ROWS = {
                       "usage_error": (2, "error"), "locked": (1, "error")}),
     # GM.4.2.b: `running` is envelope ok with exit code 4; 0 is only "ended and trusted".
     "start-run": ("start-run", {"started": (0, "ok"), "locked": (1, "error"), "busy": (1, "error"),
+                                "study_child": (1, "error"),
                                 "error": (1, "error"), "unknown_project": (1, "error"),
                                 "unknown_run": (1, "error"), "usage_error": (2, "error")}),
     "run-status": ("run-status", {"ok": (0, "ok"), "running": (4, "ok"), "untrusted": (2, "untrusted"),
@@ -249,7 +250,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 99)          # 72 before GM.4.2.b: the 27 words of the three job commands
+        self.assertEqual(count, 100)         # 72 before GM.4.2.b: the 28 words of the three job commands
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -271,7 +272,7 @@ class TableA(_Rows):
                                              "stop-run": "stop_run"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 17, "untrusted": 2, "resource_stop": 4, "error": 76})
+        self.assertEqual(split, {"ok": 17, "untrusted": 2, "resource_stop": 4, "error": 77})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json
