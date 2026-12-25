@@ -2171,11 +2171,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     return config_path
 
 
-def main(argv: list[str] | None = None) -> int:
+def _parser():
+    """The argument parser of `python -m tagging.setup_run` (the word --json is taken out before
+    it parses: core.json_stdout)."""
     import argparse
-    import sys
-
-    from core.logging_setup import setup_logging
 
     parser = argparse.ArgumentParser(description="Build a run configuration by answering questions.")
     parser.add_argument("project_dir", type=Path)
@@ -2192,19 +2191,89 @@ def main(argv: list[str] | None = None) -> int:
                         help="Non-interactive: write the run from this JSON file instead "
                              "of asking questions (no prompts, no Gmsh window). Required "
                              "fields: material, constraints, loads; every missing field is "
-                             "listed at once. See tagging/setup_config.py.")
-    args = parser.parse_args(argv)
+                             "listed at once. The one word - reads the JSON text from "
+                             "standard input. See tagging/setup_config.py.")
+    parser.add_argument("--no-physical-defaults", action="store_true",
+                        help="With --config: refuse a configuration that leaves out a physical "
+                             "value the validator would fill in (today: gravity g, 9810.0 "
+                             "mm/s^2). Without this word such a value is filled in as before.")
+    return parser
+
+
+def _write_from_config(args, notes=None) -> Path:
+    """The `--config` route of a parsed command line; the checks that come before the file."""
+    if args.edit:
+        raise PipelineError("--config and --edit cannot be combined: a run written from a "
+                            "file is never edited in place; write a new run.")
+    if not args.run_name:
+        raise PipelineError("--config needs the run name: fea setup <project> <run> --config FILE.json")
+    from tagging import setup_config
+    return setup_config.write_run_from_config_file(
+        args.project_dir, args.run_name, args.config,
+        physical_defaults=not args.no_physical_defaults, notes=notes)
+
+
+def config_json_body(argv: list[str]) -> dict:
+    """The ONE body of `python -m tagging.setup_run <project folder> <run> --config FILE|- --json`
+    (schema: tagging.setup_config.json_body). It prints nothing to stdout itself: every line the
+    writer would print stands in `notes`. An interrupt is not caught."""
+    from core import json_stdout
+    from core.resource_policy import ResourceStop
+    from tagging import setup_config
+
+    args, fault = json_stdout.parse(_parser(), json_stdout.without_flag(list(argv)))
+    if args is None:
+        return setup_config.json_body("usage_error", fault)
+    project, run = Path(args.project_dir).name, args.run_name
+    if args.config is None:
+        return setup_config.json_body(
+            "usage_error", "--json is the answer form of --config: give --config FILE.json or "
+                           "--config - (the guided set-up asks questions and has no JSON body).",
+            project=project, run=run)
+    notes: list[str] = []
+    try:
+        path = _write_from_config(args, notes)
+    except setup_config.ConfigRefused as exc:
+        return setup_config.json_body("refused", str(exc), project=project, run=run,
+                                      problems=exc.problems, notes=notes)
+    except ResourceStop as exc:
+        return setup_config.json_body("resource_stop", str(exc), project=project, run=run, notes=notes)
+    except PipelineError as exc:
+        return setup_config.json_body("error", str(exc), project=project, run=run, notes=notes)
+    return setup_config.json_body("written", f"Written: {path}", project=project, run=run,
+                                  run_config=str(path), notes=notes)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import contextlib
+    import sys
+
+    from core import json_stdout
+    from core.logging_setup import setup_logging
+
+    words = sys.argv[1:] if argv is None else list(argv)
+    if json_stdout.requested(words):
+        # Called in process (a test, cli.py): what Python prints while the body is built goes to
+        # stderr, then the ONE object is printed. The process entry below moves the descriptor.
+        from tagging import setup_config
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                body = config_json_body(words)
+        except Exception as exc:  # noqa: BLE001 - one body on every ending
+            body = setup_config.json_error_body(f"{type(exc).__name__}: {exc}")
+        sys.stdout.write(setup_config.json_text(body))
+        return body["exit_code"]
+
+    args = _parser().parse_args(words)
 
     if args.config is not None:
-        if args.edit:
-            raise PipelineError("--config and --edit cannot be combined: a run written from a "
-                                "file is never edited in place; write a new run.")
-        if not args.run_name:
-            raise PipelineError("--config needs the run name: fea setup <project> <run> --config FILE.json")
-        from tagging import setup_config
-        path = setup_config.write_run_from_config_file(args.project_dir, args.run_name, args.config)
+        path = _write_from_config(args)
         print(f"  Written: {path}")
         return 0
+
+    if args.no_physical_defaults:
+        raise PipelineError("--no-physical-defaults is a word of --config: the guided set-up asks "
+                            "for every value.")
 
     setup_logging()
     import logging
@@ -2216,7 +2285,14 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     import sys
+    from core import json_stdout
     from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop
+    if json_stdout.requested(sys.argv[1:]):
+        # `--json`: ONE JSON object on stdout on every ending. Descriptor 1 is moved to stderr
+        # first (Gmsh's own output and every print land there), the body is the last write.
+        from tagging import setup_config
+        sys.exit(json_stdout.run_process(lambda: config_json_body(sys.argv[1:]),
+                                         setup_config.json_error_body, setup_config.json_text))
     try:
         sys.exit(main())
     except (prompts.GoBack, prompts.ChainCancelled):

@@ -4,6 +4,10 @@ run_command(command, params) builds the argv ONLY from the typed parameters of t
 entry in coverage.json, lets names_guard check every project and run word, starts the command as
 ONE real process (a list of words, no shell; stdin is the null device; stdout and stderr are
 captured; FEA_NO_GUI=1 forced) and returns the envelope of envelope.py. It prints nothing.
+A command whose entry has the slot "stdin" gets the JSON text of that ONE parameter on its
+standard input instead of the null device (a configuration: never an argv word, never a file).
+The types of a NEW name and of a STEP path (new_project_name, new_run_name, step_path) are
+checked here before the launch, like every other type; this runner writes and removes nothing.
 
 What is returned, and what can still be raised:
   - EVERY fault that comes before the launch is the envelope "refused", exit_code null, and NO
@@ -47,6 +51,7 @@ TAG_NAME = re.compile(r"[A-Za-z0-9_]+")
 ENV_NO_GUI = "FEA_NO_GUI"
 ENV_WORKSPACE = "FEA_WORKSPACE"
 ENV_ENCODING = "PYTHONIOENCODING"
+STEP_SUFFIXES = (".step", ".stp")     # the command's own rule (cli.check_step_source), restated: cli.py is never imported
 # Exceptions of the checks before the launch that a value of the REQUEST causes: a whole number too
 # long to be written as text (ValueError), and a criteria nested deeper than the limit of
 # core.tagging_json (that module's CriteriaTooDeep, a ValueError, raised in _plain_text BEFORE the
@@ -125,7 +130,82 @@ def _plain_text(name: str, spec: dict, value):
             return json.dumps(value, allow_nan=False)
         except (TypeError, ValueError) as error:
             _refuse(f"parameter '{name}' cannot be written as JSON: {error}")
+    if kind == "new_project_name":
+        _new_name(name, value, "project")
+        return value
+    if kind == "step_path":
+        _step_path(name, value)
+        return value
+    if kind == coverage.STDIN_TYPE:
+        # A configuration: one JSON object of strict JSON. The criteria depth rule of json_object
+        # does NOT apply to it (a configuration is deeper by its form); the command's own
+        # validator judges what it holds.
+        if type(value) is not dict:
+            _refuse(f"parameter '{name}' must be a JSON object, not a {type(value).__name__}")
+        try:
+            return json.dumps(value, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            _refuse(f"parameter '{name}' cannot be written as strict JSON: {error}")
     _refuse(f"parameter '{name}' has a type this runner does not know: {kind}")
+
+
+def _new_name(name: str, value, what: str) -> None:
+    """A NEW project or run name: a text that passes the pipeline's own folder-name rule
+    (core.names.check_directory_name, imported at call time). Whether a PROJECT name is taken
+    stays the command's answer; a run name is also held against the project (_new_run_name)."""
+    if type(value) is not str:
+        _refuse(f"parameter '{name}' must be a text, not {type(value).__name__}")
+    from core import names
+    reason = names.check_directory_name(value)
+    if reason is not None:
+        _refuse(f"parameter '{name}': {value!r:.80} cannot be the name of a new {what}: {reason}")
+
+
+def _new_run_name(name: str, value, project_dir: Path) -> None:
+    """A NEW run name of the project folder the guard checked. Refused when ANYTHING of that name
+    stands under the project's runs folder (a run, a folder with or without a setup folder, a
+    file, a link), or when a staging entry `.creating_<run>` stands in the project folder: the
+    command would remove such a leftover, and this door removes nothing."""
+    _new_name(name, value, "run")
+    from core import run_layout
+    # WINDOWS-UNTESTED [W-MCP-003]: a name is held against the entries of the runs folder ignoring letter case and with os.path.lexists, as on macOS; a Windows junction or a reserved name that exists in another form is assumed to be seen the same way | RISK: MEDIUM | VERIFY: a Windows run of T9 of tests/test_mcp_write_tools_gm32a.py (folder, file, link, staging entry, letter-case twin) must show every row refused and no file changed
+    runs = run_layout.runs_dir(project_dir)
+    lowered = value.lower()
+    taken = [entry for entry in (sorted(os.listdir(runs)) if os.path.isdir(runs) else [])
+             if entry.lower() == lowered]
+    if taken or os.path.lexists(os.path.join(runs, value)):
+        found = os.path.join(runs, taken[0] if taken else value)
+        kind = ("a link" if os.path.islink(found) else "a folder" if os.path.isdir(found) else "a file")
+        _refuse(f"parameter '{name}': {kind} named {os.path.basename(found)!r} already stands in the "
+                f"runs folder of {project_dir.name}; a run is never overwritten and this tool removes "
+                f"nothing. Take another run name (a name left behind by an interrupted set-up is "
+                f"freed at the terminal only)")
+    staging = os.path.join(project_dir, f".creating_{value}")
+    if os.path.lexists(staging):
+        _refuse(f"parameter '{name}': the staging entry {os.path.basename(staging)!r} of an interrupted "
+                f"set-up stands in the project folder of {project_dir.name}; this tool removes nothing. "
+                f"Take another run name (the name is freed at the terminal only)")
+
+
+def _step_path(name: str, value) -> None:
+    """A STEP file: a text, an absolute path, an existing regular file, and BOTH the name given
+    and the real path it resolves to end in a STEP suffix (a link named x.step that points to
+    another kind of file is refused). No folder of the disk is excluded."""
+    # WINDOWS-UNTESTED [W-MCP-004]: os.path.isabs, isfile and realpath judge a STEP path as on POSIX; a drive-relative path (C:x.step), a UNC path and a link that cannot be resolved are assumed to be refused or resolved by these calls | RISK: MEDIUM | VERIFY: a Windows run of the step_path rows of T5 must show each refused, and a C:\...\x.step path accepted and copied
+    if type(value) is not str:
+        _refuse(f"parameter '{name}' must be a text, not {type(value).__name__}")
+    if value == "" or "\x00" in value or "\n" in value or "\r" in value:
+        _refuse(f"parameter '{name}' is empty or holds a character no path of a STEP file has")
+    if not os.path.isabs(value):
+        _refuse(f"parameter '{name}' must be an absolute path, not {value!r:.200}")
+    if os.path.isdir(value):
+        _refuse(f"parameter '{name}': {value!r:.200} is a folder, not a STEP file")
+    if not os.path.isfile(value):
+        _refuse(f"parameter '{name}': the file {value!r:.200} does not exist")
+    real = os.path.realpath(value)
+    for shown in (value, real):
+        if not shown.lower().endswith(STEP_SUFFIXES):
+            _refuse(f"parameter '{name}': {shown!r:.200} is not a .step or .stp file")
 
 
 def _words(command: str, entry: dict, params, environ) -> list:
@@ -144,7 +224,7 @@ def _words(command: str, entry: dict, params, environ) -> list:
             _refuse(f"give only one of {group}")
     texts, folders = {}, {}
     for name, value in params.items():
-        if declared[name]["type"] not in ("project", "run"):
+        if declared[name]["type"] not in ("project", "run", "new_run_name"):
             texts[name] = _plain_text(name, declared[name], value)
     for name, value in params.items():
         if declared[name]["type"] == "project":
@@ -155,6 +235,11 @@ def _words(command: str, entry: dict, params, environ) -> list:
             if len(folders) != 1:
                 _refuse(f"run '{name}' needs exactly one project")
             names_guard.run_folder(next(iter(folders.values())), value)
+            texts[name] = value
+        elif declared[name]["type"] == "new_run_name":
+            if len(folders) != 1:
+                _refuse(f"new run '{name}' needs exactly one project")
+            _new_run_name(name, value, next(iter(folders.values())))
             texts[name] = value
     words = []
     for item in entry["argv"]:
@@ -181,6 +266,16 @@ def _words(command: str, entry: dict, params, environ) -> list:
             else:
                 words.append(text)
     return words
+
+
+def _stdin_bytes(entry: dict, params):
+    """The bytes for the child's standard input: the JSON text of the ONE parameter the entry's
+    "stdin" slot names (already checked by _words), or None when the entry has no such slot or
+    the parameter was not given (the child then reads the null device, as every other command)."""
+    name = entry.get(coverage.STDIN_FIELD)
+    if name is None or type(params) is not dict or name not in params:
+        return None
+    return json.dumps(params[name], allow_nan=False).encode("utf-8")
 
 
 def _time_limit(entry: dict, timeout_s):
@@ -226,16 +321,19 @@ def _end_group(process) -> None:
             pass
 
 
-def _start_and_wait(argv: list, cwd: str, env: dict, limit: float):
+def _start_and_wait(argv: list, cwd: str, env: dict, limit: float, stdin_data=None):
     """(return code, or None when the time limit ended it; stdout bytes; stderr bytes). An exception
     of the launch call itself leaves as it is (nothing was started); an exception that comes after
-    the start leaves as WaitFailed, after the group was ended."""
+    the start leaves as WaitFailed, after the group was ended. stdin_data: None = the child's
+    standard input is the null device; bytes = they are written to it and it is then closed."""
     options = {"start_new_session": True} if os.name == "posix" else {}
-    process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, **options)
+    # WINDOWS-UNTESTED [W-MCP-005]: the configuration is written to the child's standard input as UTF-8 bytes through a pipe and the pipe is closed; the child (cli.py, then tagging.setup_run, which inherits it) is assumed to read it whole with PYTHONIOENCODING=utf-8 as on POSIX | RISK: MEDIUM | VERIFY: a Windows run of T2 must show run_config.py byte-identical to the terminal's, with a configuration that holds a non-ASCII tag name refused by the validator's own sentence and not by a decoding error
+    process = subprocess.Popen(argv, cwd=cwd, env=env,
+                               stdin=subprocess.DEVNULL if stdin_data is None else subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
     try:
         try:
-            out, err = process.communicate(timeout=limit)
+            out, err = process.communicate(input=stdin_data, timeout=limit)
             return process.returncode, out, err
         except subprocess.TimeoutExpired:
             _end_group(process)
@@ -248,9 +346,10 @@ def _start_and_wait(argv: list, cwd: str, env: dict, limit: float):
         raise WaitFailed(f"{type(error).__name__}: {' '.join(str(error).split())[:300]}") from error
     finally:
         _end_group(process)
-        for stream in (process.stdout, process.stderr):
+        for stream in (process.stdin, process.stdout, process.stderr):
             try:
-                stream.close()
+                if stream is not None:
+                    stream.close()
             except OSError:
                 pass
         try:
@@ -264,7 +363,8 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
     """Run one command of the coverage table and return its envelope (schema: envelope.build).
 
     command        a command id of coverage.json ("list", "summary", "run", "mesh", "tag", "reaction",
-                   "presolve-check", "tagging.resolve"); any other word is refused
+                   "presolve-check", "tagging.resolve", "status", "materials", "new", "setup");
+                   any other word is refused
     params         {name: value} of that command's typed parameters; an unknown or extra name, a
                    missing required one, a wrong type or a criteria nested deeper than the limit of
                    core.tagging_json is refused before any process
@@ -289,6 +389,7 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
         source = os.environ if environ is None else environ
         words = _words(command, entry, {} if params is None else params, source)
         workspace = names_guard.workspace_folder(source)
+        stdin_data = _stdin_bytes(entry, params)
         limit = _time_limit(entry, timeout_s)
         folder = default_root() if root is None else Path(root)
         program = sys.executable if python is None else str(python)
@@ -303,7 +404,10 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
     except Exception as error:      # the ONE net of the checks before the launch: nothing was started
         return _refused_before_launch(label, error)
     try:
-        returncode, out, err = _start_and_wait(argv, str(folder), child_env, limit)
+        if stdin_data is None:
+            returncode, out, err = _start_and_wait(argv, str(folder), child_env, limit)
+        else:
+            returncode, out, err = _start_and_wait(argv, str(folder), child_env, limit, stdin_data=stdin_data)
     except WaitFailed as failure:
         return envelope.wait_failure(command, entry, failure)
     except (OSError, ValueError) as error:

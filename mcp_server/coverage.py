@@ -1,7 +1,8 @@
 """Loader of mcp_server/coverage.json: the ONE place of the per-command table of the MCP door.
 
 Only the section "runner" is read and checked here (argv template, typed parameters, body keys,
-status words with their exit code and envelope word, path keys, timeout, writes). Sections this
+status words with their exit code and envelope word, path keys, timeout, writes, and the optional
+slot "stdin" that names the ONE parameter whose JSON text goes to the child's standard input). Sections this
 loader does not know are ignored (GM.5.2.a extends the file). A file that is not JSON, or whose
 "runner" section is malformed, raises CoverageError: there is never a default table.
 
@@ -16,7 +17,11 @@ SECTION = "runner"
 
 ENTRIES = ("cli", "module")
 PARAMETER_TYPES = ("project", "run", "flag", "positive_int", "positive_number", "choice", "tag_name",
-                   "vector3", "json_object")
+                   "vector3", "json_object", "new_project_name", "new_run_name", "step_path", "stdin_json")
+# The type whose value never stands in the argv: it reaches the child as JSON text on standard
+# input, named by the command's optional slot "stdin".
+STDIN_TYPE = "stdin_json"
+STDIN_FIELD = "stdin"
 ENVELOPE_WORDS = ("ok", "error", "untrusted", "resource_stop")   # "refused" never comes from a body
 REQUIRED_FIELDS = ("tool", "entry", "module", "argv", "parameters", "exclusive", "body", "statuses",
                    "path_keys", "timeout_s", "writes")
@@ -78,6 +83,18 @@ def _check_command(name: str, entry) -> None:
             if type(choices) is not list or not choices or any(type(c) is not str for c in choices):
                 _fail(name, f"parameter '{key}' needs a non-empty list of 'choices'")
     _check_template(name, entry["argv"], parameters)
+    on_stdin = [key for key, spec in parameters.items() if spec["type"] == STDIN_TYPE]
+    if STDIN_FIELD in entry:
+        if entry[STDIN_FIELD] not in parameters or parameters[entry[STDIN_FIELD]]["type"] != STDIN_TYPE:
+            _fail(name, f"'{STDIN_FIELD}' must name a declared parameter of the type {STDIN_TYPE}")
+        if on_stdin != [entry[STDIN_FIELD]]:
+            _fail(name, f"only the parameter named by '{STDIN_FIELD}' may have the type {STDIN_TYPE}")
+    elif on_stdin:
+        _fail(name, f"parameter '{on_stdin[0]}' has the type {STDIN_TYPE} and the entry has no "
+                    f"'{STDIN_FIELD}' slot that names it: its value would reach nothing")
+    for item in entry["argv"]:
+        if type(item) is dict and parameters[item.get("value", item.get("flag", item.get("project_dir")))]["type"] == STDIN_TYPE:
+            _fail(name, f"argv item {item!r} names a parameter of the type {STDIN_TYPE}: it never stands in the argv")
     exclusive = entry["exclusive"]
     if type(exclusive) is not list or any(
             type(group) is not list or any(key not in parameters for key in group) for group in exclusive):

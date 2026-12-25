@@ -1,4 +1,5 @@
-"""The read-only tools of the MCP door: one tool = one command of the runner's coverage table.
+"""The tools of the MCP door: one tool = one command of the runner's coverage table. Eight are
+read-only; the tools named in WRITING_TOOLS write, and no other tool may.
 
 Which tool is which command is written in ONE place: the `tool` slot of the commands of
 mcp_server/coverage.json (section "runner"). This module holds the text a client reads for each
@@ -9,7 +10,8 @@ there is one rule set and no second copy here. The arguments reach the runner as
 them: no name is dropped, no text is read as JSON, no type is converted.
 
 Read-only is enforced, not assumed. A fault of the table is a ToolTableError (tool_table):
-  (a) a tool slot on a command that writes ("writes": true),
+  (a) a tool slot on a command that writes ("writes": true) whose tool does not stand in the ONE
+      explicit tuple WRITING_TOOLS,
   (b) a slot that names a tool with no description here,
   (c) a description here that no slot names,
   (d) one tool name in two slots.
@@ -30,7 +32,12 @@ from mcp_server import coverage, envelope, runner
 
 # The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
-              "project_status", "list_materials")
+              "project_status", "list_materials", "new_project", "setup_run")
+
+# The ONE tuple of the tools that WRITE. A command with "writes": true is offered only when its
+# tool stands here; every other tool slot on a writing command is a ToolTableError (tool_table).
+# A tool named here does not carry the read-only sentence: its own text says what it writes.
+WRITING_TOOLS = ("new_project", "setup_run")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -38,7 +45,7 @@ NEXT_NOT_PASSED_ON = (
     "which strict JSON cannot carry. Do not use a result of it. data and paths are empty on purpose; "
     "exit_code is still the code the process ended with.")
 
-_ENVELOPE = (
+_ENVELOPE_HEAD = (
     " The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, "
     "next. status is 'ok' (the command delivered: data holds its JSON body), 'error' or 'refused'. "
     "'error': the command did not deliver. exit_code is the return code of its process when one was "
@@ -47,9 +54,14 @@ _ENVELOPE = (
     "value that is not finite (NaN, Infinity) is not passed on: 'error' with data {} and the "
     "process's exit_code. 'refused': no process was started. With data {} the request is at fault "
     "and summary names what to correct; when data.reason is set the server's own set-up is at fault "
-    "and the client has nothing to correct. Read-only: the tool changes no file in the workspace "
-    "folder. An argument name that is not listed is refused, never ignored, and each value must have "
+    "and the client has nothing to correct.")
+_READ_ONLY = " Read-only: the tool changes no file in the workspace folder."
+_ENVELOPE_TAIL = (
+    " An argument name that is not listed is refused, never ignored, and each value must have "
     "its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.")
+_ENVELOPE = _ENVELOPE_HEAD + _READ_ONLY + _ENVELOPE_TAIL
+# The closing text of a WRITING tool: the same, without the read-only sentence.
+_ENVELOPE_WRITING = _ENVELOPE_HEAD + _ENVELOPE_TAIL
 
 # The name check of a run (mcp_server.names_guard.run_folder), said once for the tools that take one.
 _RUN_WORD = (
@@ -151,6 +163,58 @@ DESCRIPTIONS = {
         "workspace check runs for this tool too: when that check fails (for example FEA_WORKSPACE "
         "is not absolute, or the workspace has no projects folder) the call is refused."
         + _ENVELOPE),
+    "new_project": (
+        "WRITES. Create a new project and copy one STEP file into it (command `fea new <name> "
+        "--step=<step_path> --json`, the same code and the same checks as at the terminal). "
+        "Arguments: name (the name of the NEW project: ASCII letters, digits, underscore, hyphen, "
+        "at most 40 characters), step_path (the absolute path of an existing .step or .stp file, "
+        "from any folder of the disk; a link is followed, and the file it points to must be a "
+        ".step or .stp file too). What it writes: the folder of the new project in the workspace's "
+        "projects folder, with geometry/, runs/, project_config.py and a copy of the STEP file in "
+        "geometry/. What it never does: it overwrites no existing project, it deletes nothing, and "
+        "it does not change or move the STEP file it reads. With status 'ok' (data.status "
+        "'created'), data.project is the name of the folder AS CREATED: the command writes the name "
+        "in lower case, so it can differ from the name given. Use data.project as the project name "
+        "in every later call. data.project_path is that folder, data.step_file the copy. A refusal "
+        "of the command is status 'error' with its exit code and data.status: 'name_taken' (7), "
+        "'bad_name' (10), 'step_missing' (4), 'not_a_step_file' (5), 'step_is_folder' (6), "
+        "'usage_error' (9), 'error' (1); nothing was created in these cases. 'copy_failed' (11) is "
+        "different: the project folder WAS made and holds no geometry, the name is now taken, and no "
+        "tool adds the STEP file later or removes the folder: take a new name. A name or a path "
+        "that does not pass the checks of this door (a name that is a path or holds another "
+        "character, a path that is relative, missing, a folder or not a STEP file) is 'refused' "
+        "before any process is started." + _ENVELOPE_WRITING),
+    "setup_run": (
+        "WRITES. Write a NEW run of a project from a configuration object (command `fea setup "
+        "<project folder> <run> --config - --no-physical-defaults --json`: the code and the "
+        "validator of `fea setup <project> <run> --config FILE.json`; the configuration reaches the "
+        "command on its standard input, never as a file, and the project is handed over as the "
+        "folder this door checked, taken exactly). Arguments: project (the exact "
+        "name of an existing project, as new_project gave it in data.project), run (the name of the "
+        "NEW run: ASCII letters, digits, underscore, hyphen, at most 40 characters), config (an "
+        "object). Keys of config: material (the name of a library material, see list_materials), "
+        "constraints [{target, dof: [1..3], value (optional, mm)}], loads [{target, type: 'force', "
+        "vector: [fx, fy, fz] in N, offset (optional, mm)} or {target, type: 'pressure', magnitude "
+        "in MPa}], and optionally tags ('replicate', or {new: {faces: {NAME: [entity numbers]}, "
+        "edges: {NAME: [entity numbers]}}} with the numbers list_geometry gives as tag), gravity "
+        "{direction: [dx, dy, dz], g in mm/s^2}, analysis, symmetry_plane, validation. Physical "
+        "inputs are required and none is defaulted: material, constraints and loads must be given "
+        "(loads may be left out only with gravity), and the tool always passes "
+        "--no-physical-defaults, so a gravity block without g is refused (the terminal command "
+        "without that word would write 9810.0 mm/s^2). The configuration is validated whole before "
+        "any file is written. What it writes, only when the validator found no problem: the folder "
+        "runs/<run> of the project with run_config.py, the run record and the tag manifest. What it "
+        "never does: it overwrites no existing run and it deletes nothing. A run name under which "
+        "ANYTHING already stands in the project's runs folder, or for which a staging entry "
+        ".creating_<run> of an interrupted set-up stands in the project folder, is 'refused' before "
+        "any process is started: take another run name (such a name is freed at the terminal only, "
+        "where the command removes the leftover). With status 'ok' (data.status 'written'), "
+        "data.run_config is the path of the written run_config.py and data.notes names anything "
+        "else the command did. A configuration the validator refuses is status 'error', exit_code "
+        "1, data.status 'refused': data.problems lists EVERY problem, one text each, and nothing "
+        "was written. Other data.status words under status 'error': 'error' (1), 'usage_error' (2); "
+        "'resource_stop' (3) is status 'resource_stop'. The run is not meshed and not solved by "
+        "this tool." + _ENVELOPE_WRITING),
 }
 
 # Parameter type of the coverage table -> its JSON schema.
@@ -163,12 +227,17 @@ _SCHEMA_OF = {
     "positive_number": {"type": "number"},
     "vector3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
     "json_object": {"type": "object"},
+    "new_project_name": {"type": "string"},
+    "new_run_name": {"type": "string"},
+    "step_path": {"type": "string"},
+    "stdin_json": {"type": "object"},
 }
 
 
 class ToolTableError(ValueError):
     """The tool slots of the coverage file and the descriptions of this module do not agree, or a
-    tool slot stands on a command that writes: the tools cannot be offered."""
+    tool slot stands on a command that writes and its tool is not in WRITING_TOOLS (or the
+    reverse): the tools cannot be offered."""
 
 
 def input_schema(entry: dict) -> dict:
@@ -205,10 +274,15 @@ def tool_table(coverage_file=None) -> dict:
         tool = entry["tool"]
         if tool is None:
             continue
-        if entry["writes"] is not False:
+        if entry["writes"] is not False and tool not in WRITING_TOOLS:
             raise ToolTableError(
                 f"tool table: the tool slot {tool!r} stands on the command {command!r}, which writes "
-                f"(\"writes\": true); only a read-only command may be offered as a tool here")
+                f"(\"writes\": true); only a read-only command may be offered as a tool here, or a "
+                f"tool that stands in the tuple of writing tools {WRITING_TOOLS}")
+        if entry["writes"] is False and tool in WRITING_TOOLS:
+            raise ToolTableError(
+                f"tool table: the tool {tool!r} stands in the tuple of writing tools and its command "
+                f"{command!r} says \"writes\": false; the two must agree")
         if tool in slots:
             raise ToolTableError(
                 f"tool table: the tool name {tool!r} stands in two slots, on the commands "

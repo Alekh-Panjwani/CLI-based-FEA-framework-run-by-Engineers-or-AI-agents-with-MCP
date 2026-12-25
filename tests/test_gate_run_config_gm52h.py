@@ -347,13 +347,16 @@ class _Rows(unittest.TestCase):
         self.assertEqual(self.problems(ROOT if root is None else root, document), [])
 
     def with_setup(self, document: dict, tool) -> dict:
-        """runner.commands of `document` gains the id `setup`: a copy of the entry `status` with
-        this `tool`."""
+        """The id `setup` of runner.commands of `document` carries this `tool` (the entry of the
+        tree, which carries the tool `setup_run`, with its `tool` replaced)."""
         commands = document["runner"]["commands"]
-        self.assertNotIn("setup", commands)
-        entry = json.loads(json.dumps(commands["status"]))
-        entry["tool"] = tool
-        commands["setup"] = entry
+        self.assertEqual(commands["setup"]["tool"], "setup_run")
+        commands["setup"]["tool"] = tool
+        return document
+
+    def without_setup(self, document: dict) -> dict:
+        """runner.commands of `document` loses the id `setup`."""
+        self.assertEqual(document["runner"]["commands"].pop("setup")["tool"], "setup_run")
         return document
 
 
@@ -414,8 +417,8 @@ class OnTheTree(_Rows):
 
     def test_e3(self):
         """The gate on the tree is green, and the section holds Table S: the 8 top-level keys once
-        each, 6 with their tables and 2 with a reason, the 11 tables with their names, `tool`
-        null."""
+        each, 6 with their tables and 2 with a reason, the 11 tables with their names, `tool` the
+        name of the tool that the id `setup` of runner.commands carries."""
         def once(items):
             keys = [key for key, _ in items]
             self.assertEqual(len(keys), len(set(keys)), f"a key stands twice in one object: {keys}")
@@ -427,9 +430,9 @@ class OnTheTree(_Rows):
         self.assertNotIn(SECTION, document["runner"])
         section = document[SECTION]
         self.assertEqual(sorted(section), ["keys", "tables", "tool"])
-        self.assertIsNone(section["tool"])
-        self.assertNotIn("setup", document["runner"]["commands"])
-        self.assertIn("setup", document["manifest_commands"]["excluded"])
+        self.assertEqual(section["tool"], "setup_run")
+        self.assertEqual(document["runner"]["commands"]["setup"]["tool"], section["tool"])
+        self.assertNotIn("setup", document["manifest_commands"]["excluded"])
         # The 8 keys: the two lists of Table K, 6 with tables, 2 with a reason.
         self.assertEqual(sorted(KEYS_S), sorted(TABLE_K[(SETUP, "REQUIRED_KEYS")] + TABLE_K[(SETUP, "OPTIONAL_KEYS")]))
         self.assertEqual((len(KEYS_S), sum(ids is None for ids in KEYS_S.values())), (8, 2))
@@ -617,22 +620,49 @@ class Failures(_Rows):
             self.assert_red(self.problems(ROOT, document), [("top-level key loads", ())])
 
     def test_f9(self):
-        """The tool field: (a) `setup` gets a tool in runner.commands while the field is null;
-        (b) the field names a tool while runner.commands has no `setup`; (c) both, the field
-        naming the very tool that `setup` carries. Red each time: no value but null is green."""
+        """The tool field EQUALS the tool of the id `setup` in runner.commands. Red, ONE problem
+        that names both values: (a) the field null while `setup` carries a tool; (b) the field a
+        name that is not that tool's; (d) the field a text while `setup` carries no tool; (e) the
+        field a text while runner.commands has no `setup`. Green: (c) the tool's own name; (f)
+        null while `setup` carries no tool; (g) null while runner.commands has no `setup`."""
         with self.subTest(case="a"):
-            document = self.loads(self.with_setup(self.document(), "setup_run"))
-            self.assertIsNone(document[SECTION]["tool"])
-            self.assert_red(self.problems(ROOT, document), [("tool", ("setup", "setup_run"))])
+            document = self.document()
+            self.assertEqual(document["runner"]["commands"]["setup"]["tool"], "setup_run")
+            document[SECTION]["tool"] = None
+            problems = self.problems(ROOT, self.loads(document))
+            self.assert_red(problems, [("tool", ("setup", "setup_run"))])
+            self.assertIn("it is null and it must be 'setup_run'", problems[0])
         with self.subTest(case="b"):
             document = self.document()
-            document[SECTION]["tool"] = "setup_run"
-            self.assertNotIn("setup", document["runner"]["commands"])
-            self.assert_red(self.problems(ROOT, self.loads(document)), [("tool", ("setup_run",))])
+            document[SECTION]["tool"] = "new_project"
+            problems = self.problems(ROOT, self.loads(document))
+            self.assert_red(problems, [("tool", ("new_project", "setup", "setup_run"))])
+            self.assertIn("it is 'new_project' and it must be 'setup_run'", problems[0])
         with self.subTest(case="c"):
-            document = self.loads(self.with_setup(self.document(), "setup_run"))
-            document[SECTION]["tool"] = "setup_run"
-            self.assert_red(self.problems(ROOT, document), [("tool", ("setup", "setup_run"))])
+            document = self.loads(self.document())
+            self.assertEqual(document[SECTION]["tool"], "setup_run")
+            self.assertEqual(document["runner"]["commands"]["setup"]["tool"], "setup_run")
+            self.assert_green(document=document)
+        with self.subTest(case="d"):
+            document = self.with_setup(self.document(), None)
+            self.assertEqual(document[SECTION]["tool"], "setup_run")
+            problems = self.problems(ROOT, document)
+            self.assert_red(problems, [("tool", ("setup", "setup_run"))])
+            self.assertIn("it is 'setup_run' and it must be null", problems[0])
+        with self.subTest(case="e"):
+            document = self.without_setup(self.document())
+            problems = self.problems(ROOT, document)
+            self.assert_red(problems, [("tool", ("setup", "setup_run"))])
+            self.assertIn("it is 'setup_run' and it must be null", problems[0])
+            self.assertIn("no id 'setup'", problems[0])
+        with self.subTest(case="f"):
+            document = self.with_setup(self.document(), None)
+            document[SECTION]["tool"] = None
+            self.assert_green(document=document)
+        with self.subTest(case="g"):
+            document = self.without_setup(self.document())
+            document[SECTION]["tool"] = None
+            self.assert_green(document=document)
 
     def test_f10(self):
         """The tables of the section: (a) the key of a table that `loads` names taken out of
@@ -982,9 +1012,10 @@ class StaysGreen(_Rows):
         self.assert_green(document=self.loads(document))
 
     def test_g7(self):
-        """runner.commands gains the id `setup` with `tool` null: the field `tool` stays null and
-        this check stays green."""
-        document = self.loads(self.with_setup(self.document(), None))
+        """The id `setup` of runner.commands with `tool` null and the field `tool` null: this
+        check is green (the state of the tree before the tool was built)."""
+        document = self.with_setup(self.document(), None)
+        document[SECTION]["tool"] = None
         self.assertIsNone(document["runner"]["commands"]["setup"]["tool"])
         self.assert_green(document=document)
 

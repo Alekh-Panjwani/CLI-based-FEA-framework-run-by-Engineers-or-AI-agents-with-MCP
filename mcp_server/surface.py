@@ -64,7 +64,7 @@ MANIFEST SECTIONS (SECTIONS): the names of the top-level keys of mcp_server/cove
                                  {"parsed": [name, ...]}
                                  {"handed_on": text}
                                  {"text": text}
-    manifest_run_config        {"tool": null,
+    manifest_run_config        {"tool": tool name or null,
                                 "keys": {key: {"tables": [table id, ...]} or {"reason": reason}},
                                 "tables": {table id: [name, ...] or {case: [name, ...]}}}
                                a key is a top-level key of the JSON run configuration; a table
@@ -345,8 +345,13 @@ single quotes the case and the name it is about. A problem is:
          hold)
     T-e  the two tables of RUN_CONFIG_TWINS do not hold the same names: ONE problem, which
          names both table ids, the names of both and the names that differ
-    T-f  the section has no `tool`; `tool` is null while `setup` is an id of `runner.commands`
-         whose `tool` is a text; `tool` is anything but null, whatever `runner.commands` holds
+    T-f  `tool` does not EQUAL the tool of the id `setup` in `runner.commands`: that tool where
+         the id carries a text as its `tool`, null where it carries none or is absent. The
+         section has no `tool`, null against a tool, a text against no tool, a text that is not
+         that tool's name, a value that is neither: each ONE problem, which names both values.
+         No rule per top-level key stands beside it: the whole run configuration is ONE
+         parameter of the tool and the validator of the command is the one rule set, so there
+         is no parameter per key to hold a key against
 A key of the section other than `tool`, `keys` and `tables` is not read.
 
 THE CHECK OF THE HAND OPTIONS (check_hand_options) returns problem texts; an empty list means the
@@ -1674,19 +1679,23 @@ def check_run_config(root, document) -> list:
                                f"{_quoted(sorted(set(twins[0]) ^ set(twins[1])))}")
     setup = commands.get(SETUP_ID)                                                   # T-f
     setup_tool = setup.get(TOOL_FIELD) if type(setup) is dict else None
+    wanted = setup_tool if type(setup_tool) is str else None
     table = f"{RUNNER_SECTION}.{RUNNER_COMMANDS}"
+
+    def shown(value) -> str:
+        return "null" if value is None else repr(value)
+
+    beside = (f"no id '{SETUP_ID}'" if SETUP_ID not in commands
+              else f"the id '{SETUP_ID}' with no tool" if wanted is None
+              else f"the id '{SETUP_ID}' with the tool '{wanted}'")
+    # The whole run configuration is ONE parameter of the tool (the validator is the one rule
+    # set), so the field is held against the tool's name and no top-level key against a parameter.
     if TOOL_FIELD not in section:
-        problem(TOOL_FIELD, f"{place} has no `{TOOL_FIELD}`")
-    elif section[TOOL_FIELD] is None:
-        if type(setup_tool) is str:
-            problem(TOOL_FIELD, f"it is null while {table} holds the id '{SETUP_ID}' with the tool "
-                                f"'{setup_tool}'")
-    else:
-        beside = (f"the id '{SETUP_ID}' with the tool {setup_tool!r}" if SETUP_ID in commands
-                  else f"no id '{SETUP_ID}'")
-        problem(TOOL_FIELD, f"it is {section[TOOL_FIELD]!r} and not null ({table} holds {beside}): the "
-                            "rule that every top-level key stands with the parameter of the tool or "
-                            "with a reason is not built in this gate, so no value but null is green")
+        problem(TOOL_FIELD, f"{place} has no `{TOOL_FIELD}` and it must be {shown(wanted)} ({table} "
+                            f"holds {beside})")
+    elif type(section[TOOL_FIELD]) is not type(wanted) or section[TOOL_FIELD] != wanted:
+        problem(TOOL_FIELD, f"it is {shown(section[TOOL_FIELD])} and it must be {shown(wanted)} "
+                            f"({table} holds {beside})")
     return problems
 
 

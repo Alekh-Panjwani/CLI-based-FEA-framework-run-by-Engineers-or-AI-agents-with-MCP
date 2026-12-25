@@ -65,6 +65,16 @@ PARAMS = {
     "status": {"project": "mbeam"},
     "materials": {},
 }
+# The two WRITING commands (GM.3.2.a), for the rows that only need a call the checks let pass (the
+# fake child reads no standard input). Kept out of PARAMS: the G rows there hold the rules of an
+# EXISTING project and run name; the rules of a new name, of a STEP path and of a configuration
+# stand in tests/test_mcp_write_tools_gm32a.py.
+STEP_FIXTURE = sorted(path for path in (Path(__file__).resolve().parent / "fixtures" / "step").iterdir()
+                      if path.suffix.lower() in (".step", ".stp"))[0]
+WRITING_PARAMS = {
+    "new": {"name": "pnew", "step_path": str(STEP_FIXTURE)},
+    "setup": {"project": "mbeam", "run": "rnew", "config": {"material": "ss304"}},
+}
 
 
 class FX:
@@ -139,6 +149,11 @@ A_ROWS = {
                           "error": (1, "error")}),
     "materials": ("materials", {"ok": (0, "ok"), "library_error": (1, "error"), "usage_error": (2, "error"),
                                 "error": (1, "error")}),
+    "new": ("new", {"created": (0, "ok"), "error": (1, "error"), "step_missing": (4, "error"),
+                    "not_a_step_file": (5, "error"), "step_is_folder": (6, "error"), "name_taken": (7, "error"),
+                    "usage_error": (9, "error"), "bad_name": (10, "error"), "copy_failed": (11, "error")}),
+    "setup": ("setup", {"written": (0, "ok"), "refused": (1, "error"), "resource_stop": (3, "resource_stop"),
+                        "error": (1, "error"), "usage_error": (2, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -162,7 +177,7 @@ class _Rows(unittest.TestCase):
     def outcome(self, command, stdout, code, stderr="", kill_self=False) -> dict:
         """The envelope of a child of `command` that printed stdout / stderr and ended with code
         (kill_self: it then ended itself with SIGKILL)."""
-        result, launches, seen = call(command, PARAMS[command],
+        result, launches, seen = call(command, {**PARAMS, **WRITING_PARAMS}[command],
                                       {"stdout": stdout, "stderr": stderr, "code": code, "kill_self": kill_self})
         self.assertEqual(len(launches), 1)
         self.assertIsNotNone(seen, "the fake child did not run")
@@ -214,7 +229,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 48)
+        self.assertEqual(count, 62)
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -229,10 +244,11 @@ class TableA(_Rows):
                                              "reaction": "reaction", "presolve-check": "presolve_check",
                                              "tagging.resolve": "find_entity",
                                              "status": "project_status",
-                                             "materials": "list_materials"}.get(command), command)
+                                             "materials": "list_materials",
+                                             "new": "new_project", "setup": "setup_run"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 10, "untrusted": 1, "resource_stop": 2, "error": 35})
+        self.assertEqual(split, {"ok": 12, "untrusted": 1, "resource_stop": 3, "error": 46})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json

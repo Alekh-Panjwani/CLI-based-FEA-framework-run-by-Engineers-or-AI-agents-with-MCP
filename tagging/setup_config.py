@@ -74,13 +74,26 @@ from solving.analysis_options import (
 )
 from solving import displacement_options
 from solving.gravity_options import (
-    GRAVITY_VALIDATION_CASES, NO_LOADS_TEXT, gravity_validation_refusal, has_any_load,
-    parse_gravity)
+    GRAVITY_VALIDATION_CASES, NO_LOADS_TEXT, STANDARD_GRAVITY_MM_S2, UNIT as GRAVITY_UNIT,
+    gravity_validation_refusal, has_any_load, parse_gravity)
 
 log = get_logger(__name__)
 
 REQUIRED_KEYS = ("material", "constraints", "loads")
 OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity")
+
+# The PHYSICAL values this validator fills in when a configuration leaves them out: the ONE table.
+# Each row: (block key, value key, the value that is filled in, its unit). The value itself is
+# never written here: it is the constant of the module that fills it in. With
+# physical_defaults=False (`fea setup ... --no-physical-defaults`, the word the MCP tool setup_run
+# always passes) a configuration that holds the block and leaves the value out is refused, and
+# the check reads this table and nothing else (physical_default_problems). Not physical values,
+# and so not here: "tags" absent (replicate), "analysis" absent (the default analysis settings),
+# a force "offset" absent (no offset is written), a constraint "value" absent (a fixed support).
+PHYSICAL_DEFAULTS = (
+    ("gravity", "g", STANDARD_GRAVITY_MM_S2, GRAVITY_UNIT),
+)
+NO_PHYSICAL_DEFAULTS_WORD = "--no-physical-defaults"
 SYMMETRY_PLANES = ("XY", "YZ", "XZ")
 VALIDATION_CASES = (
     "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
@@ -334,13 +347,35 @@ def _replicable_tags(project_dir: Path, previous: str | None, problems: list[str
         return None
 
 
-def validate_config(project_dir: Path, run_name: str, config: Any) -> list[str]:
-    """Every problem with this configuration, as plain sentences (empty = valid)."""
+def physical_default_problems(config: Any) -> list[str]:
+    """One sentence for every row of PHYSICAL_DEFAULTS whose block stands in `config` as an
+    object that leaves the value out. Reads the table and nothing else; [] for a configuration
+    that is not an object (validate_config says that itself)."""
+    problems = []
+    if not isinstance(config, dict):
+        return problems
+    for block, key, value, unit in PHYSICAL_DEFAULTS:
+        section = config.get(block)
+        if isinstance(section, dict) and key not in section:
+            problems.append(
+                f"{block}: \"{key}\" is missing. With {NO_PHYSICAL_DEFAULTS_WORD} a physical value "
+                f"is never filled in (without that word {value!r} {unit} would be written): give "
+                f"\"{key}\" in the configuration.")
+    return problems
+
+
+def validate_config(project_dir: Path, run_name: str, config: Any,
+                    physical_defaults: bool = True) -> list[str]:
+    """Every problem with this configuration, as plain sentences (empty = valid).
+    physical_defaults=False also refuses a configuration that leaves out a physical value this
+    validator would fill in (the table PHYSICAL_DEFAULTS)."""
     from tagging import config_patch, fingerprint
 
     problems: list[str] = []
     if not isinstance(config, dict):
         return ["The configuration must be a JSON object."]
+    if not physical_defaults:
+        problems.extend(physical_default_problems(config))
 
     # "loads" is required unless gravity is given (a run needs a face load or gravity).
     required = [k for k in REQUIRED_KEYS if not (k == "loads" and "gravity" in config)]
@@ -549,16 +584,30 @@ def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any])
     )
 
 
-def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path:
+def write_run_from_config(project_dir: Path, run_name: str, config: Any,
+                          physical_defaults: bool = True, notes: list | None = None) -> Path:
     """Validate, then write projects/<p>/runs/<run>/run_config.py.
+
+    physical_defaults  False = `--no-physical-defaults`: see validate_config.
+    notes              None (the terminal without --json): the lines about a created project file
+                       and a removed leftover folder are printed, as before. A list (`--json`):
+                       NOTHING is printed to stdout here; each such line, and the removal of a
+                       staging folder left by an interrupted attempt, is appended to the list as
+                       one text.
 
     Raises:
         ConfigRefused: with EVERY problem listed, and nothing written.
     """
     from tagging import copy_run
 
+    def say(line: str) -> None:
+        if notes is None:
+            print(line)
+        else:
+            notes.append(line.strip())
+
     project_dir = Path(project_dir)
-    problems = validate_config(project_dir, run_name, config)
+    problems = validate_config(project_dir, run_name, config, physical_defaults=physical_defaults)
     if problems:
         raise ConfigRefused(problems)
     text = render_from_config(project_dir, run_name, config)
@@ -577,7 +626,7 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
     from core import project_files
     for created in project_files.ensure_project_files(project_dir):
         log.info("Created %s in %s (the menu needs it to list the project)", created, project_dir.name)
-        print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
+        say(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
     mode, new_tags = _check_tag_setting(config, [])
     entries = geometry_file = previous = None
     if mode == "new":
@@ -585,7 +634,8 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any) -> Path
         entries, geometry_file = pick.entries_for_project(project_dir, *_pick_arguments(new_tags))
     else:
         previous = run_record.previous_run(project_dir)
-    return _create_run(project_dir, run_name, text, previous, entries, geometry_file)
+    return _create_run(project_dir, run_name, text, previous, entries, geometry_file,
+                       say=say, notes=notes)
 
 
 _RENAME_ATTEMPTS = 5            # Windows only: one try plus four retries
@@ -617,13 +667,17 @@ def _rename_into_place(staging: Path, run_dir: Path, sleep=None) -> None:
 
 
 def _create_run(project_dir: Path, run_name: str, text: str, previous: str | None,
-                entries: dict | None, geometry_file: str | None) -> Path:
+                entries: dict | None, geometry_file: str | None, say=print,
+                notes: list | None = None) -> Path:
     """Create a validated run in one step. The run is built complete (manifest, record,
     run_config.py) in a staging folder inside the project folder, outside runs/, and renamed into
     place as the last step: nothing is ever listed as a run before it is whole, and any failure
     removes the staging folder and leaves no run folder. A leftover folder of the same name (only
     a setup folder, or nothing) is removed immediately before the rename. `previous` is the run
-    whose tags are replicated; `entries` (with the STEP file name) are new tags."""
+    whose tags are replicated; `entries` (with the STEP file name) are new tags. `say` takes the
+    line about a removed leftover folder (print at the terminal); with a `notes` list the removal
+    of a stale staging folder is named there too (the terminal without --json prints no line for
+    it, as before)."""
     from core.fs_safety import remove_tree
     from tagging import fingerprint
 
@@ -631,6 +685,9 @@ def _create_run(project_dir: Path, run_name: str, text: str, previous: str | Non
     staging = project_dir / f".creating_{run_name}"
     if staging.exists() or staging.is_symlink():
         remove_tree(staging, allowed_root=project_dir)      # left by an interrupted earlier attempt
+        if notes is not None:
+            notes.append(f"Removed the staging folder {staging.name} that an interrupted earlier "
+                         f"attempt had left in the project folder.")
     staging.mkdir()
     try:
         if entries is None:
@@ -644,7 +701,7 @@ def _create_run(project_dir: Path, run_name: str, text: str, previous: str | Non
                                 runs_dir=runs_dir)
         # WINDOWS-UNTESTED [W-044]: writing the bytes of text.encode("utf-8") keeps every "\n" as "\n" (as setup_run.py does), where write_text() would translate it to "\r\n" on Windows (inferred from the documented text-mode behaviour, not run) | RISK: LOW | VERIFY: on a real Windows machine create a run from a config and copy a run (terminal and menu), then check run_config.py has no "\r" byte, and that `fea edit-run` on it removes the ANALYSIS trailer and leaves LF endings
         run_layout.config_file(staging).write_bytes(text.encode("utf-8"))
-        run_record.remove_leftover_run_folder(project_dir, run_name)
+        run_record.remove_leftover_run_folder(project_dir, run_name, say=say)
         run_dir = run_layout.run_root(project_dir, run_name)
         if run_dir.exists() or run_dir.is_symlink():
             raise PipelineError(f"Run {run_name!r} already exists; a run is never overwritten.")
@@ -656,13 +713,84 @@ def _create_run(project_dir: Path, run_name: str, text: str, previous: str | Non
     return run_layout.config_file(run_dir)
 
 
-def write_run_from_config_file(project_dir: Path, run_name: str, config_path: Path) -> Path:
-    """As write_run_from_config, reading the JSON from a file."""
+STDIN_WORD = "-"       # `--config -`: the JSON text is read from standard input
+
+
+# Status word -> exit code of `fea setup <project> <run> --config FILE|- --json`. The codes are
+# the ones the command has without --json (0 written; 1 a PipelineError, ConfigRefused among
+# them; 2 an argparse fault; 3 a resource stop).
+SETUP_EXIT_CODES = {"written": 0, "refused": 1, "resource_stop": 3, "error": 1, "usage_error": 2}
+
+
+def json_body(status: str, message, project=None, run=None, run_config=None, problems=None,
+              notes=None) -> dict:
+    """The ONE body of `fea setup ... --config FILE|- --json`, built in one place.
+
+        command     "setup"
+        status      "written"        the run was written (exit 0)
+                    "refused"        the validator refused the configuration (ConfigRefused,
+                                     exit 1): nothing was written; `problems` holds EVERY reason
+                    "resource_stop"  a resource limit stopped the command (exit 3)
+                    "error"          another PipelineError, or a failure nobody foresaw (exit 1)
+                    "usage_error"    the command line was not accepted (exit 2)
+        exit_code   the process's exit code: SETUP_EXIT_CODES[status]
+        project     the name of the project folder (null when the command line was not read)
+        run         the run name as given (null when none was read)
+        run_config  the path of the written run_config.py; null unless status is "written"
+        problems    every problem of a refused configuration, one text each; [] otherwise
+        notes       one text for each thing the command did beside writing the run: a project
+                    file it created, a leftover folder of the run name it removed, a staging
+                    folder of an interrupted attempt it removed; [] when there was none
+        message     one text for a person
+    """
+    return {"command": "setup", "status": status, "exit_code": SETUP_EXIT_CODES[status],
+            "project": project, "run": run, "run_config": run_config,
+            "problems": list(problems or []), "notes": list(notes or []),
+            "message": str(message)}
+
+
+def json_error_body(message) -> dict:
+    """The status-error body (core.json_stdout.run_process asks for one)."""
+    return json_body("error", message)
+
+
+def json_text(body: dict) -> str:
+    """The body as strict JSON text in ASCII, with a closing line break."""
+    return json.dumps(body, indent=2, ensure_ascii=True, allow_nan=False) + "\n"
+
+
+def read_config_text(text: str, source: str) -> Any:
+    """The configuration read from a JSON text, or ConfigRefused naming `source`."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise ConfigRefused([f"The configuration {source} is not valid JSON: {exc}"])
+
+
+def write_run_from_config_file(project_dir: Path, run_name: str, config_path: Path,
+                               physical_defaults: bool = True, notes: list | None = None,
+                               stdin=None) -> Path:
+    """As write_run_from_config, reading the JSON from a file, or from standard input when the
+    path is the one word "-" (`stdin`: the text stream to read, default sys.stdin). Nothing is
+    written before the validator has passed, on either route."""
     config_path = Path(config_path)
+    if str(config_path) == STDIN_WORD:
+        stream = sys.stdin if stdin is None else stdin
+        try:
+            text = stream.read()
+        except (OSError, ValueError) as exc:
+            raise ConfigRefused([f"The configuration could not be read from standard input: {exc}"])
+        if not text.strip():
+            raise ConfigRefused(["The configuration on standard input is empty: `--config -` reads "
+                                 "the JSON text from standard input."])
+        config = read_config_text(text, "on standard input")
+        return write_run_from_config(project_dir, run_name, config,
+                                     physical_defaults=physical_defaults, notes=notes)
     if not config_path.is_file():
         raise ConfigRefused([f"The configuration file {config_path} does not exist."])
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ConfigRefused([f"The configuration file {config_path} is not valid JSON: {exc}"])
-    return write_run_from_config(project_dir, run_name, config)
+    return write_run_from_config(project_dir, run_name, config,
+                                 physical_defaults=physical_defaults, notes=notes)

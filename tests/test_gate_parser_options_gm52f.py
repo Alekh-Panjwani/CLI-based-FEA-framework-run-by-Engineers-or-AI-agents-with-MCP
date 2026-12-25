@@ -49,7 +49,7 @@ LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seco
 
 SECTION = "manifest_parser_options"
 
-# Table A: every file with an `.add_argument(` call and its option words (18 files, 65 pairs).
+# Table A: every file with an `.add_argument(` call and its option words (18 files, 66 pairs).
 TABLE_A = {
     "run.py": ("--no-vtu", "--verbose", "--no-report", "--accept-resource-risk", "--json"),
     "view.py": ("--geometry", "--tags", "--mesh", "--results", "--report", "--paraview", "--export-vtu",
@@ -57,7 +57,7 @@ TABLE_A = {
                 "--screenshot", "--report-only"),
     "tagging/pick.py": ("--list", "--list-edges", "--tag", "--tag-edge", "--run"),
     "tagging/resolve.py": ("--dim", "--criteria", "--tag", "--run"),
-    "tagging/setup_run.py": ("--edit", "--verbose", "--config"),
+    "tagging/setup_run.py": ("--edit", "--verbose", "--config", "--no-physical-defaults"),
     "tagging/interactive.py": ("--run",),
     "tools/mesh_cli.py": ("--hex", "--target-nodes", "--size"),
     "tools/presolve_check.py": ("--json", "--project-error"),
@@ -77,20 +77,23 @@ PAIRS_A = sorted((name, word) for name, words in TABLE_A.items() for word in wor
 # Table P: where each word stands (hand-kept).
 RUNNER_OF = {"run.py": "run", "tools/mesh_cli.py": "mesh", "tagging/pick.py": "tag",
              "tagging/interactive.py": "tag", "tools/reaction_probe.py": "reaction",
-             "tools/presolve_check.py": "presolve-check", "tagging/resolve.py": "tagging.resolve"}
+             "tools/presolve_check.py": "presolve-check", "tagging/resolve.py": "tagging.resolve",
+             "tagging/setup_run.py": "setup"}
 TEMPLATE = (("run.py", "--json"),
             ("tools/mesh_cli.py", "--hex"), ("tools/mesh_cli.py", "--size"), ("tools/mesh_cli.py", "--target-nodes"),
             ("tagging/pick.py", "--list"), ("tagging/pick.py", "--list-edges"),
             ("tools/reaction_probe.py", "--about"), ("tools/reaction_probe.py", "--json"),
             ("tools/presolve_check.py", "--json"),
-            ("tagging/resolve.py", "--dim"), ("tagging/resolve.py", "--criteria"))
+            ("tagging/resolve.py", "--dim"), ("tagging/resolve.py", "--criteria"),
+            ("tagging/setup_run.py", "--config"), ("tagging/setup_run.py", "--no-physical-defaults"))
 REASON = (("run.py", "--no-vtu"), ("run.py", "--verbose"), ("run.py", "--no-report"),
           ("run.py", "--accept-resource-risk"),
           ("tagging/pick.py", "--tag"), ("tagging/pick.py", "--tag-edge"), ("tagging/pick.py", "--run"),
           ("tagging/interactive.py", "--run"),
           ("tools/presolve_check.py", "--project-error"),
-          ("tagging/resolve.py", "--tag"), ("tagging/resolve.py", "--run"))
-COMMAND_OF = {"view.py": "view", "tagging/setup_run.py": "setup", "tools/convergence.py": "converge",
+          ("tagging/resolve.py", "--tag"), ("tagging/resolve.py", "--run"),
+          ("tagging/setup_run.py", "--edit"), ("tagging/setup_run.py", "--verbose"))
+COMMAND_OF = {"view.py": "view", "tools/convergence.py": "converge",
               "tools/check_solver_determinism.py": "check"}
 ONE_REASON = ("fixtures/make_le10_plate.py", "fixtures/make_symmetric_plate.py", "fixtures/make_test_beam.py",
               "tools/hex_solve_benchmark.py", "tools/hex_transfinite_proof.py",
@@ -99,17 +102,20 @@ ONE_REASON = ("fixtures/make_le10_plate.py", "fixtures/make_symmetric_plate.py",
 # Never a parameter (hand-kept): the word stands in the argv template of no entry.
 NEVER_PARAMETERS = ("--accept-resource-risk",)
 # Template words that no parser of the files under their id holds (hand-kept): the `--json` that
-# is taken out of argv before parsing.
-TEMPLATE_WORDS_NO_PARSER = (("mesh", "--json"), ("tag", "--json"), ("tagging.resolve", "--json"))
+# is taken out of argv before parsing, and the one word `-` of `setup` (the value of --config that
+# stands for standard input).
+TEMPLATE_WORDS_NO_PARSER = (("mesh", "--json"), ("tag", "--json"), ("tagging.resolve", "--json"),
+                            ("setup", "--json"), ("setup", "-"))
 
-# Row E2: the seven parsers a module-level function builds (module, function, file); hand-kept.
+# Row E2: the eight parsers a module-level function builds (module, function, file); hand-kept.
 BUILDERS = (("run", "build_parser", "run.py"),
             ("tools.mesh_cli", "build_parser", "tools/mesh_cli.py"),
             ("tools.presolve_check", "build_parser", "tools/presolve_check.py"),
             ("tools.reaction_probe", "build_parser", "tools/reaction_probe.py"),
             ("tools.check_solver_determinism", "_build_parser", "tools/check_solver_determinism.py"),
             ("tagging.pick", "build_parser", "tagging/pick.py"),
-            ("tagging.resolve", "build_parser", "tagging/resolve.py"))
+            ("tagging.resolve", "build_parser", "tagging/resolve.py"),
+            ("tagging.setup_run", "_parser", "tagging/setup_run.py"))
 
 # The modules of the pipeline (and the two heavy libraries) the reader must never load.
 PIPELINE = ("core", "cli", "run", "view", "tagging", "tools", "meshing", "solving", "postprocessing",
@@ -312,7 +318,7 @@ class OnTheTree(_Rows):
 
     def test_e1(self):
         """On the tree the reader gives exactly Table A: the 18 files, and for each its words."""
-        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (18, 65, 65))
+        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (18, 66, 66))
         options = self.options(ROOT)
         self.assertEqual(sorted(options), sorted(TABLE_A))
         self.assertNotIn("mcp_server/surface.py", options)
@@ -357,12 +363,12 @@ class OnTheTree(_Rows):
                 self.assertEqual(sorted(set(built) - {"-h", "--help"}), sorted({word for word, _ in options[name]}))
                 self.assertEqual(sorted(set(built) - {"-h", "--help"}), sorted(TABLE_A[name]))
                 compared.append(module)
-        self.assertEqual(len(BUILDERS), 7)
+        self.assertEqual(len(BUILDERS), 8)
         self.assertEqual(compared, [module for module, _, _ in BUILDERS])
 
     def test_e3(self):
-        """The gate on the tree is green, and every (file, word) has the place of Table P: 11 words
-        in a template, 11 with a reason, 25 covered by a command, 7 files with one reason."""
+        """The gate on the tree is green, and every (file, word) has the place of Table P: 13 words
+        in a template, 13 with a reason, 22 covered by a command, 7 files with one reason."""
         options = self.head()
         document = self.loads(self.document())
         self.assertEqual(self.problems(options, document), [])
@@ -371,7 +377,7 @@ class OnTheTree(_Rows):
         commands = document["runner"]["commands"]
         excluded = document["manifest_commands"]["excluded"]
         self.assertEqual(sorted(section), sorted(TABLE_A))
-        self.assertEqual((len(set(TEMPLATE)), len(set(REASON)), len(ONE_REASON)), (11, 11, 7))
+        self.assertEqual((len(set(TEMPLATE)), len(set(REASON)), len(ONE_REASON)), (13, 13, 7))
         self.assertEqual(sorted((*RUNNER_OF, *COMMAND_OF, *ONE_REASON)), sorted(TABLE_A))
         for name, identifier in RUNNER_OF.items():
             with self.subTest(file=name):
@@ -395,18 +401,18 @@ class OnTheTree(_Rows):
                 self.assertNotIn(command, commands)
                 self.assertEqual(sorted(entry["words"]), sorted(TABLE_A[name]))
                 covered += len(entry["words"])
-        self.assertEqual(covered, 25)
+        self.assertEqual(covered, 22)
         for name in ONE_REASON:
             with self.subTest(file=name):
                 self.assertEqual(sorted(section[name]), ["reason"])
         self.assertEqual(sum(len(TABLE_A[name]) for name in ONE_REASON), 18)
         reasons = [text for name in RUNNER_OF for text in section[name]["reasons"].values()]
         reasons += [section[name]["reason"] for name in ONE_REASON]
-        self.assertEqual(len(reasons), 18)
+        self.assertEqual(len(reasons), 20)
         self.assertTrue(all(type(text) is str and text.strip() for text in reasons))
         for word in NEVER_PARAMETERS:
             self.assertEqual([name for name, entry in commands.items() if word in template_words(entry)], [])
-        self.assertEqual(len(TEMPLATE_WORDS_NO_PARSER), 3)
+        self.assertEqual(len(TEMPLATE_WORDS_NO_PARSER), 5)
         for identifier, word in TEMPLATE_WORDS_NO_PARSER:
             self.assertIn(word, template_words(commands[identifier]))
             self.assertEqual([name for name, under in RUNNER_OF.items()
@@ -425,7 +431,7 @@ class OnTheTree(_Rows):
             f"problems = surface.check_parser_options(options, document, {NEVER_PARAMETERS!r},\n"
             f"                                        {TEMPLATE_WORDS_NO_PARSER!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = len(options) != 18 or sum(len(records) for records in options.values()) != 65 or problems\n"
+            "wrong = len(options) != 18 or sum(len(records) for records in options.values()) != 66 or problems\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )
         done = self.child(code)
@@ -833,12 +839,12 @@ class StaysGreen(_Rows):
 
     def test_g8(self):
         """The limit of the form `reason`: an option added to a file that has one reason and no
-        word list is read (66 pairs) and leaves the gate green."""
+        word list is read (67 pairs) and leaves the gate green."""
         name = "fixtures/make_test_beam.py"
         text = self.above_line(self.text(name), PARSE, FOO)
         options = self.options(self.copy({name: text}))
         self.assertEqual(pairs(options), sorted(PAIRS_A + [(name, "--foo")]))
-        self.assertEqual(len(pairs(options)), 66)
+        self.assertEqual(len(pairs(options)), 67)
         self.assertEqual(self.problems(options), [])
 
     def test_n2d(self):

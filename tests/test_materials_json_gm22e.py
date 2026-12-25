@@ -678,7 +678,7 @@ class Surface(_ToolRows):
         return own[0].inputSchema
 
     def test_u4(self):
-        expected = [*TOOLS_BEFORE, TOOL]
+        expected = [*TOOLS_BEFORE, TOOL, "new_project", "setup_run"]
         listed = asyncio.run(build_server().list_tools())
         self.assertEqual([tool.name for tool in listed], expected)
         self.assertEqual(self.own_schema(listed), NO_INPUT_SCHEMA)

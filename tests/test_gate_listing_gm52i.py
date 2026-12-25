@@ -79,7 +79,7 @@ OWN_TOOL = "server_info"            # the tool of the listing that is no pipelin
 MAX_ITEMS = '"minItems": 3, "maxItems": 3}'                                    # T
 ADDITIONAL = '"additionalProperties": False,'                                  # T
 MATERIALS_ITEM = '    "list_materials": (\n'                                   # T
-ORDER_END = '"project_status", "list_materials")'                              # T
+ORDER_END = '"list_materials", "new_project", "setup_run")'                              # T
 PROJECTS_ITEM = '    "list_projects": (\n'                                     # T
 GEOMETRY_ITEM = '    "list_geometry": (\n'                                     # T
 PROJECTS_KEY = '"list_projects": ('                                            # T
@@ -90,7 +90,7 @@ OTHER = "List other project"
 ANSWER = "The answer is one object"                                            # T
 REPLY = "The reply is one object"
 PIECE = '"List every project of the workspace '                                # T
-MODULE_HEAD = '"""The read-only tools of the MCP door'                         # T
+MODULE_HEAD = '"""The tools of the MCP door'                         # T
 ORDER_COMMENT = "# The fixed order of the tools in a listing"                  # T
 IDENTITY = "Report server identity and transport."                             # S
 SERVER_NAME_LINE = 'SERVER_NAME = "fea-pipeline"\n'                            # S
@@ -308,7 +308,7 @@ class Rows(unittest.TestCase):
             commands["things"] = entry
         self.on_c(root, change)
         self.replace(root, T, MATERIALS_ITEM, '    "list_things": "List things.",\n' + MATERIALS_ITEM)
-        self.replace(root, T, ORDER_END, '"project_status", "list_materials", "list_things")')
+        self.replace(root, T, ORDER_END, '"list_materials", "new_project", "setup_run", "list_things")')
 
     def optional_run(self, root) -> None:
         """D3: required made optional."""
@@ -879,7 +879,7 @@ class StaysGreen(Rows):
 
     def test_g1(self):
         """A docstring word and a comment of T."""
-        for old, new in ((MODULE_HEAD, '"""The read-only TOOLS of the MCP door'),
+        for old, new in ((MODULE_HEAD, '"""The TOOLS of the MCP door'),
                          (ORDER_COMMENT, "# The fixed order of the tools in one listing")):
             with self.subTest(old=old):
                 root = self.copy()

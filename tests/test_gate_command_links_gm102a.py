@@ -51,8 +51,11 @@ NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup
                 ("untag", "by-name"))
 SPELLINGS = {"-h": "help", "--help": "help"}
 
-# The four never-a-tool routes whose word has no tool today (rows N9 to N12).
-UNBOUND_ROUTES = (("view", "window"), ("new", "picker"), ("setup", "guided"), ("untag", "by-name"))
+# The two never-a-tool routes whose word has no tool today (rows N9 and N12), and the three whose
+# word HAS a tool on the tree, with the route under excluded_routes (`new` and `setup` since
+# GM.3.2.a: rows N10 and N11).
+UNBOUND_ROUTES = (("view", "window"), ("untag", "by-name"))
+BOUND_ROUTES = (("tag", "click"), ("new", "picker"), ("setup", "guided"))
 
 TOOL = "x_tool"         # the invented tool name of the N rows
 
@@ -130,13 +133,13 @@ class _Rows(unittest.TestCase):
 
 class Links(_Rows):
     def test_l1(self):
-        """On the tree: no problem of the links and none of check_commands; ten entries, nine of
+        """On the tree: no problem of the links and none of check_commands; twelve entries, eleven of
         the fea door and one module door."""
         document = self.document()
         self.assertEqual(self.links(document), [])
         self.assertEqual(self.problems(document), [])
         kinds = [entry["entry"] for entry in self.commands_of(document).values()]
-        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (10, 9, 1))
+        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (12, 11, 1))
 
     def test_l2(self):
         """The first argv item of `list` is another word: one problem, the id, the word."""
@@ -296,14 +299,27 @@ class NeverRoutes(_Rows):
         routes[word] = {route: "It can open a window."}
         self.assertEqual(self.problems(document), [])
 
+    def bound_route(self, word: str, route: str) -> None:
+        """The word HAS a tool on the tree and its route stands under excluded_routes: no problem.
+        With the routes of the word taken out: check_commands gives exactly ONE problem, which
+        begins with the word and holds the route in single quotes."""
+        self.assertIn((word, route), BOUND_ROUTES)
+        document = self.document()
+        self.assertIsInstance(self.entry_of(document, word)["tool"], str)
+        routes = document["manifest_commands"]["excluded_routes"]
+        self.assertEqual(sorted(routes[word]), [route])
+        self.assertEqual(self.problems(document), [])
+        del routes[word]
+        self.assert_one(self.problems(document), word, f"'{route}'")
+
     def test_n9(self):
         self.never_route("view", "window")
 
     def test_n10(self):
-        self.never_route("new", "picker")
+        self.bound_route("new", "picker")
 
     def test_n11(self):
-        self.never_route("setup", "guided")
+        self.bound_route("setup", "guided")
 
     def test_n12(self):
         self.never_route("untag", "by-name")
@@ -319,7 +335,7 @@ class Literals(_Rows):
         self.assertEqual(NEVER_ROUTES, built.NEVER_ROUTES)
         self.assertEqual(SPELLINGS, built.SPELLINGS)
         self.assertEqual((len(EXEMPT), len(set(NEVER_WORDS)), len(set(NEVER_ROUTES))), (3, 8, 5))
-        self.assertEqual((("tag", "click"),) + UNBOUND_ROUTES, NEVER_ROUTES)
+        self.assertEqual(sorted(BOUND_ROUTES + UNBOUND_ROUTES), sorted(NEVER_ROUTES))
 
 
 if __name__ == "__main__":

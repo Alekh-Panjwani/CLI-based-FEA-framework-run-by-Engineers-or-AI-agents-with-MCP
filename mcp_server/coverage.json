@@ -222,17 +222,66 @@
         "path_keys": ["library_dir"],
         "timeout_s": 120,
         "writes": false
+      },
+      "new": {
+        "tool": "new_project",
+        "entry": "cli",
+        "module": null,
+        "argv": ["new", {"value": "name"}, {"joined": "--step=", "value": "step_path"}, "--json"],
+        "parameters": {
+          "name": {"type": "new_project_name", "required": true},
+          "step_path": {"type": "step_path", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "new", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "created": {"exit_code": 0, "envelope": "ok"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "step_missing": {"exit_code": 4, "envelope": "error"},
+          "not_a_step_file": {"exit_code": 5, "envelope": "error"},
+          "step_is_folder": {"exit_code": 6, "envelope": "error"},
+          "name_taken": {"exit_code": 7, "envelope": "error"},
+          "usage_error": {"exit_code": 9, "envelope": "error"},
+          "bad_name": {"exit_code": 10, "envelope": "error"},
+          "copy_failed": {"exit_code": 11, "envelope": "error"}
+        },
+        "path_keys": ["project_path", "step_file"],
+        "timeout_s": 120,
+        "writes": true
+      },
+      "setup": {
+        "tool": "setup_run",
+        "entry": "cli",
+        "module": null,
+        "argv": ["setup", {"project_dir": "project"}, {"value": "run"}, "--config", "-", "--no-physical-defaults",
+                 "--json"],
+        "stdin": "config",
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "new_run_name", "required": true},
+          "config": {"type": "stdin_json", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "setup", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "written": {"exit_code": 0, "envelope": "ok"},
+          "refused": {"exit_code": 1, "envelope": "error"},
+          "resource_stop": {"exit_code": 3, "envelope": "resource_stop"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": ["run_config"],
+        "timeout_s": 120,
+        "writes": true
       }
     }
   },
   "manifest_commands": {
     "excluded": {
       "help": "It prints the usage text.",
-      "new": "No tool is built for this word yet.",
       "run": "No tool is built for this word yet.",
       "view": "No tool is built for this word yet.",
       "untag": "No tool is built for this word yet.",
-      "setup": "No tool is built for this word yet.",
       "converge": "No tool is built for this word yet.",
       "check": "No tool is built for this word yet.",
       "mesh": "No tool is built for this word yet.",
@@ -250,6 +299,12 @@
     "excluded_routes": {
       "tag": {
         "click": "It can start the native Gmsh application."
+      },
+      "new": {
+        "picker": "It can open the file window of the operating system."
+      },
+      "setup": {
+        "guided": "It can ask questions at the terminal and start the native Gmsh application."
       }
     }
   },
@@ -285,8 +340,11 @@
       }
     },
     "tagging/setup_run.py": {
-      "command": "setup",
-      "words": ["--edit", "--verbose", "--config"]
+      "runner_id": "setup",
+      "reasons": {
+        "--edit": "It can start the guided set-up, which asks questions at the terminal.",
+        "--verbose": "It can start the guided set-up, which asks questions at the terminal."
+      }
     },
     "tagging/interactive.py": {
       "runner_id": "tag",
@@ -339,7 +397,7 @@
     }
   },
   "manifest_run_config": {
-    "tool": null,
+    "tool": "setup_run",
     "keys": {
       "material": {
         "reason": "Its value is one text that the code looks up as the name of a material of the library, not a block of keys."
@@ -444,6 +502,13 @@
         "_new_with_step_args": {
           "--step": {"parsed": ["new"]}
         },
+        "_new_build": {
+          "--json": {"parsed": ["new"]},
+          "--step": {"parsed": ["new"]}
+        },
+        "setup_json_command": {
+          "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tagging.setup_run."}
+        },
         "_project_action": {
           "--geometry": {"handed_on": "The menu can put this word into the word list it starts view.py with."}
         },
@@ -476,7 +541,7 @@
         "main": {
           "--help": {"parsed": ["help"]},
           "--step": {"parsed": ["new"]},
-          "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh"]},
+          "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup"]},
           "--project-error": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.presolve_check."},
           "--run": {"parsed": ["untag"]},
           "--list": {"parsed": ["tag"]},
@@ -505,6 +570,11 @@
           "--json": {"parsed": ["tag", "mesh", "tagging.resolve"]}
         }
       },
+      "tagging/setup_config.py": {
+        "module level": {
+          "--no-physical-defaults": {"text": "The code can put this word as a label into an error text."}
+        }
+      },
       "tagging/pick.py": {
         "build_entries": {
           "--tag": {"text": "The code can put this word as a label into an error text."},
@@ -529,6 +599,7 @@
       "tools/mesh_cli.py": {"for": ["mesh"]},
       "tagging/pick.py": {"for": ["tag"]},
       "tagging/resolve.py": {"for": ["tagging.resolve"]},
+      "tagging/setup_run.py": {"for": ["setup"]},
       "tools/check_solver_determinism.py": {"for": ["check"]},
       "run.py": {"for": ["run"]},
       "cli.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."},
@@ -552,7 +623,9 @@
       "core/tagging_json.py:RESOLVE_EXIT_CODES": {"id": "tagging.resolve"},
       "tools/presolve_check.py:EXIT_CODES": {"id": "presolve-check"},
       "cli.py:STATUS_EXIT_CODES": {"id": "status"},
-      "cli.py:MATERIALS_EXIT_CODES": {"id": "materials"}
+      "cli.py:MATERIALS_EXIT_CODES": {"id": "materials"},
+      "cli.py:NEW_EXIT_CODES": {"id": "new"},
+      "tagging/setup_config.py:SETUP_EXIT_CODES": {"id": "setup"}
     },
     "no_table": {
       "list": "The status words and the exit code of this command are written in cli.py, in the function list_json.",

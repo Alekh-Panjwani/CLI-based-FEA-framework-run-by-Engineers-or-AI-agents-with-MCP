@@ -162,6 +162,50 @@
     "required": [],
     "additionalProperties": false
    }
+  },
+  {
+   "name": "new_project",
+   "description": "WRITES. Create a new project and copy one STEP file into it (command `fea new <name> --step=<step_path> --json`, the same code and the same checks as at the terminal). Arguments: name (the name of the NEW project: ASCII letters, digits, underscore, hyphen, at most 40 characters), step_path (the absolute path of an existing .step or .stp file, from any folder of the disk; a link is followed, and the file it points to must be a .step or .stp file too). What it writes: the folder of the new project in the workspace's projects folder, with geometry/, runs/, project_config.py and a copy of the STEP file in geometry/. What it never does: it overwrites no existing project, it deletes nothing, and it does not change or move the STEP file it reads. With status 'ok' (data.status 'created'), data.project is the name of the folder AS CREATED: the command writes the name in lower case, so it can differ from the name given. Use data.project as the project name in every later call. data.project_path is that folder, data.step_file the copy. A refusal of the command is status 'error' with its exit code and data.status: 'name_taken' (7), 'bad_name' (10), 'step_missing' (4), 'not_a_step_file' (5), 'step_is_folder' (6), 'usage_error' (9), 'error' (1); nothing was created in these cases. 'copy_failed' (11) is different: the project folder WAS made and holds no geometry, the name is now taken, and no tool adds the STEP file later or removes the folder: take a new name. A name or a path that does not pass the checks of this door (a name that is a path or holds another character, a path that is relative, missing, a folder or not a STEP file) is 'refused' before any process is started. The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, next. status is 'ok' (the command delivered: data holds its JSON body), 'error' or 'refused'. 'error': the command did not deliver. exit_code is the return code of its process when one was read (read data.status, summary and stdout_tail for the reason); it is null when the process could not be started, ran into its time limit or the wait for it failed. An answer that holds a value that is not finite (NaN, Infinity) is not passed on: 'error' with data {} and the process's exit_code. 'refused': no process was started. With data {} the request is at fault and summary names what to correct; when data.reason is set the server's own set-up is at fault and the client has nothing to correct. An argument name that is not listed is refused, never ignored, and each value must have its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "step_path": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "step_path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "setup_run",
+   "description": "WRITES. Write a NEW run of a project from a configuration object (command `fea setup <project folder> <run> --config - --no-physical-defaults --json`: the code and the validator of `fea setup <project> <run> --config FILE.json`; the configuration reaches the command on its standard input, never as a file, and the project is handed over as the folder this door checked, taken exactly). Arguments: project (the exact name of an existing project, as new_project gave it in data.project), run (the name of the NEW run: ASCII letters, digits, underscore, hyphen, at most 40 characters), config (an object). Keys of config: material (the name of a library material, see list_materials), constraints [{target, dof: [1..3], value (optional, mm)}], loads [{target, type: 'force', vector: [fx, fy, fz] in N, offset (optional, mm)} or {target, type: 'pressure', magnitude in MPa}], and optionally tags ('replicate', or {new: {faces: {NAME: [entity numbers]}, edges: {NAME: [entity numbers]}}} with the numbers list_geometry gives as tag), gravity {direction: [dx, dy, dz], g in mm/s^2}, analysis, symmetry_plane, validation. Physical inputs are required and none is defaulted: material, constraints and loads must be given (loads may be left out only with gravity), and the tool always passes --no-physical-defaults, so a gravity block without g is refused (the terminal command without that word would write 9810.0 mm/s^2). The configuration is validated whole before any file is written. What it writes, only when the validator found no problem: the folder runs/<run> of the project with run_config.py, the run record and the tag manifest. What it never does: it overwrites no existing run and it deletes nothing. A run name under which ANYTHING already stands in the project's runs folder, or for which a staging entry .creating_<run> of an interrupted set-up stands in the project folder, is 'refused' before any process is started: take another run name (such a name is freed at the terminal only, where the command removes the leftover). With status 'ok' (data.status 'written'), data.run_config is the path of the written run_config.py and data.notes names anything else the command did. A configuration the validator refuses is status 'error', exit_code 1, data.status 'refused': data.problems lists EVERY problem, one text each, and nothing was written. Other data.status words under status 'error': 'error' (1), 'usage_error' (2); 'resource_stop' (3) is status 'resource_stop'. The run is not meshed and not solved by this tool. The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, next. status is 'ok' (the command delivered: data holds its JSON body), 'error' or 'refused'. 'error': the command did not deliver. exit_code is the return code of its process when one was read (read data.status, summary and stdout_tail for the reason); it is null when the process could not be started, ran into its time limit or the wait for it failed. An answer that holds a value that is not finite (NaN, Infinity) is not passed on: 'error' with data {} and the process's exit_code. 'refused': no process was started. With data {} the request is at fault and summary names what to correct; when data.reason is set the server's own set-up is at fault and the client has nothing to correct. An argument name that is not listed is refused, never ignored, and each value must have its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "config": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "project",
+     "run",
+     "config"
+    ],
+    "additionalProperties": false
+   }
   }
  ]
 }

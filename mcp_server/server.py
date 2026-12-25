@@ -38,7 +38,7 @@ SERVER_NAME = "fea-pipeline"
 # value is a later decision that needs a measurement of that memory on the largest geometry.
 # A call that is CANCELLED IN FLIGHT keeps its slot: the worker thread is waited for (anyio's
 # to_thread.run_sync does not abandon it), so the next call waits until that call's child ends or
-# its time limit of the coverage file passes (120 s for each of the six read-only commands), with
+# its time limit of the coverage file passes (120 s for each command that has a tool today), with
 # no word to the client meanwhile. A call cancelled while it still waits for the slot starts nothing.
 CALLS_AT_A_TIME = 1
 
@@ -46,8 +46,8 @@ CALLS_AT_A_TIME = 1
 def tool_result(answer: dict) -> types.CallToolResult:
     """The protocol result of one envelope: ONE text block that holds the WHOLE envelope as JSON
     (a host that shows only `content` loses nothing), the envelope as structured content, and
-    isError false for the status "ok" and true for every other status ("error" and "refused" are
-    the two these read-only tools can give). It must be a CallToolResult: the only return form the
+    isError false for the status "ok" and true for every other status ("error" and "refused" for
+    the read-only tools; the writing tool setup_run can give "resource_stop" too). It must be a CallToolResult: the only return form the
     low-level handler passes on unchanged (mcp/server/lowlevel/server.py call_tool in 1.30.0;
     every other form is sent with isError false, and a raise loses the structured content)."""
     return types.CallToolResult(

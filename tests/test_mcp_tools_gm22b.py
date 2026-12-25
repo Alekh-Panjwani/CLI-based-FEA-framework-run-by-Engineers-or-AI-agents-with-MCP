@@ -45,7 +45,11 @@ TOOL_COMMANDS = (("list_projects", "list"), ("list_geometry", "tag"), ("find_ent
                  ("presolve_check", "presolve-check"), ("run_summary", "summary"), ("reaction", "reaction"),
                  ("project_status", "status"), ("list_materials", "materials"))
 SIX = [tool for tool, _ in TOOL_COMMANDS]
-LISTED = ["server_info", *SIX]
+# The two WRITING tools (GM.3.2.a), after the read-only ones in a listing; their own rows stand in
+# tests/test_mcp_write_tools_gm32a.py.
+WRITING_COMMANDS = (("new_project", "new"), ("setup_run", "setup"))
+WRITING = [tool for tool, _ in WRITING_COMMANDS]
+LISTED = ["server_info", *SIX, *WRITING]
 
 STRING = {"type": "string"}
 SCHEMAS = {
@@ -178,17 +182,22 @@ class ToolTable(_Checks):
 
     def test_t1_table(self):
         table = tools.tool_table()
-        self.assertEqual([(name, entry["command"]) for name, entry in table.items()], list(TOOL_COMMANDS))
-        self.assertEqual(len(table), 8)
+        self.assertEqual([(name, entry["command"]) for name, entry in table.items()],
+                         [*TOOL_COMMANDS, *WRITING_COMMANDS])
+        self.assertEqual(len(table), 10)
         commands = coverage.load()
         slots = {command: entry["tool"] for command, entry in commands.items()}
-        self.assertEqual(slots, dict({command: tool for tool, command in TOOL_COMMANDS}, run=None, mesh=None))
+        self.assertEqual(slots, dict({command: tool for tool, command in (*TOOL_COMMANDS, *WRITING_COMMANDS)},
+                                     run=None, mesh=None))
+        for tool, command in WRITING_COMMANDS:
+            self.assertIs(commands[command]["writes"], True, command)
+        self.assertEqual(list(tools.WRITING_TOOLS), WRITING)
         for tool, command in TOOL_COMMANDS:
             self.assertIs(commands[command]["writes"], False, command)
             self.assertEqual(table[tool]["name"], tool)
             self.assertEqual(table[tool]["description"], tools.DESCRIPTIONS[tool])
             self.assertGreater(len(table[tool]["description"]), 80, tool)
-        self.assertEqual(sorted(tools.DESCRIPTIONS), sorted(SIX))
+        self.assertEqual(sorted(tools.DESCRIPTIONS), sorted([*SIX, *WRITING]))
 
     def test_t2_input_schemas(self):
         table = tools.tool_table()
@@ -378,7 +387,7 @@ class ToolTable(_Checks):
             return {"status": "ok", "noisy": 7}
 
         names = [tool.name for tool in asyncio.run(server.list_tools())]
-        self.assertEqual(names, ["server_info", "noisy", *SIX])
+        self.assertEqual(names, ["server_info", "noisy", *SIX, *WRITING])
         self.assertEqual(info_of(asyncio.run(server.call_tool("noisy", {})))["noisy"], 7)
 
     def test_t9_same_name_twice(self):
@@ -416,7 +425,7 @@ class ToolTable(_Checks):
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
 
     def test_t7_copy_alone(self):
-        """`python -m mcp_server` from a copy of mcp_server/ ALONE starts and lists the seven tools."""
+        """`python -m mcp_server` from a copy of mcp_server/ ALONE starts and lists the tools of LISTED."""
         copy = FX.scratch / "copy_alone"
         shutil.copytree(ROOT / "mcp_server", copy / "mcp_server", ignore=shutil.ignore_patterns("__pycache__"))
         session = fixture.StdioSession(FX.workspace, FX.scratch / "copy_alone_stderr.txt", cwd=copy)

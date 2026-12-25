@@ -361,6 +361,43 @@ def mesh_json_command(words: list[str]) -> int:
     return execute_module("tools.mesh_cli", [project_path(project), run, *remainder, "--json"])
 
 
+def setup_json_command(words: list[str]) -> int:
+    """`fea setup <project> <run> --config FILE|- [--no-physical-defaults] --json` (words = what
+    stands after `setup`, without --json). The body is built by tagging.setup_run in a child
+    process (schema: tagging.setup_config.json_body); the child gets this process's standard
+    input (`--config -`) and stdout, and no banner is printed. What cli.py refuses itself (no
+    project word, a word that is not a project) is one body of the same keys: status
+    "usage_error" (exit 2) or "error" (exit 1).
+
+    With --json the project word is taken EXACTLY: the full name of a listed project, or the
+    absolute path of that project's folder in the projects folder (the form the MCP tool
+    setup_run passes: the folder its name guard checked). The matching by prefix or substring of
+    resolve_project is not used here, so a machine never writes into a project it did not name."""
+    from tagging import setup_config
+    body = None
+    if not words or words[0].startswith("-"):
+        body = setup_config.json_body(
+            "usage_error", "Which project? fea setup <project> <run> --config FILE.json --json")
+    else:
+        word = words[0]
+        # WINDOWS-UNTESTED [W-MCP-006]: the folder form of the project word is held against the projects folder with os.path.isabs and os.path.realpath; drive letters in another case and short (8.3) names are assumed to compare equal after realpath | RISK: LOW | VERIFY: a Windows run of the setup rows of T8 that pass the project folder must show status written, and a folder of the same name outside the projects folder status error
+        project = Path(word).name if os.path.isabs(word) else word
+        listed = list_projects()
+        exact = project in listed and (
+            not os.path.isabs(word)
+            or os.path.realpath(word) == os.path.realpath(PROJECTS_DIR / project))
+        if not exact:
+            body = setup_config.json_body(
+                "error", f"No project named {word!r}: with --json the exact, full name of a project "
+                         f"(or the path of its folder in {PROJECTS_DIR}) is needed. "
+                         f"Available: {', '.join(listed) or 'none'}")
+    if body is not None:
+        sys.stdout.write(setup_config.json_text(body))
+        return body["exit_code"]
+    command = [sys.executable, "-m", "tagging.setup_run", project_path(project), *words[1:], "--json"]
+    return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
+
+
 def execute_module(module: str, arguments: list[str]) -> int:
     command = [sys.executable, "-m", module, *arguments]
     printable = " ".join(["python", "-m", module, *map(_shown, arguments)])
@@ -4228,7 +4265,7 @@ def _new_project_slug(name: str) -> tuple[str | None, str | None, str]:
     return slug, None, ""
 
 
-def new_project_with_step(name: str, step_text: str) -> int:
+def new_project_with_step(name: str, step_text: str, made: dict | None = None) -> int:
     """
     `fea new <name> --step PATH`: validate everything first, create nothing
     on any refusal, then make the project and copy the named STEP file.
@@ -4243,10 +4280,76 @@ def new_project_with_step(name: str, step_text: str) -> int:
     if problem is not None:
         print(f"\n  {message}\n  No project was created.\n")
         return STEP_EXIT_NAME_TAKEN if problem == "exists" else STEP_EXIT_BAD_NAME
-    return new_project(name, step_source=source)
+    return new_project(name, step_source=source, made=made)
 
 
-def new_project(name: str, step_source: Path | None = None) -> int:
+NEW_EXIT_CODES = {"created": 0, "error": 1, "step_missing": 4, "not_a_step_file": 5, "step_is_folder": 6,
+                  "name_taken": 7, "usage_error": 9, "bad_name": 10, "copy_failed": 11}
+# Status word -> exit code of `fea new <name> --step PATH --json` (new_json_command): the ONE table
+# of the JSON form. The numbers are the STEP_EXIT_* codes above, which the command has without
+# --json too (a test compares them); 8 cannot come from `fea new` (a new project holds no STEP
+# file yet). "error" (1) is the two answers of new_project itself: a name that was taken between
+# the two checks, and a folder name that raises.
+
+
+def _new_body(status: str, message: str, made: dict | None = None) -> dict:
+    """A body of `fea new ... --json`: the same seven keys in every status (schema: new_json_command)."""
+    made = made or {}
+    return {"command": "new", "status": status, "exit_code": NEW_EXIT_CODES[status],
+            "project": made.get("project"), "project_path": made.get("project_path"),
+            "step_file": made.get("step_file"), "message": message}
+
+
+def _new_build(rest: list[str]) -> dict:
+    """The body of `fea new <name> --step PATH --json` (rest = the words after `new`)."""
+    import io
+
+    words = [a for a in rest if a != "--json"]
+    if not any(a == "--step" or a.startswith("--step=") for a in words):
+        return _new_body("usage_error", "--json is the answer form of `fea new <n> --step PATH`: "
+                                        "give --step PATH. Nothing was created.")
+    made: dict = {}
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            code = _new_with_step_args(words, made=made)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - one body on every ending
+        text = " ".join((said.getvalue() + " " + str(exc)).split())
+        return _new_body("error", f"{type(exc).__name__}: {text}", made)
+    message = " ".join(said.getvalue().split())
+    words_of = {number: word for word, number in NEW_EXIT_CODES.items()}
+    if code not in words_of:
+        return _new_body("error", f"fea new ended with the exit code {code}, which the JSON form "
+                                  f"has no status word for: {message}", made)
+    return _new_body(words_of[code], message, made)
+
+
+def new_json_command(rest: list[str]) -> int:
+    """`fea new <name> --step PATH --json`: ONE JSON object on stdout, on every ending.
+
+        command       "new"
+        status        one word per exit code (NEW_EXIT_CODES): "created" 0; "step_missing" 4;
+                      "not_a_step_file" 5; "step_is_folder" 6; "name_taken" 7; "usage_error" 9;
+                      "bad_name" 10; "copy_failed" 11 (the project WAS made and holds no
+                      geometry); "error" 1 (the name was taken between the two checks, a folder
+                      name that raises, or a failure nobody foresaw)
+        exit_code     the process's exit code, the same number as without --json
+        project       the name of the project folder AS CREATED (the normalised, lower-case
+                      name, not the word given); null when no project was made
+        project_path  that folder's path; null when no project was made
+        step_file     the path of the copy inside the project; null unless status is "created"
+        message       the text the command prints without --json, on one line
+    Nothing else is written to stdout: what the command prints is collected into `message`.
+    """
+    try:
+        body = _new_build(rest)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        body = _new_body("error", f"{type(exc).__name__}: {exc}")
+    _emit_json(body)
+    return body["exit_code"]
+
+
+def new_project(name: str, step_source: Path | None = None, made: dict | None = None) -> int:
     """
     Create an empty project, ready for a STEP file.
 
@@ -4258,6 +4361,9 @@ def new_project(name: str, step_source: Path | None = None) -> int:
     With step_source (an already checked path, from `fea new --step`) that file
     is copied in and the exit code reports the copy; without it the native
     picker is offered and the result is always 0, as before.
+
+    made: a dict the caller hands in (`fea new ... --json`) gets "project" (the folder name as
+    created), "project_path" and, after a copy that worked, "step_file" (the path of the copy).
     """
     slug, problem, message = _new_project_slug(name)
     if problem in ("bad_name", "exists"):
@@ -4276,6 +4382,8 @@ def new_project(name: str, step_source: Path | None = None) -> int:
     (project_dir / project_files.PROJECT_CONFIG_NAME).write_text(
         project_files.project_config_text(slug), encoding="utf-8"
     )
+    if made is not None:
+        made.update(project=slug, project_path=str(project_dir))
 
     print()
     print(f"  Created {project_dir}")
@@ -4290,6 +4398,8 @@ def new_project(name: str, step_source: Path | None = None) -> int:
         outcome = copy_step_into(step_source, project_dir / "geometry")
         _print_step_outcome(outcome, project_dir / "geometry")
         step_code = outcome.code
+        if made is not None and step_code == 0:
+            made["step_file"] = str(project_dir / "geometry" / step_source.name)
     else:
         pick_and_copy_step_file(project_dir / "geometry")
 
@@ -4304,7 +4414,8 @@ fea - FEA pipeline
 
   fea                          interactive menu, nothing to memorise
   fea list                     show projects and runs
-  fea new <n> [--step PATH]    create an empty project, ready for a STEP file;
+  fea new <n> [--step PATH] [--json]
+                               create an empty project, ready for a STEP file;
                                with --step PATH copy that STEP file in, no window
                                (works under FEA_NO_GUI); nothing is created on a
                                refusal. Exit 0 = ok, 1 = no name / name unusable
@@ -4313,7 +4424,9 @@ fea - FEA pipeline
                                6 = path is a folder, 7 = project name exists,
                                8 = project already has a STEP file, 9 = bad
                                --step usage, 10 = project name unusable,
-                               11 = copy failed (project made, geometry empty)
+                               11 = copy failed (project made, geometry empty).
+                               --json (with --step): ONE JSON object on stdout, with
+                               the name of the folder as created under "project"
   fea run <project> [run]      solve and validate (the run must already have a
                                built mesh - use "fea mesh" below or the interactive
                                menu's own "Mesh (Create/Edit)" entry to build one)
@@ -4325,11 +4438,18 @@ fea - FEA pipeline
   fea untag <project> [NAME] --run R
                                remove a tag of run R, or list them if no name given
   fea setup <project> [run]    build a run configuration by answering questions
-  fea setup <project> <run> --config FILE.json
-                               no questions: write the run from a JSON file; every
-                               missing field is listed at once, nothing is defaulted;
+  fea setup <project> <run> --config FILE.json [--no-physical-defaults] [--json]
+                               no questions: write the run from a JSON file (the one
+                               word - reads the JSON text from standard input); every
+                               missing field is listed at once; the material, the
+                               constraints and the loads are never defaulted;
                                its "tags" setting gives the run's tags ("replicate" or new
-                               ones as entity numbers), so a first run needs no window
+                               ones as entity numbers), so a first run needs no window.
+                               --no-physical-defaults refuses a file that leaves out a
+                               physical value the command would fill in (gravity g,
+                               9810.0 mm/s^2). --json: ONE JSON object on stdout
+                               (status written 0, refused 1, error 1, usage_error 2,
+                               resource_stop 3; every problem under "problems")
   fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]
                                headless mesh of a run (sizing procedure, tet by
                                default); prints one line; exit 3 = resource stop
@@ -4439,7 +4559,7 @@ underlying options still work:
 """
 
 
-def _new_with_step_args(rest: list[str]) -> int:
+def _new_with_step_args(rest: list[str], made: dict | None = None) -> int:
     """Parse `fea new <name> --step PATH`; the picker guard does not apply."""
     usage = "Usage: fea new <n> --step PATH   (one name, one path after --step)"
     name = None
@@ -4468,7 +4588,7 @@ def _new_with_step_args(rest: list[str]) -> int:
     if name is None:
         print(f"\n  What should the project be called?  {usage}\n")
         return STEP_EXIT_USAGE
-    return new_project_with_step(name, step)
+    return new_project_with_step(name, step, made=made)
 
 
 def main(argv: list[str]) -> int:
@@ -4488,6 +4608,9 @@ def main(argv: list[str]) -> int:
         if not rest:
             print("What should the project be called?  fea new <n>")
             return 1
+        if rest.count("--json"):
+            # `fea new <n> --step PATH --json`: ONE JSON object on every path (GM.3.2.a).
+            return new_json_command(rest)
         if any(a == "--step" or a.startswith("--step=") for a in rest):
             return _new_with_step_args(rest)
         refusal = step_picker_refusal()
@@ -4614,6 +4737,11 @@ def main(argv: list[str]) -> int:
         # anywhere after `mesh`: it is taken out before the run name is split off and handed to
         # tools.mesh_cli again where the child is started.
         return mesh_json_command([a for a in rest if a != "--json"])
+
+    if command == "setup" and "--json" in rest:
+        # `fea setup <project> <run> --config FILE|- --json` (GM.3.2.a): ONE JSON object on every
+        # path, so the refusals cli.py makes itself are JSON too and no banner is printed.
+        return setup_json_command([a for a in rest if a != "--json"])
 
     if not rest:
         print(f"Which project? Try:  fea list\n{USAGE}")
