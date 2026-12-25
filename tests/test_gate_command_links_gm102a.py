@@ -139,7 +139,7 @@ class Links(_Rows):
         self.assertEqual(self.links(document), [])
         self.assertEqual(self.problems(document), [])
         kinds = [entry["entry"] for entry in self.commands_of(document).values()]
-        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (13, 12, 1))
+        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (16, 15, 1))
 
     def test_l2(self):
         """The first argv item of `list` is another word: one problem, the id, the word."""

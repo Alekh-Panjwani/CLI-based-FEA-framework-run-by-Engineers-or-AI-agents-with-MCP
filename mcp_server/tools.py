@@ -1,5 +1,10 @@
-"""The tools of the MCP door: one tool = one command of the runner's coverage table. Eight are
+"""The tools of the MCP door: one tool = one command of the runner's coverage table. Nine are
 read-only; the tools named in WRITING_TOOLS write, and no other tool may.
+
+A tool call waits until its command has ended. A SOLVE is the one thing that is not waited for:
+start_run (`fea start-run`) starts the run as a background job and returns at once, run_status
+(`fea run-status`) reads its state and stop_run (`fea stop-run`) ends it (GM.4.2.b). The job is
+a process of its own, detached by design: it goes on when the server ends.
 
 Which tool is which command is written in ONE place: the `tool` slot of the commands of
 mcp_server/coverage.json (section "runner"). This module holds the text a client reads for each
@@ -32,12 +37,13 @@ from mcp_server import coverage, envelope, runner
 
 # The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
-              "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report")
+              "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
+              "start_run", "run_status", "stop_run")
 
 # The ONE tuple of the tools that WRITE. A command with "writes": true is offered only when its
 # tool stands here; every other tool slot on a writing command is a ToolTableError (tool_table).
 # A tool named here does not carry the read-only sentence: its own text says what it writes.
-WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report")
+WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report", "start_run", "stop_run")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -74,6 +80,18 @@ _ENVELOPE_WORDS_MESH_REPORT = (
     "'error' or 'refused'; mesh_run can also answer 'resource_stop' (a resource limit stopped "
     "the command, exit_code 3), render_report never does. ")
 _ENVELOPE_MESH_REPORT = _ENVELOPE_KEYS + _ENVELOPE_WORDS_MESH_REPORT + _ENVELOPE_REST + _ENVELOPE_TAIL
+
+# The closing texts of the three job tools (GM.4.2.b). start_run and stop_run answer 'ok' or
+# 'error'; run_status passes on the two words of a run that ended.
+_ENVELOPE_WORDS_JOB = (
+    "'error' or 'refused'; no resource limit is judged by this tool itself (the run inside the "
+    "job judges them, and run_status gives its answer). ")
+_ENVELOPE_JOB = _ENVELOPE_KEYS + _ENVELOPE_WORDS_JOB + _ENVELOPE_REST + _ENVELOPE_TAIL
+_ENVELOPE_WORDS_STATUS = (
+    "'untrusted' (the job's run finished and its result is NOT trusted, exit_code 2), "
+    "'resource_stop' (a resource limit stopped the job's run, exit_code 3), 'error' or 'refused'. ")
+_ENVELOPE_STATUS = (_ENVELOPE_KEYS + _ENVELOPE_WORDS_STATUS + _ENVELOPE_REST + _READ_ONLY
+                    + _ENVELOPE_TAIL)
 
 # The name check of a run (mcp_server.names_guard.run_folder), said once for the tools that take one.
 _RUN_WORD = (
@@ -322,6 +340,73 @@ DESCRIPTIONS = {
         "PROVISIONAL (not measured). A call that the limit ends answers status 'error' with "
         "exit_code null and the `next` text of an interrupted writer, and can leave a report or a "
         "picture half written." + _RUN_WORD + _ENVELOPE_MESH_REPORT),
+    "start_run": (
+        "WRITES. Start the solve of an existing, meshed run as a BACKGROUND JOB and return at once "
+        "(command `fea start-run <project> <run> --json`). The job is `fea run <project> <run> "
+        "--json`, the same code, checks, time limit and memory guard as a run at the terminal, in a "
+        "process of its own. It is DETACHED: it goes on when this server ends or is restarted, and "
+        "it is followed with run_status and ended with stop_run. Arguments: project, run (both "
+        "exact names). This tool does NOT wait for the solve. With status 'ok' (data.status "
+        "'started', exit_code 0) data.job is the id of the job and data.started_at its start "
+        "time: 'ok' says only that the job was started, NOT that the run succeeded. Call "
+        "run_status until it no longer says 'running', and read no result of this run before "
+        "that: the result files on disk are incomplete or of an earlier solve meanwhile. ONE "
+        "background job per workspace at a time (the memory budget is for one solver). What it "
+        "writes: the run's lock and the job's record, result file and log in the run's job "
+        "folder (.job); the job then writes everything a run writes, and REMOVES the result and "
+        "report files of the run's earlier solve at its start. Under status 'error', data.status "
+        "says why, all exit code 1 but the last: 'locked' (another live process writes into this "
+        "run, a job of this run included, or its lock could not be checked; nothing was changed; "
+        "data.message names the holder), 'busy' (a background job of this workspace is alive; "
+        "data.message names its project, run and id: wait for it or stop it), 'error' (the job "
+        "could not be started; nothing is left of it), 'unknown_project', 'unknown_run', "
+        "'usage_error' (2). This tool has NO override of a resource stop: a run that a resource "
+        "limit refuses ends with run_status 'resource_stop'. Other tool calls can be made while "
+        "the job runs; a call that writes into the SAME run (mesh_run, render_report) is then "
+        "answered 'locked'. A heavy call beside the job (a mesh build of another run) shares the "
+        "machine's memory with the solver: the server does not refuse it. Time limit of this "
+        "call: 120 s, PROVISIONAL (it is the start alone; the job has the run's own limits)."
+        + _RUN_WORD + _ENVELOPE_JOB),
+    "run_status": (
+        "Read the state of the background job of a run (command `fea run-status <project> <run> "
+        "[--job ID] --json`). It starts nothing and writes nothing. Arguments: project, run (both "
+        "exact names), job (optional: the id start_run gave; when given and the run's job is "
+        "another one, data.status is 'other_job'). WHILE THE JOB RUNS the answer is status 'ok' "
+        "with exit_code 4 and data.status 'running': 'ok' then means only that the question was "
+        "answered. The run is NOT finished: call again later, and read no result of this run "
+        "meanwhile. data.seconds is the time since the start, data.started_at the start time, "
+        "data.log_tail the last lines of the run's pipeline log ([] before the log exists). "
+        "'running' holds while ANY process of the job lives. WHEN THE JOB HAS ENDED the answer "
+        "is the run's own: status 'ok' with exit_code 0 and data.status 'ok' (the run finished and "
+        "its result is trusted: exit_code 0 is given for nothing else), status 'untrusted' "
+        "(exit_code 2), status 'resource_stop' (exit_code 3), or status 'error' with data.status "
+        "'error' (exit_code 1: the run failed, or answered another word, which "
+        "data.result.status names). data.result is then the whole answer of the job's `fea run "
+        "--json` (status, message, run_folder, summary_path, untrusted_reasons, stop_reason). "
+        "Other data.status words, all status 'error', exit code 1: 'lost' (no process of the job "
+        "is left and it left no answer: it was ended from outside or the machine was restarted; "
+        "the results are incomplete or of an earlier solve), 'stopped' (the job was ended by "
+        "stop_run), 'no_job' (the run has no job: none was started, or a later command that "
+        "wrote into the run, such as mesh_run or a run at the terminal, removed the record of "
+        "the ended job), 'other_job', 'unknown_project', 'unknown_run'; 'usage_error' (2). Time "
+        "limit: 120 s, PROVISIONAL." + _RUN_WORD + _ENVELOPE_STATUS),
+    "stop_run": (
+        "WRITES. End the background job of a run (command `fea stop-run <project> <run> [--job ID] "
+        "--json`). Arguments: project, run (both exact names), job (optional: the id start_run "
+        "gave; when given and the run's job is another one, nothing is ended and data.status is "
+        "'other_job'). The job's whole process group is ended, the solver included: a request to "
+        "end first, a forced end 5 s later (PROVISIONAL), and the call returns when no process of "
+        "the job is left. With status 'ok' (data.status 'stopped', exit_code 0) the job was ended "
+        "by this call. What it writes: the stop into the job's record, and the run's marker of a "
+        "run not completed; it removes the run's lock. The results of a stopped run are "
+        "incomplete or of an earlier solve: no report is made from them (render_report answers "
+        "'solve_failed'), and run_status then says 'stopped'. Start the run again to get "
+        "results. It removes no result file. Under status 'error', data.status says why, exit "
+        "code 1: 'not_running' (the job had ended already; nothing was changed: read run_status), "
+        "'no_job', 'other_job', 'error' (the job could not be ended or its processes could not "
+        "be read; lock and record are left as they are: call again), 'unknown_project', "
+        "'unknown_run'; 'usage_error' (2). Time limit: 120 s, PROVISIONAL."
+        + _RUN_WORD + _ENVELOPE_JOB),
 }
 
 # Parameter type of the coverage table -> its JSON schema.
@@ -340,6 +425,7 @@ _SCHEMA_OF = {
     "stdin_json": {"type": "object"},
     "field_list": {"type": "string"},
     "report_scale": {"type": ["string", "number"]},
+    "job_id": {"type": "string"},
 }
 
 

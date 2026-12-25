@@ -73,10 +73,11 @@ def build_mesh(args, project_dir: Path):
     One writer per run (GM.4.2.a): the run's lock (core/run_lock.py) is held around the whole
     sizing call, so one `fea mesh` is ONE hold (the builds inside it find the lock their own). A
     run another process writes into is refused with RunLocked before anything is created."""
-    from core import project_files, run_layout, run_lock
+    from core import project_files, run_job, run_layout, run_lock
     from meshing import mesh_sizing
     run_dir = run_layout.run_root(Path(project_dir).resolve(), args.run_name)
     with run_lock.held(run_dir, run_lock.WHAT_MESH):
+        run_job.clear_ended(run_dir)      # an ENDED background job's record goes before a write (GM.4.2.b)
         for created in project_files.ensure_project_files(project_dir):
             print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
         if args.hex:

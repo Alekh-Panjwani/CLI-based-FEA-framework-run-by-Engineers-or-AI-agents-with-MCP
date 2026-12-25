@@ -398,6 +398,12 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
         from viewing import report_writer
 
         field_keys = _parse_field_list(args.fields or "S_Mises,U", results_dir, vtu_path)
+        # From here the report door WRITES its pictures and its page. The record, result and log
+        # of an ENDED background job of this run go first (GM.4.2.b, MEND C-6 (a)); a report that
+        # was refused above (the marker of a run not completed, no results, an unknown field key,
+        # an increment the run lacks) removed nothing of them (work review S3).
+        from core import run_job
+        run_job.clear_ended(run_dir)
         field_renders = []
         for key in field_keys:
             saved, was_stale = view_settings.field_settings_status(

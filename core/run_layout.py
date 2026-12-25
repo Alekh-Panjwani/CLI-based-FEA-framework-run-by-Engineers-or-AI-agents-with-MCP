@@ -45,6 +45,12 @@ _LAYOUT = {
     # The lock of the ONE writer of a run (core/run_lock.py, GM.4.2.a). The folder and the file stand
     # only while a door writes into the run; after a door has ended normally neither is left.
     "lock":              ((".job",), "lock.json"),
+    # The background job of a run (core/run_job.py, GM.4.2.b): its record, the ONE JSON body its
+    # `fea run --json` wrote (the job's standard output) and what it wrote on standard error. They
+    # outlive the job, and are removed by the next door that takes the run's lock and writes.
+    "job_record":        ((".job",), "job.json"),
+    "job_result":        ((".job",), "result.json"),
+    "job_log":           ((".job",), "job.log"),
     # RESERVED, not built: a later category "exports" (files made for use outside the pipeline) will get
     # its own folder under the run root and its own entries here. No folder, function or menu line yet.
 }
@@ -262,14 +268,37 @@ def study_dir(run_folder) -> Path:
 
 
 def job_dir(run_folder) -> Path:
-    """The folder of a run's lock (core/run_lock.py). It exists only while a door writes into the
-    run, or after a door was killed (the lock in it is then stale). No reader of a run lists it."""
+    """The folder of a run's lock (core/run_lock.py) and of its background job (core/run_job.py).
+    It exists while a door writes into the run, after a door was killed (the lock in it is then
+    stale), and from the start of a background job until the next door that writes into the run
+    (the job's record, result and log stand in it). No reader of a run lists it."""
     return Path(run_folder).joinpath(*_FOLDERS["job"])
 
 
 def lock_file(run_folder) -> Path:
     """The lock file of a run: who writes into the run folder now (core/run_lock.py)."""
     return _file(run_folder, "lock")
+
+
+def job_record_file(run_folder) -> Path:
+    """The record of a run's background job (core/run_job.py): job id, pid and identity of the
+    job's leading process, start time."""
+    return _file(run_folder, "job_record")
+
+
+def job_result_file(run_folder) -> Path:
+    """The standard output of a run's background job: the ONE JSON body of its `fea run --json`."""
+    return _file(run_folder, "job_result")
+
+
+def job_log_file(run_folder) -> Path:
+    """The standard error of a run's background job (the human text of the run)."""
+    return _file(run_folder, "job_log")
+
+
+def job_record_temp_file(run_folder, own: str) -> Path:
+    """The name a job record or a lock record is written under before it is moved into place."""
+    return job_dir(run_folder) / f"write.{own}.json"
 
 
 def lock_moved_file(run_folder, own: str) -> Path:

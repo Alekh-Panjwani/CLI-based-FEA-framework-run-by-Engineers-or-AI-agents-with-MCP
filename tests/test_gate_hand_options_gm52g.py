@@ -70,6 +70,9 @@ TABLE_W = {
     # cli.py, the command side: 22 pairs in 11 functions
     (CLI, "execute", "--json"): (P, ("run",)),
     (CLI, "view_json_command", "--json"): (H, None),
+    (CLI, "job_command", "--json"): (P, ("start-run", "run-status", "stop-run")),       # GM.4.2.b
+    (CLI, "job_command", "--job"): (P, ("run-status", "stop-run")),
+    (CLI, "job_command", "--accept-resource-risk"): (P, ("start-run",)),
     (CLI, "tag_json_command", "--list"): (P, ("tag",)),
     (CLI, "tag_json_command", "--list-edges"): (P, ("tag",)),
     (CLI, "tag_json_command", "--json"): (H, None),
@@ -140,8 +143,8 @@ TABLE_W = {
     (PLASTIC, "mesh_runs", "--size"): (H, None),
 }
 PAIRS_W = set(TABLE_W)
-PAIRS_OF_FILE = {CLI: 54, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1}
-CLASSES_OF_FILE = {(CLI, P): 28, (CLI, H): 25, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,
+PAIRS_OF_FILE = {CLI: 57, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1}
+CLASSES_OF_FILE = {(CLI, P): 31, (CLI, H): 25, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,
                    (PICK, T): 2, (CHECK, P): 2, (PLASTIC, H): 1}
 
 # Table H: the pairs (command or door, word) parsed by hand: 36 under 18 command words and 1 door.
@@ -168,18 +171,23 @@ TABLE_H = {
     ("mesh", "--json"), ("reaction", "--json"), ("presolve-check", "--json"), ("check", "--json"),
     ("tagging.resolve", "--json"), ("help", "--help"),
     ("new", "--json"), ("setup", "--json"), ("view", "--json"),
+    ("start-run", "--json"), ("run-status", "--json"), ("stop-run", "--json"),          # GM.4.2.b
+    ("run-status", "--job"), ("stop-run", "--job"), ("start-run", "--accept-resource-risk"),
 }
 
 # The ten ids of runner.commands and their 15 pairs of Table H: 12 in an argv template, 3 with a reason.
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
-           "status", "materials", "new", "setup", "view")
+           "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run")
 IN_TEMPLATE = {
+    ("start-run", "--json"), ("run-status", "--json"), ("stop-run", "--json"),
+    ("run-status", "--job"), ("stop-run", "--job"),
     ("new", "--step"), ("new", "--json"), ("setup", "--json"), ("view", "--json"),
     ("list", "--json"), ("summary", "--json"), ("status", "--json"), ("materials", "--json"),
     ("reaction", "--json"), ("presolve-check", "--json"), ("mesh", "--json"), ("tagging.resolve", "--json"),
     ("run", "--json"), ("tag", "--json"), ("tag", "--list"), ("tag", "--list-edges"),
 }
-NEED_REASON = {("run", "--verbose"), ("tag", "--tag"), ("tag", "--tag-edge")}
+NEED_REASON = {("run", "--verbose"), ("tag", "--tag"), ("tag", "--tag-edge"),
+               ("start-run", "--accept-resource-risk")}
 
 # Table J: the 7 files that take `--json` out of argv by hand, each with its ways; the four files
 # the done_test names; and the form of the seven entries (the names of `for`, or None: a reason).
@@ -409,24 +417,24 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_literals(self):
         """The hand-written tables agree with their own counts (no reader, no manifest)."""
-        self.assertEqual(len(TABLE_W), 66)
+        self.assertEqual(len(TABLE_W), 69)     # 66 before GM.4.2.b (cli.job_command)
         self.assertEqual({file: sum(1 for pair in TABLE_W if pair[0] == file) for file in PAIRS_OF_FILE}, PAIRS_OF_FILE)
-        self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 30)
-        self.assertEqual(len({word for _, _, word in TABLE_W}), 37)
-        self.assertEqual(sum(1 for _, _, word in TABLE_W if word == "--json"), 14)
+        self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 31)
+        self.assertEqual(len({word for _, _, word in TABLE_W}), 38)
+        self.assertEqual(sum(1 for _, _, word in TABLE_W if word == "--json"), 15)
         counts = {}
         for (file, _, _), (key, names) in TABLE_W.items():
             counts[(file, key)] = counts.get((file, key), 0) + 1
             self.assertEqual(names is None, key != P)
         self.assertEqual(counts, CLASSES_OF_FILE)
-        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [33, 29, 4])
+        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [36, 29, 4])
         given = {(name, word) for (_, _, word), (key, names) in TABLE_W.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual((len(TABLE_H), len(H1)), (39, 23))
+        self.assertEqual((len(TABLE_H), len(H1)), (45, 23))
         self.assertLess(H1, TABLE_H)
-        self.assertEqual(len({name for name, _ in TABLE_H}), 21)
+        self.assertEqual(len({name for name, _ in TABLE_H}), 24)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
-        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (16, 3))
+        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (21, 4))
         self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (9, 4))
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))
@@ -436,10 +444,10 @@ class OnTheTree(_Rows):
         pairs = self.pairs(ROOT)
         self.assertEqual(sorted(pairs - PAIRS_W), [], "pairs the reader lists and Table W does not hold")
         self.assertEqual(sorted(PAIRS_W - pairs), [], "pairs of Table W the reader does not list")
-        self.assertEqual(len(pairs), 66)
+        self.assertEqual(len(pairs), 69)
         self.assertEqual({file: sum(1 for pair in pairs if pair[0] == file) for file in {pair[0] for pair in pairs}},
                          PAIRS_OF_FILE)
-        self.assertEqual(len(self.files()), 107)     # 106 before GM.4.2.a (core/run_lock.py)
+        self.assertEqual(len(self.files()), 109)     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py)
 
     def test_e2(self):
         """Table J by literal: 7 files, 4 by a literal of their own, 3 through the helper; the four
@@ -468,10 +476,10 @@ class OnTheTree(_Rows):
                     held[(file, function, word)] = (key, tuple(sorted(value)) if key == P else None)
         expected = {pair: (key, None if names is None else tuple(sorted(names))) for pair, (key, names) in TABLE_W.items()}
         self.assertEqual(held, expected)
-        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [33, 29, 4])
+        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [36, 29, 4])
         given = {(name, word) for (_, _, word), (key, names) in held.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual(len(given), 39)
+        self.assertEqual(len(given), 45)
         self.assertLess(H1, given)
         commands = document["runner"]["commands"]
         self.assertEqual(sorted(commands), sorted(TEN_IDS))
@@ -511,7 +519,7 @@ class OnTheTree(_Rows):
                               cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
         answer = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual((answer["pairs"], answer["distinct"]), (66, 66))
+        self.assertEqual((answer["pairs"], answer["distinct"]), (69, 69))
         self.assertEqual(answer["takers"], sorted(TABLE_J))
         self.assertEqual(answer["problems"], [])
         self.assertIn("mcp_server", answer["loaded"])

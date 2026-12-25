@@ -171,7 +171,7 @@ class T1ClientRoundTrip(unittest.TestCase):
                                  "run_summary", "reaction", "project_status",
                                  "list_materials", "new_project",
                                  "setup_run", "mesh_run",
-                                 "render_report"])  # server_info, the read-only tools, the four writing tools
+                                 "render_report", "start_run", "run_status", "stop_run"])  # server_info and the fifteen tools of the pipeline
         self.assertFalse(res.isError)
         info = json.loads(res.content[0].text)
         self.assertEqual(info["status"], "ok")
@@ -211,7 +211,8 @@ class T2StdoutHygiene(unittest.TestCase):
         self.assertEqual(sorted(names), sorted(["noisy", "server_info", "list_projects", "list_geometry",
                                                 "find_entity", "presolve_check", "run_summary", "reaction",
                                                 "project_status", "list_materials", "new_project",
-                                                "setup_run", "mesh_run", "render_report"]))
+                                                "setup_run", "mesh_run", "render_report",
+                                                "start_run", "run_status", "stop_run"]))
         self.assertFalse(self.call["result"].get("isError"), self.call)
         self.assertEqual(json.loads(self.call["result"]["content"][0]["text"])["child_rc"], 0)
 
@@ -298,7 +299,7 @@ class P8ShippedMain(unittest.TestCase):
         self.assertEqual([t["name"] for t in self.listing["result"]["tools"]],
                          ["server_info", "list_projects", "list_geometry", "find_entity", "presolve_check",
                           "run_summary", "reaction", "project_status", "list_materials", "new_project",
-                          "setup_run", "mesh_run", "render_report"])
+                          "setup_run", "mesh_run", "render_report", "start_run", "run_status", "stop_run"])
         self.assertEqual(self.rc, 0)
 
 

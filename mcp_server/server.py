@@ -36,9 +36,16 @@ SERVER_NAME = "fea-pipeline"
 # every host that starts its own server over stdio has its own: N servers, N calls). 1 on grounds
 # of machine safety: each call is a child process that may load Gmsh and a STEP file. A higher
 # value is a later decision that needs a measurement of that memory on the largest geometry.
+# WHAT THIS LIMIT IS NOT, since GM.4.2.b (plan review C-8; reversible, logged with the leaf): it is
+# not "one pipeline process at a time on this machine". start_run starts a SOLVE as a background
+# job that is no call in flight: its call ends at once and the job goes on, also after this
+# server has ended. So the limit of the machine is now ONE background solve (one per workspace,
+# core/run_job.py) PLUS one tool call beside it; that call can be a mesh build of another run,
+# beside a solver whose memory budget is a share of the RAM of its own. A foreground `fea run`
+# at a terminal beside a job is not refused either. Not measured with a real solver yet.
 # A call that is CANCELLED IN FLIGHT keeps its slot: the worker thread is waited for (anyio's
 # to_thread.run_sync does not abandon it), so the next call waits until that call's child ends or
-# its time limit of the coverage file passes (120 s for each command that has a tool today), with
+# its time limit of the coverage file passes (120 s to 3600 s by the command; mesh_run has 3600 s), with
 # no word to the client meanwhile. A call cancelled while it still waits for the slot starts nothing.
 CALLS_AT_A_TIME = 1
 

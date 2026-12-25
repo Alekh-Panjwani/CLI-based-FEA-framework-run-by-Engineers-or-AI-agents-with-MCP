@@ -307,13 +307,93 @@
         "path_keys": ["report_path", "report_data_path"],
         "timeout_s": 900,
         "writes": true
+      },
+      "start-run": {
+        "tool": "start_run",
+        "entry": "cli",
+        "module": null,
+        "argv": ["start-run", {"value": "project"}, {"value": "run"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true}
+        },
+        "exclusive": [],
+        "body": {"command": "start-run", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "started": {"exit_code": 0, "envelope": "ok"},
+          "locked": {"exit_code": 1, "envelope": "error"},
+          "busy": {"exit_code": 1, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": [],
+        "timeout_s": 120,
+        "writes": true
+      },
+      "run-status": {
+        "tool": "run_status",
+        "entry": "cli",
+        "module": null,
+        "argv": ["run-status", {"value": "project"}, {"value": "run"}, {"option": "--job", "value": "job"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "job": {"type": "job_id", "required": false}
+        },
+        "exclusive": [],
+        "body": {"command": "run-status", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "running": {"exit_code": 4, "envelope": "ok"},
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "untrusted": {"exit_code": 2, "envelope": "untrusted"},
+          "resource_stop": {"exit_code": 3, "envelope": "resource_stop"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "lost": {"exit_code": 1, "envelope": "error"},
+          "stopped": {"exit_code": 1, "envelope": "error"},
+          "no_job": {"exit_code": 1, "envelope": "error"},
+          "other_job": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": [],
+        "timeout_s": 120,
+        "writes": false
+      },
+      "stop-run": {
+        "tool": "stop_run",
+        "entry": "cli",
+        "module": null,
+        "argv": ["stop-run", {"value": "project"}, {"value": "run"}, {"option": "--job", "value": "job"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "job": {"type": "job_id", "required": false}
+        },
+        "exclusive": [],
+        "body": {"command": "stop-run", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "stopped": {"exit_code": 0, "envelope": "ok"},
+          "not_running": {"exit_code": 1, "envelope": "error"},
+          "no_job": {"exit_code": 1, "envelope": "error"},
+          "other_job": {"exit_code": 1, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": [],
+        "timeout_s": 120,
+        "writes": true
       }
     }
   },
   "manifest_commands": {
     "excluded": {
       "help": "It prints the usage text.",
-      "run": "No tool is built for this word yet.",
+      "run": "It waits until the solve has ended. An agent starts a run with the tool start_run (the command start-run), which starts this command as a background job.",
       "untag": "No tool is built for this word yet.",
       "converge": "No tool is built for this word yet.",
       "check": "No tool is built for this word yet.",
@@ -347,9 +427,9 @@
     "run.py": {
       "runner_id": "run",
       "reasons": {
-        "--no-vtu": "No tool is built for `fea run` yet.",
-        "--verbose": "No tool is built for `fea run` yet.",
-        "--no-report": "No tool is built for `fea run` yet.",
+        "--no-vtu": "The tool start_run starts `fea run` as a background job without this word; no tool parameter is built for it.",
+        "--verbose": "The tool start_run starts `fea run` as a background job without this word; no tool parameter is built for it.",
+        "--no-report": "The tool start_run starts `fea run` as a background job without this word; no tool parameter is built for it.",
         "--accept-resource-risk": "It can make the resource check of a run pass a mesh that is above the node ceiling or whose memory estimate is above the budget."
       }
     },
@@ -556,6 +636,11 @@
         "view_json_command": {
           "--json": {"handed_on": "The code can put this word into, or test it in, the word list it builds for view.py."}
         },
+        "job_command": {
+          "--json": {"parsed": ["start-run", "run-status", "stop-run"]},
+          "--job": {"parsed": ["run-status", "stop-run"]},
+          "--accept-resource-risk": {"parsed": ["start-run"]}
+        },
         "_project_action": {
           "--geometry": {"handed_on": "The menu can put this word into the word list it starts view.py with."}
         },
@@ -657,6 +742,9 @@
       "run": {
         "--verbose": "No tool parameter is built for this word."
       },
+      "start-run": {
+        "--accept-resource-risk": "It can make the resource check of the run inside the job pass a mesh that is above the node ceiling or whose memory estimate is above the budget."
+      },
       "tag": {
         "--tag": "No tool parameter is built for this word.",
         "--tag-edge": "No tool parameter is built for this word."
@@ -674,7 +762,10 @@
       "cli.py:MATERIALS_EXIT_CODES": {"id": "materials"},
       "cli.py:NEW_EXIT_CODES": {"id": "new"},
       "tagging/setup_config.py:SETUP_EXIT_CODES": {"id": "setup"},
-      "core/view_json.py:EXIT_CODES": {"id": "view"}
+      "core/view_json.py:EXIT_CODES": {"id": "view"},
+      "core/job_json.py:START_EXIT_CODES": {"id": "start-run"},
+      "core/job_json.py:STATUS_EXIT_CODES": {"id": "run-status"},
+      "core/job_json.py:STOP_EXIT_CODES": {"id": "stop-run"}
     },
     "no_table": {
       "list": "The status words and the exit code of this command are written in cli.py, in the function list_json.",

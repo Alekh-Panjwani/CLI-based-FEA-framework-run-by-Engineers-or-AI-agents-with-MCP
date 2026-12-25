@@ -24,7 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from core import run_layout, run_lock
+from core import run_job, run_layout, run_lock
 from core.logging_setup import PipelineError, get_logger
 from meshing import mesh_run_state, mesher
 
@@ -108,6 +108,7 @@ def build_run_mesh(
     """
     run_dir = _resolve_run_dir(project_dir, run_name)             # the refusals first, read only
     with run_lock.held(run_dir, run_lock.WHAT_MESH):
+        run_job.clear_ended(run_dir)      # an ENDED background job's record goes before a write (GM.4.2.b)
         return _build_run_mesh(project_dir, run_name, mesher_type, element_size, verbose, stop)
 
 
@@ -238,6 +239,7 @@ def build_run_hex_mesh(
     """
     run_dir = _resolve_run_dir(project_dir, run_name)             # the refusals first, read only
     with run_lock.held(run_dir, run_lock.WHAT_MESH):
+        run_job.clear_ended(run_dir)      # an ENDED background job's record goes before a write (GM.4.2.b)
         return _build_run_hex_mesh(project_dir, run_name, divisions_axial, divisions_cross_a,
                                    divisions_cross_b, cross_a_tag, cross_b_tag, verbose)
 

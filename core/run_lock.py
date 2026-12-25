@@ -31,9 +31,18 @@ The doors that DELETE, RENAME or REWRITE a run take no lock: they call refuse_if
 function) and are refused while a live lock of another process stands; a stale lock does not
 refuse them and is left for the next writer.
 
-The seam of GM.4.2.b (not built here): the holder of a lock is told by its TOKEN, not by its pid,
-so a later leaf can hand a lock on by rewriting the record (temp file and os.replace by a process
-that knows the token); `_record_bytes` is the one writer of the record's text.
+The lock of a BACKGROUND JOB (GM.4.2.b, core/run_job.py) passes from `fea start-run` to the job
+by its TOKEN. start-run creates the lock (what = "job-start", holder = itself), starts the job
+with the token in the child's environment under the ONE name TOKEN_ENV (never an argument), and
+then rewrites the holder to the job's leading process (hand_over: what = "job"; a temp file and
+os.replace, by a process that knows the token; the file is read back after it). The job's run.py
+calls adopt_job as its first act on the run: it finds its own token in the lock, waits until
+start-run has handed the lock over (at most HAND_OVER_WAIT_S; a start-run that was killed never
+does, and the job then goes on), rewrites the holder to ITSELF the same way, and removes the lock
+when the run ends. The token is taken out of the environment at that first reading (job_token),
+so no child of run.py gets it. Without its token in the lock the job's run.py is a writer like
+any other and is refused by a live lock; NO lock file while the token is in the environment is a
+fault (a PipelineError), never a free run. `_record_bytes` is the one writer of a record's text.
 
 Not closed, named: a door that takes no lock is not stopped by one (`fea converge` and its
 children take the lock per child run only; `fea check`, tag and untag with a run, delete-study:
@@ -76,6 +85,22 @@ from core.logging_setup import PipelineError
 WHAT_RUN = "run"
 WHAT_MESH = "mesh"
 WHAT_REPORT = "report"
+WHAT_JOB_START = "job-start"     # the lock of a background job while `fea start-run` still holds it
+WHAT_JOB = "job"                 # the lock of a background job, held by the job
+
+TOKEN_ENV = "FEA_JOB_LOCK_TOKEN"
+"""The ONE environment variable by which `fea start-run` hands the token of the run's lock to the
+job it starts (core/run_job.py). Never an argument. job_token() takes it out of the environment."""
+
+HAND_OVER_WAIT_S = 10.0
+"""PROVISIONAL: how long the job's run.py waits for `fea start-run` to hand the lock over (the
+holder rewritten to the job's leader) before it rewrites the holder to itself. It orders the two
+rewrites; a start-run that was killed in between never hands over. No measured basis."""
+
+JOB_LOCK_MISSING_LINE = ("This run was started as a background job and its lock file {path} is not "
+                         "there: the lock was removed or taken by another process. Nothing was "
+                         "changed and the run was not started. Start the job again with "
+                         "`fea start-run`.")
 
 RECORD_KEYS = ("what", "pid", "identity", "host", "token", "at")
 
@@ -143,6 +168,98 @@ def own_identity() -> str | None:
         _OWN_IDENTITY.append(text)
         return text
     return None
+
+
+_JOB_TOKEN: list = []
+"""The token `fea start-run` put into this process's environment (None when there was none),
+taken out of the environment at the first reading and kept here."""
+
+
+def job_token() -> str | None:
+    """The token of the background job this process IS (the job's run.py), or None. The variable
+    is REMOVED from os.environ at the first call, so no process started later inherits it."""
+    if not _JOB_TOKEN:
+        _JOB_TOKEN.append(os.environ.pop(TOKEN_ENV, None) or None)
+    return _JOB_TOKEN[0]
+
+
+def is_job_process() -> bool:
+    """Whether this process was started as a background job (a token stood in its environment)."""
+    return job_token() is not None
+
+
+def _rewrite(run_dir: Path, path: Path, what: str, pid: int, identity: str | None, token: str) -> None:
+    """Rewrite the holder of a lock whose token this process knows: a temp file and os.replace,
+    then the file is read back. A PipelineError when the lock then does not hold this token and
+    this holder (another door moved or replaced it): never taken as a free run."""
+    temp = run_layout.job_record_temp_file(run_dir, f"lock.{os.getpid()}.{token}")
+    temp.write_bytes(_record_bytes(what, pid, identity, token))
+    os.replace(temp, path)
+    back = None
+    with contextlib.suppress(OSError):
+        back = _parse(path.read_bytes())
+    if back is None or back["token"] != token or back["pid"] != int(pid):
+        raise PipelineError(f"The lock file {path} did not keep the record written for the background "
+                            f"job (another process changed it). The run was not started.")
+
+
+def hand_over(hold: "Hold", run_dir, pid: int, identity: str | None) -> None:
+    """`fea start-run` hands the lock it created to the job's leading process (MEND C-4): the
+    holder is rewritten to (pid, identity), what = "job". After it this process no longer holds
+    the lock and release(hold) removes nothing. When the job's run.py has made itself the holder
+    already (it does so only after HAND_OVER_WAIT_S), the record is left as it is."""
+    run_dir = Path(run_dir)
+    _HELD.pop(str(hold.path), None)
+    hold.created = False
+    record = None
+    with contextlib.suppress(OSError):
+        record = _parse(hold.path.read_bytes())
+    if record is None or record["token"] != hold.token:
+        raise PipelineError(f"The lock file {hold.path} no longer holds the lock this command took "
+                            f"for the background job (another process changed it).")
+    if record["pid"] != os.getpid():
+        return                                   # the job holds it under its own pid already
+    _rewrite(run_dir, hold.path, WHAT_JOB, pid, identity, hold.token)
+
+
+def adopt_job(run_dir) -> "Hold | None":
+    """The first act of the job's run.py on its run (MEND C-4). None: this process is no
+    background job, or the lock does not hold its token (it is then a writer like any other, and
+    the ordinary take judges the lock). Otherwise the lock is this process's own: the holder is
+    rewritten to this process (pid, identity) and the Hold returned removes the lock at release.
+    NO lock file while the token stood in the environment is a PipelineError."""
+    token = job_token()
+    if token is None or token in _HELD.values():
+        return None
+    run_dir = Path(run_dir)
+    path = run_layout.lock_file(run_dir)
+    deadline = time.monotonic() + HAND_OVER_WAIT_S
+    while True:
+        data, record = _read(path)
+        if data is None:
+            raise PipelineError(JOB_LOCK_MISSING_LINE.format(path=path))
+        if record is None or record["token"] != token:
+            return None
+        if record.get("what") != WHAT_JOB_START or time.monotonic() >= deadline:
+            break                                # handed over, or start-run never will
+        time.sleep(READ_STEP_S)
+    _rewrite(run_dir, path, WHAT_JOB, os.getpid(), own_identity(), token)
+    _HELD[str(path)] = token
+    return Hold(path, token, True)
+
+
+def remove_by_token(run_dir, token: str) -> bool:
+    """Remove the lock of a run only if it holds this token (`fea stop-run`, after no process of
+    the job is left). True: it was removed."""
+    path = run_layout.lock_file(run_dir)
+    try:
+        record = _parse(path.read_bytes())
+        if record is not None and record["token"] == token:
+            path.unlink()
+            return True
+    except OSError:
+        pass
+    return False
 
 
 def _record_bytes(what: str, pid: int, identity: str | None, token: str) -> bytes:

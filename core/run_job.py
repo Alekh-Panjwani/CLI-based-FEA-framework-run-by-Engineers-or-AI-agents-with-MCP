@@ -1,0 +1,467 @@
+"""A run that goes on in the background (GM.4.2.b): start, status, stop.
+
+`fea start-run`, `fea run-status` and `fea stop-run` (cli.job_command) are these three functions;
+each returns ONE body of core/job_json.py.
+
+start   takes the run's lock for the job (core/run_lock.py), starts the job command (cli.py:
+        `fea run <project> <run> --json`) as a process of its own: its own session and process
+        group, standard input the null device, standard output the result file and standard
+        error the log file of the run's job folder (core/run_layout.py). It writes the job record
+        and returns at once. The run inside the job is the same code as a foreground run, under
+        its own time limit and memory guard; nothing waits for it.
+        The job is DETACHED BY DESIGN: it goes on when the terminal or the MCP server that
+        started it ends, and it is found and ended from any process by its record (stop).
+status  starts nothing and writes nothing. `running` while ANY process of the job's group lives;
+        after that the word of the run's own answer, read from the result file; `lost` when no
+        process of the group is left and no answer was left; `stopped` after stop.
+stop    checks the identity of the job's leading process, sends SIGTERM to the job's process
+        group, SIGKILL after TERM_WAIT_S, waits until no process of the group is left, notes the
+        stop in the record, writes the run's marker of a run not completed and removes the lock.
+
+ONE background job per workspace at a time (machine safety: the memory budget of
+core/resource_policy.py is for ONE solver): start is refused with `busy` while a job of any run
+of the workspace is alive. What this limit does NOT cover, named (plan review C-8, reversible):
+the limit of the machine is now ONE background solve PLUS whatever else is started beside it. A
+foreground `fea run` on another run is not refused while a job lives, and one tool call of the
+MCP server (a mesh build that loads Gmsh and a STEP file) can run beside the job.
+
+A record stores no project name, run name or path, so a rename leaves nothing stale. The record
+holds the lock's token: it stands in the same folder as the lock file, which holds it too.
+
+clear_ended is the removal of MEND C-6 (a): a door that holds the run's lock and goes on to WRITE
+removes the record, result and log of an ENDED job first, so run-status never answers with the
+body of a job whose results the door has replaced; it then says `no_job`. A door that is refused
+before it writes does not call it (the report door on a run with no completed solve).
+
+Not closed, named: two start-run on two runs of one workspace in the same instant can BOTH be
+refused as busy (each sees the other's record; neither started: the safe side). The process
+group of a job whose every process has ended can be given to a new process later (its pid is
+then the old group id): a job is taken as gone when the process with the leader's pid has
+another identity than the record's.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import json
+import os
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from core import job_json, run_layout, run_lock
+from core.logging_setup import PipelineError
+
+JOB_ID = re.compile(r"job-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
+"""The form of a job id (the MCP door holds the same rule, restated in mcp_server/runner.py)."""
+
+TERM_WAIT_S = 5.0
+"""PROVISIONAL: the wait between SIGTERM and SIGKILL of stop. No measured basis."""
+
+GONE_WAIT_S = 15.0
+"""PROVISIONAL: how long stop waits after SIGKILL until no process of the group is left."""
+
+POLL_S = 0.1
+"""PROVISIONAL: the pause between two readings of the job's group while stop waits."""
+
+LOG_TAIL_LINES = 10
+"""PROVISIONAL: how many last lines of the run's pipeline log a `running` answer carries."""
+
+LOG_TAIL_BYTES = 8000
+"""PROVISIONAL: how much of the end of the pipeline log is read for those lines."""
+
+PIPELINE_ROOT = Path(__file__).resolve().parent.parent
+CLI_SCRIPT_NAME = "cli.py"
+
+PHASE_STARTING = "starting"
+PHASE_STARTED = "started"
+
+STOP_MARKER_LINE = ("Stopped by `fea stop-run` at {at}: the background job {job} was ended before "
+                    "its run completed. The results here are incomplete or of an earlier solve.")
+RUNNING_MESSAGE = ("The background job {job} of run '{run}' is NOT finished (started {at}, {seconds} s "
+                   "ago). Ask again with `fea run-status`; read no result of this run meanwhile: the "
+                   "result files on disk are incomplete or of an earlier solve.")
+
+_STARTED: list = []
+"""The Popen objects of the jobs this process started (kept so that none is collected while its
+child runs; a job is never waited for)."""
+
+
+def _now() -> str:
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def new_job_id() -> str:
+    return f"job-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def read_record(run_dir) -> dict | None:
+    """The job record of a run, or None when there is none or it cannot be read as one."""
+    try:
+        record = json.loads(run_layout.job_record_file(run_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(record, dict) or not isinstance(record.get("job"), str)
+            or type(record.get("pid")) is not int or record["pid"] <= 0
+            or record.get("phase") not in (PHASE_STARTING, PHASE_STARTED)):
+        return None
+    return record
+
+
+def _write_record(run_dir, record: dict) -> None:
+    path = run_layout.job_record_file(run_dir)
+    temp = run_layout.job_record_temp_file(run_dir, f"job.{os.getpid()}")
+    temp.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+
+
+def group_members(group: int) -> list[int] | None:
+    """The pids of the live processes (no zombies) of a process group; None when the process
+    listing could not be read (never taken as "no process")."""
+    # WINDOWS-UNTESTED [W-GM42B-1]: the processes of a job are found with `ps -A -o pid= -o pgid= -o stat=` and a process group, which win32 does not have; `fea start-run` is refused there, so this function is never reached with a job | RISK: LOW | VERIFY: on Windows `fea start-run <project> <run> --json` answers status error with the line "no background job on this system" and starts nothing
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    env["TZ"] = "UTC"
+    try:
+        from solving import lifeline
+        done = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="],
+                              capture_output=True, text=True, timeout=lifeline.PS_TIMEOUT_S, env=env)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0 or not done.stdout.strip():
+        return None
+    members = []
+    for line in done.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        if int(parts[1]) == group and not parts[2].startswith("Z"):
+            members.append(int(parts[0]))
+    return members
+
+
+def job_alive(record: dict) -> str:
+    """"alive" | "gone" | "unreadable" for the job of a record. A started job is alive while ANY
+    process of its group lives (MEND C-4), not only its leader; a job that is still being started
+    is alive while the start-run process that wrote the record lives."""
+    from solving import lifeline
+    pid, identity = record["pid"], record.get("identity")
+    if record["phase"] == PHASE_STARTING:
+        state, now = lifeline.read_identity(pid)
+        if state == "gone":
+            return "gone"
+        if state != "alive":
+            return "unreadable"
+        return "alive" if not isinstance(identity, str) or now == identity else "gone"
+    members = group_members(pid)
+    if members is None:
+        return "unreadable"
+    if not members:
+        return "gone"
+    if pid in members and isinstance(identity, str) and identity:
+        state, now = lifeline.read_identity(pid)
+        if state == "alive" and now != identity:
+            return "gone"                # that pid, and so that group, belongs to a newer process
+    return "alive"
+
+
+def clear_ended(run_dir) -> bool:
+    """Remove the record, result and log of an ENDED job of a run (MEND C-6 (a)). Called by a
+    door that HOLDS the run's lock and goes on to write. Nothing is removed while the job is
+    alive or cannot be checked, and nothing in the job's own process. True: files were removed."""
+    if run_lock.is_job_process():
+        return False
+    files = [run_layout.job_record_file(run_dir), run_layout.job_result_file(run_dir),
+             run_layout.job_log_file(run_dir)]
+    if not any(os.path.lexists(path) for path in files):
+        return False
+    record = read_record(run_dir)
+    if record is not None and job_alive(record) != "gone":
+        return False
+    for path in files:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    return True
+
+
+def _other_live_job(projects_dir: Path, own_run_dir: Path) -> tuple[str, str, dict] | None:
+    """(project, run, record) of a live job of ANOTHER run of the workspace, or None. A job that
+    cannot be checked counts as live (the safe side)."""
+    try:
+        projects = sorted(entry for entry in projects_dir.iterdir()
+                          if entry.is_dir() and not entry.is_symlink())
+    except OSError:
+        return None
+    for project in projects:
+        try:
+            folders = run_layout.run_folders(project)
+        except OSError:
+            continue
+        for folder in folders:
+            if folder == own_run_dir or not os.path.lexists(run_layout.job_record_file(folder)):
+                continue
+            record = read_record(folder)
+            if record is not None and job_alive(record) != "gone":
+                return project.name, run_layout.ref_of(folder), record
+    return None
+
+
+def job_command(run_words: list[str]) -> list[str]:
+    """The command of the job: cli.py of this pipeline with the words of the run (cli.job_command
+    builds them: `run <project> <run> [the run's own override words] --json`)."""
+    return [sys.executable, str(PIPELINE_ROOT / CLI_SCRIPT_NAME), *run_words]
+
+
+def start(project_dir, run_name: str, run_words: list[str]) -> dict:
+    """`fea start-run`: one body of core/job_json.py (command "start-run"). run_words: the words of
+    the job's `fea run`, from the command word on."""
+    project_dir = Path(project_dir)
+    names = {"project": project_dir.name, "run": run_name}
+
+    def body(status, message, **more):
+        return job_json.build_body(job_json.START, status, message, **names, **more)
+
+    if sys.platform == "win32" or not hasattr(os, "killpg"):
+        # WINDOWS-UNTESTED [W-GM42B-2]: a background job needs a session and a process group of its own (start_new_session, os.killpg) and the `ps` identity; none exists on win32, so start-run is refused there before anything is created | RISK: LOW | VERIFY: on Windows `fea start-run <project> <run>` prints this one line, exits 1 and leaves no `.job` folder
+        return body(job_json.ERROR, "There is no background job on this system (it needs a POSIX "
+                                    "process group). Nothing was started. Use `fea run` instead.")
+    run_dir = run_layout.run_root(project_dir, run_name)
+    try:
+        hold = run_lock.take(run_dir, run_lock.WHAT_JOB_START)
+    except run_lock.RunLocked as refused:
+        return body(job_json.LOCKED, str(refused))
+    if not hold.created:
+        return body(job_json.ERROR, f"This process already holds the lock of run '{run_name}'; a "
+                                    f"background job is started by a process that does not write "
+                                    f"into the run itself. Nothing was started.")
+    handed = False
+    try:
+        earlier = read_record(run_dir)
+        if earlier is not None and job_alive(earlier) != "gone":
+            return body(job_json.BUSY,
+                        f"The background job {earlier['job']} of this run (started "
+                        f"{earlier.get('started_at')}) is still alive or could not be checked. "
+                        f"Nothing was started. Wait for it (`fea run-status`) or end it "
+                        f"(`fea stop-run`).", job=earlier["job"], started_at=earlier.get("started_at"))
+        clear_ended(run_dir)
+        from solving import lifeline
+        job = new_job_id()
+        started_at = _now()
+        record = {"job": job, "phase": PHASE_STARTING, "pid": os.getpid(),
+                  "identity": run_lock.own_identity(), "host": socket.gethostname(),
+                  "token": hold.token, "started_at": started_at, "started_epoch": time.time(),
+                  "stopped_at": None}
+        _write_record(run_dir, record)
+        other = _other_live_job(project_dir.parent, run_dir)
+        if other is not None:
+            _remove_job_files(run_dir)
+            return body(job_json.BUSY,
+                        f"A background job of this workspace is alive or could not be checked: "
+                        f"{other[2]['job']} of run '{other[1]}' of project '{other[0]}' (started "
+                        f"{other[2].get('started_at')}). One background job runs at a time (the "
+                        f"memory budget is for one solver). Nothing was started. Wait for it "
+                        f"(`fea run-status {other[0]} {other[1]}`) or end it (`fea stop-run "
+                        f"{other[0]} {other[1]}`).")
+        command = job_command(list(run_words))
+        env = dict(os.environ)
+        env[run_lock.TOKEN_ENV] = hold.token      # the lock passes to the job by this ONE variable
+        env["FEA_NO_GUI"] = "1"                   # a job has no terminal: never a window
+        try:
+            with open(run_layout.job_result_file(run_dir), "wb") as out, \
+                    open(run_layout.job_log_file(run_dir), "wb") as err:
+                process = subprocess.Popen(command, cwd=str(PIPELINE_ROOT), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                           start_new_session=True)
+        except (OSError, ValueError) as error:
+            _remove_job_files(run_dir)
+            return body(job_json.ERROR, f"The job could not be started ({type(error).__name__}: "
+                                        f"{error}). Nothing is left of it; the lock was removed.")
+        _STARTED.append(process)
+        state, identity = lifeline.read_identity(process.pid)
+        record.update(phase=PHASE_STARTED, pid=process.pid,
+                      identity=identity if state == "alive" else None)
+        _write_record(run_dir, record)
+        run_lock.hand_over(hold, run_dir, process.pid, record["identity"])
+        handed = True
+        return body(job_json.STARTED,
+                    f"The background job {job} of run '{run_name}' was started (process "
+                    f"{process.pid}). It goes on when this terminal or the MCP server ends. Follow "
+                    f"it with `fea run-status {project_dir.name} {run_name}`; end it with `fea "
+                    f"stop-run {project_dir.name} {run_name}`. Read no result of this run before "
+                    f"run-status says that the job has ended.", job=job, started_at=started_at)
+    finally:
+        if not handed:
+            run_lock.release(hold)
+
+
+def _remove_job_files(run_dir) -> None:
+    for path in (run_layout.job_record_file(run_dir), run_layout.job_result_file(run_dir),
+                 run_layout.job_log_file(run_dir)):
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def _log_tail(project_dir: Path, run_name: str) -> list[str]:
+    run_dir = run_layout.run_root(project_dir, run_name)
+    try:
+        path = run_layout.pipeline_log_file(run_dir, run_name)
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - LOG_TAIL_BYTES))
+            text = handle.read().decode("utf-8", errors="replace")
+    except (OSError, ValueError, PipelineError):
+        return []
+    return text.splitlines()[-LOG_TAIL_LINES:]
+
+
+def _result_body(run_dir) -> dict | None:
+    """The ONE body the job's `fea run --json` wrote, or None when the result file holds none."""
+    from core import run_json
+    try:
+        data = run_layout.job_result_file(run_dir).read_bytes()
+        loaded = json.loads(data.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(loaded, dict) or type(loaded.get("exit_code")) is not int:
+        return None
+    return run_json.read_child_body(data, loaded["exit_code"])
+
+
+def _job_refusal(command: str, run_dir, job, names: dict):
+    """(record, None) or (None, body of no_job / other_job) for run-status and stop-run."""
+    record = read_record(run_dir)
+    if record is None:
+        return None, job_json.build_body(
+            command, job_json.NO_JOB,
+            f"Run '{names['run']}' has no background job: none was started, or a later command "
+            f"that wrote into the run removed the record of the ended one.", **names)
+    if job is not None and job != record["job"]:
+        return None, job_json.build_body(
+            command, job_json.OTHER_JOB,
+            f"The job of run '{names['run']}' is {record['job']}, not {job}. Nothing was changed.",
+            job=record["job"], started_at=record.get("started_at"), **names)
+    return record, None
+
+
+def status(project_dir, run_name: str, job: str | None = None) -> dict:
+    """`fea run-status`: one body of core/job_json.py (command "run-status"). Read only."""
+    project_dir = Path(project_dir)
+    names = {"project": project_dir.name, "run": run_name}
+    run_dir = run_layout.run_root(project_dir, run_name)
+    record, refusal = _job_refusal(job_json.STATUS, run_dir, job, names)
+    if refusal is not None:
+        return refusal
+    facts = {"job": record["job"], "started_at": record.get("started_at"), **names}
+
+    def body(word, message, **more):
+        return job_json.build_body(job_json.STATUS, word, message, **facts, **more)
+
+    if record.get("stopped_at"):
+        return body(job_json.STOPPED,
+                    f"The background job {record['job']} was ended by `fea stop-run` at "
+                    f"{record['stopped_at']} before its run completed. The results of this run are "
+                    f"incomplete or of an earlier solve; the marker of a run not completed stands.")
+    if job_alive(record) != "gone":
+        seconds = None
+        if isinstance(record.get("started_epoch"), (int, float)):
+            seconds = max(0, int(time.time() - record["started_epoch"]))
+        return body(job_json.RUNNING,
+                    RUNNING_MESSAGE.format(job=record["job"], run=run_name,
+                                           at=record.get("started_at"), seconds=seconds),
+                    seconds=seconds, log_tail=_log_tail(project_dir, run_name))
+    result = _result_body(run_dir)
+    if result is None:
+        return body(job_json.LOST,
+                    f"No process of the background job {record['job']} is left and it left no "
+                    f"answer: it was ended from outside, or the machine was restarted. The results "
+                    f"of this run are incomplete or of an earlier solve. What the job wrote on "
+                    f"standard error: {run_layout.job_log_file(run_dir)}")
+    word = result["status"]
+    if word in (job_json.OK, job_json.UNTRUSTED, job_json.RESOURCE_STOP, job_json.ERROR):
+        return body(word, f"The background job {record['job']} has ended; its run answered "
+                          f"{word!r}" + (f": {result['message']}" if result.get("message") else "."),
+                    result=result)
+    return body(job_json.ERROR,
+                f"The background job {record['job']} has ended; its run answered {word!r} (exit "
+                f"code {result['exit_code']}): {result.get('message') or ''}", result=result)
+
+
+def stop(project_dir, run_name: str, job: str | None = None) -> dict:
+    """`fea stop-run`: one body of core/job_json.py (command "stop-run")."""
+    project_dir = Path(project_dir)
+    names = {"project": project_dir.name, "run": run_name}
+    run_dir = run_layout.run_root(project_dir, run_name)
+    record, refusal = _job_refusal(job_json.STOP, run_dir, job, names)
+    if refusal is not None:
+        return refusal
+    facts = {"job": record["job"], "started_at": record.get("started_at"), **names}
+
+    def body(word, message):
+        return job_json.build_body(job_json.STOP, word, message, **facts)
+
+    if not hasattr(os, "killpg"):
+        return body(job_json.ERROR, "There is no background job on this system. Nothing was changed.")
+    if record["phase"] != PHASE_STARTED:
+        return body(job_json.ERROR, f"The job {record['job']} is still being started by process "
+                                    f"{record['pid']}. Nothing was changed. Ask again in a moment.")
+    alive = job_alive(record)
+    if alive == "gone":
+        return body(job_json.NOT_RUNNING,
+                    f"The background job {record['job']} had ended already. Nothing was changed. "
+                    f"Its answer: `fea run-status {project_dir.name} {run_name}`.")
+    if alive == "unreadable":
+        return body(job_json.ERROR,
+                    f"The processes of the job {record['job']} could not be read (the system's "
+                    f"process listing failed). No signal was sent. Give the command again.")
+    # The identity was checked by job_alive: the group still belongs to the job of the record.
+    group = record["pid"]
+    # WINDOWS-UNTESTED [W-GM42B-3]: SIGTERM and SIGKILL go to the job's process group with os.killpg, POSIX only; not reached on win32 (no job is started there) | RISK: LOW | VERIFY: none on Windows while start-run is refused there
+    _signal_group(group, signal.SIGTERM)
+    left = _wait_gone(group, TERM_WAIT_S)
+    if left:
+        _signal_group(group, signal.SIGKILL)
+        left = _wait_gone(group, GONE_WAIT_S)
+    if left is None or left:
+        return body(job_json.ERROR,
+                    f"The job {record['job']} was signalled and its processes could not be seen "
+                    f"to end within {TERM_WAIT_S + GONE_WAIT_S:g} s (left: {left}). The lock and "
+                    f"the record were left as they are. Give the command again.")
+    stopped_at = _now()
+    record["stopped_at"] = stopped_at
+    _write_record(run_dir, record)
+    marker = run_layout.solve_failed_file(run_layout.results_dir(run_dir))
+    marked = ""
+    try:
+        run_layout.ensure_parent(marker).write_text(
+            STOP_MARKER_LINE.format(at=stopped_at, job=record["job"]) + "\n", encoding="utf-8")
+    except OSError as error:
+        marked = f" The marker of a run not completed could NOT be written ({error})."
+    if isinstance(record.get("token"), str):
+        run_lock.remove_by_token(run_dir, record["token"])
+    return body(job_json.STOPPED,
+                f"The background job {record['job']} of run '{run_name}' was ended; no process of "
+                f"it is left and the run's lock was removed. The results of this run are incomplete "
+                f"or of an earlier solve: the marker of a run not completed was written, so no "
+                f"report is made from them. Start the run again to get results." + marked)
+
+
+def _signal_group(group: int, number: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(group, number)
+
+
+def _wait_gone(group: int, seconds: float) -> list[int] | None:
+    """The live processes of the group that are left after at most `seconds` ([] = none; None =
+    the listing could not be read at the last look)."""
+    deadline = time.monotonic() + seconds
+    while True:
+        left = group_members(group)
+        if left == [] or time.monotonic() >= deadline:
+            return left
+        time.sleep(POLL_S)

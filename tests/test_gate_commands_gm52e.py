@@ -44,7 +44,7 @@ W = "frobnicate"    # the invented command word of the F and G rows
 # Table W: the 26 texts cli.main compares `command` with (3 spellings of `help`, 4 words above the
 # tuple, the 19 words of the tuple in the order of the source).
 HELP_SPELLINGS = ("-h", "--help", "help")
-ABOVE_THE_TUPLE = ("new", "list", "status", "materials")
+ABOVE_THE_TUPLE = ("new", "list", "status", "materials", "start-run", "run-status", "stop-run")   # the last three: GM.4.2.b
 TUPLE_WORDS = ("run", "view", "tag", "untag", "setup", "converge", "check", "mesh", "reaction",
                "presolve-check", "summary", "open-report", "copy-run", "edit-run", "delete-run",
                "delete-study", "delete-project", "rename-run", "rename-project")
@@ -64,7 +64,7 @@ NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup
 # Table T: where each item stands. 11 words under a tool; 15 items in the section; four routes
 # (`mesh` and `view` carry a tool since GM.3.2.b).
 TOOL_WORDS = ("list", "summary", "tag", "reaction", "presolve-check", "status", "materials", "new", "setup",
-              "mesh", "view")
+              "mesh", "view", "start-run", "run-status", "stop-run")
 SECTION_ITEMS = ("run", "untag", "converge", "check", "open-report",
                  "copy-run", "edit-run", "delete-run", "delete-study", "delete-project", "rename-run",
                  "rename-project", "help", "python -m mcp_server", "(no word)")
@@ -215,7 +215,7 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_e1(self):
         """On the tree the reader gives exactly the 26 texts of Table W."""
-        self.assertEqual(len(set(TABLE_W)), 26)
+        self.assertEqual(len(set(TABLE_W)), 29)
         words = self.words(ROOT)
         self.assertEqual(words, sorted(TABLE_W))
         records = surface.command_compares(ROOT)
@@ -233,7 +233,7 @@ class OnTheTree(_Rows):
         from tests import test_operator_manual_g312a as manual_guard
         items = {SPELLINGS.get(word, word) for word in self.words(ROOT)}
         self.assertEqual(items, manual_guard.dispatched_words())
-        self.assertEqual(len(items), 24)
+        self.assertEqual(len(items), 27)
 
     def test_e3(self):
         """The gate on the tree is green: no problem; the section stands at the top level and holds
@@ -250,7 +250,7 @@ class OnTheTree(_Rows):
         self.assertEqual({word: sorted(routes) for word, routes in section["excluded_routes"].items()}, SECTION_ROUTES)
         items = {SPELLINGS.get(word, word) for word in words}
         commands = document["runner"]["commands"]
-        self.assertEqual(len(set(TOOL_WORDS)), 11)
+        self.assertEqual(len(set(TOOL_WORDS)), 14)
         self.assertEqual(sorted(name for name, entry in commands.items() if type(entry["tool"]) is str and name in items),
                          sorted(TOOL_WORDS))
         self.assertEqual(sorted(TOOL_WORDS + tuple(item for item in SECTION_ITEMS if item not in EXEMPT)), sorted(items))
@@ -272,9 +272,9 @@ class OnTheTree(_Rows):
         table = coverage.load(built)
         self.assertEqual(table, coverage.load(bare))
         self.assertEqual(table, coverage.load())
-        self.assertEqual(len(table), 13)
+        self.assertEqual(len(table), 16)
         tools = [entry["tool"] for entry in table.values()]
-        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (12, 1))
+        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (15, 1))
 
     def test_n5(self):
         """SECTIONS is the tuple of the five names; the note of coverage.json names each of them and
@@ -309,7 +309,7 @@ class PlaceAndForm(_Rows):
             f"problems = surface.check_commands(words, document, {EXEMPT!r}, {NEVER_WORDS!r}, {NEVER_ROUTES!r},\n"
             f"                                  {SPELLINGS!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = (len(words) != 26 or problems or 'cli.py' not in files\n"
+            "wrong = (len(words) != 29 or problems or 'cli.py' not in files\n"
             "         or 'mcp_server/surface.py' not in files)\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )

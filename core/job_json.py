@@ -1,0 +1,101 @@
+"""The ONE JSON body of `fea start-run`, `fea run-status` and `fea stop-run` (GM.4.2.b).
+
+build_body() builds every body of the three commands and its docstring is the schema.
+core/run_job.py (the commands) and cli.py (its own refusals) build every body with it. Nothing in
+this module prints, reads a file or imports another pipeline module: a body holds only what its
+caller established and handed in.
+"""
+
+import json
+
+START = "start-run"
+STATUS = "run-status"
+STOP = "stop-run"
+
+STARTED = "started"
+LOCKED = "locked"
+BUSY = "busy"
+RUNNING = "running"
+OK = "ok"
+UNTRUSTED = "untrusted"
+RESOURCE_STOP = "resource_stop"
+ERROR = "error"
+LOST = "lost"
+STOPPED = "stopped"
+NOT_RUNNING = "not_running"
+NO_JOB = "no_job"
+OTHER_JOB = "other_job"
+UNKNOWN_PROJECT = "unknown_project"
+UNKNOWN_RUN = "unknown_run"
+USAGE_ERROR = "usage_error"
+
+START_EXIT_CODES = {STARTED: 0, LOCKED: 1, BUSY: 1, ERROR: 1, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1,
+                    USAGE_ERROR: 2}
+"""`fea start-run`: 0 only when the job was started."""
+
+STATUS_EXIT_CODES = {RUNNING: 4, OK: 0, UNTRUSTED: 2, RESOURCE_STOP: 3, ERROR: 1, LOST: 1, STOPPED: 1,
+                     NO_JOB: 1, OTHER_JOB: 1, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, USAGE_ERROR: 2}
+"""`fea run-status`: 0 ONLY when the job has ended and its result is trusted. `running` has the
+exit code 4, which no other status of the command uses (MEND C-5): a script that goes on after
+exit 0 never reads the files of an EARLIER solve as this job's."""
+
+STOP_EXIT_CODES = {STOPPED: 0, NOT_RUNNING: 1, NO_JOB: 1, OTHER_JOB: 1, ERROR: 1, UNKNOWN_PROJECT: 1,
+                   UNKNOWN_RUN: 1, USAGE_ERROR: 2}
+"""`fea stop-run`: 0 only when this call ended a job that was running."""
+
+CODES_OF = {START: START_EXIT_CODES, STATUS: STATUS_EXIT_CODES, STOP: STOP_EXIT_CODES}
+"""Command word -> its table of status words and exit codes."""
+
+KEYS = ("command", "status", "exit_code", "project", "run", "job", "started_at", "seconds",
+        "log_tail", "result", "message")
+
+
+def build_body(command: str, status: str, message: str, *, project: str | None = None,
+               run: str | None = None, job: str | None = None, started_at: str | None = None,
+               seconds: float | None = None, log_tail: list | None = None,
+               result: dict | None = None) -> dict:
+    """One body of a job command: the same eleven keys for the three commands, in every status.
+
+        command     "start-run" | "run-status" | "stop-run"
+        status      start-run:   "started" (0: the job runs in the background; `job` is its id),
+                                 "locked" (1: another live process writes into the run, or its
+                                 lock could not be checked; nothing changed), "busy" (1: a
+                                 background job of this workspace is alive; one at a time),
+                                 "error" (1: the job could not be started; nothing is left)
+                    run-status:  "running" (4: not finished; read NO result of this run yet),
+                                 then the word and the code of the run's own answer: "ok" (0),
+                                 "untrusted" (2), "resource_stop" (3), "error" (1: also every
+                                 other word the run answered, which `result.status` names);
+                                 "lost" (1: no process of the job is left and it left no
+                                 answer), "stopped" (1: ended by stop-run)
+                    stop-run:    "stopped" (0: the job was ended by this call), "not_running"
+                                 (1: the job had ended already; nothing was changed), "error"
+                                 (1: the job could not be ended, or could not be checked)
+                    run-status and stop-run: "no_job" (1: the run has no job record),
+                                 "other_job" (1: the --job given is not this run's job)
+                    all three:   "unknown_project" (1), "unknown_run" (1), "usage_error" (2)
+        exit_code   the process exit code: the code of that status of that command
+        project     the project name, null when none was established
+        run         the run name, null when none was established
+        job         the id of the run's job, null when the run has none (or none was read)
+        started_at  local time "YYYY-MM-DD HH:MM:SS" of the job's start, null without a job
+        seconds     run-status "running" only: whole seconds since the start; else null
+        log_tail    run-status "running" only: the last lines of the run's pipeline log (a list
+                    of texts, [] when the log is not there yet); else null
+        result      run-status only, when the job has ended and left an answer: the body of the
+                    job's `fea run --json`, whole and unchanged; else null
+        message     one text for a person: what happened and what to do now
+    """
+    codes = CODES_OF[command]
+    if status not in codes:
+        raise ValueError(f"{status!r} is no status word of {command}")
+    body = {"command": command, "status": status, "exit_code": codes[status], "project": project,
+            "run": run, "job": job, "started_at": started_at, "seconds": seconds,
+            "log_tail": log_tail, "result": result, "message": str(message)}
+    assert tuple(body) == KEYS
+    return body
+
+
+def dumps(body: dict) -> str:
+    """The text form of a body: ONE line of ASCII JSON and a line break."""
+    return json.dumps(body, ensure_ascii=True, allow_nan=False) + "\n"

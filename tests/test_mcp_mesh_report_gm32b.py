@@ -49,7 +49,8 @@ ENVELOPE_KEYS = ["ok", "exit_code", "status", "summary", "data", "paths", "stdou
 VIEW_KEYS = ["command", "status", "exit_code", "project", "run", "report_path", "report_data_path",
              "images", "fields", "increment", "message"]
 TWELVE = ["list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
-          "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report"]
+          "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
+          "start_run", "run_status", "stop_run"]     # the last three since GM.4.2.b (tests/test_mcp_job_tools_gm42b.py)
 STOP_TEXT = "RESOURCE STOP: the mesh would have 13200000 nodes, above the node ceiling."
 
 

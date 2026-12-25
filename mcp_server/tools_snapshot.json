@@ -271,6 +271,72 @@
     ],
     "additionalProperties": false
    }
+  },
+  {
+   "name": "start_run",
+   "description": "WRITES. Start the solve of an existing, meshed run as a BACKGROUND JOB and return at once (command `fea start-run <project> <run> --json`). The job is `fea run <project> <run> --json`, the same code, checks, time limit and memory guard as a run at the terminal, in a process of its own. It is DETACHED: it goes on when this server ends or is restarted, and it is followed with run_status and ended with stop_run. Arguments: project, run (both exact names). This tool does NOT wait for the solve. With status 'ok' (data.status 'started', exit_code 0) data.job is the id of the job and data.started_at its start time: 'ok' says only that the job was started, NOT that the run succeeded. Call run_status until it no longer says 'running', and read no result of this run before that: the result files on disk are incomplete or of an earlier solve meanwhile. ONE background job per workspace at a time (the memory budget is for one solver). What it writes: the run's lock and the job's record, result file and log in the run's job folder (.job); the job then writes everything a run writes, and REMOVES the result and report files of the run's earlier solve at its start. Under status 'error', data.status says why, all exit code 1 but the last: 'locked' (another live process writes into this run, a job of this run included, or its lock could not be checked; nothing was changed; data.message names the holder), 'busy' (a background job of this workspace is alive; data.message names its project, run and id: wait for it or stop it), 'error' (the job could not be started; nothing is left of it), 'unknown_project', 'unknown_run', 'usage_error' (2). This tool has NO override of a resource stop: a run that a resource limit refuses ends with run_status 'resource_stop'. Other tool calls can be made while the job runs; a call that writes into the SAME run (mesh_run, render_report) is then answered 'locked'. A heavy call beside the job (a mesh build of another run) shares the machine's memory with the solver: the server does not refuse it. Time limit of this call: 120 s, PROVISIONAL (it is the start alone; the job has the run's own limits). A run is named by its exact name; the form \"<run>/<study child>\" passes the name check when that study child exists under the run. The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, next. status is 'ok' (the command delivered: data holds its JSON body), 'error' or 'refused'; no resource limit is judged by this tool itself (the run inside the job judges them, and run_status gives its answer). 'error': the command did not deliver. exit_code is the return code of its process when one was read (read data.status, summary and stdout_tail for the reason); it is null when the process could not be started, ran into its time limit or the wait for it failed. An answer that holds a value that is not finite (NaN, Infinity) is not passed on: 'error' with data {} and the process's exit_code. 'refused': no process was started. With data {} the request is at fault and summary names what to correct; when data.reason is set the server's own set-up is at fault and the client has nothing to correct. An argument name that is not listed is refused, never ignored, and each value must have its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "project",
+     "run"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "run_status",
+   "description": "Read the state of the background job of a run (command `fea run-status <project> <run> [--job ID] --json`). It starts nothing and writes nothing. Arguments: project, run (both exact names), job (optional: the id start_run gave; when given and the run's job is another one, data.status is 'other_job'). WHILE THE JOB RUNS the answer is status 'ok' with exit_code 4 and data.status 'running': 'ok' then means only that the question was answered. The run is NOT finished: call again later, and read no result of this run meanwhile. data.seconds is the time since the start, data.started_at the start time, data.log_tail the last lines of the run's pipeline log ([] before the log exists). 'running' holds while ANY process of the job lives. WHEN THE JOB HAS ENDED the answer is the run's own: status 'ok' with exit_code 0 and data.status 'ok' (the run finished and its result is trusted: exit_code 0 is given for nothing else), status 'untrusted' (exit_code 2), status 'resource_stop' (exit_code 3), or status 'error' with data.status 'error' (exit_code 1: the run failed, or answered another word, which data.result.status names). data.result is then the whole answer of the job's `fea run --json` (status, message, run_folder, summary_path, untrusted_reasons, stop_reason). Other data.status words, all status 'error', exit code 1: 'lost' (no process of the job is left and it left no answer: it was ended from outside or the machine was restarted; the results are incomplete or of an earlier solve), 'stopped' (the job was ended by stop_run), 'no_job' (the run has no job: none was started, or a later command that wrote into the run, such as mesh_run or a run at the terminal, removed the record of the ended job), 'other_job', 'unknown_project', 'unknown_run'; 'usage_error' (2). Time limit: 120 s, PROVISIONAL. A run is named by its exact name; the form \"<run>/<study child>\" passes the name check when that study child exists under the run. The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, next. status is 'ok' (the command delivered: data holds its JSON body), 'untrusted' (the job's run finished and its result is NOT trusted, exit_code 2), 'resource_stop' (a resource limit stopped the job's run, exit_code 3), 'error' or 'refused'. 'error': the command did not deliver. exit_code is the return code of its process when one was read (read data.status, summary and stdout_tail for the reason); it is null when the process could not be started, ran into its time limit or the wait for it failed. An answer that holds a value that is not finite (NaN, Infinity) is not passed on: 'error' with data {} and the process's exit_code. 'refused': no process was started. With data {} the request is at fault and summary names what to correct; when data.reason is set the server's own set-up is at fault and the client has nothing to correct. Read-only: the tool changes no file in the workspace folder. An argument name that is not listed is refused, never ignored, and each value must have its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "job": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "project",
+     "run"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "stop_run",
+   "description": "WRITES. End the background job of a run (command `fea stop-run <project> <run> [--job ID] --json`). Arguments: project, run (both exact names), job (optional: the id start_run gave; when given and the run's job is another one, nothing is ended and data.status is 'other_job'). The job's whole process group is ended, the solver included: a request to end first, a forced end 5 s later (PROVISIONAL), and the call returns when no process of the job is left. With status 'ok' (data.status 'stopped', exit_code 0) the job was ended by this call. What it writes: the stop into the job's record, and the run's marker of a run not completed; it removes the run's lock. The results of a stopped run are incomplete or of an earlier solve: no report is made from them (render_report answers 'solve_failed'), and run_status then says 'stopped'. Start the run again to get results. It removes no result file. Under status 'error', data.status says why, exit code 1: 'not_running' (the job had ended already; nothing was changed: read run_status), 'no_job', 'other_job', 'error' (the job could not be ended or its processes could not be read; lock and record are left as they are: call again), 'unknown_project', 'unknown_run'; 'usage_error' (2). Time limit: 120 s, PROVISIONAL. A run is named by its exact name; the form \"<run>/<study child>\" passes the name check when that study child exists under the run. The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, next. status is 'ok' (the command delivered: data holds its JSON body), 'error' or 'refused'; no resource limit is judged by this tool itself (the run inside the job judges them, and run_status gives its answer). 'error': the command did not deliver. exit_code is the return code of its process when one was read (read data.status, summary and stdout_tail for the reason); it is null when the process could not be started, ran into its time limit or the wait for it failed. An answer that holds a value that is not finite (NaN, Infinity) is not passed on: 'error' with data {} and the process's exit_code. 'refused': no process was started. With data {} the request is at fault and summary names what to correct; when data.reason is set the server's own set-up is at fault and the client has nothing to correct. An argument name that is not listed is refused, never ignored, and each value must have its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "job": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "project",
+     "run"
+    ],
+    "additionalProperties": false
+   }
   }
  ]
 }

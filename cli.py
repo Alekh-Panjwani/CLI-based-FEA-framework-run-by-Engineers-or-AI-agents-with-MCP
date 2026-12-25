@@ -13,6 +13,9 @@ menu prints as it goes, so the two are always learnable from each other:
     fea status <project> --json
     fea materials --json
     fea run <project> [run] [--json]
+    fea start-run <project> <run> [--accept-resource-risk REASON] [--json]
+    fea run-status <project> <run> [--job ID] [--json]
+    fea stop-run <project> <run> [--job ID] [--json]
     fea view <project> [run]
     fea tag <project>
     fea check <project> [run] [--json]
@@ -426,6 +429,94 @@ def view_json_command(words: list[str]) -> int:
         return body["exit_code"]
     command = [sys.executable, str(PROJECT_ROOT / VIEW_SCRIPT), project_path(project), *words[1:], "--json"]
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
+
+
+JOB_COMMANDS = ("start-run", "run-status", "stop-run")
+JOB_USAGE = {
+    "start-run": "Usage:  fea start-run <project> <run> [--accept-resource-risk REASON] [--json]",
+    "run-status": "Usage:  fea run-status <project> <run> [--job ID] [--json]",
+    "stop-run": "Usage:  fea stop-run <project> <run> [--job ID] [--json]",
+}
+
+
+def job_command(door: str, words: list[str]) -> int:
+    """`fea start-run`, `fea run-status` and `fea stop-run` (GM.4.2.b; core/run_job.py): a run as a
+    background job. door = the command word; words = what stands after it. Returns the exit code, which is
+    the body's (core/job_json.py: the three tables of status words and codes).
+
+    Project and run are BOTH needed and nothing is guessed. The project word is matched as
+    everywhere (name, unique prefix, unique substring); the run by its exact name. `--job ID`
+    (run-status, stop-run): the call is answered only when ID is the run's current job, else
+    other_job. `--accept-resource-risk REASON` (start-run only, may be repeated) is handed to the
+    job's `fea run` as it stands. With the exact word --json (anywhere) ONE JSON object is written
+    on stdout on every path and nothing else; without it the same facts are printed as text.
+    start-run returns at once: the job is a process of its own that goes on when this terminal
+    ends. run-status starts nothing and writes nothing."""
+    from core import job_json, run_job
+    as_json = "--json" in words
+    words = [word for word in words if word != "--json"]
+    positional, accept, job, fault = [], [], None, None
+    at = 0
+    while at < len(words) and fault is None:
+        word, value = words[at], None
+        name, joined, text = word.partition("=")
+        if name == "--job" and door != "start-run":
+            value = text if joined else (words[at + 1] if at + 1 < len(words) else None)
+            if value is None or run_job.JOB_ID.fullmatch(value) is None:
+                fault = f"--job needs a job id as start-run gave it (job-YYYYMMDD-HHMMSS-xxxxxx), got {value!r}."
+            job = value
+        elif name == "--accept-resource-risk" and door == "start-run":
+            value = text if joined else (words[at + 1] if at + 1 < len(words) else None)
+            if not value or value.startswith("-"):
+                fault = "--accept-resource-risk needs the reason word of the stop to accept."
+            accept.append(value)
+        elif word.startswith("-"):
+            fault = f"fea {door} does not take the option {word!r}."
+        else:
+            positional.append(word)
+        at += 1 if (value is None or joined) else 2
+    if fault is None and len(positional) != 2:
+        fault = f"fea {door} needs exactly <project> and <run>."
+
+    def answer(body: dict) -> int:
+        if as_json:
+            _write_stdout(job_json.dumps(body).encode("ascii"))
+            return body["exit_code"]
+        print(f"\n  {door}: {body['status']}" + (f"   ({body['job']})" if body["job"] else ""))
+        print(f"  {body['message']}")
+        if body["status"] == job_json.USAGE_ERROR:
+            print(JOB_USAGE[door])
+        for line in body["log_tail"] or []:
+            print(f"      {line}")
+        print()
+        return body["exit_code"]
+
+    if fault is not None:
+        return answer(job_json.build_body(door, job_json.USAGE_ERROR, fault))
+    try:
+        project = resolve_project(positional[0])
+    except SystemExit as exc:
+        return answer(job_json.build_body(door, job_json.UNKNOWN_PROJECT, str(exc.code)))
+    project_dir, run = PROJECTS_DIR / project, positional[1]
+    try:
+        run_layout.require_existing_run(project_dir, run)
+    except PipelineError as exc:
+        return answer(job_json.build_body(door, job_json.UNKNOWN_RUN, str(exc), project=project))
+    try:
+        if door == "start-run":
+            # The job is `fea run <project> <run> --json`, with the override words handed on.
+            run_words = ["run", project, run]
+            for reason in accept:
+                run_words += ["--accept-resource-risk", reason]
+            body = run_job.start(project_dir, run, [*run_words, "--json"])
+        elif door == "run-status":
+            body = run_job.status(project_dir, run, job)
+        else:
+            body = run_job.stop(project_dir, run, job)
+    except Exception as exc:  # noqa: BLE001 - ONE body on every path; the fault is named, never guessed away
+        text = str(exc) if isinstance(exc, PipelineError) else f"UNEXPECTED ERROR: {type(exc).__name__}: {exc}"
+        body = job_json.build_body(door, job_json.ERROR, text, project=project, run=run)
+    return answer(body)
 
 
 def execute_module(module: str, arguments: list[str]) -> int:
@@ -4494,6 +4585,19 @@ fea - FEA pipeline
   fea run <project> [run]      solve and validate (the run must already have a
                                built mesh - use "fea mesh" below or the interactive
                                menu's own "Mesh (Create/Edit)" entry to build one)
+  fea start-run <project> <run> [--accept-resource-risk REASON] [--json]
+                               start that run as a BACKGROUND job and return at once;
+                               the job goes on when the terminal ends. One background
+                               job per workspace. Exit 0 = started, 1 = locked / busy /
+                               unknown project or run / error, 2 = usage
+  fea run-status <project> <run> [--job ID] [--json]
+                               the state of that job; starts and writes nothing.
+                               Exit 4 = still running (read no result yet); when it
+                               has ended the run's own code: 0 = ok, 2 = untrusted,
+                               3 = resource stop, 1 = error / lost / stopped / no job
+  fea stop-run <project> <run> [--job ID] [--json]
+                               end that job and every process of it. Exit 0 = stopped,
+                               1 = not running / no job / other job / error, 2 = usage
   fea view <project> [run]     view geometry, mesh or results
                                (fea view <project> <run> --tags shows that run's tags)
   fea view <project> <run> --report --json [--fields F] [--increment N] [--scale S] [--no-undeformed]
@@ -4728,6 +4832,12 @@ def main(argv: list[str]) -> int:
         body, code = materials_json(rest)
         _emit_json(body)
         return code
+
+    if command in ("start-run", "run-status", "stop-run"):
+        # `fea start-run | run-status | stop-run <project> <run>` (GM.4.2.b): a run as a background
+        # job. Answered here, above the lines that print "Which project?": with --json ONE JSON
+        # object on every path.
+        return job_command(command, rest)
 
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",

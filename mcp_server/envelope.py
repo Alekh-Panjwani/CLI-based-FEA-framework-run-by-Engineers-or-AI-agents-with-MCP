@@ -48,13 +48,17 @@ def build(status, exit_code, summary, data=None, paths=None, stdout_tail="", nex
         exit_code    the return code of the child process (a negative number = ended by a signal),
                      or null when no process ended with one (refused, launch failure, timeout)
         status       "ok" | "error" | "untrusted" | "resource_stop" | "refused"
-                     ok             the command delivered (read the banners in data all the same)
+                     ok             the command delivered (read the banners in data all the same;
+                                    `run-status` delivers with exit_code 4 and data.status
+                                    "running" while the job is not finished)
                      error          anything that is not one of the other four: the command's own
                                     error words, no JSON body, another command's body, an unknown
                                     word, a mismatch of body and return code, a signal, a timeout,
                                     a launch failure, a wait that failed after the start
-                     untrusted      `run` only: the run finished, its result is not trusted
-                     resource_stop  `run` and `mesh`: a resource limit stopped the command
+                     untrusted      `run` and `run-status` (the job's run): the run finished,
+                                    its result is not trusted
+                     resource_stop  `run`, `mesh`, `setup` and `run-status` (the job's run): a
+                                    resource limit stopped the command
                      refused        the request was refused before the launch; NO process was started
                                     (a fault of the request, or a fault of the server's set-up)
         summary      one line of text for a person

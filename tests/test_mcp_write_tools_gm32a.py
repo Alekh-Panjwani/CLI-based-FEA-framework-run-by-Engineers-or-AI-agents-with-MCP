@@ -418,11 +418,13 @@ class T7ToolTable(_Case):
         table = tools.tool_table()
         self.assertEqual(list(table), ["list_projects", "list_geometry", "find_entity", "presolve_check",
                                        "run_summary", "reaction", "project_status", "list_materials",
-                                       "new_project", "setup_run", "mesh_run", "render_report"])
-        self.assertEqual(tools.WRITING_TOOLS, ("new_project", "setup_run", "mesh_run", "render_report"))
+                                       "new_project", "setup_run", "mesh_run", "render_report",
+                                       "start_run", "run_status", "stop_run"])
+        self.assertEqual(tools.WRITING_TOOLS, ("new_project", "setup_run", "mesh_run", "render_report",
+                                               "start_run", "stop_run"))
         commands = coverage.load()
         writing = sorted(entry["tool"] for entry in commands.values() if entry["tool"] and entry["writes"])
-        self.assertEqual(writing, ["mesh_run", "new_project", "render_report", "setup_run"])
+        self.assertEqual(writing, ["mesh_run", "new_project", "render_report", "setup_run", "start_run", "stop_run"])
         self.assertEqual((table["new_project"]["command"], table["setup_run"]["command"]), ("new", "setup"))
         read_only = "Read-only: the tool changes no file"
         for name, tool in table.items():
@@ -449,7 +451,8 @@ class T7ToolTable(_Case):
 
     def test_t7_a_writing_command_whose_tool_is_not_in_the_tuple_is_a_table_error(self):
         # ONE fault: the real table, with setup_run taken out of the tuple of writing tools.
-        with mock.patch.object(tools, "WRITING_TOOLS", ("new_project", "mesh_run", "render_report")):
+        with mock.patch.object(tools, "WRITING_TOOLS", ("new_project", "mesh_run", "render_report", "start_run",
+                                                      "stop_run")):
             with self.assertRaises(tools.ToolTableError) as caught:
                 tools.tool_table()
             self.assertIn("the tool slot 'setup_run' stands on the command 'setup', which writes", str(caught.exception))
@@ -467,12 +470,21 @@ class T7ToolTable(_Case):
 
     def test_t7_a_tool_slot_on_another_writing_command_stays_an_error(self):
         document = json.loads(coverage.default_file().read_text(encoding="utf-8"))
-        document["runner"]["commands"]["run"]["tool"] = "start_run"
+        # A tool name that stands in no tuple of writing tools, on the writing command `run`.
+        document["runner"]["commands"]["run"]["tool"] = "solve_run"
         fault = self.tmp / "coverage.json"
         fault.write_text(json.dumps(document), encoding="utf-8")
         with self.assertRaises(tools.ToolTableError) as caught:
             tools.tool_table(fault)
-        self.assertIn("the tool slot 'start_run' stands on the command 'run', which writes", str(caught.exception))
+        self.assertIn("the tool slot 'solve_run' stands on the command 'run', which writes", str(caught.exception))
+        # Since GM.4.2.b start_run IS a writing tool, on the command start-run: put on `run` too, it
+        # is one name in two slots (`fea run` itself keeps no tool: it waits for the solve).
+        document["runner"]["commands"]["run"]["tool"] = "start_run"
+        fault.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaises(tools.ToolTableError) as caught:
+            tools.tool_table(fault)
+        self.assertIn("the tool name 'start_run' stands in two slots, on the commands 'run' and 'start-run'",
+                      str(caught.exception))
 
     def test_t7_a_writing_tool_on_a_command_that_does_not_write_is_an_error(self):
         document = json.loads(coverage.default_file().read_text(encoding="utf-8"))

@@ -65,6 +65,9 @@ PARAMS = {
     "status": {"project": "mbeam"},
     "materials": {},
     "view": {"project": "mbeam", "run": "r1"},
+    "start-run": {"project": "mbeam", "run": "r1"},        # the three job commands (GM.4.2.b)
+    "run-status": {"project": "mbeam", "run": "r1"},
+    "stop-run": {"project": "mbeam", "run": "r1"},
 }
 # The two WRITING commands (GM.3.2.a), for the rows that only need a call the checks let pass (the
 # fake child reads no standard input). Kept out of PARAMS: the G rows there hold the rules of an
@@ -158,6 +161,19 @@ A_ROWS = {
     "view": ("view", {"ok": (0, "ok"), "no_results": (1, "error"), "solve_failed": (1, "error"),
                       "unknown_project": (1, "error"), "unknown_run": (1, "error"), "error": (1, "error"),
                       "usage_error": (2, "error"), "locked": (1, "error")}),
+    # GM.4.2.b: `running` is envelope ok with exit code 4; 0 is only "ended and trusted".
+    "start-run": ("start-run", {"started": (0, "ok"), "locked": (1, "error"), "busy": (1, "error"),
+                                "error": (1, "error"), "unknown_project": (1, "error"),
+                                "unknown_run": (1, "error"), "usage_error": (2, "error")}),
+    "run-status": ("run-status", {"ok": (0, "ok"), "running": (4, "ok"), "untrusted": (2, "untrusted"),
+                                  "resource_stop": (3, "resource_stop"), "error": (1, "error"),
+                                  "lost": (1, "error"), "stopped": (1, "error"), "no_job": (1, "error"),
+                                  "other_job": (1, "error"), "unknown_project": (1, "error"),
+                                  "unknown_run": (1, "error"), "usage_error": (2, "error")}),
+    "stop-run": ("stop-run", {"stopped": (0, "ok"), "not_running": (1, "error"), "no_job": (1, "error"),
+                              "other_job": (1, "error"), "error": (1, "error"),
+                              "unknown_project": (1, "error"), "unknown_run": (1, "error"),
+                              "usage_error": (2, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -233,7 +249,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 72)          # 69 before GM.4.2.a: "locked" joined run, mesh and view
+        self.assertEqual(count, 99)          # 72 before GM.4.2.b: the 27 words of the three job commands
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -250,10 +266,12 @@ class TableA(_Rows):
                                              "status": "project_status",
                                              "materials": "list_materials",
                                              "new": "new_project", "setup": "setup_run",
-                                             "mesh": "mesh_run", "view": "render_report"}.get(command), command)
+                                             "mesh": "mesh_run", "view": "render_report",
+                                             "start-run": "start_run", "run-status": "run_status",
+                                             "stop-run": "stop_run"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 13, "untrusted": 1, "resource_stop": 3, "error": 55})
+        self.assertEqual(split, {"ok": 17, "untrusted": 2, "resource_stop": 4, "error": 76})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json
@@ -593,7 +611,7 @@ class TableG(_Fake):
 
     def test_g3_every_project_word_is_refused_on_every_command_that_takes_a_project(self):
         commands = [command for command, params in PARAMS.items() if "project" in params]
-        self.assertEqual(len(commands), 9)
+        self.assertEqual(len(commands), 12)      # 9 before GM.4.2.b (the three job commands)
         for command in commands:
             for word in G3_WORDS:
                 with self.subTest(command=command, word=word):
@@ -601,7 +619,8 @@ class TableG(_Fake):
 
     def test_g4_every_run_word_is_refused_on_every_command_that_takes_a_run(self):
         commands = [command for command, params in PARAMS.items() if "run" in params]
-        self.assertEqual(commands, ["summary", "run", "mesh", "reaction", "presolve-check", "view"])
+        self.assertEqual(commands, ["summary", "run", "mesh", "reaction", "presolve-check", "view",
+                                    "start-run", "run-status", "stop-run"])
         for command in commands:
             for word in G4_WORDS:
                 with self.subTest(command=command, word=word):

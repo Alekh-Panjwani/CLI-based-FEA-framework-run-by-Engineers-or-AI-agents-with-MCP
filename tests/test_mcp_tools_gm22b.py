@@ -50,7 +50,13 @@ SIX = [tool for tool, _ in TOOL_COMMANDS]
 WRITING_COMMANDS = (("new_project", "new"), ("setup_run", "setup"), ("mesh_run", "mesh"),
                     ("render_report", "view"))     # the last two since GM.3.2.b (tests/test_mcp_mesh_report_gm32b.py)
 WRITING = [tool for tool, _ in WRITING_COMMANDS]
-LISTED = ["server_info", *SIX, *WRITING]
+# The three job tools (GM.4.2.b), last in a listing: start_run and stop_run WRITE, run_status is
+# read-only; their own rows stand in tests/test_mcp_job_tools_gm42b.py.
+JOB_COMMANDS = (("start_run", "start-run"), ("run_status", "run-status"), ("stop_run", "stop-run"))
+JOB = [tool for tool, _ in JOB_COMMANDS]
+JOB_WRITING = ["start_run", "stop_run"]
+LATER = [*WRITING, *JOB]          # every tool listed after the eight read-only ones
+LISTED = ["server_info", *SIX, *LATER]
 
 STRING = {"type": "string"}
 SCHEMAS = {
@@ -73,6 +79,27 @@ SCHEMAS = {
     "project_status": {"type": "object", "properties": {"project": STRING},
                        "required": ["project"], "additionalProperties": False},
     "list_materials": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+    # The writing tools and the job tools, as they stand after GM.4.2.b (the table held the eight
+    # read-only tools only, and test_t1 of both doors was red from the first writing tool on).
+    "new_project": {"type": "object", "properties": {"name": STRING, "step_path": STRING},
+                    "required": ["name", "step_path"], "additionalProperties": False},
+    "setup_run": {"type": "object", "properties": {"project": STRING, "run": STRING, "config": {"type": "object"}},
+                  "required": ["project", "run", "config"], "additionalProperties": False},
+    "mesh_run": {"type": "object",
+                 "properties": {"project": STRING, "run": STRING, "hex": {"type": "boolean"},
+                                "size": {"type": "number"}, "target_nodes": {"type": "integer"}},
+                 "required": ["project", "run", "hex"], "additionalProperties": False},
+    "render_report": {"type": "object",
+                      "properties": {"project": STRING, "run": STRING, "fields": STRING,
+                                     "increment": {"type": "integer"}, "scale": {"type": ["string", "number"]},
+                                     "no_undeformed": {"type": "boolean"}},
+                      "required": ["project", "run"], "additionalProperties": False},
+    "start_run": {"type": "object", "properties": {"project": STRING, "run": STRING},
+                  "required": ["project", "run"], "additionalProperties": False},
+    "run_status": {"type": "object", "properties": {"project": STRING, "run": STRING, "job": STRING},
+                   "required": ["project", "run"], "additionalProperties": False},
+    "stop_run": {"type": "object", "properties": {"project": STRING, "run": STRING, "job": STRING},
+                 "required": ["project", "run"], "additionalProperties": False},
 }
 
 
@@ -184,21 +211,24 @@ class ToolTable(_Checks):
     def test_t1_table(self):
         table = tools.tool_table()
         self.assertEqual([(name, entry["command"]) for name, entry in table.items()],
-                         [*TOOL_COMMANDS, *WRITING_COMMANDS])
-        self.assertEqual(len(table), 12)
+                         [*TOOL_COMMANDS, *WRITING_COMMANDS, *JOB_COMMANDS])
+        self.assertEqual(len(table), 15)
         commands = coverage.load()
         slots = {command: entry["tool"] for command, entry in commands.items()}
-        self.assertEqual(slots, dict({command: tool for tool, command in (*TOOL_COMMANDS, *WRITING_COMMANDS)},
+        self.assertEqual(slots, dict({command: tool for tool, command in (*TOOL_COMMANDS, *WRITING_COMMANDS,
+                                                                          *JOB_COMMANDS)},
                                      run=None))
         for tool, command in WRITING_COMMANDS:
             self.assertIs(commands[command]["writes"], True, command)
-        self.assertEqual(list(tools.WRITING_TOOLS), WRITING)
+        for tool, command in JOB_COMMANDS:
+            self.assertIs(commands[command]["writes"], tool in JOB_WRITING, command)
+        self.assertEqual(list(tools.WRITING_TOOLS), [*WRITING, *JOB_WRITING])
         for tool, command in TOOL_COMMANDS:
             self.assertIs(commands[command]["writes"], False, command)
             self.assertEqual(table[tool]["name"], tool)
             self.assertEqual(table[tool]["description"], tools.DESCRIPTIONS[tool])
             self.assertGreater(len(table[tool]["description"]), 80, tool)
-        self.assertEqual(sorted(tools.DESCRIPTIONS), sorted([*SIX, *WRITING]))
+        self.assertEqual(sorted(tools.DESCRIPTIONS), sorted([*SIX, *LATER]))
 
     def test_t2_input_schemas(self):
         table = tools.tool_table()
@@ -388,7 +418,7 @@ class ToolTable(_Checks):
             return {"status": "ok", "noisy": 7}
 
         names = [tool.name for tool in asyncio.run(server.list_tools())]
-        self.assertEqual(names, ["server_info", "noisy", *SIX, *WRITING])
+        self.assertEqual(names, ["server_info", "noisy", *SIX, *LATER])
         self.assertEqual(info_of(asyncio.run(server.call_tool("noisy", {})))["noisy"], 7)
 
     def test_t9_same_name_twice(self):

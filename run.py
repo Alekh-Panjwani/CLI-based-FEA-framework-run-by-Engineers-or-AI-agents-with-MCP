@@ -232,6 +232,23 @@ def run(
     rec.update({"project": project_dir.name, "run": run_name, "_collector": collector,
                 "_accepted": tuple(accept_resource_risk), "_run_folder": str(run_dir)})
     stop_file = run_layout.resource_stop_file(run_dir)
+    # A run started as a BACKGROUND JOB (`fea start-run`, core/run_job.py, GM.4.2.b) finds the token
+    # of the run's lock in its environment: the lock is its own already. It makes itself the holder
+    # before anything else and removes the lock when this call ends, however it ends. The token is
+    # taken out of the environment there, so no child of this process (the solver, the watcher)
+    # gets it. Every other run: None, and the ordinary lock below.
+    job_hold = run_lock.adopt_job(run_dir)
+    try:
+        return _run_checked(project_dir, run_name, run_dir, rec, collector, stop_file,
+                            export_vtu, verbose, quiet, report)
+    finally:
+        if job_hold is not None:
+            run_lock.release(job_hold)
+
+
+def _run_checked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, collector, stop_file: Path,
+                 export_vtu: bool, verbose: bool, quiet: bool, report: bool) -> int:
+    """run() from step (0) of the start on (the docstring of run() is the description)."""
     # The start step has ONE order (G-H.14.2.b1; docstring of _start_run).
     run_layout.require_current_layout(run_dir)              # (0) read only: a run that can never be
     run_layout.require_manifest(run_dir)                    #     started is refused, NOTHING changed
@@ -252,6 +269,11 @@ def _run_locked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, coll
     it around this call; the docstring of run() is the description)."""
     from postprocessing import run_summary
 
+    # The record, result and log of an ENDED background job of this run go before anything is
+    # written (MEND C-6 (a)): `fea run-status` then says no_job, never the answer of a job whose
+    # results this run replaces. Nothing is removed in the job's own process.
+    from core import run_job
+    run_job.clear_ended(run_dir)
     _clear_earlier_summary(run_dir)                         # (1) refused here, nothing of the run is changed
     _write_not_completed_marker(run_dir)                    # (2) from here no door shows results
     stop_file.unlink(missing_ok=True)                       # (3) a stale stop record must never be read
