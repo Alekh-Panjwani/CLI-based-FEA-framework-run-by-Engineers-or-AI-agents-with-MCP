@@ -219,7 +219,7 @@ class Pointers(unittest.TestCase):
                                     f"{module_name} holds no test {method}")
 
     def test_the_server_has_nineteen_tools(self):
-        self.assertEqual(len(tools.tool_table()), 18)          # with server_info: nineteen
+        self.assertEqual(len(tools.tool_table()), 20)          # with server_info: twenty-one (nineteen before GM.20.2.b1)
 
 
 class S01S02S13Names(_Door):
@@ -338,8 +338,8 @@ class S05S08S10S11NoSuchDoor(_Door):
         for name in ("rename_run", "rename_project"):
             self.assertIn(name, tools.WRITING_TOOLS)
             self.assertIn("nothing is removed", table[name]["description"].lower())
-        for name in ("delete_run", "delete_project", "delete_study", "remove_run", "rename_study", "untag",
-                     "edit_run", "delete-run"):
+        for name in ("delete_run", "delete_project", "delete_study", "remove_run", "rename_study",
+                     "delete-run"):                    # untag and edit_run are tools since GM.20.2.b1
             with self.subTest(tool=name):
                 self.refused(name, {"project": P, "run": "r1"}, "unknown tool")
         twin = self.call("project_status", {"project": P})
@@ -391,6 +391,8 @@ class S09NoWindow(_Door):
             "copy_run": {"project": P, "run": "r1", "new_run": "r9"},
             "rename_run": {"project": P, "run": "r1", "new_run": "r9"},
             "rename_project": {"project": P, "new_project": "beam9"},
+            "edit_run": {"project": P, "run": "r1", "force": {"tag": "LOAD", "value": -1.5}},      # GM.20.2.b1
+            "untag": {"project": P, "run": "r1", "tag": "FIXED_END"},
         }
 
     def test_s9_the_child_of_every_tool_has_no_gui_set_whatever_the_server_has(self):

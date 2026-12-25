@@ -1,5 +1,5 @@
 """The tools of the MCP door: one tool = one command of the runner's coverage table. Nine are
-read-only; the tools named in WRITING_TOOLS write (nine too, since GM.20.2.a), and no other tool may.
+read-only; the tools named in WRITING_TOOLS write (eleven, since GM.20.2.b1), and no other tool may.
 
 A tool call waits until its command has ended. A SOLVE is the one thing that is not waited for:
 start_run (`fea start-run`) starts the run as a background job and returns at once, run_status
@@ -31,6 +31,7 @@ the same exit code, data {} and paths {} instead; no value is rewritten (no NaN 
 Standard library only at import time (no SDK, no pipeline module); importing this module prints
 nothing.
 """
+import copy
 import json
 
 from mcp_server import coverage, envelope, runner
@@ -38,13 +39,14 @@ from mcp_server import coverage, envelope, runner
 # The fixed order of the tools in a listing (FastMCP's own tools come first, then these).
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
               "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
-              "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project")
+              "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project",
+              "edit_run", "untag")
 
 # The ONE tuple of the tools that WRITE. A command with "writes": true is offered only when its
 # tool stands here; every other tool slot on a writing command is a ToolTableError (tool_table).
 # A tool named here does not carry the read-only sentence: its own text says what it writes.
 WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report", "start_run", "stop_run",
-                 "copy_run", "rename_run", "rename_project")
+                 "copy_run", "rename_run", "rename_project", "edit_run", "untag")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -94,7 +96,8 @@ _ENVELOPE_WORDS_STATUS = (
 _ENVELOPE_STATUS = (_ENVELOPE_KEYS + _ENVELOPE_WORDS_STATUS + _ENVELOPE_REST + _READ_ONLY
                     + _ENVELOPE_TAIL)
 
-# The closing text of copy_run, rename_run and rename_project (GM.20.2.a): two words, no third.
+# The closing text of copy_run, rename_run and rename_project (GM.20.2.a) and of edit_run and
+# untag (GM.20.2.b1): two words, no third.
 _ENVELOPE_WORDS_COPY_RENAME = (
     "'error' or 'refused'; this tool never answers 'resource_stop' or 'untrusted'. ")
 _ENVELOPE_COPY_RENAME = _ENVELOPE_KEYS + _ENVELOPE_WORDS_COPY_RENAME + _ENVELOPE_REST + _ENVELOPE_TAIL
@@ -535,6 +538,69 @@ DESCRIPTIONS = {
         "a mesh build and a report only: do not rename while a convergence study or `fea check` "
         "runs on it or the user has it open in the menu, a viewer or a tagging session; ask the "
         "user first. Time limit: 120 s, PROVISIONAL." + _ENVELOPE_COPY_RENAME),
+    "edit_run": (
+        "WRITES. Change values of the set-up of an EXISTING run in place (command `fea edit-run "
+        "<project> <run> [--force=TAG=VALUE] [--axis=TAG=x|y|z] [--material NAME] [--nlgeom on|off] "
+        "[--validation-force=VALUE] --json`, the same code and refusals as at the terminal). "
+        "Arguments: project, run (both exact names) and, each optional: force (an object {\"tag\": "
+        "NAME, \"value\": NUMBER}: the new value of the force load on that tag, a finite number of "
+        "either sign, along the axis the load has), axis (an object {\"tag\": NAME, \"axis\": \"x\" | "
+        "\"y\" | \"z\"}: the axis of the force load on that tag; its value is carried over), material "
+        "(the name of a material of the library: list_materials), nlgeom ('on' or 'off': large "
+        "deflection), validation_force (a finite number: the force of the run's VALIDATION block). "
+        "ONE force and ONE axis in a call: a second tag is a second call. The edits of one call are "
+        "all written or none is. A force or axis edit is NOT carried into the VALIDATION block: "
+        "when the run has one, give validation_force in the same call, and read data.warning (a "
+        "text when the VALIDATION block no longer fits the loads, else null). NEVER ON A RUN THAT "
+        "HOLDS RESULTS: a run with any file under its results folder is not edited by this tool "
+        "(data.status 'has_results'), and the tool has no argument that overrides this. Copy the "
+        "run (copy_run) and edit the copy. What it writes: the run's run_config.py alone, replaced "
+        "in one step; the mesh, the tag manifest and the run record are not touched, and nothing "
+        "is removed. Pressure loads, offsets, gravity, constraints, tags and the symmetry plane "
+        "are not editable here: set up a new run (setup_run). With status 'ok', data.status is "
+        "'edited' (run_config.py was replaced; data.changes lists each change as 'what: old -> "
+        "new'; data.written true) or 'unchanged' (the run holds these values already, or no edit "
+        "was given: nothing was written, data.changes []); data.config_path is the file. Under "
+        "status 'error', data.status says why, exit code 1, and NOTHING was changed unless "
+        "data.written is true: 'has_results', 'locked' (another live process writes into this run "
+        "and holds its lock, a background job of it included, or the lock could not be checked; "
+        "data.message names the holder: wait until it has ended and call again), 'refused' (an "
+        "unknown run, a convergence-study child, a run that has convergence-study children, a tag "
+        "that carries no editable force load, an unknown material, a material or large-deflection "
+        "change the run's analysis does not allow, no VALIDATION force to change; data.message "
+        "says which), 'error' (run_config.py could not be written, or the command met a fault it "
+        "does not know; data.written false = the original stands), 'unknown_project'; "
+        "'usage_error' (2). A force, axis, material, nlgeom or validation_force of the wrong form "
+        "is 'refused' before any process is started. 'locked' covers a solve, a mesh build and a "
+        "report only: do not edit while a convergence study or `fea check` runs on the run or the "
+        "user has it open in the menu. After an edit the run's mesh stands as it was; solve the "
+        "run again (start_run) for results of the new values. Time limit: 120 s, PROVISIONAL."
+        + _RUN_WORD + _ENVELOPE_COPY_RENAME),
+    "untag": (
+        "WRITES. Remove ONE tag from the tag manifest of a run (command `fea untag <project> <tag> "
+        "--run <run> --json`, the same code and refusals as at the terminal). Arguments: project, "
+        "run (both exact names), tag (the tag's name: letters, digits, underscore; the command "
+        "reads it in upper case). What it writes: the run's tag manifest without that tag, and it "
+        "removes the run's tagging session file, which is rebuilt at the next tagging. The mesh, "
+        "run_config.py and the results are not touched. NOT CHECKED BY THE COMMAND: a tag that a "
+        "load or a constraint of the run's run_config.py still names is removed all the same, and "
+        "the run then fails its checks (presolve_check) until the set-up no longer names it: read "
+        "the run's set-up before removing a tag. A removed tag is not brought back by this tool. "
+        "With status 'ok' (data.status 'removed', exit_code 0) data.removed holds the name removed "
+        "and data.tags the names that remain. Under status 'error', data.status says why, exit "
+        "code 1, and NOTHING was changed (data.manifest_changed false): 'unknown_tag' (no tag of "
+        "that name; data.tags lists the ones present), 'has_results' (the run was solved: its "
+        "tags are never changed; copy the run with copy_run, or set up a new one), 'locked' "
+        "(another live process writes into this run and holds its lock, a background job of it "
+        "included, or the lock could not be checked; data.message names the holder: wait until it "
+        "has ended and call again), 'refused' (an unknown run, a run without a tag manifest, an "
+        "old folder layout, the removal of the LAST tag, or a fault the command does not know; "
+        "data.message says which; only if data.manifest_changed is true under this word was the "
+        "manifest left changed: then tell the user to check it by hand), 'unknown_project', "
+        "'usage_error' (1). The word 'listed' (no tag named) is the terminal's and is never "
+        "answered here: tag is required. 'locked' covers a solve, a mesh build and a report only: "
+        "do not remove a tag while the user has the run open in a tagging session. Time limit: "
+        "120 s, PROVISIONAL." + _ENVELOPE_COPY_RENAME),
 }
 
 # Parameter type of the coverage table -> its JSON schema.
@@ -554,6 +620,14 @@ _SCHEMA_OF = {
     "field_list": {"type": "string"},
     "report_scale": {"type": ["string", "number"]},
     "job_id": {"type": "string"},
+    # The four types of edit_run (GM.20.2.b1). The two objects take exactly their two keys.
+    "number": {"type": "number"},
+    "tag_number": {"type": "object", "properties": {"tag": {"type": "string"}, "value": {"type": "number"}},
+                   "required": ["tag", "value"], "additionalProperties": False},
+    "tag_axis": {"type": "object",
+                 "properties": {"tag": {"type": "string"}, "axis": {"type": "string", "enum": ["x", "y", "z"]}},
+                 "required": ["tag", "axis"], "additionalProperties": False},
+    "material_name": {"type": "string"},
 }
 
 
@@ -572,7 +646,7 @@ def input_schema(entry: dict) -> dict:
         if spec["type"] == "choice":
             properties[name] = {"type": "string", "enum": list(spec["choices"])}
         else:
-            properties[name] = dict(_SCHEMA_OF[spec["type"]])
+            properties[name] = copy.deepcopy(_SCHEMA_OF[spec["type"]])     # never the table's own objects
             if "items" in properties[name]:
                 properties[name]["items"] = dict(properties[name]["items"])
     return {

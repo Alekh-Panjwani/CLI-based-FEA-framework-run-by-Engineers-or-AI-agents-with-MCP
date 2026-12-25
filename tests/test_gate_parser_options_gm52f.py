@@ -105,7 +105,7 @@ ONE_REASON = ("fixtures/make_le10_plate.py", "fixtures/make_symmetric_plate.py",
               "tools/make_plastic_ld_benchmark.py", "tools/sweep_classifier.py")
 
 # Never a parameter (hand-kept): the word stands in the argv template of no entry.
-NEVER_PARAMETERS = ("--accept-resource-risk",)
+NEVER_PARAMETERS = ("--accept-resource-risk", "--allow-stale-results")     # the second: GM.20.2.b1 (edit_run never takes it)
 # Template words that no parser of the files under their id holds (hand-kept): the `--json` that
 # is taken out of argv before parsing, and the one word `-` of `setup` (the value of --config that
 # stands for standard input).

@@ -45,15 +45,15 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Written out by hand and held equal to tests/test_gate_commands_gm52e.py by test_literals.
 EXEMPT = ("tagging.resolve", "python -m mcp_server", "(no word)")
-NEVER_WORDS = ("open-report", "delete-run", "delete-study", "delete-project", "edit-run")   # GM.20.2.a: copy-run, rename-run and rename-project carry a tool
-NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup", "guided"),
-                ("untag", "by-name"))
+NEVER_WORDS = ("open-report", "delete-run", "delete-study", "delete-project")   # GM.20.2.a: copy-run, rename-run and rename-project carry a tool; GM.20.2.b1: edit-run too
+# GM.20.2.b1: untag carries a tool and its route by name is the tool: (untag, by-name) left the list.
+NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup", "guided"))
 SPELLINGS = {"-h": "help", "--help": "help"}
 
 # The one never-a-tool route whose word has no tool today (row N12), and the four whose word HAS
 # a tool on the tree, with the route under excluded_routes (`new` and `setup` since GM.3.2.a:
 # rows N10 and N11; `view` since GM.3.2.b: row N9).
-UNBOUND_ROUTES = (("untag", "by-name"),)
+UNBOUND_ROUTES = ()      # GM.20.2.b1: untag has its tool, no route of the list is left unbound
 BOUND_ROUTES = (("tag", "click"), ("new", "picker"), ("setup", "guided"), ("view", "window"))
 
 TOOL = "x_tool"         # the invented tool name of the N rows
@@ -138,7 +138,7 @@ class Links(_Rows):
         self.assertEqual(self.links(document), [])
         self.assertEqual(self.problems(document), [])
         kinds = [entry["entry"] for entry in self.commands_of(document).values()]
-        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (19, 18, 1))
+        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (21, 20, 1))
 
     def test_l2(self):
         """The first argv item of `list` is another word: one problem, the id, the word."""
@@ -289,7 +289,7 @@ class NeverWords(_Rows):
         self.has_tool_now("copy-run")
 
     def test_n8(self):
-        self.never_word("edit-run")
+        self.has_tool_now("edit-run")       # GM.20.2.b1
 
 
 class NeverRoutes(_Rows):
@@ -330,7 +330,15 @@ class NeverRoutes(_Rows):
         self.bound_route("setup", "guided")
 
     def test_n12(self):
-        self.never_route("untag", "by-name")
+        """GM.20.2.b1: untag carries a tool and the removal by name IS that tool: the route left
+        the never-a-tool routes, the word stands under no excluded route, and no check has a problem."""
+        self.assertNotIn(("untag", "by-name"), NEVER_ROUTES)
+        self.assertEqual(UNBOUND_ROUTES, ())
+        document = self.document()
+        self.assertIsInstance(self.entry_of(document, "untag")["tool"], str)
+        self.assertNotIn("untag", document["manifest_commands"]["excluded_routes"])
+        self.assertEqual(self.problems(document), [])
+        self.assertEqual(self.links(document), [])
 
 
 class Literals(_Rows):
@@ -342,7 +350,7 @@ class Literals(_Rows):
         self.assertEqual(NEVER_WORDS, built.NEVER_WORDS)
         self.assertEqual(NEVER_ROUTES, built.NEVER_ROUTES)
         self.assertEqual(SPELLINGS, built.SPELLINGS)
-        self.assertEqual((len(EXEMPT), len(set(NEVER_WORDS)), len(set(NEVER_ROUTES))), (3, 5, 5))
+        self.assertEqual((len(EXEMPT), len(set(NEVER_WORDS)), len(set(NEVER_ROUTES))), (3, 4, 4))
         self.assertEqual(sorted(BOUND_ROUTES + UNBOUND_ROUTES), sorted(NEVER_ROUTES))
 
 

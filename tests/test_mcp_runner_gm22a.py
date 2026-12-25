@@ -82,6 +82,9 @@ WRITING_PARAMS = {
     "copy-run": {"project": "mbeam", "run": "r1", "new_run": "rcopy"},
     "rename-run": {"project": "mbeam", "run": "r1", "new_run": "rnamed"},
     "rename-project": {"project": "mbeam", "new_project": "mbeam2"},
+    # GM.20.2.b1: edit-run and untag (their own rows: tests/test_mcp_edit_untag_gm202b1.py)
+    "edit-run": {"project": "mbeam", "run": "r1", "force": {"tag": "LOAD", "value": -250.5}},
+    "untag": {"project": "mbeam", "run": "r1", "tag": "LOAD"},
 }
 
 
@@ -188,6 +191,13 @@ A_ROWS = {
     "rename-project": ("rename-project", {"renamed": (0, "ok"), "locked": (1, "error"), "refused": (1, "error"),
                                           "failed": (1, "error"), "unknown_project": (1, "error"),
                                           "usage_error": (2, "error")}),
+    # GM.20.2.b1: two words of exit 0 each; untag has no exit code 2.
+    "edit-run": ("edit-run", {"edited": (0, "ok"), "unchanged": (0, "ok"), "has_results": (1, "error"),
+                              "locked": (1, "error"), "refused": (1, "error"), "error": (1, "error"),
+                              "unknown_project": (1, "error"), "usage_error": (2, "error")}),
+    "untag": ("untag", {"removed": (0, "ok"), "listed": (0, "ok"), "has_results": (1, "error"),
+                        "unknown_tag": (1, "error"), "locked": (1, "error"), "refused": (1, "error"),
+                        "unknown_project": (1, "error"), "usage_error": (1, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -263,7 +273,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 117)         # 100 before GM.20.2.a (copy-run 5, the two renames 6 each); 72 before GM.4.2.b: the 28 words of the three job commands
+        self.assertEqual(count, 133)         # 117 before GM.20.2.b1 (edit-run 8, untag 8); 100 before GM.20.2.a (copy-run 5, the two renames 6 each); 72 before GM.4.2.b: the 28 words of the three job commands
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -284,10 +294,11 @@ class TableA(_Rows):
                                              "start-run": "start_run", "run-status": "run_status",
                                              "stop-run": "stop_run", "copy-run": "copy_run",
                                              "rename-run": "rename_run",
-                                             "rename-project": "rename_project"}.get(command), command)
+                                             "rename-project": "rename_project", "edit-run": "edit_run",
+                                             "untag": "untag"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 20, "untrusted": 2, "resource_stop": 4, "error": 91})
+        self.assertEqual(split, {"ok": 24, "untrusted": 2, "resource_stop": 4, "error": 103})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json

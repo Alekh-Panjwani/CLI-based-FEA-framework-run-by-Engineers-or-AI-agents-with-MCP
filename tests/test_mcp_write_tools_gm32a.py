@@ -420,13 +420,14 @@ class T7ToolTable(_Case):
                                        "run_summary", "reaction", "project_status", "list_materials",
                                        "new_project", "setup_run", "mesh_run", "render_report",
                                        "start_run", "run_status", "stop_run",
-                                       "copy_run", "rename_run", "rename_project"])
+                                       "copy_run", "rename_run", "rename_project", "edit_run", "untag"])
         self.assertEqual(tools.WRITING_TOOLS, ("new_project", "setup_run", "mesh_run", "render_report",
-                                               "start_run", "stop_run", "copy_run", "rename_run", "rename_project"))
+                                               "start_run", "stop_run", "copy_run", "rename_run", "rename_project",
+                                               "edit_run", "untag"))
         commands = coverage.load()
         writing = sorted(entry["tool"] for entry in commands.values() if entry["tool"] and entry["writes"])
-        self.assertEqual(writing, ["copy_run", "mesh_run", "new_project", "rename_project", "rename_run",
-                                   "render_report", "setup_run", "start_run", "stop_run"])
+        self.assertEqual(writing, ["copy_run", "edit_run", "mesh_run", "new_project", "rename_project", "rename_run",
+                                   "render_report", "setup_run", "start_run", "stop_run", "untag"])
         self.assertEqual((table["new_project"]["command"], table["setup_run"]["command"]), ("new", "setup"))
         read_only = "Read-only: the tool changes no file"
         for name, tool in table.items():
@@ -454,7 +455,7 @@ class T7ToolTable(_Case):
     def test_t7_a_writing_command_whose_tool_is_not_in_the_tuple_is_a_table_error(self):
         # ONE fault: the real table, with setup_run taken out of the tuple of writing tools.
         with mock.patch.object(tools, "WRITING_TOOLS", ("new_project", "mesh_run", "render_report", "start_run",
-                                                      "stop_run", "copy_run", "rename_run", "rename_project")):
+                                                      "stop_run", "copy_run", "rename_run", "rename_project", "edit_run", "untag")):
             with self.assertRaises(tools.ToolTableError) as caught:
                 tools.tool_table()
             self.assertIn("the tool slot 'setup_run' stands on the command 'setup', which writes", str(caught.exception))

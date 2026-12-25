@@ -51,7 +51,8 @@ VIEW_KEYS = ["command", "status", "exit_code", "project", "run", "report_path", 
 TWELVE = ["list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
           "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
           "start_run", "run_status", "stop_run",     # these three since GM.4.2.b (tests/test_mcp_job_tools_gm42b.py)
-          "copy_run", "rename_run", "rename_project"]     # GM.20.2.a (tests/test_mcp_copy_rename_gm202a.py)
+          "copy_run", "rename_run", "rename_project",     # GM.20.2.a (tests/test_mcp_copy_rename_gm202a.py)
+          "edit_run", "untag"]                            # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
 STOP_TEXT = "RESOURCE STOP: the mesh would have 13200000 nodes, above the node ceiling."
 
 

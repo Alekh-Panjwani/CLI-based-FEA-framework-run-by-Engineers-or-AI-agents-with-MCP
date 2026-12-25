@@ -22,7 +22,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea summary <project> [run] [--json]
     fea open-report <project> [run]
     fea copy-run <project> <source_run> <new_name> [edit options]
-    fea edit-run <project> <run> [edit options] [--allow-stale-results]
+    fea edit-run <project> <run> [edit options] [--allow-stale-results] [--json]
     fea rename-run <project> <run> <new_name>
     fea rename-project <project> <new_name>
     fea delete-run <project> <run> [--yes]
@@ -1605,12 +1605,26 @@ def copy_run_command(project: str, args: list[str], facts: dict | None = None, n
 EDIT_RUN_USAGE = (
     "Usage:  fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z]\n"
     "            [--material NAME] [--nlgeom on|off] [--validation-force VALUE]\n"
-    "            [--allow-stale-results]"
+    "            [--allow-stale-results] [--json]"
 )
+
+# The status words of `fea edit-run --json` and their exit codes (GM.20.2.b1). Every word of exit
+# 1 or 2 but "error" says that nothing was changed. "edited": run_config.py was replaced.
+# "unchanged": the options ask for the values the run has; nothing was written. "has_results": the
+# run holds a file under results/ and --allow-stale-results was not given. "locked": a live lock
+# of another process stands on the run. "error": the write of run_config.py failed, or a fault
+# that no rule names; the body's key `written` says whether run_config.py was replaced (false =
+# the original stands).
+EDIT_RUN_EXIT_CODES = {"edited": 0, "unchanged": 0, "has_results": 1, "locked": 1, "refused": 1,
+                       "error": 1, "unknown_project": 1, "usage_error": 2}
 
 STALE_RESULTS_NOTE = ("results/ belong to the OLD values: report, reaction probe and viewers "
                       "read the new config next to the old results; re-solve before trusting "
                       "them")
+
+
+class _EditRunHasResults(_CopyRunRefused):
+    """edit-run on a run that holds a file under results/ without --allow-stale-results."""
 
 
 def _write_config_atomically(path: Path, data: bytes) -> None:
@@ -1643,13 +1657,66 @@ def _write_config_atomically(path: Path, data: bytes) -> None:
         raise
 
 
-def edit_run_command(project: str, args: list[str]) -> int:
+def edit_run_json(words: list[str]) -> int:
+    """`fea edit-run <project> <run> [edit options] --json` (GM.20.2.b1): words = what stands after
+    `edit-run` with the exact word --json taken out. ONE JSON object on stdout on every path and
+    nothing else; the exit code is the body's (EDIT_RUN_EXIT_CODES).
+
+    The project word is taken EXACTLY (the full name of a listed project), as copy_run_json does;
+    a missing or unknown one is status unknown_project, exit 1.
+
+    Body keys: command, status, exit_code, project, run, config_path (the run's run_config.py; null
+    before the run was found), changes (the change lines "what: old -> new", [] for none), warning
+    (the VALIDATION consistency text, or null), written (true when run_config.py was replaced,
+    else false), stale_results (true when the edit was written into a run that holds results,
+    with --allow-stale-results; else false), message. The edit itself is edit_run_command: the
+    same code, checks and file as without --json."""
+    import io
+    facts = {"project": None, "run": None, "config_path": None, "changes": [], "warning": None,
+             "written": False, "stale_results": False}
+    typed = words[0] if words and not words[0].startswith("-") else ""
+    listed = list_projects()
+    if typed not in listed:
+        facts.update(status="unknown_project",
+                     message=(f"No project named {typed!r}: with --json the exact, full name of a project "
+                              f"is needed. Available: {', '.join(listed) or 'none'}. Nothing was written."
+                              if typed else
+                              "No project was given. fea edit-run <project> <run> [edit options] --json. "
+                              "Nothing was written."))
+    else:
+        facts["project"] = typed
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):     # the texts of the form without --json
+                edit_run_command(typed, words[1:], facts)
+        except Exception as exc:  # noqa: BLE001 - ONE body on every path (as copy_run_json); the fault is named
+            facts.update(status="error",
+                         message=(f"UNEXPECTED ERROR: {type(exc).__name__}: {' '.join(str(exc).split())}. "
+                                  + ("run_config.py WAS replaced before the fault: read it before any "
+                                     "other call." if facts.get("written") else
+                                     "run_config.py was not replaced: the original stands.")))
+    status = facts.pop("status")
+    message = facts.pop("message")
+    _emit_json({"command": "edit-run", "status": status, "exit_code": EDIT_RUN_EXIT_CODES[status],
+                **facts, "message": message})
+    return EDIT_RUN_EXIT_CODES[status]
+
+
+def edit_run_command(project: str, args: list[str], facts: dict | None = None) -> int:
     """fea edit-run <project> <run> [options]: edit the values of an EXISTING run in place, with
     the same per-edit rules as `fea copy-run` but with VALIDATION left alone (D3). A run with
     results/ is refused unless --allow-stale-results; a run with convergence children, or a
     "/" run name, is always refused. All-or-nothing, atomic write, no-op writes nothing. Exit 0
-    edited / no change, 1 refused / not found / write failed, 2 usage."""
+    edited / no change, 1 refused / not found / write failed, 2 usage.
+
+    facts: a dict the outcome is written into for edit_run_json (status, message and the body's
+    keys); the exit code returned is always EDIT_RUN_EXIT_CODES[status]."""
     from tagging import config_patch, copy_run
+
+    facts = {} if facts is None else facts
+
+    def end(status: str, message: str, **more) -> int:
+        facts.update(status=status, message=" ".join(str(message).split()), **more)
+        return EDIT_RUN_EXIT_CODES[status]
 
     try:
         options = _parse_copy_run_args(args, command="edit-run")
@@ -1657,9 +1724,10 @@ def edit_run_command(project: str, args: list[str]) -> int:
             raise _CopyRunUsage(f"--nlgeom takes on or off, got '{options['nlgeom']}'.")
     except _CopyRunUsage as error:
         print(f"\n  {error}\n{EDIT_RUN_USAGE}")
-        return 2
+        return end("usage_error", f"{error} Nothing was written.")
 
     run = options["source"]
+    facts.update(run=run)
     project_dir = PROJECTS_DIR / project
     try:
         if "/" in run:
@@ -1675,6 +1743,7 @@ def edit_run_command(project: str, args: list[str]) -> int:
         config_path = run_layout.config_file(run_root)
         if not config_path.is_file():
             raise _CopyRunRefused(f"Run '{run}' has no run_config.py.")
+        facts.update(config_path=str(config_path))
         run_lock.refuse_if_locked(run_root)      # one writer per run (GM.4.2.a); RunLocked is a PipelineError
         children = run_layout.study_sizes(run_root)
         if children:
@@ -1687,7 +1756,7 @@ def edit_run_command(project: str, args: list[str]) -> int:
         results_folder = run_layout.results_dir(run_root)
         stale = results_folder.is_dir() and any(p.is_file() for p in results_folder.rglob("*"))
         if stale and not options["allow_stale"]:
-            raise _CopyRunRefused(
+            raise _EditRunHasResults(
                 f"Run '{run}' has results/. Editing its config would leave them describing "
                 f"other values. Copy the run instead (fea copy-run), or pass "
                 f"--allow-stale-results to edit anyway.")
@@ -1702,15 +1771,22 @@ def edit_run_command(project: str, args: list[str]) -> int:
         snapshot = copy_run.read_snapshot_from_text(new_text)
     except _CopyRunUsage as error:
         print(f"\n  {error}\n{EDIT_RUN_USAGE}")
-        return 2
+        return end("usage_error", f"{error} Nothing was written.")
+    except run_lock.RunLocked as error:
+        print(f"\n  {error}\n  Nothing was written.\n")
+        return end("locked", f"{error} Nothing was written.")
+    except _EditRunHasResults as error:
+        print(f"\n  {error}\n  Nothing was written.\n")
+        return end("has_results", f"{error} Nothing was written.")
     except (_CopyRunRefused, PipelineError, UnicodeDecodeError, OSError) as error:
         print(f"\n  {error}\n  Nothing was written.\n")
-        return 1
+        return end("refused", f"{error} Nothing was written.")
 
     print(f"\n  Project '{project}', run '{run}': {config_path}")
     if new_text == source_text:
         print("  no change - run_config.py was not touched.\n")
-        return 0
+        return end("unchanged", f"No change: run '{run}' of project '{project}' holds these values "
+                                f"already. run_config.py was not touched.")
 
     print("  Changes:")
     for line in changes:
@@ -1718,16 +1794,21 @@ def edit_run_command(project: str, args: list[str]) -> int:
     warning = config_patch.check_validation_consistency(snapshot.loads, snapshot.validation)
     if warning:
         print(f"\n  Warning: {warning}")
+    facts.update(changes=list(changes), warning=warning or None)
     try:
         _write_config_atomically(config_path, new_text.encode("utf-8"))
     except OSError as error:
         print(f"\n  Could not write run_config.py: {error}\n"
               f"  The original run_config.py is unchanged.\n")
-        return 1
+        return end("error", f"Could not write run_config.py: {error}. The original run_config.py is "
+                            f"unchanged.", changes=[], warning=None)
+    facts.update(written=True, stale_results=bool(stale))
     if stale:
         print(f"\n  Note: {STALE_RESULTS_NOTE}.")
     print("\n  run_config.py updated (mesh, manifest and record untouched).\n")
-    return 0
+    return end("edited", f"Edited run '{run}' of project '{project}': run_config.py was updated "
+                         f"({len(changes)} change(s)); mesh, manifest and record are untouched."
+                         + (f" Note: {STALE_RESULTS_NOTE}." if stale else ""))
 
 
 RENAME_RUN_USAGE = "Usage:  fea rename-run <project> <run> <new_name> [--json]"
@@ -2847,7 +2928,81 @@ def interactive() -> int:
 # Direct commands
 # --------------------------------------------------------------------------- #
 
-def untag(project: str, names: list[str], run: str | None = None) -> int:
+# The status words of `fea untag --json` and their exit codes (GM.20.2.b1; untag has no exit code
+# 2). Every word of exit 1 says that nothing was changed. "removed": the named tags left the
+# run's manifest. "listed": no tag was named, the tags are listed. "has_results": the run was
+# solved, its tags are never changed. "unknown_tag": a named tag is not in the manifest. "locked":
+# a live lock of another process stands on the run. "refused": every other refusal.
+UNTAG_EXIT_CODES = {"removed": 0, "listed": 0, "has_results": 1, "unknown_tag": 1, "locked": 1,
+                    "refused": 1, "unknown_project": 1, "usage_error": 1}
+
+
+def untag_json(words: list[str], untag_run: str | None, run_value_missing: bool = False) -> int:
+    """`fea untag <project> [NAME ...] --run R --json` (GM.20.2.b1): words = what stands after
+    `untag` with the exact word --json and the run option with its value taken out (main does
+    both); untag_run = that value, or None; run_value_missing = the run option stood last, with
+    no value (status usage_error). ONE JSON object on stdout on every path and nothing else; the
+    exit code is the body's (UNTAG_EXIT_CODES).
+
+    The project word is taken EXACTLY (the full name of a listed project); a missing or unknown
+    one is status unknown_project, exit 1.
+
+    Body keys: command, status, exit_code, project, run, removed (the tag names removed, [] unless
+    status removed), tags (the tag names of the manifest after the call, sorted; null when the
+    manifest was not read), manifest_changed (true only when the tag manifest differs from what
+    stood before the call), message. The removal itself is untag: the same code, checks and files
+    as without --json.
+
+    A fault that no rule of untag names: the manifest's bytes as they stood before are put back
+    when it was changed, and the body is `refused` with manifest_changed false. Only when that
+    fails too is manifest_changed true under `refused` (the message says so: check by hand)."""
+    import io
+    facts = {"project": None, "run": None, "removed": [], "tags": None, "manifest_changed": False}
+    typed = words[0] if words and not words[0].startswith("-") else ""
+    listed = list_projects()
+    remainder = words[1:]
+    if typed not in listed:
+        facts.update(status="unknown_project",
+                     message=(f"No project named {typed!r}: with --json the exact, full name of a project "
+                              f"is needed. Available: {', '.join(listed) or 'none'}. Nothing was changed."
+                              if typed else
+                              "No project was given. fea untag <project> [NAME] --run R --json. "
+                              "Nothing was changed."))
+    elif run_value_missing:
+        facts.update(project=typed, status="usage_error",
+                     message="The run option needs a run name. Nothing was changed.")
+    else:
+        facts["project"] = typed
+        facts["run"] = untag_run
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):     # the texts of the form without --json
+                untag(typed, remainder, run=untag_run, facts=facts)
+        except Exception as exc:  # noqa: BLE001 - ONE body on every path; the fault is named
+            changed = False
+            path, before = facts.get("_manifest_path"), facts.get("_manifest_before")
+            if path is not None and before is not None:
+                try:
+                    if Path(path).read_bytes() != before:
+                        Path(path).write_bytes(before)
+                    changed = Path(path).read_bytes() != before
+                except OSError:
+                    changed = True
+            facts.update(status="refused", removed=[], manifest_changed=changed,
+                         message=(f"UNEXPECTED ERROR: {type(exc).__name__}: {' '.join(str(exc).split())}. "
+                                  + ("The tag manifest WAS changed and could NOT be put back: check it "
+                                     "by hand (fea untag <project> with the run named lists the tags) "
+                                     "before any other call." if changed else
+                                     "The tag manifest stands as it stood before: nothing was changed.")))
+    facts.pop("_manifest_path", None)
+    facts.pop("_manifest_before", None)
+    status = facts.pop("status")
+    message = facts.pop("message")
+    _emit_json({"command": "untag", "status": status, "exit_code": UNTAG_EXIT_CODES[status],
+                **facts, "message": message})
+    return UNTAG_EXIT_CODES[status]
+
+
+def untag(project: str, names: list[str], run: str | None = None, facts: dict | None = None) -> int:
     """
     Remove tags from a project's manifest by name.
 
@@ -2858,19 +3013,41 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
     Clicking is the right tool for SELECTING a face, because you need to see
     the part to know which one you want. Removing a name you can already read
     in a list needs no 3D view at all.
+
+    While a live lock of another process stands on the run (a solve, a mesh build, a report, a
+    background job) a removal is refused and nothing is changed (GM.20.2.b1: the tags of a run
+    under a live solve are never changed); listing the tags takes no lock.
+
+    facts: a dict the outcome is written into for untag_json (status, message and the body's
+    keys); the exit code returned is always UNTAG_EXIT_CODES[status].
     """
     from core.logging_setup import PipelineError
     from tagging import fingerprint
+
+    facts = {} if facts is None else facts
+
+    def end(status: str, message: str, **more) -> int:
+        facts.update(status=status, message=" ".join(str(message).split()), **more)
+        return UNTAG_EXIT_CODES[status]
 
     try:
         run_dir = run_record.target_run_dir(PROJECTS_DIR / project, run, "--run NAME")
         manifest_path = run_layout.require_manifest(run_dir)
         manifest = fingerprint.load_manifest(manifest_path)
-        if names:
-            run_record.refuse_tag_edit_if_results(run_dir)
     except PipelineError as exc:
         print(f"\n{exc}\n")
-        return 1
+        return end("refused", f"{exc} Nothing was changed.")
+    if names:
+        try:
+            run_lock.refuse_if_locked(run_dir)      # one writer per run: never under a live solve or mesh build
+        except run_lock.RunLocked as exc:
+            print(f"\n{exc}\n  Nothing was changed.\n")
+            return end("locked", f"{exc} Nothing was changed.", tags=sorted(manifest["tags"]))
+        try:
+            run_record.refuse_tag_edit_if_results(run_dir)
+        except PipelineError as exc:
+            print(f"\n{exc}\n")
+            return end("has_results", f"{exc} Nothing was changed.", tags=sorted(manifest["tags"]))
 
     entries = dict(manifest["tags"])
 
@@ -2886,23 +3063,31 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
             print(f"  {name:<20} {kind:<10} at ({centroid})")
         print("  " + "-" * 56)
         print(f"\n  Remove one with:  fea untag {project} <NAME> --run {run_dir.name}\n")
-        return 0
+        return end("listed", f"{len(entries)} tag(s) in run '{run_dir.name}' of project '{project}': "
+                             f"{', '.join(sorted(entries))}. No tag was named: nothing was changed.",
+                   tags=sorted(entries))
 
     wanted = [n.strip().upper() for n in names]
     missing = [n for n in wanted if n not in entries]
     if missing:
         print(f"\n  No tag named {', '.join(missing)} in {project}.")
         print(f"  Present: {', '.join(sorted(entries))}\n")
-        return 1
+        return end("unknown_tag", f"No tag named {', '.join(missing)} in run '{run_dir.name}' of project "
+                                  f"'{project}'. Present: {', '.join(sorted(entries))}. Nothing was changed.",
+                   tags=sorted(entries))
 
     if len(wanted) >= len(entries):
         print(f"\n  That would remove every tag from {project}, leaving a manifest")
         print("  the pipeline cannot read. Re-tag the part instead:")
         print(f"      fea tag {project} --run {run_dir.name}\n")
-        return 1
+        return end("refused", f"That would remove every tag of run '{run_dir.name}', leaving a manifest "
+                              f"the pipeline cannot read. Nothing was changed.", tags=sorted(entries))
 
+    facts.update(_manifest_path=str(manifest_path), _manifest_before=Path(manifest_path).read_bytes())
+    removed = []
     for name in wanted:
         entry = entries.pop(name)
+        removed.append(name)
         kind = "face" if entry["dim"] == fingerprint.DIM_FACE else "edge"
         count = len(fingerprint.as_members(entry))
         print(f"  Removed {name} ({count} {kind}{'s' if count > 1 else ''})")
@@ -2910,17 +3095,23 @@ def untag(project: str, names: list[str], run: str | None = None) -> int:
     fingerprint.save_manifest(
         manifest_path, entries, geometry_file=manifest.get("geometry_file", "")
     )
+    facts.update(manifest_changed=True)
 
     # The tagging session file is stale now; it is regenerated on demand.
     # WINDOWS-UNTESTED [W-012]: deleting a file that another program holds open succeeds, but on Windows it raises PermissionError: the two former bare unlink calls (cli.py, when a tag is removed, and tools/convergence.py, when a convergence study is deleted) now go through core.fs_safety.remove_file, which clears a read-only flag and otherwise reports a blocked file by name (untag: a note, because the stale tagging file is rebuilt on demand; study delete: a PipelineError that says to close the program and repeat): verified headless on Windows Server 2025 and 2022 (T16, run 10): with a file really held open a plain unlink fails, remove_file returns False in best-effort mode and otherwise raises a PipelineError naming the file (PermissionError WinError 32), a convergence study whose manifest is held open stops with a named error, and the file is removed once the handle is closed | RISK: LOW | VERIFY: with Gmsh open on the tagging file run fea untag on a real desktop and read the note
     stale = run_layout.tagging_geo_file(run_dir)
-    if not remove_file(stale, best_effort=True):
+    session_left = not remove_file(stale, best_effort=True)
+    if session_left:
         print(f"\n  Note: {stale.name} is open in another program and was left in place;")
         print("  it is rebuilt the next time you tag, so nothing is lost.")
 
     print(f"\n  {len(entries)} tag(s) remain: {', '.join(sorted(entries))}")
     print(f"\n  Check them:  fea view {project} {run_dir.name} --tags\n")
-    return 0
+    return end("removed", f"Removed {', '.join(removed)} from run '{run_dir.name}' of project '{project}'. "
+                          f"{len(entries)} tag(s) remain: {', '.join(sorted(entries))}."
+                          + (f" Note: {stale.name} is open in another program and was left in place; it "
+                             f"is rebuilt at the next tagging." if session_left else ""),
+               removed=removed, tags=sorted(entries))
 
 
 def geometry_folder_hint(slug: str, platform: str | None = None) -> str:
@@ -4803,8 +4994,12 @@ fea - FEA pipeline
   fea tag <project> --run R    click faces and edges in Gmsh to tag run R (a terminal)
   fea tag <project> --list     list the faces and edges (the coordinate table route);
                                record with: fea tag <project> --run R --tag NAME=<n>
-  fea untag <project> [NAME] --run R
-                               remove a tag of run R, or list them if no name given
+  fea untag <project> [NAME] --run R [--json]
+                               remove a tag of run R, or list them if no name given; a removal
+                               is refused while another process writes into the run (locked).
+                               --json: one JSON object (status removed, listed, has_results,
+                               unknown_tag, locked, refused, unknown_project, usage_error;
+                               the project by its exact name)
   fea setup <project> [run]    build a run configuration by answering questions
   fea setup <project> <run> --config FILE.json [--no-physical-defaults] [--json]
                                no questions: write the run from a JSON file (the one
@@ -4854,13 +5049,15 @@ fea - FEA pipeline
                                (status created, refused, error, unknown_project, usage_error;
                                the project by its exact name)
   fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]
-               [--nlgeom on|off] [--validation-force VALUE] [--allow-stale-results]
+               [--nlgeom on|off] [--validation-force VALUE] [--allow-stale-results] [--json]
                                edit a run's values IN PLACE (the menu's Edit run values, same
                                option grammar as copy-run); VALIDATION is not synced; a run with
                                results/ needs --allow-stale-results (results then belong to the
                                OLD values), a run with convergence children is refused; atomic
                                write, a no-op writes nothing; exit 0 = edited / no change,
-                               1 = refused / not found, 2 = usage
+                               1 = refused / not found, 2 = usage. --json: one JSON object
+                               (status edited, unchanged, has_results, locked, refused, error,
+                               unknown_project, usage_error; the project by its exact name)
   fea rename-run <project> <run> <new_name> [--json]
                                rename one run (the run screen's Rename run): moves the run
                                folder, renames the solver/log/report files inside it (and in
@@ -5062,6 +5259,26 @@ def main(argv: list[str]) -> int:
         # on every path; answered here, above the lines that print "Which project?" and above
         # resolve_project's SystemExit text. The project word is taken exactly.
         return copy_run_json([a for a in rest if a != "--json"])
+
+    if command == "edit-run" and "--json" in rest:
+        # `fea edit-run <project> <run> ... --json` (GM.20.2.b1): ONE JSON object on every path;
+        # answered here, above the lines that print "Which project?". The project word is taken exactly.
+        return edit_run_json([a for a in rest if a != "--json"])
+
+    if command == "untag" and "--json" in rest:
+        # `fea untag <project> [NAME] --run R --json` (GM.20.2.b1): ONE JSON object on every path;
+        # answered here, above the lines that print "Which project?". The project word is taken
+        # exactly. The run option is split off here, as for the form without --json below.
+        words = [a for a in rest if a != "--json"]
+        untag_run, value_missing = None, False
+        if "--run" in words:
+            at = words.index("--run")
+            if at + 1 >= len(words):
+                value_missing = True
+            else:
+                untag_run = words[at + 1]
+            words = words[:at] + words[at + 2:]
+        return untag_json(words, untag_run, value_missing)
 
     if command == "delete-run":
         return delete_run_command(rest)

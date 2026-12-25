@@ -56,16 +56,17 @@ SPELLINGS = {"-h": "help", "--help": "help"}
 EXEMPT = ("tagging.resolve", "python -m mcp_server", "(no word)")
 
 # Table N, never a tool (hand-kept: no code marks a window, a deletion or a rename).
-NEVER_WORDS = ("open-report", "delete-run", "delete-study", "delete-project", "edit-run")   # GM.20.2.a: copy-run, rename-run and rename-project carry a tool
-NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup", "guided"),
-                ("untag", "by-name"))
+NEVER_WORDS = ("open-report", "delete-run", "delete-study", "delete-project")   # GM.20.2.a: copy-run, rename-run and rename-project carry a tool; GM.20.2.b1: edit-run too
+# GM.20.2.b1: untag carries a tool and its route by name is the tool: (untag, by-name) left the list.
+NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup", "guided"))
 
 # Table T: where each item stands. 11 words under a tool; 15 items in the section; four routes
 # (`mesh` and `view` carry a tool since GM.3.2.b).
 TOOL_WORDS = ("list", "summary", "tag", "reaction", "presolve-check", "status", "materials", "new", "setup",
-              "mesh", "view", "start-run", "run-status", "stop-run", "copy-run", "rename-run", "rename-project")
-SECTION_ITEMS = ("run", "untag", "converge", "check", "open-report",
-                 "edit-run", "delete-run", "delete-study", "delete-project",
+              "mesh", "view", "start-run", "run-status", "stop-run", "copy-run", "rename-run", "rename-project",
+              "edit-run", "untag")
+SECTION_ITEMS = ("run", "converge", "check", "open-report",
+                 "delete-run", "delete-study", "delete-project",
                  "help", "python -m mcp_server", "(no word)")
 SECTION_ROUTES = {"tag": ["click"], "new": ["picker"], "setup": ["guided"], "view": ["window"]}
 
@@ -244,12 +245,12 @@ class OnTheTree(_Rows):
         self.assertNotIn("manifest_commands", document["runner"])
         section = document["manifest_commands"]
         self.assertEqual(sorted(section), ["excluded", "excluded_routes"])
-        self.assertEqual(len(set(SECTION_ITEMS)), 12)
+        self.assertEqual(len(set(SECTION_ITEMS)), 10)
         self.assertEqual(sorted(section["excluded"]), sorted(SECTION_ITEMS))
         self.assertEqual({word: sorted(routes) for word, routes in section["excluded_routes"].items()}, SECTION_ROUTES)
         items = {SPELLINGS.get(word, word) for word in words}
         commands = document["runner"]["commands"]
-        self.assertEqual(len(set(TOOL_WORDS)), 17)
+        self.assertEqual(len(set(TOOL_WORDS)), 19)
         self.assertEqual(sorted(name for name, entry in commands.items() if type(entry["tool"]) is str and name in items),
                          sorted(TOOL_WORDS))
         self.assertEqual(sorted(TOOL_WORDS + tuple(item for item in SECTION_ITEMS if item not in EXEMPT)), sorted(items))
@@ -271,9 +272,9 @@ class OnTheTree(_Rows):
         table = coverage.load(built)
         self.assertEqual(table, coverage.load(bare))
         self.assertEqual(table, coverage.load())
-        self.assertEqual(len(table), 19)
+        self.assertEqual(len(table), 21)
         tools = [entry["tool"] for entry in table.values()]
-        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (18, 1))
+        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (20, 1))
 
     def test_n5(self):
         """SECTIONS is the tuple of the five names; the note of coverage.json names each of them and
@@ -555,9 +556,14 @@ class Failures(_Rows):
         route."""
         words = self.words(ROOT)
         document = self.document()
-        self.assertNotIn("untag", document["runner"]["commands"])
-        document["manifest_commands"]["excluded_routes"]["untag"] = {"by-name": "x"}
-        self.assert_red(self.problems(words, document), "untag")
+        self.assertNotIn("converge", document["runner"]["commands"])       # untag was the word until GM.20.2.b1 gave it a tool
+        document["manifest_commands"]["excluded_routes"]["converge"] = {"by-name": "x"}
+        # no never-a-tool route of the tree has a word without a tool any more: the row hands in its own
+        routes = NEVER_ROUTES + (("converge", "by-name"),)
+        self.assertEqual(surface.check_commands(words, self.document(), exempt=EXEMPT, never_words=NEVER_WORDS,
+                                                never_routes=routes, spellings=SPELLINGS), [])
+        self.assert_red(surface.check_commands(words, document, exempt=EXEMPT, never_words=NEVER_WORDS,
+                                               never_routes=routes, spellings=SPELLINGS), "converge")
 
         document = self.document()
         document["manifest_commands"]["excluded_routes"]["tag"]["frob"] = "x"

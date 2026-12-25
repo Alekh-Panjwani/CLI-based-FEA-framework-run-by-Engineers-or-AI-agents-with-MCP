@@ -58,8 +58,8 @@ any other and is refused by a live lock; NO lock file while the token is in the 
 fault (a PipelineError), never a free run. `_record_bytes` is the one writer of a record's text.
 
 Not closed, named: a door that takes no lock is not stopped by one (`fea converge` and its
-children take the lock per child run only; `fea check`, tag and untag with a run, delete-study:
-the manual names them). The check of refuse_if_locked and the act that follows it are two steps:
+children take the lock per child run only; `fea check`, tag with a run, delete-study: the manual
+names them; untag of a named tag is refused by refuse_if_locked since GM.20.2.b1). The check of refuse_if_locked and the act that follows it are two steps:
 a writer that starts between them is not seen. A folder on a network or synced drive: the
 exclusive create is assumed to hold there, not tested.
 

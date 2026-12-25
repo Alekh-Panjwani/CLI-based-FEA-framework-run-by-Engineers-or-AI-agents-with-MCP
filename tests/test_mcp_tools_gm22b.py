@@ -58,7 +58,8 @@ JOB_WRITING = ["start_run", "stop_run"]
 # The three tools of GM.20.2.a, last in a listing, all WRITING; their own rows stand in
 # tests/test_mcp_copy_rename_gm202a.py.
 COPY_RENAME_COMMANDS = (("copy_run", "copy-run"), ("rename_run", "rename-run"),
-                        ("rename_project", "rename-project"))
+                        ("rename_project", "rename-project"),
+                        ("edit_run", "edit-run"), ("untag", "untag"))      # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
 COPY_RENAME = [tool for tool, _ in COPY_RENAME_COMMANDS]
 LATER = [*WRITING, *JOB, *COPY_RENAME]          # every tool listed after the eight read-only ones
 LISTED = ["server_info", *SIX, *LATER]
@@ -113,6 +114,18 @@ SCHEMAS = {
                    "required": ["project", "run", "new_run"], "additionalProperties": False},
     "rename_project": {"type": "object", "properties": {"project": STRING, "new_project": STRING},
                        "required": ["project", "new_project"], "additionalProperties": False},
+    "edit_run": {"type": "object",
+                 "properties": {"project": STRING, "run": STRING,
+                                "force": {"type": "object", "properties": {"tag": STRING, "value": {"type": "number"}},
+                                          "required": ["tag", "value"], "additionalProperties": False},
+                                "axis": {"type": "object",
+                                         "properties": {"tag": STRING, "axis": {"type": "string", "enum": ["x", "y", "z"]}},
+                                         "required": ["tag", "axis"], "additionalProperties": False},
+                                "material": STRING, "nlgeom": {"type": "string", "enum": ["on", "off"]},
+                                "validation_force": {"type": "number"}},
+                 "required": ["project", "run"], "additionalProperties": False},
+    "untag": {"type": "object", "properties": {"project": STRING, "run": STRING, "tag": STRING},
+              "required": ["project", "run", "tag"], "additionalProperties": False},
 }
 
 
@@ -225,7 +238,7 @@ class ToolTable(_Checks):
         table = tools.tool_table()
         self.assertEqual([(name, entry["command"]) for name, entry in table.items()],
                          [*TOOL_COMMANDS, *WRITING_COMMANDS, *JOB_COMMANDS, *COPY_RENAME_COMMANDS])
-        self.assertEqual(len(table), 18)
+        self.assertEqual(len(table), 20)
         commands = coverage.load()
         slots = {command: entry["tool"] for command, entry in commands.items()}
         self.assertEqual(slots, dict({command: tool for tool, command in (*TOOL_COMMANDS, *WRITING_COMMANDS,

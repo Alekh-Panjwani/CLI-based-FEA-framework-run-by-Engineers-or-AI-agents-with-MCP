@@ -54,6 +54,7 @@ RENAME_PROJECT_KEYS = ["command", "status", "exit_code", "project", "new_project
 EIGHTEEN = ["list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
             "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
             "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project"]
+LATER = ["edit_run", "untag"]         # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
 
 
 def tree(folder: Path) -> dict:
@@ -548,9 +549,9 @@ class T8Locked(_Workspace):
 class T7ToolTable(unittest.TestCase):
     def test_t7_nineteen_tools_with_the_server_s_own_and_the_three_write(self):
         table = tools.tool_table()
-        self.assertEqual(list(table), EIGHTEEN)                   # with server_info: nineteen
-        self.assertEqual(tools.TOOL_ORDER, tuple(EIGHTEEN))
-        self.assertEqual(tools.WRITING_TOOLS[-3:], ("copy_run", "rename_run", "rename_project"))
+        self.assertEqual(list(table), EIGHTEEN + LATER)           # with server_info: twenty-one
+        self.assertEqual(tools.TOOL_ORDER, tuple(EIGHTEEN + LATER))
+        self.assertEqual(tools.WRITING_TOOLS[-5:-2], ("copy_run", "rename_run", "rename_project"))
         self.assertEqual([table[name]["command"] for name in EIGHTEEN[-3:]],
                          ["copy-run", "rename-run", "rename-project"])
         commands = coverage.load()
@@ -594,14 +595,14 @@ class T7ToolTable(unittest.TestCase):
     def test_t7_the_words_that_still_get_no_tool(self):
         document = json.loads((PIPELINE / "mcp_server" / "coverage.json").read_text(encoding="utf-8"))
         excluded = document["manifest_commands"]["excluded"]
-        for word in ("edit-run", "delete-run", "delete-study", "delete-project", "open-report", "untag"):
+        for word in ("delete-run", "delete-study", "delete-project", "open-report"):     # edit-run and untag: a tool since GM.20.2.b1
             with self.subTest(word=word):
                 self.assertIn(word, excluded)
                 self.assertNotIn(word, document["runner"]["commands"])
-        for word in ("copy-run", "rename-run", "rename-project"):
+        for word in ("copy-run", "rename-run", "rename-project", "edit-run", "untag"):
             self.assertNotIn(word, excluded)
         tools_of = [entry["tool"] for entry in document["runner"]["commands"].values()]
-        for name in ("edit_run", "untag", "delete_run", "delete_study", "delete_project"):
+        for name in ("delete_run", "delete_study", "delete_project"):
             self.assertNotIn(name, tools_of)
             self.assertNotIn(name, tools.DESCRIPTIONS)
 

@@ -55,6 +55,10 @@ FIELD_LIST = re.compile(r"[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*")
 # module is imported at import time).
 JOB_ID = re.compile(r"job-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 SCALE_WORDS = ("default", "true", "auto")     # the words of `--scale` of view.py, restated: view.py is never imported
+# The name of a material as `fea edit-run --material` takes it: letters, digits, underscore, hyphen
+# and dot, the first character no hyphen and no dot. Which materials exist is the command's answer.
+MATERIAL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
+AXIS_WORDS = ("x", "y", "z")                  # the axis words of `fea edit-run --axis TAG=x|y|z`, restated
 ENV_NO_GUI = "FEA_NO_GUI"
 ENV_WORKSPACE = "FEA_WORKSPACE"
 ENV_ENCODING = "PYTHONIOENCODING"
@@ -94,6 +98,17 @@ def _number_text(value) -> str:
     return str(value) if type(value) is int else repr(value)
 
 
+def _tag_pair(name: str, value, second: str) -> tuple:
+    """(tag, the other member) of an object {"tag": NAME, second: ...} with exactly these two keys
+    and a tag by the tag-name rule; a Refusal otherwise. The other member is judged by the caller."""
+    if type(value) is not dict or set(value) != {"tag", second}:
+        _refuse(f"parameter '{name}' must be an object with exactly the keys 'tag' and '{second}'")
+    tag = value["tag"]
+    if type(tag) is not str or TAG_NAME.fullmatch(tag) is None:
+        _refuse(f"parameter '{name}': 'tag' must be a tag name (letters, digits, underscore)")
+    return tag, value[second]
+
+
 def _plain_text(name: str, spec: dict, value):
     """The argv text of a parameter that is not a project or a run (a flag stays true / false).
     A json_object nested deeper than the limit of core.tagging_json leaves this function as that
@@ -112,6 +127,27 @@ def _plain_text(name: str, spec: dict, value):
         if not _finite(value) or value <= 0:
             _refuse(f"parameter '{name}' must be a positive finite number")
         return _number_text(value)
+    if kind == "number":
+        # A finite number of either sign (a force value). It reaches the command inside ONE word
+        # that begins with the option's name (the form `joined`), so a minus sign is never an option.
+        if not _finite(value):
+            _refuse(f"parameter '{name}' must be a finite number (not a text, not true / false)")
+        return _number_text(value)
+    if kind == "tag_number":
+        tag, number = _tag_pair(name, value, "value")
+        if not _finite(number):
+            _refuse(f"parameter '{name}': 'value' must be a finite number (not a text, not true / false)")
+        return f"{tag}={_number_text(number)}"
+    if kind == "tag_axis":
+        tag, axis = _tag_pair(name, value, "axis")
+        if type(axis) is not str or axis not in AXIS_WORDS:
+            _refuse(f"parameter '{name}': 'axis' must be one of {list(AXIS_WORDS)}")
+        return f"{tag}={axis}"
+    if kind == "material_name":
+        if type(value) is not str or MATERIAL_NAME.fullmatch(value) is None:
+            _refuse(f"parameter '{name}' must be a material name (letters, digits, underscore, hyphen "
+                    f"and dot; the first character a letter, a digit or an underscore)")
+        return value
     if kind == "choice":
         if type(value) is not str or value not in spec["choices"]:
             _refuse(f"parameter '{name}' must be one of {spec['choices']}")

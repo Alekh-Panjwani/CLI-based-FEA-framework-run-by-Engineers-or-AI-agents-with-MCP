@@ -120,7 +120,8 @@ TABLE_W = {
     (CLI, "main", "--help"): (P, ("help",)),
     (CLI, "main", "--step"): (P, ("new",)),
     (CLI, "main", "--json"): (P, ("list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup",
-                                 "view", "copy-run", "rename-run", "rename-project")),      # the last three: GM.20.2.a
+                                 "view", "copy-run", "rename-run", "rename-project",      # these three: GM.20.2.a
+                                 "edit-run", "untag")),                                  # GM.20.2.b1
     (CLI, "main", "--project-error"): (H, None),
     (CLI, "main", "--run"): (P, ("untag",)),
     (CLI, "main", "--list"): (P, ("tag",)),
@@ -174,13 +175,17 @@ TABLE_H = {
     ("start-run", "--json"), ("run-status", "--json"), ("stop-run", "--json"),          # GM.4.2.b
     ("run-status", "--job"), ("stop-run", "--job"), ("start-run", "--accept-resource-risk"),
     ("copy-run", "--json"), ("rename-run", "--json"), ("rename-project", "--json"),    # GM.20.2.a
+    ("edit-run", "--json"), ("untag", "--json"),                                       # GM.20.2.b1
 }
 
 # The ten ids of runner.commands and their 15 pairs of Table H: 12 in an argv template, 3 with a reason.
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
            "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run",
-           "copy-run", "rename-run", "rename-project")
+           "copy-run", "rename-run", "rename-project", "edit-run", "untag")
 IN_TEMPLATE = {
+    ("edit-run", "--json"), ("untag", "--json"), ("untag", "--run"),                   # GM.20.2.b1
+    ("edit-run", "--force"), ("edit-run", "--axis"), ("edit-run", "--material"), ("edit-run", "--nlgeom"),
+    ("edit-run", "--validation-force"),
     ("copy-run", "--json"), ("rename-run", "--json"), ("rename-project", "--json"),
     ("copy-run", "--keep-mesh"), ("copy-run", "--new-mesh"),
     ("start-run", "--json"), ("run-status", "--json"), ("stop-run", "--json"),
@@ -193,7 +198,8 @@ IN_TEMPLATE = {
 NEED_REASON = {("run", "--verbose"), ("tag", "--tag"), ("tag", "--tag-edge"),
                ("start-run", "--accept-resource-risk"),
                ("copy-run", "--force"), ("copy-run", "--axis"), ("copy-run", "--material"),
-               ("copy-run", "--nlgeom"), ("copy-run", "--validation-force")}
+               ("copy-run", "--nlgeom"), ("copy-run", "--validation-force"),
+               ("edit-run", "--allow-stale-results")}       # GM.20.2.b1: never a word of the tool edit_run
 
 # Table J: the 7 files that take `--json` out of argv by hand, each with its ways; the four files
 # the done_test names; and the form of the seven entries (the names of `for`, or None: a reason).
@@ -436,11 +442,11 @@ class OnTheTree(_Rows):
         self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [36, 29, 4])
         given = {(name, word) for (_, _, word), (key, names) in TABLE_W.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual((len(TABLE_H), len(H1)), (48, 23))
+        self.assertEqual((len(TABLE_H), len(H1)), (50, 23))
         self.assertLess(H1, TABLE_H)
         self.assertEqual(len({name for name, _ in TABLE_H}), 26)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
-        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (26, 9))
+        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (34, 10))
         self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (9, 4))
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))
@@ -485,7 +491,7 @@ class OnTheTree(_Rows):
         self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [36, 29, 4])
         given = {(name, word) for (_, _, word), (key, names) in held.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual(len(given), 48)
+        self.assertEqual(len(given), 50)
         self.assertLess(H1, given)
         commands = document["runner"]["commands"]
         self.assertEqual(sorted(commands), sorted(TEN_IDS))

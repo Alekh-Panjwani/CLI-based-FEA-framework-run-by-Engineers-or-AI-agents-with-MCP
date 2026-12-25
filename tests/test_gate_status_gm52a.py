@@ -88,6 +88,8 @@ T_JOB_STOP = "core/job_json.py:STOP_EXIT_CODES"
 T_COPY_RUN = "cli.py:COPY_RUN_EXIT_CODES"                # GM.20.2.a: three tables of cli.py
 T_RENAME_RUN = "cli.py:RENAME_RUN_EXIT_CODES"
 T_RENAME_PROJECT = "cli.py:RENAME_PROJECT_EXIT_CODES"
+T_EDIT_RUN = "cli.py:EDIT_RUN_EXIT_CODES"                # GM.20.2.b1: two more tables of cli.py
+T_UNTAG = "cli.py:UNTAG_EXIT_CODES"
 T_ANALYSIS = "solving/analysis_options.py:ALLOWED_KEYS"
 
 # Table T: every binding, in a walked file, of a name that ends in EXIT_CODES: 10 tables in 7
@@ -119,6 +121,10 @@ TABLE_T = {
     T_RENAME_RUN: {"renamed": 0, "locked": 1, "refused": 1, "failed": 1, "unknown_project": 1, "usage_error": 2},
     T_RENAME_PROJECT: {"renamed": 0, "locked": 1, "refused": 1, "failed": 1, "unknown_project": 1,
                        "usage_error": 2},
+    T_EDIT_RUN: {"edited": 0, "unchanged": 0, "has_results": 1, "locked": 1, "refused": 1, "error": 1,
+                 "unknown_project": 1, "usage_error": 2},
+    T_UNTAG: {"removed": 0, "listed": 0, "has_results": 1, "unknown_tag": 1, "locked": 1, "refused": 1,
+              "unknown_project": 1, "usage_error": 1},
 }
 NEW_TABLE = {"ok": 0, "foo": 7}
 
@@ -127,11 +133,12 @@ TIES = {T_RUN: "run", T_MESH: "mesh", T_PICK: "tag", T_RESOLVE: "tagging.resolve
         T_PRESOLVE: "presolve-check", T_STATUS: "status", T_MATERIALS: "materials",
         T_NEW_PROJECT: "new", T_SETUP: "setup", T_VIEW: "view",
         T_JOB_START: "start-run", T_JOB_STATUS: "run-status", T_JOB_STOP: "stop-run",
-        T_COPY_RUN: "copy-run", T_RENAME_RUN: "rename-run", T_RENAME_PROJECT: "rename-project"}
+        T_COPY_RUN: "copy-run", T_RENAME_RUN: "rename-run", T_RENAME_PROJECT: "rename-project",
+        T_EDIT_RUN: "edit-run", T_UNTAG: "untag"}
 NO_TABLE = ("list", "summary", "reaction")
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
            "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run",
-           "copy-run", "rename-run", "rename-project")
+           "copy-run", "rename-run", "rename-project", "edit-run", "untag")
 
 PARTS = ("commands", "parser_options", "hand_options", "run_config", "status")
 
@@ -426,7 +433,7 @@ class _Rows(unittest.TestCase):
         """The 7 tables and the 37 pairs."""
         tables = self.tables(root)
         self.assertEqual(tables, TABLE_T)
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (16, 106))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (18, 122))
 
     def assert_green(self, root=ROOT, document=None) -> None:
         """The 7 tables, the 37 pairs and no problem."""
@@ -488,20 +495,20 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_literals(self):
         """The hand-written tables agree with their own counts (no reader, no manifest)."""
-        self.assertEqual(len(TABLE_T), 16)
+        self.assertEqual(len(TABLE_T), 18)
         self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in TABLE_T}), 8)
-        self.assertEqual(len({identifier.rsplit(":", 1)[1] for identifier in TABLE_T}), 12)
+        self.assertEqual(len({identifier.rsplit(":", 1)[1] for identifier in TABLE_T}), 14)
         self.assertEqual([len(TABLE_T[key]) for key in (T_RUN, T_MESH, T_PICK, T_RESOLVE, T_PRESOLVE, T_STATUS,
                                                         T_MATERIALS)], [9, 8, 4, 6, 4, 4, 4])
         codes = [code for table in TABLE_T.values() for code in table.values()]
-        self.assertEqual(len(codes), 106)       # 89 before GM.20.2.a (copy-run 5, the two renames 6 each);       # 61 before GM.4.2.b (the three job tables: 28 pairs; study_child in round 2)
-        self.assertEqual([codes.count(code) for code in range(5)], [16, 60, 16, 5, 3])
-        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 38)
+        self.assertEqual(len(codes), 122)       # 106 before GM.20.2.b1 (edit-run 8, untag 8); 89 before GM.20.2.a (copy-run 5, the two renames 6 each);       # 61 before GM.4.2.b (the three job tables: 28 pairs; study_child in round 2)
+        self.assertEqual([codes.count(code) for code in range(5)], [20, 71, 17, 5, 3])
+        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 44)
         self.assertEqual(TABLE_T[T_STATUS], TABLE_T[T_PICK])
         self.assertEqual(set(TIES), set(TABLE_T))
-        self.assertEqual(len(set(TIES.values())), 16)
+        self.assertEqual(len(set(TIES.values())), 18)
         self.assertEqual(sorted([*TIES.values(), *NO_TABLE]), sorted(TEN_IDS))
-        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 19))
+        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 21))
 
     def test_e1(self):
         """Table T by literal: 9 tables in 6 files, 51 pairs, 0 more, 0 fewer, no error."""
@@ -510,7 +517,7 @@ class OnTheTree(_Rows):
         self.assertEqual(sorted(set(TABLE_T) - set(tables)), [], "tables of Table T the reader does not give")
         for identifier in TABLE_T:
             self.assertEqual(tables[identifier], TABLE_T[identifier], identifier)
-        self.assertEqual(sum(len(table) for table in tables.values()), 106)
+        self.assertEqual(sum(len(table) for table in tables.values()), 122)
         self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in tables}), 8)
 
     def test_e2(self):
@@ -547,7 +554,7 @@ class OnTheTree(_Rows):
             for code in held.values():
                 self.assertIs(type(code), int, name)
             pairs += len(held)
-        self.assertEqual(pairs, 106)
+        self.assertEqual(pairs, 122)
         self.assertEqual(sum(len(commands[name]["statuses"]) for name in NO_TABLE), 11)
         self.assertEqual(self.problems(ROOT, document), [])
 
@@ -985,7 +992,7 @@ class Green(_Rows):
         document[SECTION]["tables"][T_NEW] = {"reason": "x"}
         tables = self.tables(root)
         self.assertEqual(tables, {**TABLE_T, T_NEW: NEW_TABLE})
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (17, 108))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (19, 124))
         self.assertEqual(self.problems(root, document), [])
 
     def test_g10(self):

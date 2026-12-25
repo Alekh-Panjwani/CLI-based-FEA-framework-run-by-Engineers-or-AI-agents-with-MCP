@@ -35,8 +35,9 @@ def body(command: str, status: str, **more) -> dict:
 class B7ToolTable(_Case):
     def test_b7_sixteen_tools_with_the_server_s_own_and_two_of_the_three_write(self):
         table = tools.tool_table()
-        later = ["copy_run", "rename_run", "rename_project"]                # GM.20.2.a (tests/test_mcp_copy_rename_gm202a.py)
-        self.assertEqual(list(table), FIFTEEN + later)            # with server_info: nineteen
+        later = ["copy_run", "rename_run", "rename_project",                 # GM.20.2.a (tests/test_mcp_copy_rename_gm202a.py)
+                 "edit_run", "untag"]                                         # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
+        self.assertEqual(list(table), FIFTEEN + later)            # with server_info: twenty-one
         self.assertEqual(tools.TOOL_ORDER, tuple(FIFTEEN + later))
         self.assertEqual(tools.WRITING_TOOLS, ("new_project", "setup_run", "mesh_run", "render_report",
                                                "start_run", "stop_run", *later))
