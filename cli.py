@@ -2655,7 +2655,8 @@ def job_ended_lines(job: dict) -> list[str]:
     from core import job_json
     status, result = job["status"], job["result"]
     if status == job_json.STOPPED:
-        return ["Background run was stopped. The run has no results; solve it again when needed."]
+        return ["Background run was stopped. The run has no usable results (the files on disk are "
+                "incomplete or of an earlier solve); solve it again when needed."]
     if status == job_json.LOST:
         return ["Background run did not finish: its process ended without a result (killed, or "
                 "the machine was restarted). Solve the run again."]
@@ -2663,9 +2664,15 @@ def job_ended_lines(job: dict) -> list[str]:
         # No answer of a run to show (run-status itself met a fault): its own line, unchanged.
         return [f"Background run: {job['message']}"]
     if result.get("status") == job_json.OK:
-        return ["Background run ended: ok (completed, every check passed)."]
+        return ["Background run finished: every check passed."]
     said = [line.strip() for line in str(result.get("message") or "").splitlines() if line.strip()]
-    lines = [f"Background run ended: {result.get('status')}" + (f": {said[0]}" if said else ".")]
+    # Plain words per verdict (no status word of the code on the screen); a word this table does
+    # not hold keeps the form with the word itself.
+    head = {job_json.ERROR: "Background run failed",
+            job_json.UNTRUSTED: "Background run finished, but its results are not trusted",
+            job_json.RESOURCE_STOP: "Background run stopped at a resource limit",
+            }.get(result.get("status"), f"Background run ended: {result.get('status')}")
+    lines = [head + (f": {said[0]}" if said else ".")]
     if result.get("status") == job_json.RESOURCE_STOP:
         lines.append('To answer the question of this stop, use "Run an analysis".')
     return lines
@@ -2684,7 +2691,11 @@ def job_project_mark(job: dict) -> str | None:
         return "background run did not finish"
     if not isinstance(job["result"], dict) or job["result"].get("status") == job_json.OK:
         return None
-    return "background run failed"
+    if job["result"].get("status") == job_json.UNTRUSTED:
+        return "background run ended: results not trusted"
+    if job["result"].get("status") == job_json.RESOURCE_STOP:
+        return "background run stopped at a resource limit: open the run"
+    return "background run failed"                 # an end with error only
 
 
 def start_background_run(project: str, run: str) -> dict:
@@ -2693,8 +2704,9 @@ def start_background_run(project: str, run: str) -> dict:
     from core import job_json, run_job
     body = job_body("start-run", project, run)
     if body["status"] == job_json.STARTED:
-        print(f"\n  Started in the background (job {body['job']}). It goes on when the menu is "
-              f"closed. To see how far it is: \"Follow the background run\".\n")
+        # The job id stands on the head of the Follow screen, not here.
+        print("\n  Started in the background. It keeps running when the menu is closed. To see "
+              "how far it is: \"Follow the background run\".\n")
         return body
     if body["status"] == job_json.BUSY:
         # Which job it is: the run's own (the body names it), else the one the command's own scan
@@ -2723,7 +2735,7 @@ def follow_background_run(project: str, run: str) -> None:
             return
         print(f"\n  {project} / {run}  -  background run (job {job['job']})")
         print(f"  Running since {job_since(job['started_at'])} ({job_elapsed(job['seconds'])}). "
-              f"It goes on when the menu is closed.")
+              f"It keeps running when the menu is closed.")
         try:
             print(f"  Log: {run_layout.pipeline_log_file(run_dir_of(project, run), run)}")
         except PipelineError as exc:
@@ -2753,18 +2765,17 @@ def stop_background_run(project: str, run: str) -> bool:
     if not job_running(job):
         return False                               # ended meanwhile: the run screen says how
     if not prompts.ask_yes_no(f"Stop the background run of {run}? It cannot be resumed: the run "
-                              f"will have no results until it is solved again."):
+                              f"will have no usable results until it is solved again."):
         print("  Not stopped.\n")
         return False
     now = job_state(project, run)
     if not job_running(now) or now["job"] != job["job"]:
-        print(f"  Not stopped: the background run this question was asked about (job "
-              f"{job['job']}) is no longer running.\n")
+        print("  Not stopped: the background run had already ended.\n")
         return False
     print(f"  Stopping (up to {run_job.TERM_WAIT_S + run_job.GONE_WAIT_S:g} s) ...", flush=True)
     body = job_body("stop-run", project, run)
     if body["status"] == job_json.STOPPED:
-        print(f"  Stopped. {run} has no results; solve it again when needed.\n")
+        print(f"  Stopped. {run} has no usable results; solve it again when needed.\n")
         return True
     print(f"  {body['message']}\n")                # a refusal: the command's own line
     return False

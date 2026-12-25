@@ -40,8 +40,10 @@ RUN_LINE = "Run an analysis"
 BACK_LINE = "Run in the background"
 FOLLOW = "Follow the background run"
 STOP = "Stop the background run"
-QUESTION = ("  Stop the background run of run1? It cannot be resumed: the run will have no results "
-            "until it is solved again. [y/N] > ")
+STARTED_LINE = ("\n  Started in the background. It keeps running when the menu is closed. To see how "
+                "far it is: \"Follow the background run\".\n")
+QUESTION = ("  Stop the background run of run1? It cannot be resumed: the run will have no usable "
+            "results until it is solved again. [y/N] > ")
 
 
 def entries(text: str) -> dict:
@@ -137,7 +139,8 @@ class _Menu(unittest.TestCase):
         """Start from the menu; the job id of the start line."""
         number = entries(self.run_screen(run=run)[0])[BACK_LINE]
         text, _ = self.run_screen(str(number), run=run, standin=standin)
-        return re.search(rf"Started in the background \(job ({JOB_ID})\)", text).group(1)
+        self.assertIn(STARTED_LINE, text)
+        return self.terminal("run-status", "proj", run)["job"]       # the line holds no job id
 
 
 class StartFollowStopTests(_Menu):
@@ -151,10 +154,9 @@ class StartFollowStopTests(_Menu):
         text, asked = self.run_screen(str(before[BACK_LINE]))
         self.assertLess(time.monotonic() - began, 5.0)
         self.assertEqual([p for p in asked if "[y/N]" in p], [])          # no question is asked
-        started = re.search(rf"\n  Started in the background \(job ({JOB_ID})\)\. It goes on when "
-                            rf"the menu is closed\. To see how far it is: \"{FOLLOW}\"\.\n", text)
-        self.assertIsNotNone(started, text)
-        job_id = started.group(1)
+        self.assertIn(STARTED_LINE, text)
+        self.assertIsNone(re.search(JOB_ID, text.split("Started in the background", 1)[1].split("\n", 1)[0]))
+        job_id = self.terminal("run-status", "proj", "run1")["job"]
         self.adopted()
 
         status = self.terminal("run-status", "proj", "run1")
@@ -181,7 +183,7 @@ class StartFollowStopTests(_Menu):
         text, _ = self.run_screen(str(alive[FOLLOW]), "/b")
         log = run_layout.pipeline_log_file(self.run_dir(), "run1")
         self.assertIn(f"\n  proj / run1  -  background run (job {job_id})\n", text)
-        self.assertRegex(text, rf"\n  Running since {since} \(\d+ s\)\. It goes on when the menu "
+        self.assertRegex(text, rf"\n  Running since {since} \(\d+ s\)\. It keeps running when the menu "
                                rf"is closed\.\n  Log: {re.escape(str(log))}\n  The log has no lines yet\.\n")
         shown = text.split("background run (job", 1)[1].split("mesh state:", 1)[0]
         self.assertEqual(entries(shown), {"Read again": 1, STOP: 2})
@@ -201,14 +203,14 @@ class StartFollowStopTests(_Menu):
         # Stop, answered y: no process of the job is left; the run screen says it was stopped.
         text, asked = self.run_screen(str(alive[STOP]), "y")
         self.assertIn(QUESTION, asked)
-        self.assertIn("  Stopping (up to 20 s) ...\n  Stopped. run1 has no results; solve it again "
+        self.assertIn("  Stopping (up to 20 s) ...\n  Stopped. run1 has no usable results; solve it again "
                       "when needed.\n", text)
         self.assertEqual(job.group_of(self.groups[0]), [])
         self.assertEqual(self.terminal("run-status", "proj", "run1")["status"], "stopped")
         after = text.rsplit("mesh state:", 1)[1]
         self.assertNotIn("running in the background", after)
-        self.assertIn("\n  Background run was stopped. The run has no results; solve it again "
-                      "when needed.\n", after)
+        self.assertIn("\n  Background run was stopped. The run has no usable results (the files on "
+                      "disk are incomplete or of an earlier solve); solve it again when needed.\n", after)
         self.assertEqual(entries(text), before)
         self.assertEqual(self.project_lines()["run1"],
                          f"{'run1':<24} BUILT (tet, 5 mm)   (background run stopped)")
@@ -219,7 +221,7 @@ class StartFollowStopTests(_Menu):
         number = entries(self.run_screen()[0])[FOLLOW]
         text, asked = self.run_screen(str(number), "2", "y")
         self.assertIn(QUESTION, asked)
-        self.assertIn("  Stopped. run1 has no results; solve it again when needed.\n", text)
+        self.assertIn("  Stopped. run1 has no usable results; solve it again when needed.\n", text)
         self.assertEqual(job.group_of(self.groups[0]), [])
         self.assertIn("Background run was stopped.", text.rsplit("mesh state:", 1)[1])
         self.assertIn(RUN_LINE, entries(text))
@@ -242,8 +244,8 @@ class StartFollowStopTests(_Menu):
         with mock.patch.object(cli, "job_state", side_effect=state):
             text, asked = self.run_screen(str(number), "y")
         self.assertIn(QUESTION, asked)
-        self.assertIn(f"  Not stopped: the background run this question was asked about (job {job_id}) "
-                      f"is no longer running.\n", text)
+        self.assertIsNotNone(job_id)
+        self.assertIn("  Not stopped: the background run had already ended.\n", text)
         self.assertNotIn("Stopping", text)
         self.assertNotEqual(job.group_of(self.groups[0]), [])
 
@@ -256,7 +258,7 @@ class EndedTests(_Menu):
 
     def test_q2_a_run_that_ended_with_error_shows_its_verdict_while_the_record_stands(self):
         text = self.ended_screen("error")
-        head = "\n  proj / run1  -  mesh state: BUILT (tet, 5 mm)\n  Background run ended: error: stand-in error\n"
+        head = "\n  proj / run1  -  mesh state: BUILT (tet, 5 mm)\n  Background run failed: stand-in error\n"
         self.assertIn(head, text)
         self.assertIn(head, self.run_screen()[0])                  # not only the first time
         self.assertIn(RUN_LINE, entries(text))
@@ -268,13 +270,31 @@ class EndedTests(_Menu):
 
     def test_a_good_end_shows_one_line_and_the_ordinary_marks(self):
         text = self.ended_screen("ok")
-        self.assertIn("\n  Background run ended: ok (completed, every check passed).\n", text)
+        self.assertIn("\n  Background run finished: every check passed.\n", text)
         self.assertEqual(self.project_lines()["run1"], f"{'run1':<24} BUILT (tet, 5 mm)")
 
     def test_a_resource_stop_points_to_run_an_analysis(self):
         text = self.ended_screen("resource_stop")
-        self.assertIn("\n  Background run ended: resource_stop: stand-in resource_stop\n"
+        self.assertIn("\n  Background run stopped at a resource limit: stand-in resource_stop\n"
                       "  To answer the question of this stop, use \"Run an analysis\".\n", text)
+        self.assertEqual(self.project_lines()["run1"], f"{'run1':<24} BUILT (tet, 5 mm)   "
+                         f"(background run stopped at a resource limit: open the run)")
+
+    def test_the_marks_and_lines_per_verdict(self):
+        """Round 2 (VISUAL V-2, V-3), at the two functions: "failed" stands for error ONLY."""
+        def job_of(word, message="m"):
+            return {"status": word, "result": {"status": word, "message": message}, "message": ""}
+        self.assertEqual(cli.job_project_mark(job_of("error")), "background run failed")
+        self.assertEqual(cli.job_project_mark(job_of("untrusted")),
+                         "background run ended: results not trusted")
+        self.assertEqual(cli.job_project_mark(job_of("resource_stop")),
+                         "background run stopped at a resource limit: open the run")
+        self.assertIsNone(cli.job_project_mark(job_of("ok")))
+        self.assertEqual(cli.job_ended_lines(job_of("untrusted")),
+                         ["Background run finished, but its results are not trusted: m"])
+        self.assertEqual(cli.job_ended_lines(job_of("error")), ["Background run failed: m"])
+        self.assertEqual(cli.job_ended_lines(job_of("ok", "")),
+                         ["Background run finished: every check passed."])
 
     def test_a_lost_run_is_shown_on_both_screens(self):
         self.start()
@@ -324,7 +344,7 @@ class SameCodeTests(_Menu):
                          [mock.call("start-run", ["proj", "run1"], give_body=True),
                           mock.call("run-status", ["proj", "run1"], give_body=True),
                           mock.call("stop-run", ["proj", "run1"], give_body=True)])
-        self.assertIn("Started in the background (job job-20200101-000000-abcdef).", out.getvalue())
+        self.assertIn(STARTED_LINE, out.getvalue())
         # give_body prints nothing and returns the body the terminal form prints as JSON
         with typed() as (_, out):
             body = cli.job_command("run-status", ["proj", "run1"], give_body=True)
