@@ -207,7 +207,10 @@ class LiveRows(unittest.TestCase):
         return Path(body["summary_path"]).read_text(encoding="utf-8")
 
     def refused(self, name: str, run: str, value, found: str) -> Path:
-        """Rows F1, F2, F5, F6: the edited record is refused; nothing under raw/ changes."""
+        """Rows F1, F2, F5, F6: the edited record is refused; no solver file stands under raw/
+        after it and the marker of a run not completed stands. Until G-H.14.2.b1 the row was
+        "nothing under raw/ changes": since then a run start removes the files of the earlier
+        solve before the refusal is raised (DECISIONS D-designer-20261225-1515-08)."""
         workspace = self.own_copy(name)
         self.edit_record(workspace, run, value)
         before = self.raw_files(workspace, run)
@@ -228,8 +231,10 @@ class LiveRows(unittest.TestCase):
             self.assertNotIn(bad, message)
         summary = self.summary_of(body)
         self.assertRegex(summary, r"(?m)^Mesh type\s*: not reached$")
-        self.assertEqual(self.raw_files(workspace, run), before,
-                         "a file under results/raw/ changed: the refused call ran the solver")
+        self.assertEqual(self.raw_files(workspace, run), {},
+                         "a file stands under results/raw/: the refused call ran the solver")
+        marker = run_layout.solve_failed_file(run_layout.results_dir(self.run_dir(workspace, run)))
+        self.assertTrue(marker.read_text(encoding="utf-8").startswith("RUN NOT COMPLETED: "))
         self.refused_summary = summary
         return workspace
 
