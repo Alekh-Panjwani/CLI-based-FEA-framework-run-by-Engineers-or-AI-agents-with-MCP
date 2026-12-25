@@ -26,7 +26,8 @@ from tests import _project_builder as beam
 MESH_FIELDS = ("mesher", "kind", "size", "nodes", "iterations", "thinnest", "volume",
                "elements_across", "divisions", "note")
 KEYS = {"command", "status", "exit_code", "read_only", "project", "run", "run_folder", "mesh_path",
-        "mesh_state_path", "message", "error", *MESH_FIELDS, "stop", "stop_reason", "child_exit_code"}
+        "mesh_state_path", "message", "error", *MESH_FIELDS, "stop", "stop_reason", "child_exit_code",
+        "reason", "nearest_below", "nearest_above"}
 RUNS = ("d1", "d2")
 
 _state: dict = {}

@@ -19,7 +19,9 @@ tags it names must be in the tag manifest, otherwise it refuses.
 
 Output: one line, "Mesh: element size <h> mm, <N> nodes, <k> iteration(s).".
 Exit codes: 0 built; 1 refusal or error; 3 stopped by the resource policy
-(a resource stop: too many nodes, too coarse, memory).
+(a resource stop: too many nodes, too coarse, memory), or, with --hex and a node
+target, the target decides no single mesh (none within 30 percent of it, or two
+equally near): one line names the two nearest meshes and nothing is built.
 No prompts and no window: usable by an agent.
 
 With the exact word --json among the arguments (started as a process: `fea mesh ... --json` or
@@ -77,12 +79,18 @@ def build_mesh(args, project_dir: Path):
     from meshing import mesh_sizing
     run_dir = run_layout.run_root(Path(project_dir).resolve(), args.run_name)
     with run_lock.held(run_dir, run_lock.WHAT_MESH):
+        # GM.3.2.b1: a hex node target is settled FIRST, read only, ahead of the two lines below
+        # that remove and create files: a target that decides no single mesh (TargetUndecided)
+        # leaves every file of the run and of the project as it was.
+        plan = None
+        if args.hex and args.size is None:
+            plan = mesh_sizing.hex_target_plan(project_dir, args.run_name, target_nodes=args.target_nodes)
         run_job.clear_ended(run_dir)      # an ENDED background job's record goes before a write (GM.4.2.b)
         for created in project_files.ensure_project_files(project_dir):
             print(f"  Created {created} in {project_dir.name} (needed for ./fea list and the menu).")
         if args.hex:
             return mesh_sizing.size_hex_mesh(project_dir, args.run_name,
-                                             target_nodes=args.target_nodes, size=args.size)
+                                             target_nodes=args.target_nodes, size=args.size, plan=plan)
         return mesh_sizing.size_tet_mesh(project_dir, args.run_name,
                                          target_nodes=args.target_nodes, size=args.size)
 
@@ -97,6 +105,10 @@ def print_report(result) -> None:
 
 def stop_block(exc) -> str:
     return f"\n{'=' * 70}\nRESOURCE STOP - the mesh was NOT accepted for solving\n{'=' * 70}\n{exc}\n"
+
+
+def undecided_block(exc) -> str:
+    return f"\n{'=' * 70}\nNODE TARGET UNDECIDED - no mesh was built\n{'=' * 70}\n{exc}\n"
 
 
 def error_block(exc) -> str:
@@ -119,12 +131,17 @@ def run(argv: list[str] | None = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from core import mesh_json
+    from meshing import mesh_sizing
     setup_logging()
     try:
         return run(argv)
     except ResourceStop as exc:
         print(stop_block(exc), file=sys.stderr)
         return EXIT_CODE_RESOURCE_STOP
+    except mesh_sizing.TargetUndecided as exc:      # hex node target: no single mesh; nothing built
+        print(undecided_block(exc), file=sys.stderr)
+        return mesh_json.EXIT_CODES[mesh_json.TARGET_UNDECIDED]
     except PipelineError as exc:
         print(error_block(exc), file=sys.stderr)
         return 1
@@ -137,7 +154,7 @@ def json_body(argv: list[str]) -> dict:
 
     Every status is set from what THIS call established: the parser's answer (usage_error), the
     folder check (unknown_project), require_existing_run (unknown_run), the exception the sizing
-    call raised (resource_stop, error) or the result it returned (ok). The stop object is a copy of
+    call raised (resource_stop, target_undecided, error) or the result it returned (ok). The stop object is a copy of
     the exception (its reason, text, detail and the attributes before_build / record_written that
     mesh_sizing sets on it); mesh_state.json is not opened, read or compared here on any path."""
     from core import json_stdout, mesh_json, run_layout, run_lock
@@ -172,6 +189,10 @@ def json_body(argv: list[str]) -> dict:
         state = str(run_layout.mesh_state_file(run_dir)) if stop["record_written"] is True else None
         return build(mesh_json.RESOURCE_STOP, EXIT_CODE_RESOURCE_STOP, stop["message"],
                      mesh_state_path=state, stop=stop, **known)
+    except mesh_sizing.TargetUndecided as exc:   # hex node target: no single mesh; nothing built or written
+        print(undecided_block(exc), file=sys.stderr)
+        return build(mesh_json.TARGET_UNDECIDED, mesh_json.EXIT_CODES[mesh_json.TARGET_UNDECIDED],
+                     str(exc), target=mesh_json.target_fields(exc), **known)
     except run_lock.RunLocked as exc:            # another process writes into the run: nothing changed
         print(error_block(exc), file=sys.stderr)
         return build(mesh_json.LOCKED, 1, str(exc), **known)

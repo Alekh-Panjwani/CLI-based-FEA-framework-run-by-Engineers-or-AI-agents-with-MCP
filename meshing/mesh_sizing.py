@@ -24,9 +24,11 @@ The procedure, exactly:
      count that would be needed and whether it fits the ceiling.
   8. REPORT one line: size, nodes, iterations (report_line()).
 
-For hexahedra the same loop runs on division counts: the node count of a
-structured HEX20 mesh is known exactly from the counts, so the loop needs no
-trial meshes; the final mesh is then built once and its node count compared.
+For hexahedra a node target is met by an EXACT search and not by the loop (GM.3.2.b1):
+the node count of a structured HEX20 mesh is known exactly from its division counts, so
+every mesh the size rule can give is counted by arithmetic and the one nearest to the
+target is taken (hex_target_plan). A target that decides no single mesh (none within
+the window, or two equally near) stops with TargetUndecided before anything is built.
 
 A size given by the caller bypasses the loop (step 3 to 5) but not the guard
 (steps 6 and 7), and a size whose predicted node count is far above the ceiling
@@ -391,6 +393,283 @@ def hex_divisions_for_size(h: float, axial: float, side_a: float, side_b: float)
 
 
 # --------------------------------------------------------------------------- #
+# The exact search of a hex node target (GM.3.2.b1)
+# --------------------------------------------------------------------------- #
+
+SIZES_PER_MM = 1000
+"""A size found by a search is stored with 3 decimals (round(h, 3) in sizing_loop): the sizes a
+search can hand on are the whole multiples of 0.001 mm."""
+
+UNDECIDED_GAP = "gap"
+UNDECIDED_TIE = "tie"
+TARGET_NOTE = "within 30 percent of the target"
+
+
+@dataclass(frozen=True)
+class HexCandidate:
+    """One hex mesh the search may hand on: its exact node count, its division counts and the
+    size that hex_divisions_for_size maps back to those counts."""
+    nodes: int
+    divisions: tuple[int, int, int]
+    size: float
+
+    def text(self) -> str:
+        a, b, c = self.divisions
+        return f"{self.nodes:,} nodes ({a} x {b} x {c} divisions, --size {size_text(self.size)})"
+
+
+@dataclass(frozen=True)
+class HexTargetPlan:
+    """What hex_target_plan established, read only, before anything is built or written."""
+    kind: str
+    geometry: dict
+    measure: PartMeasure
+    target: int
+    chosen: HexCandidate
+
+
+class TargetUndecided(PipelineError):
+    """A hex node target that does not decide ONE mesh: no acceptable mesh has a node count
+    inside the window of the target (reason "gap"), or two are equally near it (reason "tie").
+    Nothing was built and nothing of the run was written. It is NOT a ResourceStop: no resource
+    limit was reached; the request has to change.
+
+    Attributes:
+        reason: UNDECIDED_GAP or UNDECIDED_TIE.
+        target: the node target; default_target: True when no flag gave it.
+        nearest_below, nearest_above: HexCandidate or None. gap: the nearest acceptable mesh
+            with fewer / with more nodes than the target (None: there is none on that side).
+            tie: the two meshes that tie, the lower count under nearest_below.
+    """
+
+    def __init__(self, message: str, reason: str, target: int, default_target: bool,
+                 nearest_below: HexCandidate | None, nearest_above: HexCandidate | None):
+        super().__init__(message)
+        self.reason = reason
+        self.target = int(target)
+        self.default_target = bool(default_target)
+        self.nearest_below = nearest_below
+        self.nearest_above = nearest_above
+
+
+def size_text(size: float) -> str:
+    """A search size as it is printed: its 3 stored decimals, no trailing zeros (4.01, 5.195)."""
+    return f"{size:.3f}".rstrip("0").rstrip(".")
+
+
+def target_window(target: int) -> tuple[int, int]:
+    """The lowest and the highest whole node count inside the window of a target, both ends
+    inside: (100 - w) N <= 100 M <= (100 + w) N with w = policy.ACCEPT_WINDOW in percent
+    (30: 7 N <= 10 M <= 13 N). Whole-number arithmetic, no float comparison."""
+    percent = round(policy.ACCEPT_WINDOW * 100)
+    return -((percent - 100) * target // 100), (100 + percent) * target // 100
+
+
+def hex_candidates(axial: float, side_a: float, side_b: float, floor: float, top: float,
+                   size_ok: Callable[[float], bool]) -> tuple[list[HexCandidate], int]:
+    """Every hex mesh the ONE size rule gives for the sizes floor..top (mm, both ends inside),
+    by arithmetic alone: no mesh is built and no check refuses a mesh here.
+
+    The ONE size rule (hex_divisions_for_size) is asked, never restated: it is evaluated on the
+    sizes a search can store (whole multiples of 0.001 mm). The counts it gives never rise with
+    the size, so the sizes that give one division set stand side by side: each such interval is
+    found by bisection on the rule itself. size_ok(size) is the thickness check (true for the
+    finer sizes of an interval, false for the coarser ones); it only places the size INSIDE a
+    division set: the size of a candidate is the MIDDLE of the part of its interval that
+    size_ok accepts, so that a mesh the door can build is not refused for the size number
+    alone; when size_ok accepts no size of the interval, the middle of the whole interval (the
+    thickness check then stops that mesh with its own stop, should the target choose it). A
+    candidate is kept only when the rule maps its size back to the same divisions.
+
+    Returns:
+        (candidates in order of rising size, narrow): narrow counts the division sets that have
+        no storable size at all (an interval narrower than 0.001 mm: never built, never named).
+    """
+    first, last = round(floor * SIZES_PER_MM), round(top * SIZES_PER_MM)
+
+    def divisions_at(index: int) -> tuple[int, int, int]:
+        return hex_divisions_for_size(index / SIZES_PER_MM, axial, side_a, side_b)
+
+    def last_true(low: int, high: int, holds: Callable[[int], bool]) -> int:
+        """The last index of low..high for which holds() is true; holds(low) is true and it is
+        true up to one index, false after it."""
+        if holds(high):
+            return high
+        while high - low > 1:
+            middle = (low + high) // 2
+            if holds(middle):
+                low = middle
+            else:
+                high = middle
+        return low
+
+    found: list[HexCandidate] = []
+    narrow = 0
+    start = first
+    while start <= last:
+        divisions = divisions_at(start)
+        end = last_true(start, last, lambda index: divisions_at(index) == divisions)
+        nodes = hex_node_count(*divisions)
+        if end < last:
+            narrow += max(0, divisions[0] - divisions_at(end + 1)[0] - 1)
+        accepted_end = end
+        if size_ok(start / SIZES_PER_MM):
+            accepted_end = last_true(start, end, lambda index: size_ok(index / SIZES_PER_MM))
+        size = ((start + accepted_end) // 2) / SIZES_PER_MM
+        if hex_divisions_for_size(size, axial, side_a, side_b) == divisions:
+            found.append(HexCandidate(nodes=nodes, divisions=divisions, size=size))
+        else:
+            narrow += 1
+        start = end + 1
+    log.debug("Hex target search: %d candidate meshes for sizes %g to %g mm; %d division sets "
+              "with no storable size", len(found), floor, top, narrow)
+    return found, narrow
+
+
+def choose_hex_candidate(target: int, candidates: list[HexCandidate],
+                         named: Callable[[HexCandidate], bool] | None = None
+                         ) -> tuple[HexCandidate | None, str | None,
+                                    HexCandidate | None, HexCandidate | None]:
+    """The candidate a node target decides, or why it decides none. Pure whole-number arithmetic.
+
+    Nearest = the smallest |nodes - target| among the candidates INSIDE the window
+    (target_window, both ends inside). The choice is made among ALL candidates: whether the
+    thickness check and the node ceiling accept the chosen mesh is theirs to say, after the
+    choice, with their own stops. `named(candidate)` (None: every candidate) only says which
+    meshes a stop may NAME: one those two checks accept (amendment A9).
+
+    Returns (chosen, None, None, None), or (None, reason, below, above):
+        UNDECIDED_GAP: no candidate inside the window; below / above = the nameable candidate
+            with the highest count under the target / the lowest count over it (None: none on
+            that side; of two with one count the finer size is named).
+        UNDECIDED_TIE: two or more candidates inside the window are equally near; below / above
+            = the tying one with the lowest / the highest count, None in the place of one that
+            is not nameable. Never broken here (hard rule 13).
+    """
+    if named is None:
+        def named(candidate: HexCandidate) -> bool:
+            return True
+    low, high = target_window(target)
+    inside = [c for c in candidates if low <= c.nodes <= high]
+    if not inside:
+        under = [c for c in candidates if c.nodes < target and named(c)]
+        over = [c for c in candidates if c.nodes > target and named(c)]
+        below = max(under, key=lambda c: (c.nodes, -c.size)) if under else None
+        above = min(over, key=lambda c: (c.nodes, c.size)) if over else None
+        return None, UNDECIDED_GAP, below, above
+    best = min(abs(c.nodes - target) for c in inside)
+    nearest = sorted((c for c in inside if abs(c.nodes - target) == best),
+                     key=lambda c: (c.nodes, c.size))
+    if len(nearest) > 1:
+        return (None, UNDECIDED_TIE, nearest[0] if named(nearest[0]) else None,
+                nearest[-1] if named(nearest[-1]) else None)
+    return nearest[0], None, None, None
+
+
+def _undecided(reason: str, target: int, default_target: bool, kind: str,
+               below: HexCandidate | None, above: HexCandidate | None, refused: dict,
+               floor: float, top: float, ceiling: int) -> TargetUndecided:
+    """The stop of a hex node target that decides no single mesh: ONE line of text. A mesh the
+    thickness check or the node ceiling refuses is not named; the line says so in its place
+    (refused: the node counts those checks refuse, under "node_ceiling" and "thickness")."""
+    said = (f"the default target of {target:,} nodes for a {kind} run (no --target-nodes and no "
+            f"--size was given)" if default_target else f"the target of {target:,} nodes")
+    remedy = ("Nothing was built. Repeat with `fea mesh --hex --size <S>` for one of the sizes "
+              "named, or with another --target-nodes." if below or above else
+              "Nothing was built. Repeat with another --target-nodes.")
+
+    def refused_on(side: str, key: str) -> bool:
+        return any((count > target) == (side == "above") and count != target
+                   for count in refused[key])
+
+    def none_on(side: str) -> str:
+        if refused_on(side, "node_ceiling"):
+            return f"no mesh {side} the target inside the node ceiling ({ceiling:,} nodes)"
+        if refused_on(side, "thickness"):
+            return (f"no mesh {side} the target that passes the thickness check (at least "
+                    f"{policy.MIN_ELEMENTS_ACROSS} elements across the thinnest dimension)")
+        return (f"no mesh {side} the target within the allowed element sizes "
+                f"({size_text(floor)} to {size_text(top)} mm)")
+
+    def one_refused(side: str) -> str:
+        by = (f"the node ceiling ({ceiling:,} nodes)" if refused_on(side, "node_ceiling")
+              else "the thickness check")
+        return f"one {side} the target that {by} refuses (not named)"
+
+    if reason == UNDECIDED_TIE:
+        text = (f"HEX NODE TARGET UNDECIDED: two meshes equally near {said}: "
+                f"{below.text() if below else one_refused('below')} and "
+                f"{above.text() if above else one_refused('above')}. {remedy}")
+    else:
+        low, high = target_window(target)
+        percent = round(policy.ACCEPT_WINDOW * 100)
+        text = (f"HEX NODE TARGET UNDECIDED: no hex mesh of this part has a node count within "
+                f"{percent} percent of {said} ({low:,} to {high:,} nodes). Nearest below: "
+                f"{below.text() if below else none_on('below')}; nearest above: "
+                f"{above.text() if above else none_on('above')}. {remedy}")
+    return TargetUndecided(text, reason, target, default_target, below, above)
+
+
+def _thickness_accepts(volume: float, thinnest: float, size: float, kind: str) -> bool:
+    """Whether the ONE thickness check (thickness_stop) accepts this hex size."""
+    try:
+        thickness_stop(volume, thinnest, size, kind, "hex")
+    except policy.ResourceStop:
+        return False
+    return True
+
+
+def hex_target_plan(project_dir: Path, run_name: str, target_nodes: int | None = None,
+                    geometry: dict | None = None, measure: PartMeasure | None = None
+                    ) -> HexTargetPlan:
+    """The hex mesh a node target decides, found BEFORE anything is built: read only (the run's
+    configuration, the STEP file), nothing of the run is written or removed.
+
+    Buildable = what hex_divisions_for_size gives over the sizes the search has always had
+    (thinnest / 8, 3 decimals, up to half the longest span). The mesh nearest to the target
+    inside the window is taken (choose_hex_candidate). The thickness check and the node ceiling
+    do NOT take part in the choice: they act on the chosen mesh afterwards, in size_hex_mesh,
+    with their own stops, exactly as on a mesh the sizing loop found before GM.3.2.b1 (a
+    target of 7,000 under a ceiling of 6,000 stops on the ceiling). They decide only which
+    meshes a TargetUndecided may NAME: a size named there is one both accept; a neighbour
+    they refuse is not named and the line says so in its place (amendment A9).
+    target_nodes None or 0: the default target of the kind.
+
+    Raises:
+        TargetUndecided: no buildable mesh inside the window, or two equally near.
+        PipelineError: the run, the geometry or the classifier refuses.
+    """
+    project_dir = Path(project_dir)
+    kind = run_kind(project_dir, run_name)
+    step = _find_step(project_dir)
+    if geometry is None:
+        geometry = hex_geometry(step)
+    if measure is None:
+        measure = measure_part(step)
+    axial, la, lb = geometry["axial_length"], geometry["side_a_length"], geometry["side_b_length"]
+    thinnest = min(la, lb)
+    default_target = not target_nodes
+    target = policy.target_nodes(kind) if default_target else int(target_nodes)
+    floor = round(thinnest / policy.FLOOR_DIVISOR, 3)
+    top = max(round(measure.spans[-1] / 2.0, 3), floor)
+    ceiling = policy.node_ceiling(kind)
+
+    def thickness_ok(h: float) -> bool:
+        return _thickness_accepts(measure.volume, thinnest, h, kind)
+
+    candidates, _ = hex_candidates(axial, la, lb, floor, top, size_ok=thickness_ok)
+    chosen, reason, below, above = choose_hex_candidate(
+        target, candidates, named=lambda c: c.nodes <= ceiling and thickness_ok(c.size))
+    if chosen is None:
+        refused = {"node_ceiling": [c.nodes for c in candidates if c.nodes > ceiling],
+                   "thickness": [c.nodes for c in candidates
+                                 if c.nodes <= ceiling and not thickness_ok(c.size)]}
+        raise _undecided(reason, target, default_target, kind, below, above, refused,
+                         floor, top, ceiling)
+    return HexTargetPlan(kind=kind, geometry=geometry, measure=measure, target=target, chosen=chosen)
+
+
+# --------------------------------------------------------------------------- #
 # Public entry points
 # --------------------------------------------------------------------------- #
 
@@ -545,22 +824,35 @@ def hex_geometry(step_path: Path) -> dict:
 def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = None,
                   size: float | None = None, ram_bytes: int | None = None,
                   geometry: dict | None = None, build_hex: Callable[..., dict] | None = None,
-                  measure: PartMeasure | None = None) -> SizingResult:
+                  measure: PartMeasure | None = None,
+                  plan: HexTargetPlan | None = None) -> SizingResult:
     """Size and build the hexahedral mesh of a run (only when hex is requested).
 
-    The same procedure as size_tet_mesh, run on division counts with an exact
-    node-count formula. Known hex defects (OPERATOR_MANUAL.txt Appendix D) are
-    handled elsewhere: the hex builder replaces mesh.msh only after its own check.
+    With a size: the divisions of that size, checked and built. Without one: the mesh the node
+    target decides (hex_target_plan; `plan` hands in the one a caller already made, so that it
+    is not worked out twice), then the same checks and ONE build. Known hex defects
+    (OPERATOR_MANUAL.txt Appendix D) are handled elsewhere: the hex builder replaces mesh.msh
+    only after its own check.
+
+    Raises:
+        TargetUndecided: the node target decides no single mesh; nothing was built or written.
+        ResourceStop: ceiling, memory budget, or thickness (exit code 3, resource stop).
+        PipelineError: anything the run, the geometry or the mesher refuses.
     """
     from tools import mesh_menu
 
     project_dir = Path(project_dir)
-    kind = run_kind(project_dir, run_name)
-    step = _find_step(project_dir)
-    if geometry is None:
-        geometry = hex_geometry(step)
-    if measure is None:
-        measure = measure_part(step)
+    if size is None:
+        if plan is None:
+            plan = hex_target_plan(project_dir, run_name, target_nodes, geometry, measure)
+        kind, geometry, measure = plan.kind, plan.geometry, plan.measure
+    else:
+        kind = run_kind(project_dir, run_name)
+        step = _find_step(project_dir)
+        if geometry is None:
+            geometry = hex_geometry(step)
+        if measure is None:
+            measure = measure_part(step)
     if build_hex is None:
         def build_hex(nx, na, nb, tag_a, tag_b):
             return mesh_menu.build_run_hex_mesh(project_dir, run_name, nx, na, nb, tag_a, tag_b)
@@ -594,13 +886,17 @@ def size_hex_mesh(project_dir: Path, run_name: str, target_nodes: int | None = N
                 )
             final_size, history, note = size, [(1, size, nodes_for(size))], "size given by the caller"
         else:
-            target = int(target_nodes) if target_nodes else policy.target_nodes(kind)
-            final_size, _, history, note = sizing_loop(
-                nodes_for, target, measure.volume, thinnest, max_size=measure.spans[-1] / 2.0,
-                mesher="hex")
+            final_size = plan.chosen.size
+            history, note = [(1, final_size, plan.chosen.nodes)], TARGET_NOTE
 
         divisions = hex_divisions_for_size(final_size, axial, la, lb)
         predicted = hex_node_count(*divisions)
+        if size is None and (divisions != plan.chosen.divisions or predicted != plan.chosen.nodes):
+            # The size handed on must give back the mesh the search chose (GM.3.2.b1, A4).
+            raise PipelineError(
+                f"Hex target search: the size {final_size!r} mm gives {divisions} divisions "
+                f"({predicted:,} nodes), not the {plan.chosen.divisions} ({plan.chosen.nodes:,} "
+                f"nodes) the search chose. Nothing was built.")
         # Guard BEFORE meshing: the count is exact for a structured mesh.
         policy.check_nodes(predicted, "hex", kind, ram_bytes, command="`fea mesh`",
                            step=policy.STEP_MESH, size_given=size is not None)

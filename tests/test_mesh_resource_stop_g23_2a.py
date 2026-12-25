@@ -110,7 +110,7 @@ class RecordedReasons(unittest.TestCase):
             self.assertEqual(ctx.exception.reason, "node_ceiling")
             stop = _stop_of(run_dir)
             self.assertEqual(stop["reason"], "node_ceiling")
-            self.assertIn("6,185", stop["message"])
+            self.assertIn("6,995", stop["message"])
             self.assertIn("6,000", stop["message"])
             self.assertEqual(mesh_run_state.mesh_status(run_dir).state, mesh_run_state.STOPPED)
             with self.assertRaises(policy.ResourceStop) as run_ctx:
@@ -138,7 +138,7 @@ class RecordedReasons(unittest.TestCase):
                 _run(project)
             self.assertEqual(ctx.exception.reason, "mesh_stopped")
             text = str(ctx.exception)
-            self.assertIn("6,185" if mesher == "hex" else "predicted", text)
+            self.assertIn("6,995" if mesher == "hex" else "predicted", text)
             self.assertIn("6,000" if mesher == "hex" else "100-node ceiling", text)
             self.assertNotIn("No mesh has been built", text)
             # readers that need a built mesh see "no mesh", never a KeyError

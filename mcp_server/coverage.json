@@ -93,7 +93,8 @@
           "unknown_project": {"exit_code": 1, "envelope": "error"},
           "unknown_run": {"exit_code": 1, "envelope": "error"},
           "ambiguous_run": {"exit_code": 1, "envelope": "error"},
-          "locked": {"exit_code": 1, "envelope": "error"}
+          "locked": {"exit_code": 1, "envelope": "error"},
+          "target_undecided": {"exit_code": 3, "envelope": "error"}
         },
         "path_keys": ["run_folder", "mesh_path", "mesh_state_path"],
         "timeout_s": 3600,

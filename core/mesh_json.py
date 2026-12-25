@@ -19,17 +19,22 @@ UNKNOWN_PROJECT = "unknown_project"
 UNKNOWN_RUN = "unknown_run"
 AMBIGUOUS_RUN = "ambiguous_run"
 LOCKED = "locked"
+TARGET_UNDECIDED = "target_undecided"
 
 EXIT_CODES = {OK: 0, RESOURCE_STOP: 3, ERROR: 1, USAGE_ERROR: 2, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1,
-              AMBIGUOUS_RUN: 1, LOCKED: 1}
+              AMBIGUOUS_RUN: 1, LOCKED: 1, TARGET_UNDECIDED: 3}
 """The exit code that belongs to each status word. build_body refuses a pair that is not in this
 table; a status is never looked up FROM a code."""
 
 MESH_FIELDS = ("mesher", "kind", "size", "nodes", "iterations", "thinnest", "volume",
                "elements_across", "divisions", "note")
 STOP_KEYS = ("reason", "message", "before_build", "record_written", "detail")
+TARGET_KEYS = ("reason", "nearest_below", "nearest_above")
+TARGET_REASONS = ("gap", "tie")
+NEAREST_KEYS = ("nodes", "divisions", "size")
 KEYS = ("command", "status", "exit_code", "read_only", "project", "run", "run_folder", "mesh_path",
-        "mesh_state_path", "message", "error", *MESH_FIELDS, "stop", "stop_reason", "child_exit_code")
+        "mesh_state_path", "message", "error", *MESH_FIELDS, "stop", "stop_reason", "child_exit_code",
+        *TARGET_KEYS)
 
 STOP_FOOTER = "\n  Exit code 3"
 """A stop text ends with this line; the text of a stop record and of stop.message is cut before it."""
@@ -57,10 +62,24 @@ def stop_fields(exc) -> dict:
             "detail": dict(getattr(exc, "detail", None) or {})}
 
 
+def target_fields(exc) -> dict:
+    """The three keys of a node target that decides no single mesh: a COPY of what the exception
+    carries (meshing.mesh_sizing.TargetUndecided: reason, nearest_below, nearest_above; each
+    nearest is None or an object with nodes, divisions and size). Nothing is decided here."""
+    def one(mesh):
+        if mesh is None:
+            return None
+        return {"nodes": int(mesh.nodes), "divisions": [int(d) for d in mesh.divisions],
+                "size": float(mesh.size)}
+    return {"reason": str(exc.reason), "nearest_below": one(exc.nearest_below),
+            "nearest_above": one(exc.nearest_above)}
+
+
 def build_body(status: str, exit_code: int, message: str, *, project: str | None = None,
                run: str | None = None, run_folder: str | None = None, mesh_path: str | None = None,
                mesh_state_path: str | None = None, mesh: dict | None = None,
-               stop: dict | None = None, child_exit_code: int | None = None) -> dict:
+               stop: dict | None = None, child_exit_code: int | None = None,
+               target: dict | None = None) -> dict:
     """The body of `fea mesh <project> [run] [--hex] [--size S | --target-nodes N] --json` (also
     `python -m tools.mesh_cli <project_dir> <run> ... --json`) for one outcome. This docstring is the
     schema.
@@ -73,7 +92,7 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
 
     Keys on EVERY body (no other key exists)
         command          "mesh"
-        status           one of the eight words below: the verdict, set from what THIS process
+        status           one of the nine words below: the verdict, set from what THIS process
                          established; never worked out from the exit number and never from a file an
                          earlier command wrote
         exit_code        the process exit code; fixed per status (the same code as without --json)
@@ -115,10 +134,27 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                          built with; tet: null
         note             why the sizing ended ("size given by the caller", "within 30 percent of the
                          target", "at the finest allowed size (thickness / 8)", "no change in size",
-                         "iteration limit")
+                         "iteration limit"). A hex mesh found from a node target always says
+                         "within 30 percent of the target" (iterations 1): it is the hex mesh
+                         whose node count is nearest to the target, and no other is built
         stop             null unless status is resource_stop; then the object below
         stop_reason      null unless status is resource_stop; then equal to stop.reason
         child_exit_code  null, except in a body written by the safety net of cli.py (see error)
+      The three keys of a node target that decides no single mesh: null unless status is
+      target_undecided (hex only).
+        reason           "gap": no hex mesh the size rule can give has a node count inside the
+                         window of the target (7 x target <= 10 x nodes <= 13 x target, both ends
+                         inside). "tie": two such meshes inside the window are equally near the
+                         target
+        nearest_below    gap: the nearest mesh with FEWER nodes than the target that the thickness
+                         check and the node ceiling accept, an object {nodes, divisions, size}:
+                         nodes its exact count, divisions [axial, across side a, across side b],
+                         size the element size in mm that builds exactly this mesh when given back
+                         as --size; null when no such mesh exists on that side (message says why).
+                         tie: the one of the two with the lower count; null when one of those two
+                         checks refuses it (it is not named; message says so)
+        nearest_above    the same with MORE nodes than the target; tie: the one with the higher
+                         count, or null as above
 
     stop (with status resource_stop; it describes the stop THIS command raised, not a record on disk)
         reason           "thickness", "node_ceiling", "memory_budget", "ram_minimum" or
@@ -194,6 +230,13 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               lock file could not be checked (core/run_lock.py); nothing was built
                               and nothing of the run was changed; message names the holder or the
                               lock file; project, run and run_folder are given
+        target_undecided (3)  hex only, with a node target (--target-nodes, or the default target
+                              when neither --size nor --target-nodes is given): the target decides
+                              no single mesh (reason: gap or tie). It is NOT a resource stop:
+                              stop is null. Nothing was built and no file of the run was written,
+                              replaced or removed: a mesh the run holds stays as it is. message is
+                              ONE line that names the two meshes (nearest_below, nearest_above);
+                              repeat with one of their sizes as --size or with another target
 
     No body is written when the command is interrupted (Ctrl-C), when FEA_WORKSPACE is not an
     absolute path or the `fea` wrapper finds no virtual environment. A reader first checks that
@@ -212,7 +255,7 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                          f"and only for ok")
     if (run is None) != (run_folder is None) or (run is not None and project is None):
         raise ValueError("run and run_folder are given together, and only with a project")
-    if status in (OK, RESOURCE_STOP) and run is None:
+    if status in (OK, RESOURCE_STOP, TARGET_UNDECIDED) and run is None:
         raise ValueError(f"status {status!r} needs project, run and run_folder")
     if status in (USAGE_ERROR, UNKNOWN_PROJECT) and project is not None:
         raise ValueError(f"status {status!r} establishes no project")
@@ -223,6 +266,26 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                          f"(status {status!r})")
     if (stop is not None) != (status == RESOURCE_STOP):
         raise ValueError(f"stop belongs to status resource_stop and only to it (status {status!r})")
+    if (target is not None) != (status == TARGET_UNDECIDED):
+        raise ValueError(f"reason, nearest_below and nearest_above belong to status target_undecided "
+                         f"and only to it (status {status!r})")
+    if target is not None:
+        if set(target) != set(TARGET_KEYS):
+            raise ValueError(f"the target keys are exactly {', '.join(TARGET_KEYS)}")
+        if target["reason"] not in TARGET_REASONS:
+            raise ValueError(f"reason is one of {', '.join(TARGET_REASONS)}, not {target['reason']!r}")
+        for key in ("nearest_below", "nearest_above"):
+            named = target[key]
+            if named is None:
+                continue
+            if not isinstance(named, dict) or set(named) != set(NEAREST_KEYS):
+                raise ValueError(f"{key} is null or an object with exactly {', '.join(NEAREST_KEYS)}")
+            counts = named["divisions"]
+            if (type(named["nodes"]) is not int or type(named["size"]) is not float
+                    or not isinstance(counts, list) or len(counts) != 3
+                    or any(type(count) is not int for count in counts)):
+                raise ValueError(f"{key}: nodes is a whole number, divisions three whole numbers, "
+                                 f"size a number")
     if mesh is not None and set(mesh) != set(MESH_FIELDS):
         raise ValueError(f"the mesh fields are exactly {', '.join(MESH_FIELDS)}")
     if stop is not None:
@@ -257,6 +320,7 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
     body.update(stop=None if stop is None else {key: stop[key] for key in STOP_KEYS},
                 stop_reason=None if stop is None else stop["reason"],
                 child_exit_code=child_exit_code)
+    body.update((key, None if target is None else target[key]) for key in TARGET_KEYS)
     return body
 
 

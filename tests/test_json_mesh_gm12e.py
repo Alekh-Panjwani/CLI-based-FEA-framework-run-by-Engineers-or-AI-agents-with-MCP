@@ -29,9 +29,10 @@ MESH_FIELDS = ("mesher", "kind", "size", "nodes", "iterations", "thinnest", "vol
                "elements_across", "divisions", "note")
 STOP_KEYS = {"reason", "message", "before_build", "record_written", "detail"}
 KEYS = {"command", "status", "exit_code", "read_only", "project", "run", "run_folder", "mesh_path",
-        "mesh_state_path", "message", "error", *MESH_FIELDS, "stop", "stop_reason", "child_exit_code"}
+        "mesh_state_path", "message", "error", *MESH_FIELDS, "stop", "stop_reason", "child_exit_code",
+        "reason", "nearest_below", "nearest_above"}
 EXIT = {"ok": 0, "resource_stop": 3, "error": 1, "usage_error": 2, "unknown_project": 1,
-        "unknown_run": 1, "ambiguous_run": 1, "locked": 1}
+        "unknown_run": 1, "ambiguous_run": 1, "locked": 1, "target_undecided": 3}
 THICKNESS_DETAIL = {"size", "thinnest", "elements_across", "needed_size", "needed_nodes", "ceiling",
                     "kind", "mesher"}
 PREDICTED_DETAIL = {"mesher", "kind", "nodes", "ceiling"}
@@ -138,7 +139,7 @@ def well_formed_ok_body() -> bytes:
             "mesher": "tet", "kind": "linear", "size": 10.0, "nodes": 1234, "iterations": 1,
             "thinnest": 20.0, "volume": 160000.0, "elements_across": 2.0, "divisions": None,
             "note": "size given by the caller", "stop": None, "stop_reason": None,
-            "child_exit_code": None}
+            "child_exit_code": None, "reason": None, "nearest_below": None, "nearest_above": None}
     return (json.dumps(body, indent=2) + "\n").encode("ascii")
 
 

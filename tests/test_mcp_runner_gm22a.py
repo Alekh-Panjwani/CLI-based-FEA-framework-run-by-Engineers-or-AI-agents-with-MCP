@@ -147,7 +147,8 @@ A_ROWS = {
                     "ambiguous_run": (1, "error"), "usage_error": (2, "error"), "locked": (1, "error")}),
     "mesh": ("mesh", {"ok": (0, "ok"), "resource_stop": (3, "resource_stop"), "error": (1, "error"),
                       "unknown_project": (1, "error"), "unknown_run": (1, "error"),
-                      "ambiguous_run": (1, "error"), "usage_error": (2, "error"), "locked": (1, "error")}),
+                      "ambiguous_run": (1, "error"), "usage_error": (2, "error"), "locked": (1, "error"),
+                      "target_undecided": (3, "error")}),     # GM.3.2.b1: exit 3, and NOT a resource stop
     "tag": ("tagging.pick", {"ok": (0, "ok"), "unknown_project": (1, "error"), "error": (1, "error"),
                              "usage_error": (2, "error")}),
     "reaction": (None, {"ok": (0, "ok"), "refused": (1, "error")}),
@@ -273,7 +274,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 133)         # 117 before GM.20.2.b1 (edit-run 8, untag 8); 100 before GM.20.2.a (copy-run 5, the two renames 6 each); 72 before GM.4.2.b: the 28 words of the three job commands
+        self.assertEqual(count, 134)         # 133 before GM.3.2.b1 (mesh: target_undecided); 117 before GM.20.2.b1 (edit-run 8, untag 8); 100 before GM.20.2.a (copy-run 5, the two renames 6 each); 72 before GM.4.2.b: the 28 words of the three job commands
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -298,7 +299,7 @@ class TableA(_Rows):
                                              "untag": "untag"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 24, "untrusted": 2, "resource_stop": 4, "error": 103})
+        self.assertEqual(split, {"ok": 24, "untrusted": 2, "resource_stop": 4, "error": 104})
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json
