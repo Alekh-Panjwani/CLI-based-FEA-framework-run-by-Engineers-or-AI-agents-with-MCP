@@ -85,6 +85,8 @@ WRITING_PARAMS = {
     # GM.20.2.b1: edit-run and untag (their own rows: tests/test_mcp_edit_untag_gm202b1.py)
     "edit-run": {"project": "mbeam", "run": "r1", "force": {"tag": "LOAD", "value": -250.5}},
     "untag": {"project": "mbeam", "run": "r1", "tag": "LOAD"},
+    # GM.20.2.b3: start-study (its own rows: tests/test_mcp_study_tool_gm202b3.py)
+    "start-study": {"project": "mbeam", "run": "r1", "sizes": [5, 4]},
 }
 
 
@@ -200,6 +202,11 @@ A_ROWS = {
     "untag": ("untag", {"removed": (0, "ok"), "listed": (0, "ok"), "has_results": (1, "error"),
                         "unknown_tag": (1, "error"), "locked": (1, "error"), "refused": (1, "error"),
                         "unknown_project": (1, "error"), "usage_error": (1, "error")}),
+    # GM.20.2.b3: the door of a study job, word for word the words of start-run.
+    "start-study": ("start-study", {"started": (0, "ok"), "locked": (1, "error"), "busy": (1, "error"),
+                                    "study_child": (1, "error"),
+                                    "error": (1, "error"), "unknown_project": (1, "error"),
+                                    "unknown_run": (1, "error"), "usage_error": (2, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -275,7 +282,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 136)         # 134 before GM.20.2.b2 (run-status: size_failed, refused); 133 before GM.3.2.b1 (mesh: target_undecided); 117 before GM.20.2.b1 (edit-run 8, untag 8); 100 before GM.20.2.a (copy-run 5, the two renames 6 each); 72 before GM.4.2.b: the 28 words of the three job commands
+        self.assertEqual(count, 144)         # 136 before GM.20.2.b3 (start-study: 8 words); 134 before GM.20.2.b2 (run-status: size_failed, refused); 133 before GM.3.2.b1 (mesh: target_undecided); 117 before GM.20.2.b1 (edit-run 8, untag 8); 100 before GM.20.2.a (copy-run 5, the two renames 6 each); 72 before GM.4.2.b: the 28 words of the three job commands
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -297,10 +304,11 @@ class TableA(_Rows):
                                              "stop-run": "stop_run", "copy-run": "copy_run",
                                              "rename-run": "rename_run",
                                              "rename-project": "rename_project", "edit-run": "edit_run",
-                                             "untag": "untag"}.get(command), command)
+                                             "untag": "untag",
+                                             "start-study": "start_convergence_study"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 24, "untrusted": 2, "resource_stop": 4, "error": 106})     # 104 before GM.20.2.b2 (run-status: size_failed, refused)
+        self.assertEqual(split, {"ok": 25, "untrusted": 2, "resource_stop": 4, "error": 113})     # ok 24 and error 106 before GM.20.2.b3 (start-study); 104 before GM.20.2.b2 (run-status: size_failed, refused)
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json

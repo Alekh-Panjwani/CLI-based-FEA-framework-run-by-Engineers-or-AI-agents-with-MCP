@@ -43,6 +43,7 @@ EDIT_KEYS = ["command", "status", "exit_code", "project", "run", "config_path", 
 UNTAG_KEYS = ["command", "status", "exit_code", "project", "run", "removed", "tags", "manifest_changed",
               "message"]
 TWENTY = [*base.EIGHTEEN, "edit_run", "untag"]
+AFTER = ["start_convergence_study"]         # GM.20.2.b3 (tests/test_mcp_study_tool_gm202b3.py): listed after the twenty
 OVERRIDE = "--allow-stale-results"
 
 
@@ -324,9 +325,9 @@ class T8Locked(_Workspace):
 class T7ToolTable(unittest.TestCase):
     def test_t7_twenty_one_tools_with_the_server_s_own_and_the_two_write(self):
         table = tools.tool_table()
-        self.assertEqual(list(table), TWENTY)                     # with server_info: twenty-one
-        self.assertEqual(tools.TOOL_ORDER, tuple(TWENTY))
-        self.assertEqual(tools.WRITING_TOOLS[-2:], ("edit_run", "untag"))
+        self.assertEqual(list(table), TWENTY + AFTER)             # with server_info: twenty-two
+        self.assertEqual(tools.TOOL_ORDER, tuple(TWENTY + AFTER))
+        self.assertEqual(tools.WRITING_TOOLS[-3:-1], ("edit_run", "untag"))
         self.assertEqual([table[name]["command"] for name in TWENTY[-2:]], ["edit-run", "untag"])
         commands = coverage.load()
         for word in ("edit-run", "untag"):

@@ -528,10 +528,11 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
 
     `fea start-study <project> <run> --sizes a,b[,c] [--force]` (GM.20.2.b2): the convergence
     study of the run as the run's background job. The door checks only that --sizes has a value;
-    the text goes unchanged to the job, which is `fea converge <project> <run> --sizes <text>
-    [--force] --json`. Its status words and codes are those of start-run. run-status and stop-run
-    read and end that job as they do a run's. A door this function does not know is an error
-    (ValueError), never a stop.
+    the text goes unchanged to the job, which is `fea converge <project> <run> --sizes=<text>
+    [--force] --json`: ONE word that begins with the option's name (GM.20.2.b3), so a text that
+    begins with a minus sign is read as sizes by the study and gets the study's own refusal. Its
+    status words and codes are those of start-run. run-status and stop-run read and end that job
+    as they do a run's. A door this function does not know is an error (ValueError), never a stop.
 
     give_body=True (the menu's entries of a background run, GM.4.3.b1, through job_body): the
     same words, the same rules and the same body on every path; the body is RETURNED and nothing
@@ -607,9 +608,10 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
                 run_words += ["--accept-resource-risk", reason]
             body = run_job.start(project_dir, run, [*run_words, "--json"])
         elif door == "start-study":
-            # The job is `fea converge <project> <run> --sizes <text> [--force] --json`: the sizes
-            # text as typed; every check of it is the study's own, in the job.
-            study_words = ["converge", project, run, "--sizes", sizes]
+            # The job is `fea converge <project> <run> --sizes=<text> [--force] --json`: the sizes
+            # text as typed, joined to its option in ONE word (a text that begins with "-" would
+            # be read as an option in the two-word form); every check of it is the study's own.
+            study_words = ["converge", project, run, f"--sizes={sizes}"]
             if force:
                 study_words.append("--force")
             body = run_job.start(project_dir, run, [*study_words, "--json"],

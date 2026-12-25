@@ -219,7 +219,7 @@ class Pointers(unittest.TestCase):
                                     f"{module_name} holds no test {method}")
 
     def test_the_server_has_nineteen_tools(self):
-        self.assertEqual(len(tools.tool_table()), 20)          # with server_info: twenty-one (nineteen before GM.20.2.b1)
+        self.assertEqual(len(tools.tool_table()), 21)          # with server_info: twenty-two (nineteen before GM.20.2.b1, twenty before GM.20.2.b3)
 
 
 class S01S02S13Names(_Door):
@@ -393,6 +393,7 @@ class S09NoWindow(_Door):
             "rename_project": {"project": P, "new_project": "beam9"},
             "edit_run": {"project": P, "run": "r1", "force": {"tag": "LOAD", "value": -1.5}},      # GM.20.2.b1
             "untag": {"project": P, "run": "r1", "tag": "FIXED_END"},
+            "start_convergence_study": {"project": P, "run": "r1", "sizes": [5, 4]},                # GM.20.2.b3
         }
 
     def test_s9_the_child_of_every_tool_has_no_gui_set_whatever_the_server_has(self):

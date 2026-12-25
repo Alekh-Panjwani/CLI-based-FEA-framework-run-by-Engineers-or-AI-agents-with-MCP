@@ -129,10 +129,22 @@ def standin_leader(*words: str) -> None:
 
 def real_leader(mode: str, *words: str) -> None:
     """The REAL leading process of a job: cli.py run as `__main__` with the job's words (its
-    relay, its exit and its last act are the shipped code). Only the study child it starts is
-    replaced, in this process, by one that ends before it touches the run. mode: import_error
-    (the child ends with an ImportError, no body) | killed (the child ends itself with SIGKILL)."""
+    relay, its exit and its last act are the shipped code). mode: import_error (the child ends
+    with an ImportError, no body) | killed (the child ends itself with SIGKILL): only the study
+    child it starts is replaced, in this process, by one that ends before it touches the run.
+    mode two_words: the study child is NOT replaced (the real tools.convergence runs); the one
+    word of the job that begins with `--sizes=` is handed to cli.py as the two words `--sizes`,
+    `<text>`, the job form of 92c8868, so that the study's own option parser rejects a text that
+    begins with "-" (since GM.20.2.b3, A1, the shipped job hands ONE joined word)."""
     import runpy
+    if mode == "two_words":
+        joined = [word for word in words if word.startswith("--sizes=")]
+        assert len(joined) == 1, words
+        at = words.index(joined[0])
+        words = (*words[:at], "--sizes", joined[0][len("--sizes="):], *words[at + 1:])
+        sys.argv = [str(PIPELINE / "cli.py"), *words]
+        runpy.run_path(sys.argv[0], run_name="__main__")
+        return
     child = {"import_error": "raise ImportError('stand-in: the study module could not be imported')",
              "killed": "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"}[mode]
     real = subprocess.run
@@ -152,9 +164,9 @@ def standin_command(mode: str, projects):
     def command(words):
         if words[0] != "converge":                # no plain run job is ever started by these tests
             return [sys.executable, "-c", "import sys; sys.exit(9)"]
-        assert words[3] == "--sizes" and words[-1] == "--json", words
+        assert words[3].startswith("--sizes=") and words[-1] == "--json", words     # ONE joined word (GM.20.2.b3, A1)
         return [sys.executable, "-c", ME + "t.standin_leader(*sys.argv[1:])",
-                str(Path(projects) / words[1]), words[2], words[4], mode,
+                str(Path(projects) / words[1]), words[2], words[3][len("--sizes="):], mode,
                 "force" if "--force" in words else ""]
     return command
 
@@ -485,7 +497,7 @@ class J6Door(_Base):
                 contextlib.redirect_stdout(io.StringIO()):
             cli.main(["start-study", PROJECT, BASE_RUN, "--sizes= 5, 4 ", "--force", "--json"])
         self.groups.append(run_job.read_record(self.run_dir)["pid"])
-        self.assertEqual(seen, [["converge", PROJECT, BASE_RUN, "--sizes", " 5, 4 ", "--force", "--json"]])
+        self.assertEqual(seen, [["converge", PROJECT, BASE_RUN, "--sizes= 5, 4 ", "--force", "--json"]])
 
 
 class J7TerminalLock(_Base):
@@ -821,8 +833,13 @@ class LockAfterEveryEnding(unittest.TestCase):
     def test_a_sizes_word_that_is_no_list_of_numbers(self):    # the study's reading of --sizes, real child
         self.ending(["start-study", PROJECT, BASE_RUN, "--sizes", "abc"], "refused")
 
-    def test_a_sizes_word_the_parser_of_the_study_rejects(self):   # usage_error of the real child
-        self.ending(["start-study", PROJECT, BASE_RUN, "--sizes=-inf,5"], "error")
+    def test_a_sizes_word_the_parser_of_the_study_rejects(self):
+        # usage_error of the real child; since GM.20.2.b3 (A1) no sizes text reaches the study's parser
+        # through the door, so the real leader gets the job's words in the two-word form of 92c8868
+        self.ending(["start-study", PROJECT, BASE_RUN, "--sizes=-inf,5"], "error", leader="two_words")
+
+    def test_a_sizes_text_that_begins_with_a_minus_sign(self):     # the shipped job command (GM.20.2.b3, A1)
+        self.ending(["start-study", PROJECT, BASE_RUN, "--sizes=-inf,5"], "refused")
 
     def test_an_import_error_of_the_study_module(self):
         self.ending(["start-study", PROJECT, BASE_RUN, "--sizes", "5,4"], "error", leader="import_error")

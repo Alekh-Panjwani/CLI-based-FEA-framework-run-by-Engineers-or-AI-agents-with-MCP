@@ -98,6 +98,14 @@ def _number_text(value) -> str:
     return str(value) if type(value) is int else repr(value)
 
 
+def number_list_text(values) -> str:
+    """The ONE writer of the text of a number_list (the element sizes of a convergence study): the
+    members, each as _number_text writes it, joined by commas with no blank. The study's own
+    reader of `--sizes` (tools.convergence._parse_sizes) reads the same numbers back from it. The
+    members are judged by the caller (_plain_text); nothing is checked here."""
+    return ",".join(_number_text(value) for value in values)
+
+
 def _tag_pair(name: str, value, second: str) -> tuple:
     """(tag, the other member) of an object {"tag": NAME, second: ...} with exactly these two keys
     and a tag by the tag-name rule; a Refusal otherwise. The other member is judged by the caller."""
@@ -133,6 +141,16 @@ def _plain_text(name: str, spec: dict, value):
         if not _finite(value):
             _refuse(f"parameter '{name}' must be a finite number (not a text, not true / false)")
         return _number_text(value)
+    if kind == "number_list":
+        # A list of ONE or more finite numbers of either sign (the sizes of a convergence study).
+        # Only the FORM is judged here: one size alone, a zero and a negative size are the
+        # study's own refusals. The text reaches the command inside ONE word that begins with
+        # the option's name (the form `joined`), so a leading minus sign is never an option.
+        if type(value) is not list or not value or not all(_finite(part) for part in value):
+            _refuse(f"parameter '{name}' must be a list of one or more finite numbers, such as [5, 4] "
+                    f"(not a text, not an empty list; no member may be true / false, null, a text "
+                    f"or a list)")
+        return number_list_text(value)
     if kind == "tag_number":
         tag, number = _tag_pair(name, value, "value")
         if not _finite(number):
@@ -425,7 +443,8 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
 
     command        a command id of coverage.json ("list", "summary", "run", "mesh", "tag", "reaction",
                    "presolve-check", "tagging.resolve", "status", "materials", "new", "setup",
-                   "view", "start-run", "run-status", "stop-run"); any other word is refused
+                   "view", "start-run", "run-status", "stop-run", "start-study"); any other word is
+                   refused
     params         {name: value} of that command's typed parameters; an unknown or extra name, a
                    missing required one, a wrong type or a criteria nested deeper than the limit of
                    core.tagging_json is refused before any process

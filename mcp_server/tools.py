@@ -1,10 +1,12 @@
 """The tools of the MCP door: one tool = one command of the runner's coverage table. Nine are
-read-only; the tools named in WRITING_TOOLS write (eleven, since GM.20.2.b1), and no other tool may.
+read-only; the tools named in WRITING_TOOLS write (twelve, since GM.20.2.b3), and no other tool may.
 
 A tool call waits until its command has ended. A SOLVE is the one thing that is not waited for:
 start_run (`fea start-run`) starts the run as a background job and returns at once, run_status
 (`fea run-status`) reads its state and stop_run (`fea stop-run`) ends it (GM.4.2.b). The job is
-a process of its own, detached by design: it goes on when the server ends.
+a process of its own, detached by design: it goes on when the server ends. A CONVERGENCE STUDY
+is started the same way by start_convergence_study (`fea start-study`, GM.20.2.b3) and is read
+and ended with the same run_status and stop_run: there is no second set of job tools.
 
 Which tool is which command is written in ONE place: the `tool` slot of the commands of
 mcp_server/coverage.json (section "runner"). This module holds the text a client reads for each
@@ -40,13 +42,14 @@ from mcp_server import coverage, envelope, runner
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
               "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
               "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project",
-              "edit_run", "untag")
+              "edit_run", "untag", "start_convergence_study")
 
 # The ONE tuple of the tools that WRITE. A command with "writes": true is offered only when its
 # tool stands here; every other tool slot on a writing command is a ToolTableError (tool_table).
 # A tool named here does not carry the read-only sentence: its own text says what it writes.
 WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report", "start_run", "stop_run",
-                 "copy_run", "rename_run", "rename_project", "edit_run", "untag")
+                 "copy_run", "rename_run", "rename_project", "edit_run", "untag",
+                 "start_convergence_study")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -90,6 +93,12 @@ _ENVELOPE_WORDS_JOB = (
     "'error' or 'refused'; no resource limit is judged by this tool itself (the run inside the "
     "job judges them, and run_status gives its answer). ")
 _ENVELOPE_JOB = _ENVELOPE_KEYS + _ENVELOPE_WORDS_JOB + _ENVELOPE_REST + _ENVELOPE_TAIL
+# The closing text of start_convergence_study (GM.20.2.b3): the same two words; the checks are
+# the study's, inside the job.
+_ENVELOPE_WORDS_STUDY = (
+    "'error' or 'refused'; no resource limit and no size is judged by this tool itself (the "
+    "study inside the job judges them, and run_status gives its answer). ")
+_ENVELOPE_STUDY = _ENVELOPE_KEYS + _ENVELOPE_WORDS_STUDY + _ENVELOPE_REST + _ENVELOPE_TAIL
 _ENVELOPE_WORDS_STATUS = (
     "'untrusted' (the job's run finished and its result is NOT trusted, exit_code 2), "
     "'resource_stop' (a resource limit stopped the job's run, exit_code 3), 'error' or 'refused'. ")
@@ -121,14 +130,15 @@ _RUN_WORD_JOB = (
     " A run is named by its exact name. A background job belongs to a run, never to a "
     "convergence-study child of a run.")
 
-# The job of a run may be its convergence study (GM.20.2.b2: `fea start-study`, no tool yet), said
-# once for each of the three job tools.
+# The job of a run may be its convergence study (GM.20.2.b2: `fea start-study`; GM.20.2.b3: the
+# tool start_convergence_study), said once for each of the three job tools.
 _STUDY_JOB_START = (
-    " The job of a run can also be its CONVERGENCE STUDY, started at the terminal with `fea "
-    "start-study` (no tool starts one yet): while that study runs, start_run on the same run "
-    "is answered 'busy' or 'locked'.")
+    " The job of a run can also be its CONVERGENCE STUDY, started with the tool "
+    "start_convergence_study or at the terminal with `fea start-study`: while that study runs, "
+    "start_run on the same run is answered 'busy' or 'locked'.")
 _STUDY_JOB_STATUS = (
-    " The run's job can be a CONVERGENCE STUDY, started at the terminal with `fea start-study`. "
+    " The run's job can be a CONVERGENCE STUDY, started with the tool start_convergence_study or "
+    "at the terminal with `fea start-study`. "
     "While it runs, data.message names the study and its sizes and data.log_tail holds the last "
     "lines of the job's own log; no other key says that the job is a study. When it has ended "
     "the answer is the study's own: status 'ok' with data.status 'ok' (exit_code 0: every size "
@@ -436,7 +446,8 @@ DESCRIPTIONS = {
     "run_status": (
         "Read the state of the background job of a run (command `fea run-status <project> <run> "
         "[--job ID] --json`). It starts nothing and writes nothing. Arguments: project, run (both "
-        "exact names), job (optional: the id start_run gave; when given and the run's job is "
+        "exact names), job (optional: the id start_run or start_convergence_study gave; when given "
+        "and the run's job is "
         "another one, data.status is 'other_job'). Pass job whenever you have it: a later job "
         "of the same run is then never read as yours. Without job the answer is for the run's "
         "current job, which may be one you did not start (the user's own, or another agent's). "
@@ -639,6 +650,68 @@ DESCRIPTIONS = {
         "answered here: tag is required. 'locked' covers a solve, a mesh build and a report only: "
         "do not remove a tag while the user has the run open in a tagging session. Time limit: "
         "120 s, PROVISIONAL." + _ENVELOPE_COPY_RENAME),
+    "start_convergence_study": (
+        "WRITES. Start the CONVERGENCE STUDY of an existing run as a BACKGROUND JOB and return at "
+        "once (command `fea start-study <project> <run> --sizes=<a,b,...> [--force] --json`). A "
+        "convergence study builds a mesh of the run's part at each element size given and solves "
+        "the run on it, each as a size run of its own under the run, and records the result of "
+        "every size, so that the change from size to size can be read. The job is `fea converge "
+        "<project> <run> --sizes=<a,b,...> [--force] --json`, the same code, checks and limits as "
+        "a study at the terminal, in a process of its own. It is DETACHED: it goes on when this "
+        "server ends or is restarted, and it can take from minutes to hours. It is followed with "
+        "run_status and ended with stop_run, the tools of a run's background job: there is no "
+        "second set of status or stop tools. Arguments: project, run (both exact names; run is "
+        "the BASE run of the study: it must have a BUILT MESH, else the study is 'refused'; the "
+        "study does NOT check that the run was solved. Solve it first: on a tet run the pre-check "
+        "of the finest size is made only from the results of the base run), sizes (a "
+        "LIST of numbers, the element sizes in mm, such as [5, 4]: one or more members, each a "
+        "finite whole or decimal number), force (true or false, optional; false when left out). "
+        "The FIRST study of a run needs at least two different sizes. A later call may give one "
+        "size alone: the study ADDS the sizes of this call to the run's record, and a size that "
+        "is already recorded is built and solved again and REPLACES its record. What this tool "
+        "checks of sizes is the FORM alone: a text such as \"5,4\", an empty list, and a member "
+        "that is true or false, null, a text, a list or not finite are 'refused' before any "
+        "process is started. This tool does NOT wait for the study. With status 'ok' "
+        "(data.status 'started', exit_code 0) data.job is the id of the job and data.started_at "
+        "its start time: 'ok' says only that the job was started, NOT that the study was "
+        "accepted, solved or converged. A REFUSAL OF THE STUDY ARRIVES IN run_status, NOT IN THIS "
+        "TOOL'S ANSWER: one size alone on a first study, a size that is zero or negative, a run "
+        "with no built mesh, two sizes of a hex run that give one and the same mesh, and a "
+        "finest size above the study's node ceiling (hex run: by the planned node count; tet "
+        "run: only when the base run has results) are each answered by this tool with "
+        "'started' and then by run_status with data.status 'refused' (exit_code 1), the reason "
+        "in data.result.message, and nothing built. Call run_status (pass data.job as job) "
+        "until it no longer says 'running', and read no result of the study before that. WHEN "
+        "THE STUDY HAS ENDED, data.result of that run_status answer is the whole answer of `fea "
+        "converge --json`: data.result.manifest.records holds one record for every recorded "
+        "size, data.result.failed the sizes of this call that were not recorded, "
+        "data.result.displacement_verdict and data.result.stress_verdict what the study says "
+        "about convergence (run_status data.status 'ok' says that every size was solved and "
+        "recorded, NOT that the study converged). The first report, run or mesh build of the "
+        "run afterwards removes that answer from run_status: the study's manifest, the record "
+        "it writes under the run, is the lasting record. ONE background job per run and ONE "
+        "per workspace at a time, the solve of a run and a study alike (the memory budget is "
+        "for one solver). force true lets ONE thing through: a study whose finest size of this "
+        "call would have more nodes than the study's node ceiling is attempted (without force "
+        "it is 'refused' before anything is built, where that pre-check is made). force switches "
+        "off nothing else: the "
+        "resource check of every size run stands, and a size it stops is reported in "
+        "data.result.failed. Do not set force unless the user asked for it. What it writes: "
+        "the run's lock and the job's record, result file and log in the run's job folder "
+        "(.job); the job then writes what a study writes, the size runs and the study's record "
+        "and report under the run. The mesh, the set-up and the results of the run itself are "
+        "not changed. Under status 'error', data.status says why, all exit code 1 but the last: "
+        "'locked' (another live process writes into this run, a job of this run included, or "
+        "its lock could not be checked; nothing was changed; data.message names the holder: a "
+        "second study on a run whose study still runs is answered so), 'busy' (a background "
+        "job of this workspace is alive; data.message names its project, run and id. Wait for "
+        "it with run_status. It may be a job you did not start: do NOT end it with stop_run to "
+        "make room; end it only when the user says so), 'study_child' (the run word names a "
+        "convergence-study child, \"<run>/<size>\": a study is started for a run only), 'error' "
+        "(the job could not be started; nothing is left of it), 'unknown_project', "
+        "'unknown_run', 'usage_error' (2). Time limit of this call: 120 s, PROVISIONAL (it is "
+        "the start alone; the study has its own limits)."
+        + _RUN_WORD_JOB + _ENVELOPE_STUDY),
 }
 
 # Parameter type of the coverage table -> its JSON schema.
@@ -666,6 +739,8 @@ _SCHEMA_OF = {
                  "properties": {"tag": {"type": "string"}, "axis": {"type": "string", "enum": ["x", "y", "z"]}},
                  "required": ["tag", "axis"], "additionalProperties": False},
     "material_name": {"type": "string"},
+    # The sizes of start_convergence_study (GM.20.2.b3): one or more numbers.
+    "number_list": {"type": "array", "items": {"type": "number"}, "minItems": 1},
 }
 
 

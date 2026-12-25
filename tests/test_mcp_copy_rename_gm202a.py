@@ -54,7 +54,8 @@ RENAME_PROJECT_KEYS = ["command", "status", "exit_code", "project", "new_project
 EIGHTEEN = ["list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
             "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
             "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project"]
-LATER = ["edit_run", "untag"]         # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
+LATER = ["edit_run", "untag",         # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
+         "start_convergence_study"]   # GM.20.2.b3 (tests/test_mcp_study_tool_gm202b3.py)
 
 
 def tree(folder: Path) -> dict:
@@ -549,9 +550,9 @@ class T8Locked(_Workspace):
 class T7ToolTable(unittest.TestCase):
     def test_t7_nineteen_tools_with_the_server_s_own_and_the_three_write(self):
         table = tools.tool_table()
-        self.assertEqual(list(table), EIGHTEEN + LATER)           # with server_info: twenty-one
+        self.assertEqual(list(table), EIGHTEEN + LATER)           # with server_info: twenty-two
         self.assertEqual(tools.TOOL_ORDER, tuple(EIGHTEEN + LATER))
-        self.assertEqual(tools.WRITING_TOOLS[-5:-2], ("copy_run", "rename_run", "rename_project"))
+        self.assertEqual(tools.WRITING_TOOLS[-6:-3], ("copy_run", "rename_run", "rename_project"))
         self.assertEqual([table[name]["command"] for name in EIGHTEEN[-3:]],
                          ["copy-run", "rename-run", "rename-project"])
         commands = coverage.load()

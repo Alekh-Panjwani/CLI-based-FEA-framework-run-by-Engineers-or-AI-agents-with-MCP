@@ -140,8 +140,9 @@ TIES = {T_RUN: "run", T_MESH: "mesh", T_PICK: "tag", T_RESOLVE: "tagging.resolve
         T_NEW_PROJECT: "new", T_SETUP: "setup", T_VIEW: "view",
         T_JOB_START: "start-run", T_JOB_STATUS: "run-status", T_JOB_STOP: "stop-run",
         T_COPY_RUN: "copy-run", T_RENAME_RUN: "rename-run", T_RENAME_PROJECT: "rename-project",
-        T_EDIT_RUN: "edit-run", T_UNTAG: "untag"}
-REASONED = (T_STUDY, T_JOB_START_STUDY)      # GM.20.2.b: a table with a reason and no tie (`converge` has no tool); GM.20.2.b2: `start-study` has none either
+        T_EDIT_RUN: "edit-run", T_UNTAG: "untag",
+        T_JOB_START_STUDY: "start-study"}        # GM.20.2.b3: the tool start_convergence_study
+REASONED = (T_STUDY,)      # GM.20.2.b: a table with a reason and no tie (`converge` has no tool); the table of `start-study` stood here from GM.20.2.b2 until GM.20.2.b3
 
 
 def _ties_and_reasons(tables: dict) -> dict:
@@ -157,7 +158,8 @@ def _ties_and_reasons(tables: dict) -> dict:
 NO_TABLE = ("list", "summary", "reaction")
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
            "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run",
-           "copy-run", "rename-run", "rename-project", "edit-run", "untag")
+           "copy-run", "rename-run", "rename-project", "edit-run", "untag",
+           "start-study")                                                         # GM.20.2.b3
 
 PARTS = ("commands", "parser_options", "hand_options", "run_config", "status")
 
@@ -525,9 +527,9 @@ class OnTheTree(_Rows):
         self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 46)
         self.assertEqual(TABLE_T[T_STATUS], TABLE_T[T_PICK])
         self.assertEqual(set(TIES) | set(REASONED), set(TABLE_T))
-        self.assertEqual(len(set(TIES.values())), 18)
+        self.assertEqual(len(set(TIES.values())), 19)     # 18 before GM.20.2.b3 (start-study)
         self.assertEqual(sorted([*TIES.values(), *NO_TABLE]), sorted(TEN_IDS))
-        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 21))
+        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 22))
 
     def test_e1(self):
         """Table T by literal: 9 tables in 6 files, 51 pairs, 0 more, 0 fewer, no error."""
@@ -574,7 +576,7 @@ class OnTheTree(_Rows):
             for code in held.values():
                 self.assertIs(type(code), int, name)
             pairs += len(held)
-        self.assertEqual(pairs, 125)        # 122 before GM.3.2.b1 (mesh: target_undecided); 123 before GM.20.2.b2 (run-status: size_failed, refused)
+        self.assertEqual(pairs, 133)        # 125 before GM.20.2.b3 (start-study: 8 pairs); 122 before GM.3.2.b1 (mesh: target_undecided); 123 before GM.20.2.b2 (run-status: size_failed, refused)
         self.assertEqual(sum(len(commands[name]["statuses"]) for name in NO_TABLE), 11)
         self.assertEqual(self.problems(ROOT, document), [])
 

@@ -191,8 +191,10 @@ TABLE_H = {
 # The ten ids of runner.commands and their 15 pairs of Table H: 12 in an argv template, 3 with a reason.
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
            "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run",
-           "copy-run", "rename-run", "rename-project", "edit-run", "untag")
+           "copy-run", "rename-run", "rename-project", "edit-run", "untag",
+           "start-study")                                                         # GM.20.2.b3
 IN_TEMPLATE = {
+    ("start-study", "--json"), ("start-study", "--sizes"), ("start-study", "--force"),   # GM.20.2.b3
     ("edit-run", "--json"), ("untag", "--json"), ("untag", "--run"),                   # GM.20.2.b1
     ("edit-run", "--force"), ("edit-run", "--axis"), ("edit-run", "--material"), ("edit-run", "--nlgeom"),
     ("edit-run", "--validation-force"),
@@ -457,7 +459,7 @@ class OnTheTree(_Rows):
         self.assertLess(H1, TABLE_H)
         self.assertEqual(len({name for name, _ in TABLE_H}), 29)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
-        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (34, 10))
+        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (37, 10))     # 34 before GM.20.2.b3 (the three pairs of start-study)
         self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (10, 4))
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))
