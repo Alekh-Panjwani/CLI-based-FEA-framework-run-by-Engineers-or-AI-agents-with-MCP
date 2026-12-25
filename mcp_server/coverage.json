@@ -948,7 +948,7 @@
       "cli.py:NEW_EXIT_CODES": {"id": "new"},
       "tagging/setup_config.py:SETUP_EXIT_CODES": {"id": "setup"},
       "core/view_json.py:EXIT_CODES": {"id": "view"},
-      "core/study_json.py:EXIT_CODES": {"reason": "The command converge has no tool, so no id of the runner carries these status words: the table is the status table of `fea converge --json` (ten words; `locked` since GM.20.2.b2), and an agent reads them in data.result of run_status after it started the study with the tool start_convergence_study (the command start-study)."},
+      "core/study_json.py:EXIT_CODES": {"reason": "The command converge has no tool, so no id of the runner carries these status words: the table is the status table of `fea converge --json` (ten words; `locked` since GM.20.2.b2), and an agent reads them in data.result of run_status after it started the study with the tool start_convergence_study (the command start-study). Output shape since GM.20.2.b4, no new status word and no new exit code: the study manifest, `manifest` of this body (data.result.manifest of run_status) and convergence.data of the report data file (render_report) hold the key replaced_not_completed, a list of element sizes, ONLY when a size that was on record was begun again by a study and not recorded; the texts of run_status, stop_run and render_report say so."},
       "core/job_json.py:START_EXIT_CODES": {"id": "start-run"},
       "core/job_json.py:STATUS_EXIT_CODES": {"id": "run-status"},
       "core/job_json.py:STOP_EXIT_CODES": {"id": "stop-run"},

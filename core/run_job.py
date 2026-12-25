@@ -509,7 +509,11 @@ def _study_status(record: dict, run_dir, project_dir: Path, run_name: str, body)
         return body(job_json.STOPPED,
                     f"The background job {job}, the convergence study of run '{run_name}' (sizes "
                     f"{sizes}), was ended by `fea stop-run` at {record['stopped_at']} before the "
-                    f"study completed. The job wrote no study manifest; a size run it had begun "
+                    f"study completed. The study manifest holds every size the job had recorded "
+                    f"by then (there is none when it had recorded no size and none was on "
+                    f"record); a size that was on record and that the job had begun to solve "
+                    f"again is no longer a point of the study and is named there under "
+                    f"replaced_not_completed; a size run it had begun "
                     f"is incomplete. The results of run '{run_name}' itself were not touched. "
                     f"Start the study again with `fea start-study {project_dir.name} {run_name} "
                     f"--sizes {sizes}`.")
@@ -671,7 +675,8 @@ def stop(project_dir, run_name: str, job: str | None = None) -> dict:
     if record.get("kind") == KIND_STUDY:
         # A study writes nothing into the BASE run's results: NO marker is put there. The base
         # lock goes by the token; then the lock of each size run whose holder is gone. Nothing
-        # is deleted and no manifest is written.
+        # is deleted and THIS door writes no manifest: the study itself has written its record
+        # before each folder it replaced and after each size it recorded (GM.20.2.b4).
         sizes = study_sizes_of(record)
         if isinstance(record.get("token"), str):
             run_lock.remove_by_token(run_dir, record["token"])
@@ -689,9 +694,13 @@ def stop(project_dir, run_name: str, job: str | None = None) -> dict:
         return body(job_json.STOPPED,
                     f"The background job {record['job']}, the convergence study of run "
                     f"'{run_name}' (sizes {sizes}), was ended; no process of it is left and the "
-                    f"lock of the run was removed. Nothing was deleted, no marker was written and "
-                    f"the job wrote no study manifest: the results of run '{run_name}' itself are "
-                    f"as they were, and a size run the study had begun is incomplete."
+                    f"lock of the run was removed. Nothing was deleted and no marker was written: "
+                    f"the results of run '{run_name}' itself are "
+                    f"as they were, and a size run the study had begun is incomplete. The study "
+                    f"manifest holds every size the study had recorded before it was ended (there "
+                    f"is none when it had recorded no size and none was on record); a size that "
+                    f"was on record and that the study had begun to solve again is no longer a "
+                    f"point of the study and is named there under replaced_not_completed."
                     + (f" The lock its size run left behind was removed: {', '.join(removed)}."
                        if removed else "")
                     + (f" A lock of a size run is still held or could not be checked and was "

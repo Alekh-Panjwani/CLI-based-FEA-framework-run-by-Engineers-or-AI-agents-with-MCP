@@ -34,6 +34,7 @@ Stress away from boundary conditions converges normally and is judged normally.
 
 import json
 import math
+import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -214,7 +215,196 @@ def _study_manifest_path(project_dir: Path, run_name: str) -> Path:
     return run_layout.study_manifest_file(run_layout.run_root(project_dir, run_name))
 
 
-def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tuple[str, Path]:
+# --------------------------------------------------------------------------- #
+# The study record: ONE read side and ONE write side (GM.20.2.b4)
+# --------------------------------------------------------------------------- #
+
+REPLACED_NOT_COMPLETED = "replaced_not_completed"
+"""The ONE key that names the sizes which were on the study's record, which a later study began to
+solve again, and which that study did not record (a list of element sizes, mm, coarsest first).
+It stands in the manifest, in `manifest` of `fea converge --json` and in the report data ONLY
+when it is not empty: a study that ended well holds exactly its earlier keys."""
+
+
+def replaced_line(sizes: list[float], withheld: bool = False) -> str:
+    """The ONE line every door gives for the sizes of REPLACED_NOT_COMPLETED. It says what the
+    record can show (the size was on record; a later study began to solve it again and did not
+    record it) and nothing about a folder or about how that solve ended. `withheld`: the reader
+    itself dropped a point, so the stored extrapolated values and plots are not shown either."""
+    one = len(sizes) == 1
+    listed = ", ".join(f"{size:g}" for size in sizes)
+    text = (f"Not a point of this study: {listed} mm. "
+            f"{'That size was' if one else 'Those sizes were'} on record; a later study began to "
+            f"solve {'it' if one else 'them'} again and did not record {'it' if one else 'them'}. "
+            f"Run the study again with {'that size' if one else 'those sizes'} to record "
+            f"{'it' if one else 'them'}.")
+    if withheld:
+        text += (" The extrapolated values and the plots on record were made with "
+                 f"{'that point' if one else 'those points'} and are not shown.")
+    return text
+
+
+def _time_of(text: Any) -> datetime | None:
+    """An ISO time of a record as a time with a zone, or None when it is none."""
+    try:
+        moment = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+
+
+def _size_run_dir(base_run_dir: Path, size: float) -> Path:
+    """The folder of the size run of a base run (the folder as it is named on disk NOW: a rename
+    of the base run does not rewrite `records[].run_name`)."""
+    base_run_dir = Path(base_run_dir)
+    child_name = run_layout.child_ref(base_run_dir.name, size).rsplit("/", 1)[1]
+    return run_layout.study_dir(base_run_dir) / child_name
+
+
+def _point_holds(base_run_dir: Path, record: dict[str, Any], updated_at: Any) -> bool:
+    """Does the size run of a recorded point still hold the solve the record describes? False when
+    the folder is missing, when the marker of a run not completed stands in it, when the parsed
+    results file the point was read from is missing, or when the folder's run record was created
+    LATER than the study record was last written (the folder was made again after the point was
+    recorded). The last test is made only when both times can be read; no file is changed."""
+    child = _size_run_dir(base_run_dir, record["element_size"])
+    if not child.is_dir():
+        return False
+    results = run_layout.results_dir(child)
+    if run_layout.solve_failed_file(results).is_file():
+        return False
+    if not run_layout.parsed_results_file(results).is_file():
+        return False
+    try:
+        child_record = json.loads(run_layout.record_file(child).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    made = _time_of(child_record.get("created_at") if isinstance(child_record, dict) else None)
+    written = _time_of(updated_at)
+    return not (made is not None and written is not None and made > written)
+
+
+def read_study_record(base_run_dir: Path) -> dict[str, Any] | None:
+    """THE one read side of the study record (GM.20.2.b4): every door that shows or carries a
+    point of a study takes the record from here. None when the base run has no study manifest.
+
+    The answer is the manifest as it stands on disk, except that a recorded point whose size run
+    does not hold the solve the record describes (`_point_holds`) is DROPPED from `records` and
+    `sizes`, and its size is named, with the sizes the study itself wrote there, under
+    REPLACED_NOT_COMPLETED (absent when no size is named). Only when THIS function dropped a
+    point, the stored values that were made with it are withheld: `plots`,
+    `displacement_extrapolation`, `stress_extrapolation` and, where the manifest holds them,
+    `peeq_extrapolation`, its null reason (kept in a hex study) and `refinement_note` are null
+    (`derived_withheld`). Nothing is computed and nothing is written."""
+    base_run_dir = Path(base_run_dir)
+    manifest_path = run_layout.study_manifest_file(base_run_dir)
+    if not manifest_path.is_file():
+        return None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    records = manifest.get("records", [])
+    dropped = [record["element_size"] for record in records
+               if not _point_holds(base_run_dir, record, manifest.get("updated_at"))]
+    if dropped:
+        manifest["records"] = [r for r in records if r["element_size"] not in dropped]
+        manifest["sizes"] = [entry for entry in manifest.get("sizes", [])
+                             if entry["size"] not in dropped]
+        manifest["plots"] = None
+        for key in ("displacement_extrapolation", "stress_extrapolation", "peeq_extrapolation",
+                    "refinement_note"):
+            if key in manifest:
+                manifest[key] = None
+        if "peeq_extrapolation_null_reason" in manifest and not is_hex_study(manifest["records"]):
+            manifest["peeq_extrapolation_null_reason"] = None
+    named = sorted({float(size) for size in manifest.get(REPLACED_NOT_COMPLETED) or []}
+                   | {float(size) for size in dropped}, reverse=True)
+    manifest.pop(REPLACED_NOT_COMPLETED, None)
+    if named:
+        manifest[REPLACED_NOT_COMPLETED] = named
+    return manifest
+
+
+def derived_withheld(record: dict[str, Any]) -> bool:
+    """True when `read_study_record` itself dropped a point of this record, so that the stored
+    extrapolated values and plots are withheld (the study always writes `plots` as an object)."""
+    return record.get("plots") is None
+
+
+def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
+                       records: list[dict[str, Any]], persisted: list[tuple[float, str]],
+                       created_at: str, replaced: list[float]) -> tuple[Path, dict[str, Path]]:
+    """THE one write side of the study record (GM.20.2.b4): the WHOLE manifest from a list of
+    points. Plots, both extrapolations, the plastic estimate and the refinement note are made
+    anew from exactly these points; REPLACED_NOT_COMPLETED is written only when it is not empty.
+    The plots are written first and the manifest last, through a temporary file in the same
+    folder and os.replace, so that a stop or a kill inside a write leaves the earlier whole file.
+    `records` and `persisted` are in study order (coarsest first). Returns the manifest path and
+    the plot paths. With no point the manifest holds no record, no plot and the list."""
+    base_run_dir = Path(base_run_dir)
+    manifest_path = run_layout.study_manifest_file(base_run_dir)
+    plot_paths = (generate_convergence_plots(records, run_layout.study_dir(base_run_dir))
+                  if records else {})
+
+    # Extrapolation is computed here, using the exact same guarded
+    # logic build_report() itself uses (never for stress unless
+    # peak_on_boundaries == [] - see richardson_extrapolate()'s own hard
+    # rule) - so the manifest can carry the finished numbers directly
+    # rather than a report consumer needing to re-import and re-run this
+    # module's own extrapolation logic a second time. Always computed
+    # against the FULL list of points of this write.
+    displacement_extrapolation = stress_extrapolation = None
+    if records:
+        displacement_extrapolation = _estimate(
+            records,
+            [record["element_size"] for record in records],
+            [record["max_displacement"] for record in records],
+        )
+        peak_on_boundaries = records[-1].get("peak_on_boundaries")
+        stress_records = [r for r in records if r.get("peak_mises") is not None]
+        stress_extrapolation = (
+            _estimate(
+                records,
+                [record["element_size"] for record in stress_records],
+                [record["peak_mises"] for record in stress_records],
+            )
+            if peak_on_boundaries == []
+            else None
+        )
+
+    manifest = {
+        "run_name": run_name,
+        "base_element_size": base_size,
+        "sizes": [
+            {"size": size, "run_name": persisted_name}
+            for size, persisted_name in persisted
+        ],
+        "created_at": created_at,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        # WINDOWS-UNTESTED [W-018]: the convergence manifest stores each plot path relative to the run folder with forward slashes (it stored an absolute, machine-specific path before Prompt 20), and viewing/report_writer.py resolves a relative entry against the run folder (an old absolute entry inside the run folder still works; one outside it is omitted with a warning, as before): verified headless on Windows Server 2025 and 2022 (T16, run 10: entries relative with forward slashes and no drive letter; after the folder was copied elsewhere the entry still resolved with the real resolver; an old absolute entry pointing at the first location was refused) | RISK: MEDIUM | VERIFY: copy a project containing a real convergence study between macOS and Windows and open its report
+        "plots": manifest_plot_entries(plot_paths, base_run_dir),
+        "records": records,
+        "displacement_extrapolation": displacement_extrapolation,
+        "stress_extrapolation": stress_extrapolation,
+    }
+    if any("max_peeq" in record for record in records):
+        # Plastic studies only; an elastic manifest keeps exactly its old key set.
+        peeq_estimate, peeq_null_reason = peeq_extrapolation(records)
+        manifest["peeq_extrapolation"] = peeq_estimate
+        manifest["peeq_extrapolation_null_reason"] = peeq_null_reason
+    if is_hex_study(records):
+        # Hex studies only: what the last refinement changed (None with fewer than two records).
+        refinement = hex_refinement(records)
+        manifest["refinement_note"] = refinement["note"] if refinement else None
+    if replaced:
+        manifest[REPLACED_NOT_COMPLETED] = sorted((float(size) for size in replaced), reverse=True)
+    # WINDOWS-UNTESTED [W-084]: the manifest is written to <name>.tmp in the study folder and put in place with os.replace, which replaces an existing file in one step on POSIX; on Windows os.replace raises PermissionError when another program holds the manifest open | RISK: MEDIUM | VERIFY: on Windows run a study of two sizes while the report of the base run is read in a loop and confirm that the study ends and the manifest is whole
+    temporary = manifest_path.with_name(manifest_path.name + ".tmp")
+    run_layout.ensure_parent(temporary).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, manifest_path)
+    return manifest_path, plot_paths
+
+
+def _persisted_run(project_dir: Path, run_name: str, element_size: float,
+                   before_replace=None) -> tuple[str, Path]:
     """
     Create a permanently-named run directory for one tested element size.
 
@@ -226,6 +416,10 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
     separately, explicitly, via tools.mesh_menu.build_run_mesh() - see
     run_convergence_study() below - rather than by relying on run.py's old
     implicit "mesh if not already meshed" behaviour, which no longer exists.
+
+    before_replace: called with no argument when a folder of this size stands, AFTER the lock
+    check and BEFORE the folder is removed (GM.20.2.b4: the study takes the size's point off its
+    record there, so that a kill at any later moment leaves a record without that point).
     """
     parent_dir = run_layout.run_root(project_dir, run_name)
     run_layout.require_current_layout(parent_dir)
@@ -244,6 +438,8 @@ def _persisted_run(project_dir: Path, run_name: str, element_size: float) -> tup
         # Never under a live solve or mesh build of that child (GM.20.2.b2): RunLocked, a
         # PipelineError, before the folder is removed.
         run_lock.refuse_if_locked(target_dir)
+        if before_replace is not None:
+            before_replace()
         remove_tree(target_dir)
     target_dir.mkdir(parents=True)
 
@@ -315,10 +511,11 @@ def existing_study_sizes(project_dir: Path, run_name: str) -> set[float]:
     resolve the user's intent in cli.py before calling into core logic.
     """
     project_dir = Path(project_dir).resolve()
-    manifest_path = _study_manifest_path(project_dir, run_name)
-    if not manifest_path.is_file():
+    # Through the one read side (GM.20.2.b4): a size whose run does not hold the solve the record
+    # describes is not "already present".
+    manifest = read_study_record(run_layout.run_root(project_dir, run_name))
+    if manifest is None:
         return set()
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     return {float(entry["size"]) for entry in manifest.get("sizes", [])}
 
 
@@ -882,7 +1079,18 @@ def _study(
         show the same thing "View results" would). Its "failed" entry lists
         the sizes of THIS call whose solve returned a non-zero exit code
         ({"element_size", "run_name", "exit_code"}); those sizes are not in
-        the record. An empty list means every size of this call was recorded.
+        the record, except a size that was refused before its folder was
+        touched: that size keeps the point it had. An empty list means every
+        size of this call was recorded.
+
+    The record on disk (GM.20.2.b4). The earlier record is read through
+    read_study_record. The study writes the WHOLE record through
+    write_study_record (a) before it removes the folder of a size that is on
+    record: without that point, the size named under replaced_not_completed;
+    (b) after each size whose point is made: with the point, the size no
+    longer named; (c) at its end. So a stop or a kill at any moment leaves a
+    record of exactly the points whose size runs hold their solve, with its
+    plots and extrapolated values made from those points.
     """
     import run as run_module
     from core import resource_policy
@@ -946,9 +1154,9 @@ def _study(
         sizes_to_solve.append(size)
 
     manifest_path = _study_manifest_path(project_dir, run_name)
-    existing_manifest: dict[str, Any] | None = None
-    if manifest_path.is_file():
-        existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # The ONE read side: a point whose size run does not hold its solve is not carried, and its
+    # size is carried in the list of replaced_not_completed.
+    existing_manifest = read_study_record(base_run_dir)
 
     if existing_manifest is None and len(sizes_to_solve) < 2:
         raise StudyRefused(
@@ -1080,9 +1288,37 @@ def _study(
         except (KeyError, OSError):
             pass
 
-    new_records: list[dict[str, Any]] = []
-    persisted: list[tuple[float, str]] = []
     failed: list[dict[str, Any]] = []
+
+    # The points the study holds (GM.20.2.b4): the record as read, then changed ONLY at (a), when
+    # the folder of a recorded size is about to be removed, and at (b), when a new point is made.
+    # A size that is refused before its folder is touched, or that is never started, keeps its
+    # point. Every write of the record is `write_record` below: the whole record from these.
+    points: dict[float, dict[str, Any]] = {
+        record["element_size"]: record for record in (existing_manifest or {}).get("records", [])}
+    persisted_names: dict[float, str] = {
+        entry["size"]: entry["run_name"] for entry in (existing_manifest or {}).get("sizes", [])}
+    replaced: list[float] = list((existing_manifest or {}).get(REPLACED_NOT_COMPLETED) or [])
+    study_created_at = (existing_manifest["created_at"] if existing_manifest is not None
+                        else datetime.now(timezone.utc).isoformat())
+
+    def write_record() -> tuple[list[dict[str, Any]], dict[str, Path]]:
+        records_now = sorted(points.values(), key=lambda r: r["element_size"], reverse=True)
+        persisted_now = sorted(persisted_names.items(), key=lambda p: p[0], reverse=True)
+        _, plots_now = write_study_record(base_run_dir, run_name, base_size, records_now,
+                                          persisted_now, study_created_at, replaced)
+        return records_now, plots_now
+
+    def take_off_record(size: float) -> None:
+        """(a): the folder of `size` is about to be removed. A size on record loses its point and
+        is named in the list, and the record is written BEFORE the folder goes."""
+        if size not in points and size not in persisted_names:
+            return
+        points.pop(size, None)
+        persisted_names.pop(size, None)
+        if size not in replaced:
+            replaced.append(size)
+        write_record()
 
     # The resource guard (core/resource_policy.py) is applied to EVERY requested
     # size: a size whose predicted node count would exceed the ceiling or the
@@ -1120,7 +1356,8 @@ def _study(
                 print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...  REFUSED "
                       f"(resource policy, about {predicted:,.0f} nodes predicted)")
                 continue
-        persisted_name, target_dir = _persisted_run(project_dir, run_name, size)
+        persisted_name, target_dir = _persisted_run(
+            project_dir, run_name, size, before_replace=lambda size=size: take_off_record(size))
 
         print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...", end="", flush=True)
 
@@ -1179,7 +1416,6 @@ def _study(
                   f"is not trusted, so it is NOT recorded in the study. See the run "
                   f"{persisted_name} for the reason.")
             continue
-        persisted.append((size, persisted_name))
 
         archive = run_layout.parsed_results_file(run_layout.results_dir(target_dir))
         data = np.load(archive)
@@ -1241,7 +1477,13 @@ def _study(
             record["peak_node"] = None
             record["peak_on_boundaries"] = None
 
-        new_records.append(record)
+        # (b): the point is made; the record is written with it, and the size is no longer named
+        # as replaced and not completed.
+        points[size] = record
+        persisted_names[size] = persisted_name
+        if size in replaced:
+            replaced.remove(size)
+        write_record()
         print(f"  {record['nodes']:>7} nodes   "
               f"{record['max_displacement']:.6g} mm", end="")
         if record["peak_mises"] is not None:
@@ -1252,106 +1494,41 @@ def _study(
                   f"{f'{clean:.5g}' if clean is not None else 'n/a'}", end="")
         print()
 
-    # MERGE: combine this call's newly-solved records with whatever the
+    # MERGE: `points` holds this call's newly-solved records with whatever the
     # existing record already had, keyed by element_size - a size just
     # (re)solved replaces its old entry; every other previously-solved size
     # is carried over untouched, including its own persisted run folder,
     # which this call never touches. This is what makes "Create study"
     # additive rather than one-shot: build_report(), the plots, and the
-    # extrapolation below all read this FULL merged list, not just the
+    # extrapolation all read this FULL merged list, not just the
     # sizes solved in this particular call.
-    # Every size ATTEMPTED this call is dropped from the carried record, not
-    # only the ones that succeeded: _persisted_run() has already replaced an
-    # attempted size's run folder, so an old entry for a size whose re-solve
-    # failed would describe results that no longer exist. With no failure this
-    # is the same set as the sizes recorded this call.
-    solved_sizes = set(sizes_to_solve)
-    carried_records = []
-    carried_persisted = []
-    if existing_manifest is not None:
-        carried_records = [
-            record for record in existing_manifest.get("records", [])
-            if record["element_size"] not in solved_sizes
-        ]
-        carried_persisted = [
-            (entry["size"], entry["run_name"])
-            for entry in existing_manifest.get("sizes", [])
-            if entry["size"] not in solved_sizes
-        ]
+    # A size whose folder this call removed (_persisted_run) and whose solve was
+    # not recorded is NOT in it: its old entry would describe results that no
+    # longer exist. It was taken off the record at (a) and is named in
+    # `replaced`. With no failure the list is the sizes recorded so far.
+    records = sorted(points.values(), key=lambda r: r["element_size"], reverse=True)
 
-    records = sorted(carried_records + new_records, key=lambda r: r["element_size"], reverse=True)
-    persisted_all = sorted(carried_persisted + persisted, key=lambda p: p[0], reverse=True)
-
-    if not records:
-        # Every size failed and nothing was carried over: there is no study
-        # to plot, extrapolate or write. The manifest (if any) is left as it
-        # was.
+    if not records and not replaced:
+        # Every size failed, nothing was carried over and no size that was on
+        # record was touched: there is no study to plot, extrapolate or write.
+        # The manifest (if any) is left as it was.
         outcome = {"records": [], "report": "", "plots": {}, "failed": failed,
                    "manifest_path": None}
         if hex_base:
             outcome["hex_plan"] = hex_plan
         return outcome
 
-    plot_paths = generate_convergence_plots(records, run_layout.study_dir(base_run_dir))
-
-    # Extrapolation is computed here, once, using the exact same guarded
-    # logic build_report() itself uses (never for stress unless
-    # peak_on_boundaries == [] - see richardson_extrapolate()'s own hard
-    # rule) - so the manifest can carry the finished numbers directly
-    # rather than a report consumer needing to re-import and re-run this
-    # module's own extrapolation logic a second time. Always computed
-    # against the FULL merged record, per the additive model above.
-    displacement_extrapolation = _estimate(
-        records,
-        [record["element_size"] for record in records],
-        [record["max_displacement"] for record in records],
-    )
-    peak_on_boundaries = records[-1].get("peak_on_boundaries")
-    stress_records = [r for r in records if r.get("peak_mises") is not None]
-    stress_extrapolation = (
-        _estimate(
-            records,
-            [record["element_size"] for record in stress_records],
-            [record["peak_mises"] for record in stress_records],
-        )
-        if peak_on_boundaries == []
-        else None
-    )
-
-    peeq_estimate, peeq_null_reason = peeq_extrapolation(records)
-
-    manifest = {
-        "run_name": run_name,
-        "base_element_size": base_size,
-        "sizes": [
-            {"size": size, "run_name": persisted_name}
-            for size, persisted_name in persisted_all
-        ],
-        "created_at": (
-            existing_manifest["created_at"] if existing_manifest is not None
-            else datetime.now(timezone.utc).isoformat()
-        ),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        # WINDOWS-UNTESTED [W-018]: the convergence manifest stores each plot path relative to the run folder with forward slashes (it stored an absolute, machine-specific path before Prompt 20), and viewing/report_writer.py resolves a relative entry against the run folder (an old absolute entry inside the run folder still works; one outside it is omitted with a warning, as before): verified headless on Windows Server 2025 and 2022 (T16, run 10: entries relative with forward slashes and no drive letter; after the folder was copied elsewhere the entry still resolved with the real resolver; an old absolute entry pointing at the first location was refused) | RISK: MEDIUM | VERIFY: copy a project containing a real convergence study between macOS and Windows and open its report
-        "plots": manifest_plot_entries(plot_paths, base_run_dir),
-        "records": records,
-        "displacement_extrapolation": displacement_extrapolation,
-        "stress_extrapolation": stress_extrapolation,
-    }
-    if any("max_peeq" in record for record in records):
-        # Plastic studies only; an elastic manifest keeps exactly its old key set.
-        manifest["peeq_extrapolation"] = peeq_estimate
-        manifest["peeq_extrapolation_null_reason"] = peeq_null_reason
-    if is_hex_study(records):
-        # Hex studies only: what the last refinement changed (None with fewer than two records).
-        refinement = hex_refinement(records)
-        manifest["refinement_note"] = refinement["note"] if refinement else None
-    run_layout.ensure_parent(manifest_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    # (c): the end of the study. The same write as (a) and (b), from the points held now.
+    records, plot_paths = write_record()
 
     report = (build_report(records) if len(records) >= 2 else
               "  Fewer than two sizes were recorded, so there is no convergence verdict.")
+    if replaced:
+        # The one line for a size that was on record and is no longer a point of the study.
+        report += "\n\n  " + replaced_line(sorted(replaced, reverse=True)) + "\n"
     # "manifest_path": the manifest file THIS call wrote (None when it wrote none); the --json
-    # door reads the file itself, so the body holds the content on disk and no second copy.
+    # door reads the file itself (through read_study_record), so the body holds the content on
+    # disk and no second copy.
     outcome = {"records": records, "report": report, "plots": plot_paths,
                "failed": failed, "manifest_path": manifest_path}
     if hex_base:
@@ -1945,7 +2122,9 @@ def _study_body(words: list[str]) -> dict:
     manifest_file = outcome.get("manifest_path")
     manifest = relative = None
     if manifest_file is not None:
-        manifest = json.loads(Path(manifest_file).read_text(encoding="utf-8"))
+        # Through the one read side (GM.20.2.b4): for a study that ended well this is the file
+        # as written, key for key.
+        manifest = read_study_record(run_layout.run_root(project_dir, run))
         relative = Path(manifest_file).relative_to(project_dir).as_posix()
     records = outcome["records"]
     extra = {"hex_plan": outcome["hex_plan"]} if "hex_plan" in outcome else {}

@@ -149,12 +149,17 @@ _STUDY_JOB_STATUS = (
     "before anything was built; data.result.message is the reason) or 'error'. data.result is "
     "then the whole answer of the job's `fea converge --json` and data.result.command is "
     "'converge'. The first report, run or mesh build of the run after it removes this answer "
-    "('no_job'): the study's manifest is the lasting record.")
+    "('no_job'): the study's manifest is the lasting record. data.result.manifest holds the key "
+    "replaced_not_completed (a list of element sizes) ONLY when a size that was on record was "
+    "begun again by a study and not recorded: such a size is not a point of the study any more.")
 _STUDY_JOB_STOP = (
     " When the run's job is a CONVERGENCE STUDY (`fea start-study`), this tool ends the study: "
     "NO marker of a run not completed is written and the results of the run itself are not "
     "touched; the run's lock is removed, and the lock that a size run of the study left behind; "
-    "nothing is deleted, the study writes no manifest, and it can be started again.")
+    "nothing is deleted, and the study can be started again. The study's manifest then holds "
+    "every size the study had recorded before it was ended (no manifest when it had recorded "
+    "none and none was on record); a size that was on record and that the study had begun to "
+    "solve again is no longer a point of it and is named there under replaced_not_completed.")
 
 # What the marks 'solved' and 'report' say since G-H.14.2.b1, said once for the two tools that give marks.
 _COMPLETED_WORD = (
@@ -396,7 +401,11 @@ DESCRIPTIONS = {
         "result. It renders the results of the last solve and does not check that they belong to "
         "the mesh on disk: after mesh_run, solve again before a report. With status 'ok', "
         "data.report_path is the HTML file, data.report_data_path its data file, data.images the "
-        "pictures, data.fields the keys rendered, data.increment the increment rendered. Under "
+        "pictures, data.fields the keys rendered, data.increment the increment rendered. When the "
+        "run has a convergence study, the report shows the points on the study's record; a size "
+        "that was on record and that a later study began to solve again without recording it is "
+        "NOT shown as a point: the data file names it under convergence.data.replaced_not_completed "
+        "(a key present only then) and the narrative says so in one line. Under "
         "status 'error', data.status says why: 'no_results' (the run holds no results), "
         "'solve_failed' (the marker of a run not completed stands: no solve has completed since "
         "the last start of this run (it failed, was ended, was refused before its solve, or is "
@@ -684,7 +693,13 @@ DESCRIPTIONS = {
         "until it no longer says 'running', and read no result of the study before that. WHEN "
         "THE STUDY HAS ENDED, data.result of that run_status answer is the whole answer of `fea "
         "converge --json`: data.result.manifest.records holds one record for every recorded "
-        "size, data.result.failed the sizes of this call that were not recorded, "
+        "size, data.result.failed the sizes of this call that were refused, stopped or failed in "
+        "their solve and so not recorded (null when a resource stop left the study with no "
+        "outcome). AFTER A STOP BY THE TIME LIMIT OR THE MEMORY GUARD (data.status "
+        "'resource_stop', exit_code 3) the sizes of this call that were not yet started are NOT "
+        "in data.result.failed and were NOT solved: a record of such a size in "
+        "data.result.manifest.records, if one stands, is that of an EARLIER call. Only "
+        "data.status 'ok' says that every size of this call was solved and recorded, "
         "data.result.displacement_verdict and data.result.stress_verdict what the study says "
         "about convergence (run_status data.status 'ok' says that every size was solved and "
         "recorded, NOT that the study converged). The first report, run or mesh build of the "

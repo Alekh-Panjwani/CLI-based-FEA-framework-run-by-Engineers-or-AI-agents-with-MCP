@@ -896,21 +896,30 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     Returns None (omit the section entirely) when no study is on record -
     matching the same convention _data_symmetry() already uses for a run
     with no declared symmetry_plane.
+
+    The record is taken from the ONE read side, tools.convergence.read_study_record
+    (GM.20.2.b4): a recorded point whose size run does not hold the solve the record describes
+    is not shown; its size stands under `replaced_not_completed` (a key present only then) and
+    the narrative holds the one line that names it. With no point left the section still stands,
+    with that line. Where the reader itself dropped a point, the stored extrapolated values and
+    plots are not shown; the verdict words are given from the points left.
     """
     from tools.convergence import (
         DISPLACEMENT_TOLERANCE, HEX_ELEMENT_WORDS, HEX_NO_ESTIMATE_LINE, HEX_NULL_REASON,
-        hex_refinement, is_hex_study, refined_all_directions)
+        REPLACED_NOT_COMPLETED, derived_withheld, hex_refinement, is_hex_study,
+        read_study_record, refined_all_directions, replaced_line)
 
-    manifest_path = run_layout.study_manifest_file(run_dir)
-    if not manifest_path.is_file():
+    manifest = read_study_record(run_dir)
+    if manifest is None:
         return None
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     records = manifest.get("records", [])
-    if not records:
+    replaced = manifest.get(REPLACED_NOT_COMPLETED) or []
+    if not records and not replaced:
         return None
+    withheld = derived_withheld(manifest)
 
-    final_record = records[-1]
+    final_record = records[-1] if records else {}
     peak_on_boundaries = final_record.get("peak_on_boundaries")
     # None/absent means "not determined" (only the finest record carries
     # this field at all, per tools/convergence.py's own run_convergence_
@@ -933,7 +942,7 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         displacement_extrapolation = None
         stress_extrapolation = None
 
-    plots = manifest.get("plots", {})
+    plots = manifest.get("plots") or {}
     run_dir_resolved = Path(run_dir).resolve()
 
     def _relative_plot_path(key: str) -> str | None:
@@ -979,6 +988,10 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     if hex_study:
         # In place of the reasons below: they speak of a trend that a hex study never fits.
         stress_extrapolation_null_reason = HEX_NULL_REASON
+    elif withheld or not records:
+        # The estimate on record was made with a point that is not shown (or no point is left):
+        # none of the reasons below is the reason, so none is given; the line says why.
+        stress_extrapolation_null_reason = None
     elif stress_extrapolation is None:
         if is_singularity:
             stress_extrapolation_null_reason = "boundary_singularity"
@@ -1027,6 +1040,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         "stress_plot_path": _relative_plot_path("stress"),
         "created_at": manifest.get("created_at"),
     }
+    if replaced:
+        # Present only when a size is named (a study that ended well keeps exactly its keys).
+        data[REPLACED_NOT_COMPLETED] = list(replaced)
     refinement = hex_refinement(records) if hex_study else None
     if hex_study:
         # Hex studies only; a tet study's data keep exactly their earlier keys.
@@ -1140,6 +1156,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         headline = "Mesh convergence study on record"
 
     detail_parts = [_CONVERGENCE_DETAIL]
+
+    if replaced:
+        detail_parts.append(replaced_line(replaced, withheld=withheld))
 
     if hex_study:
         detail_parts.append(f"The size runs of this study are meshes of {HEX_ELEMENT_WORDS}.")

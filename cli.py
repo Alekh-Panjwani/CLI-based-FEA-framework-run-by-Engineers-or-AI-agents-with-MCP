@@ -3669,13 +3669,13 @@ def untag_menu(project: str, run: str) -> None:
 
 
 def _convergence_manifest(project: str, run: str) -> dict | None:
-    """Read a run's convergence_study.json, or None if no study exists."""
-    import json
+    """A run's study record, or None if no study exists. Through the ONE read side
+    (tools.convergence.read_study_record, GM.20.2.b4): a recorded size whose run does not hold
+    the solve the record describes is not in `sizes` or `records`; it is named under
+    `replaced_not_completed`."""
+    from tools import convergence
 
-    manifest_path = run_layout.study_manifest_file(run_dir_of(project, run))
-    if not manifest_path.is_file():
-        return None
-    return json.loads(manifest_path.read_text(encoding="utf-8"))
+    return convergence.read_study_record(run_dir_of(project, run))
 
 
 def _current_element_size(project: str, run: str) -> float | None:
@@ -4373,6 +4373,11 @@ def convergence_menu(project: str, run: str) -> None:
 
     while True:
         manifest = _convergence_manifest(project, run)
+
+        replaced = (manifest or {}).get(convergence.REPLACED_NOT_COMPLETED) or []
+        if replaced:
+            # The one line for a size that is no longer a point of the study (GM.20.2.b4).
+            print(f"\n  {convergence.replaced_line(replaced, convergence.derived_withheld(manifest))}\n")
 
         actions: list[tuple[str, str]] = [("create", "Add mesh sizes to study")]
         if manifest is not None:

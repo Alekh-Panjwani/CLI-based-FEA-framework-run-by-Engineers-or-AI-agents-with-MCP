@@ -99,13 +99,19 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               keeps them; [] when every asked size was recorded. After a stop by
                               the time limit or the memory guard the sizes that were NOT STARTED
                               stand in neither list: not in `failed` and not in the manifest
+                              (a size that an EARLIER call recorded keeps its point there)
         manifest_path         the study manifest (convergence_study.json) relative to the project
                               folder, forward slashes; null when this call wrote none
         manifest              the parsed content of that file as this call wrote it, whole and
                               unchanged (records, sizes, plots, extrapolations): the study ON
                               RECORD after this call. It can hold sizes of an EARLIER call beside
                               the sizes asked now. null when this call wrote none. There is no
-                              second list of records in the body.
+                              second list of records in the body. It holds the key
+                              replaced_not_completed (a list of element sizes, mm) ONLY when a
+                              size that was on record was begun again by a study and not
+                              recorded: that size is in neither `records` nor `sizes` (GM.20.2.b4;
+                              read through tools.convergence.read_study_record). With size_failed
+                              or resource_stop it can then hold no record at all.
         displacement_verdict  "converged" | "not_settled" | "not_established" | null (the report
                               gives none of the three headlines, e.g. fewer than two records)
         stress_verdict        the same four values, for the peak stress. A plastic study has a
