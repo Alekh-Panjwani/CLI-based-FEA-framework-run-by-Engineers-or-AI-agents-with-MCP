@@ -2151,6 +2151,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             gravity=current_gravity(),
         )
 
+    if edit:
+        # Checked AGAIN directly before the write (work review C-24): a background run can have
+        # been started on this run while the questions stood open. RunLocked is a PipelineError,
+        # as at the first check; nothing was written.
+        run_lock.refuse_if_locked(run_dir)
     if tags_choice == "replicate":
         # Immediately before the folder is made: a cancel before this point deleted nothing.
         run_record.remove_leftover_run_folder(project_dir, run_name)

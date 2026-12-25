@@ -439,7 +439,7 @@ JOB_USAGE = {
 }
 
 
-def job_command(door: str, words: list[str]) -> int:
+def job_command(door: str, words: list[str], *, give_body: bool = False):
     """`fea start-run`, `fea run-status` and `fea stop-run` (GM.4.2.b; core/run_job.py): a run as a
     background job. door = the command word; words = what stands after it. Returns the exit code, which is
     the body's (core/job_json.py: the three tables of status words and codes).
@@ -451,7 +451,11 @@ def job_command(door: str, words: list[str]) -> int:
     job's `fea run` as it stands. With the exact word --json (anywhere) ONE JSON object is written
     on stdout on every path and nothing else; without it the same facts are printed as text.
     start-run returns at once: the job is a process of its own that goes on when this terminal
-    ends. run-status starts nothing and writes nothing."""
+    ends. run-status starts nothing and writes nothing.
+
+    give_body=True (the menu's entries of a background run, GM.4.3.b1, through job_body): the
+    same words, the same rules and the same body on every path; the body is RETURNED and nothing
+    is printed, so the menu words its own screen and holds no rule of its own."""
     from core import job_json, run_job
     as_json = "--json" in words
     words = [word for word in words if word != "--json"]
@@ -478,7 +482,9 @@ def job_command(door: str, words: list[str]) -> int:
     if fault is None and len(positional) != 2:
         fault = f"fea {door} needs exactly <project> and <run>."
 
-    def answer(body: dict) -> int:
+    def answer(body: dict):
+        if give_body:
+            return body
         if as_json:
             _write_stdout(job_json.dumps(body).encode("ascii"))
             return body["exit_code"]
@@ -517,6 +523,13 @@ def job_command(door: str, words: list[str]) -> int:
         text = str(exc) if isinstance(exc, PipelineError) else f"UNEXPECTED ERROR: {type(exc).__name__}: {exc}"
         body = job_json.build_body(door, job_json.ERROR, text, project=project, run=run)
     return answer(body)
+
+
+def job_body(door: str, project: str, run: str) -> dict:
+    """What `fea <door> <project> <run>` answers, as its body (core/job_json.py): the menu's
+    entries of a background run call the command a person would type, job_command, with the two
+    words and nothing else, and word their screen from its body (GM.4.3.b1)."""
+    return job_command(door, [project, run], give_body=True)
 
 
 def execute_module(module: str, arguments: list[str]) -> int:
@@ -2570,9 +2583,191 @@ def _run_line(project: str, run: str) -> str:
 
     if run_layout.is_old_layout(run_dir_of(project, run)):
         return f"{run:<24} {run_layout.OLD_LAYOUT_LABEL}"
+    job = job_state(project, run)
+    mark = job_project_mark(job) if job is not None else None
+    if mark is not None:
+        # A background run that works, was stopped, failed or did not finish stands IN THE PLACE
+        # of the marks (one status on the line; beside the marks it could contradict them).
+        return f"{run:<24} {mesh_run_state.mesh_label(mesh_status(project, run))}   ({mark})"
     marks = [m for m in run_marks(project, run) if m != "meshed"]
     return (f"{run:<24} {mesh_run_state.mesh_label(mesh_status(project, run))}"
             + (f"   ({', '.join(marks)})" if marks else ""))
+
+
+# --------------------------------------------------------------------------- #
+# A run in the background, from the menu (GM.4.3.b1). Every fact comes from the three job
+# commands through job_body(); only the words of the screen are made here.
+# --------------------------------------------------------------------------- #
+
+def background_run_offered() -> bool:
+    """Whether this system has a background job at all (`fea start-run` is refused on win32)."""
+    # WINDOWS-UNTESTED [W-GM43B1-1]: on win32 the run screen does not show "Run in the background" (start-run is refused there, W-GM42B-2); the screen was not run on Windows | RISK: LOW | VERIFY: on Windows open the run screen of a meshed run: SOLVE holds "Run an analysis" only
+    return sys.platform != "win32" and hasattr(os, "killpg")
+
+
+def job_state(project: str, run: str) -> dict | None:
+    """What `fea run-status <project> <run>` says now (job_body; read only), or None when the run
+    has no job record. The file is looked for first so that a screen with many runs asks the
+    process listing only for runs that have a job."""
+    from core import job_json
+    try:
+        if not os.path.lexists(run_layout.job_record_file(run_dir_of(project, run))):
+            return None
+    except (OSError, PipelineError):
+        return None
+    body = job_body("run-status", project, run)
+    return None if body["status"] == job_json.NO_JOB else body
+
+
+def job_since(started_at) -> str:
+    """The start time of a job for a screen line: "19:21" when it started today, else with its
+    date, "24 Dec 22:10"; the text of the record as it stands when it is no date."""
+    import datetime
+    try:
+        at = datetime.datetime.strptime(str(started_at), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return str(started_at)
+    if at.date() == datetime.date.today():
+        return at.strftime("%H:%M")
+    return f"{at.day} {at.strftime('%b %H:%M')}"
+
+
+def job_elapsed(seconds) -> str:
+    """Seconds as "45 s", "12 min" or "2 h 05 min" (never bare seconds beyond a minute)."""
+    if type(seconds) is not int:
+        return "time not known"
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min"
+    return f"{seconds // 3600} h {seconds % 3600 // 60:02d} min"
+
+
+def job_running(job: dict | None) -> bool:
+    from core import job_json
+    return job is not None and job["status"] == job_json.RUNNING
+
+
+def job_ended_lines(job: dict) -> list[str]:
+    """The line(s) the run screen shows above its entries for a job that has ENDED, from the
+    answer of `fea run-status` at that moment. They stand for as long as the job's record does
+    (the next solve, mesh build or report removes it: run_job.clear_ended)."""
+    from core import job_json
+    status, result = job["status"], job["result"]
+    if status == job_json.STOPPED:
+        return ["Background run was stopped. The run has no results; solve it again when needed."]
+    if status == job_json.LOST:
+        return ["Background run did not finish: its process ended without a result (killed, or "
+                "the machine was restarted). Solve the run again."]
+    if not isinstance(result, dict):
+        # No answer of a run to show (run-status itself met a fault): its own line, unchanged.
+        return [f"Background run: {job['message']}"]
+    if result.get("status") == job_json.OK:
+        return ["Background run ended: ok (completed, every check passed)."]
+    said = [line.strip() for line in str(result.get("message") or "").splitlines() if line.strip()]
+    lines = [f"Background run ended: {result.get('status')}" + (f": {said[0]}" if said else ".")]
+    if result.get("status") == job_json.RESOURCE_STOP:
+        lines.append('To answer the question of this stop, use "Run an analysis".')
+    return lines
+
+
+def job_project_mark(job: dict) -> str | None:
+    """What stands in place of a run's marks on the project screen, or None (the ordinary marks:
+    no job to show, a job that ended ok, or a state that could not be read)."""
+    from core import job_json
+    status = job["status"]
+    if status == job_json.RUNNING:
+        return f"running in the background since {job_since(job['started_at'])}"
+    if status == job_json.STOPPED:
+        return "background run stopped"
+    if status == job_json.LOST:
+        return "background run did not finish"
+    if not isinstance(job["result"], dict) or job["result"].get("status") == job_json.OK:
+        return None
+    return "background run failed"
+
+
+def start_background_run(project: str, run: str) -> dict:
+    """The entry "Run in the background": `fea start-run <project> <run>` (job_body), no question.
+    Returns the command's body."""
+    from core import job_json, run_job
+    body = job_body("start-run", project, run)
+    if body["status"] == job_json.STARTED:
+        print(f"\n  Started in the background (job {body['job']}). It goes on when the menu is "
+              f"closed. To see how far it is: \"Follow the background run\".\n")
+        return body
+    if body["status"] == job_json.BUSY:
+        # Which job it is: the run's own (the body names it), else the one the command's own scan
+        # finds (run_job._other_live_job, the function start-run refused by).
+        named = (project, run, body["started_at"]) if body["job"] else None
+        if named is None:
+            other = run_job._other_live_job(PROJECTS_DIR, run_dir_of(project, run))
+            if other is not None:
+                named = (other[0], other[1], other[2].get("started_at"))
+        if named is not None:
+            print(f"\n  Not started: {named[0]} / {named[1]} is running in the background since "
+                  f"{job_since(named[2])}. One background run at a time: wait for it, or stop it "
+                  f"on its run screen.\n")
+            return body
+    print(f"\n  {body['message']}\n")              # every other refusal: the command's own line
+    return body
+
+
+def follow_background_run(project: str, run: str) -> None:
+    """The entry "Follow the background run": what `fea run-status` gives, read once per showing.
+    "Read again" reads it again; when the job has ended the screen closes and the run screen
+    shows how it ended."""
+    while True:
+        job = job_state(project, run)
+        if not job_running(job):
+            return
+        print(f"\n  {project} / {run}  -  background run (job {job['job']})")
+        print(f"  Running since {job_since(job['started_at'])} ({job_elapsed(job['seconds'])}). "
+              f"It goes on when the menu is closed.")
+        try:
+            print(f"  Log: {run_layout.pipeline_log_file(run_dir_of(project, run), run)}")
+        except PipelineError as exc:
+            print(f"  Log: {exc}")
+        if job["log_tail"]:
+            print(f"  Last lines of the log:")
+            for line in job["log_tail"]:
+                print(f"      {line}")
+        else:
+            print("  The log has no lines yet.")
+        action = choose("What would you like to do?",
+                        [("again", "Read again"), ("stop", "Stop the background run")])
+        if action is None:
+            return
+        if action == "stop" and stop_background_run(project, run):
+            return
+
+
+def stop_background_run(project: str, run: str) -> bool:
+    """The entry "Stop the background run": one question (a stop is not harmless), then `fea
+    stop-run <project> <run>` (job_body). The run's job is read BEFORE the question and AGAIN
+    after the answer, directly before the act (work review C-24): when the job the question was
+    asked about no longer runs (it ended, or another job stands on the run by then), nothing is
+    stopped and the screen says so. True when the job was stopped."""
+    from core import job_json, run_job
+    job = job_state(project, run)
+    if not job_running(job):
+        return False                               # ended meanwhile: the run screen says how
+    if not prompts.ask_yes_no(f"Stop the background run of {run}? It cannot be resumed: the run "
+                              f"will have no results until it is solved again."):
+        print("  Not stopped.\n")
+        return False
+    now = job_state(project, run)
+    if not job_running(now) or now["job"] != job["job"]:
+        print(f"  Not stopped: the background run this question was asked about (job "
+              f"{job['job']}) is no longer running.\n")
+        return False
+    print(f"  Stopping (up to {run_job.TERM_WAIT_S + run_job.GONE_WAIT_S:g} s) ...", flush=True)
+    body = job_body("stop-run", project, run)
+    if body["status"] == job_json.STOPPED:
+        print(f"  Stopped. {run} has no results; solve it again when needed.\n")
+        return True
+    print(f"  {body['message']}\n")                # a refusal: the command's own line
+    return False
 
 
 def project_menu(project: str) -> None:
@@ -2640,7 +2835,13 @@ def run_menu(project: str, run: str) -> None:
     """The run screen: everything that acts on one run, in the order of the work - Setup (one
     entry, "Edit setup", which opens the tags and values of the run), Mesh, Solve, Results,
     Checks and studies. An entry that does not apply to this run is not shown. "/b" returns to
-    the project screen."""
+    the project screen.
+
+    A run in the background (GM.4.3.b1): "Run in the background" stands straight after "Run an
+    analysis". While a job of this run is alive the head line says so and "Follow the background
+    run" and "Stop the background run" stand IN THE PLACE of those two entries (no number on the
+    screen moves). After the job has ended, how it ended stands above the entries for as long
+    as its record stands."""
     from meshing import mesh_run_state
 
     while True:
@@ -2649,8 +2850,15 @@ def run_menu(project: str, run: str) -> None:
         if run_layout.is_old_layout(run_dir_of(project, run)):
             print(f"\n{run_layout.old_layout_message(run_dir_of(project, run))}\n")
             return
+        job = job_state(project, run)
+        running = job_running(job)
         print(f"\n  {project} / {run}  -  mesh state: "
-              f"{mesh_run_state.mesh_label(mesh_status(project, run))}")
+              f"{mesh_run_state.mesh_label(mesh_status(project, run))}"
+              + (f"  -  running in the background since {job_since(job['started_at'])}"
+                 if running else ""))
+        if job is not None and not running:
+            for line in job_ended_lines(job):
+                print(f"  {line}")
         options, headings = _flatten_groups([
             ("SETUP",
              [("edit_setup", "Edit setup")]),
@@ -2658,7 +2866,12 @@ def run_menu(project: str, run: str) -> None:
              [("mesh_state", "Mesh")]
              + ([("mesh", "View the mesh")] if has_mesh(project, run) else [])),
             ("SOLVE",
-             [("run", "Run an analysis")] if has_built_mesh(project, run) else []),
+             [("job_follow", "Follow the background run"),
+              ("job_stop", "Stop the background run")] if running
+             else ([("run", "Run an analysis")]
+                   + ([("run_background", "Run in the background")]
+                      if background_run_offered() else []))
+             if has_built_mesh(project, run) else []),
             ("RESULTS",
              ([("summary", "Run Summary")]
               if has_summary(project, run) else [])
@@ -2758,6 +2971,12 @@ def _run_action(project: str, run: str, action: str) -> None:
         if verbosity == "verbose":
             arguments.append("--verbose")
         run_with_resource_question(project, run, arguments)
+    elif action == "run_background":
+        start_background_run(project, run)          # `fea start-run <project> <run>`
+    elif action == "job_follow":
+        follow_background_run(project, run)         # `fea run-status <project> <run>`
+    elif action == "job_stop":
+        stop_background_run(project, run)           # `fea stop-run <project> <run> --job <id>`
     elif action == "summary":
         show_run_summary(project, run)
     elif action == "results":
@@ -4485,6 +4704,13 @@ def delete_run_menu(project: str) -> None:
         return
 
     try:
+        # Checked AGAIN directly before the act (work review C-24): a background run can have been
+        # started on this run while the question stood open.
+        run_lock.refuse_if_locked(run_dir)
+    except run_lock.RunLocked as locked:
+        print(f"\n  {locked}\n  Not deleted.\n")
+        return
+    try:
         remove_tree(run_dir, allowed_root=run_layout.runs_dir(PROJECTS_DIR / project))
     except PipelineError as exc:
         print(f"\n{exc}\n")
@@ -4522,6 +4748,12 @@ def delete_project_menu(project: str) -> bool:
         print("  Names did not match. Not deleted.\n")
         return False
 
+    try:
+        # Checked AGAIN directly before the act (work review C-24), as in delete_run_menu.
+        run_lock.refuse_if_project_locked(PROJECTS_DIR / project)
+    except run_lock.RunLocked as locked:
+        print(f"\n  {locked}\n  Not deleted.\n")
+        return False
     try:
         remove_tree(PROJECTS_DIR / project, allowed_root=PROJECTS_DIR)
     except PipelineError as exc:

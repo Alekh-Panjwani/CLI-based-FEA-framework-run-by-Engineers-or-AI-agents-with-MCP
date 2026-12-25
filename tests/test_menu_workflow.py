@@ -45,6 +45,7 @@ CAPABILITIES = {
     "Mesh": ("run", "mesh_state"),
     "View the mesh": ("run", "mesh"),
     "Run an analysis": ("run", "run"),
+    "Run in the background": ("run", "run_background"),
     "Run Summary": ("run", "summary"),
     "View results": ("run", "results"),
     "Generate report": ("run", "report"),
@@ -58,7 +59,7 @@ CAPABILITIES = {
 PROJECT_ORDER = ["run:run1", "run:run2", "setup", "geometry", "copy_run", "delete_run",
                  "rename_project", "delete_project"]
 SETUP_ORDER = ["tag", "taglist", "tags", "untag", "edit_run", "presolve_check"]
-RUN_ORDER = ["edit_setup", "mesh_state", "mesh", "run",
+RUN_ORDER = ["edit_setup", "mesh_state", "mesh", "run", "run_background",
              "summary", "results", "report", "open_report", "paraview", "reaction", "converge", "check",
              "rename_run"]
 
@@ -128,7 +129,7 @@ class OrderAndHeadingsTests(_Screens):
         # run2: no results, no summary, no report (and its mesh is built, so Solve stays)
         _, options, headings, _ = self.screen(cli.run_menu, "proj", "run2")
         self.assertEqual([key for key, _ in options],
-                         ["edit_setup", "mesh_state", "mesh", "run", "rename_run"])
+                         ["edit_setup", "mesh_state", "mesh", "run", "run_background", "rename_run"])
         self.assertEqual(set(headings.values()), {"SETUP", "MESH", "SOLVE", "OTHERS"})
 
     def test_a_run_without_a_mesh_has_no_solve_group(self):
@@ -207,7 +208,8 @@ class CapabilityMapTests(_Screens):
 
     HANDLERS = ("copy_run_menu", "delete_run_menu", "rename_project_menu", "delete_project_menu", "untag_menu", "setup_menu",
                 "mesh_menu_run", "view_run_mesh", "show_run_summary", "view_results_menu",
-                "generate_report_menu", "open_saved_report", "convergence_menu", "rename_run_menu")
+                "generate_report_menu", "open_saved_report", "convergence_menu", "rename_run_menu",
+                "start_background_run")      # patched in every drive: no job is ever started here
 
     def drive(self, function, args, key, *answers):
         """Choose `key` on the screen, then go back; returns the calls the entry made."""
@@ -276,6 +278,7 @@ class CapabilityMapTests(_Screens):
             "edit_setup": [("setup_menu", ("proj", "run1"))],
             "mesh_state": [("mesh_menu_run", ("proj", "run1", state))],
             "mesh": [("view_run_mesh", ("proj", "run1"))],
+            "run_background": [("start_background_run", ("proj", "run1"))],
             "summary": [("show_run_summary", ("proj", "run1"))],
             "results": [("view_results_menu", ("proj", "run1"))],
             "report": [("generate_report_menu", ("proj", "run1"))],
