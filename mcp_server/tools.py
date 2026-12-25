@@ -45,9 +45,15 @@ NEXT_NOT_PASSED_ON = (
     "which strict JSON cannot carry. Do not use a result of it. data and paths are empty on purpose; "
     "exit_code is still the code the process ended with.")
 
-_ENVELOPE_HEAD = (
+_ENVELOPE_KEYS = (
     " The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, "
-    "next. status is 'ok' (the command delivered: data holds its JSON body), 'error' or 'refused'. "
+    "next. status is 'ok' (the command delivered: data holds its JSON body), ")
+_ENVELOPE_WORDS = "'error' or 'refused'. "
+# The status words as the two WRITING tools are told them: setup_run has a fourth word.
+_ENVELOPE_WORDS_WRITING = (
+    "'error' or 'refused'; setup_run can also answer 'resource_stop' (a resource limit stopped "
+    "the command, exit_code 3), new_project never does. ")
+_ENVELOPE_REST = (
     "'error': the command did not deliver. exit_code is the return code of its process when one was "
     "read (read data.status, summary and stdout_tail for the reason); it is null when the process "
     "could not be started, ran into its time limit or the wait for it failed. An answer that holds a "
@@ -55,13 +61,14 @@ _ENVELOPE_HEAD = (
     "process's exit_code. 'refused': no process was started. With data {} the request is at fault "
     "and summary names what to correct; when data.reason is set the server's own set-up is at fault "
     "and the client has nothing to correct.")
+_ENVELOPE_HEAD = _ENVELOPE_KEYS + _ENVELOPE_WORDS + _ENVELOPE_REST
 _READ_ONLY = " Read-only: the tool changes no file in the workspace folder."
 _ENVELOPE_TAIL = (
     " An argument name that is not listed is refused, never ignored, and each value must have "
     "its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.")
 _ENVELOPE = _ENVELOPE_HEAD + _READ_ONLY + _ENVELOPE_TAIL
 # The closing text of a WRITING tool: the same, without the read-only sentence.
-_ENVELOPE_WRITING = _ENVELOPE_HEAD + _ENVELOPE_TAIL
+_ENVELOPE_WRITING = _ENVELOPE_KEYS + _ENVELOPE_WORDS_WRITING + _ENVELOPE_REST + _ENVELOPE_TAIL
 
 # The name check of a run (mcp_server.names_guard.run_folder), said once for the tools that take one.
 _RUN_WORD = (
@@ -174,13 +181,23 @@ DESCRIPTIONS = {
         "geometry/. What it never does: it overwrites no existing project, it deletes nothing, and "
         "it does not change or move the STEP file it reads. With status 'ok' (data.status "
         "'created'), data.project is the name of the folder AS CREATED: the command writes the name "
-        "in lower case, so it can differ from the name given. Use data.project as the project name "
+        "in lower case and turns a hyphen into an underscore ('My-Part' gives 'my_part'), so it can "
+        "differ from the name given; data.project is the true name in every case. Use data.project "
+        "as the project name "
         "in every later call. data.project_path is that folder, data.step_file the copy. A refusal "
         "of the command is status 'error' with its exit code and data.status: 'name_taken' (7), "
         "'bad_name' (10), 'step_missing' (4), 'not_a_step_file' (5), 'step_is_folder' (6), "
-        "'usage_error' (9), 'error' (1); nothing was created in these cases. 'copy_failed' (11) is "
-        "different: the project folder WAS made and holds no geometry, the name is now taken, and no "
-        "tool adds the STEP file later or removes the folder: take a new name. A name or a path "
+        "'usage_error' (9), 'error' (1), 'copy_failed' (11). The answer shows what stands on disk: "
+        "when data.project is set, the project folder WAS made and the name is now taken, possibly "
+        "without geometry ('copy_failed' (11); also 'step_missing', 'not_a_step_file' or "
+        "'step_is_folder' when the STEP file changed after the first check), and no "
+        "tool adds the STEP file later or removes the folder: take a new name. When data.project "
+        "is null no project was made, with one exception: under data.status 'error' a fault while "
+        "the folders or project_config.py were being written can leave a part-made project folder. "
+        "Time limit: 120 s, PROVISIONAL (measured so far: 0.11 s on a small beam file; not measured "
+        "on a large STEP file). A call that the limit ends answers status 'error' with exit_code "
+        "null and can leave a part-made project on disk (a folder whose STEP copy is incomplete). "
+        "A name or a path "
         "that does not pass the checks of this door (a name that is a path or holds another "
         "character, a path that is relative, missing, a folder or not a STEP file) is 'refused' "
         "before any process is started." + _ENVELOPE_WRITING),
@@ -208,12 +225,20 @@ DESCRIPTIONS = {
         "ANYTHING already stands in the project's runs folder, or for which a staging entry "
         ".creating_<run> of an interrupted set-up stands in the project folder, is 'refused' before "
         "any process is started: take another run name (such a name is freed at the terminal only, "
-        "where the command removes the leftover). With status 'ok' (data.status 'written'), "
+        "and only in part: the terminal command frees a run folder that is empty or holds only "
+        "setup/, and a staging entry; a real run, a file or a link of that name is refused there "
+        "too). With status 'ok' (data.status 'written'), "
         "data.run_config is the path of the written run_config.py and data.notes names anything "
         "else the command did. A configuration the validator refuses is status 'error', exit_code "
-        "1, data.status 'refused': data.problems lists EVERY problem, one text each, and nothing "
+        "1, data.status 'refused': data.problems holds the problems the validator collected, one "
+        "text each (the list need not hold every problem of the configuration: some checks stop at "
+        "their first), and nothing "
         "was written. Other data.status words under status 'error': 'error' (1), 'usage_error' (2); "
-        "'resource_stop' (3) is status 'resource_stop'. The run is not meshed and not solved by "
+        "'resource_stop' (3) is status 'resource_stop'. Time limit: 120 s, PROVISIONAL (measured so "
+        "far: 0.51 s on a small beam file; not measured on a large STEP file). A call that the "
+        "limit ends answers status 'error' with exit_code null and can leave on disk a staging "
+        "entry .creating_<run> in the project folder, or the run itself, moved into place a moment "
+        "before the limit. The run is not meshed and not solved by "
         "this tool." + _ENVELOPE_WRITING),
 }
 

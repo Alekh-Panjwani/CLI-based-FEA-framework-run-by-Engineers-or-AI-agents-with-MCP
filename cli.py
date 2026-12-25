@@ -4321,6 +4321,11 @@ def _new_build(rest: list[str]) -> dict:
     if code not in words_of:
         return _new_body("error", f"fea new ended with the exit code {code}, which the JSON form "
                                   f"has no status word for: {message}", made)
+    if code == 0 and made.get("project_path") and made.get("step_file"):
+        # A created project: what was done, without the terminal's "Next: put ONE STEP file ..."
+        # (already done) and without its menu line. The terminal text itself is unchanged.
+        message = (f"Created the project folder {made['project_path']}. "
+                   f"Copied the STEP file into it: {made['step_file']}.")
     return _new_body(words_of[code], message, made)
 
 
@@ -4338,7 +4343,9 @@ def new_json_command(rest: list[str]) -> int:
                       name, not the word given); null when no project was made
         project_path  that folder's path; null when no project was made
         step_file     the path of the copy inside the project; null unless status is "created"
-        message       the text the command prints without --json, on one line
+        message       status "created": what was done (the project folder, the STEP copy), with
+                      no instruction; every other status: the text the command prints without
+                      --json, on one line
     Nothing else is written to stdout: what the command prints is collected into `message`.
     """
     try:
