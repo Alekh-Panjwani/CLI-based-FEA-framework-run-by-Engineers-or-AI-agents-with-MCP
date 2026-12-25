@@ -408,6 +408,98 @@ class T6Json(_Workspace):
                          {run_rename.REFUSED, run_rename.LOCKED, run_rename.FAILED, run_rename.UNKNOWN_PROJECT})
         self.assertEqual(cli.RENAME_PROJECT_EXIT_CODES, cli.RENAME_RUN_EXIT_CODES)
 
+    # ---- round 2 (work review C-1, C-2, ruling b) ----
+
+    def test_r2_a_config_write_that_empties_the_file_is_put_back(self):
+        """C-1: the write of project_config.py empties the file and raises. `failed` with `undone`
+        true only with the file's bytes as before; `undone` false when the restore fails too."""
+        config = self.project / "project_config.py"
+        before, held = tree(self.ws), config.read_bytes()
+        self.assertGreater(len(held), 0)
+        real = Path.write_text
+
+        def breaking(restore_fails: bool):
+            calls = []
+
+            def write_text(path, text, *args, **kwargs):
+                if Path(path) == config:
+                    calls.append(text)
+                    if len(calls) == 1 or restore_fails:
+                        open(path, "w").close()              # what open("w") has done when the write fails
+                        raise OSError("disk says no")
+                return real(path, text, *args, **kwargs)
+            return mock.patch.object(Path, "write_text", write_text)
+
+        with breaking(restore_fails=False):
+            body = self.body("rename-project", PROJECT, "beam2")
+        self.assertEqual((body["status"], body["exit_code"], body["undone"]), ("failed", 1, True), body)
+        self.assertEqual(config.read_bytes(), held)
+        self.unchanged(before)
+        with breaking(restore_fails=True):
+            body = self.body("rename-project", PROJECT, "beam2")
+        self.assertEqual((body["status"], body["exit_code"], body["undone"]), ("failed", 1, False), body)
+        self.assertIn("UNDO of project_config.py FAILED", body["message"])
+        self.assertNotIn("Every change was taken back", body["message"])
+        self.assertNotIn("changes were undone", body["message"])
+        self.assertEqual(config.read_bytes(), b"")           # the body says false, and the file IS not as before
+        self.assertTrue(self.project.is_dir())
+
+    def test_r2_an_uncaught_fault_is_one_object_under_json(self):
+        """C-2: a fault that no rule of the door names gives ONE JSON object, exit 1, no new status
+        word: copy-run `error` with run_folder_left, the two renames `failed` with `undone` false.
+        Without --json the fault is raised as before."""
+        before = tree(self.ws)
+        with mock.patch.object(cli, "_parse_copy_run_args", side_effect=RuntimeError("boom")):
+            body = self.body("copy-run", PROJECT, "r1", "c1")
+            with self.assertRaises(RuntimeError), contextlib.redirect_stdout(io.StringIO()):
+                cli.copy_run_command(PROJECT, ["r1", "c1"])
+        self.assertEqual(list(body), COPY_KEYS)
+        self.assertEqual((body["status"], body["exit_code"], body["run_folder_left"]), ("error", 1, False), body)
+        self.assertTrue(body["message"].startswith("UNEXPECTED ERROR: RuntimeError: boom"), body["message"])
+        for argv, keys, target in ((("rename-run", PROJECT, "r1", "r2"), RENAME_RUN_KEYS, "rename_run"),
+                                   (("rename-project", PROJECT, "beam2"), RENAME_PROJECT_KEYS, "rename_project")):
+            with self.subTest(argv=argv), \
+                    mock.patch.object(run_rename, target, side_effect=RuntimeError("boom")):
+                body = self.body(*argv)
+                self.assertEqual(list(body), keys)
+                self.assertEqual((body["status"], body["exit_code"], body["undone"]), ("failed", 1, False), body)
+                self.assertTrue(body["message"].startswith("UNEXPECTED ERROR: RuntimeError: boom"), body["message"])
+                self.assertIn("by hand", body["message"])
+                self.assertNotIn("Nothing was renamed", body["message"])
+                with self.assertRaises(RuntimeError):
+                    self.fea(*argv)
+        self.unchanged(before)
+        # a run_config.py that is no Python: the real fault of the measure, nothing written
+        run_layout.config_file(run_layout.run_root(self.project, "r1")).write_text("x = (\n", encoding="utf-8")
+        before = tree(self.ws)
+        body = self.body("copy-run", PROJECT, "r1", "c2")
+        self.assertEqual((body["status"], body["exit_code"], body["run_folder_left"]), ("error", 1, False), body)
+        self.assertIn("UNEXPECTED ERROR: SyntaxError", body["message"])
+        self.unchanged(before)
+        # a mesh check that raises after the copy stands whole: created, and the note says so
+        with mock.patch("meshing.mesh_run_state.mesh_status", side_effect=RuntimeError("boom")):
+            body = self.body("copy-run", PROJECT, "h1", "c3")
+        self.assertEqual((body["status"], body["exit_code"], body["mesh_kept"]), ("created", 0, True), body)
+        self.assertIn("cannot be checked", body["mesh_note"])
+        self.assertTrue(os.path.isdir(run_layout.run_root(self.project, "c3")))
+
+    def test_r2_a_study_manifest_of_another_run_is_refused_with_the_file_and_the_way_out(self):
+        """Ruling (b): status `refused` before the first move; the message names the file and what
+        to do. A manifest whose `sizes` is no list of objects is refused too (it raised)."""
+        manifest = run_layout.study_manifest_file(run_layout.run_root(self.project, "r1"))
+        for text, words in ((json.dumps({"run_name": "other", "sizes": []}),
+                             [str(manifest), "names run 'other', not 'r1'", "fea delete-study", "run_name"]),
+                            (json.dumps({"run_name": "r1", "sizes": [5]}), [str(manifest), "sizes"])):
+            with self.subTest(text=text):
+                run_layout.ensure_parent(manifest).write_text(text + "\n", encoding="utf-8")
+                before = tree(self.ws)
+                body = self.body("rename-run", PROJECT, "r1", "r2")
+                self.assertEqual((body["status"], body["exit_code"], body["undone"]), ("refused", 1, None), body)
+                for word in words:
+                    self.assertIn(word, body["message"])
+                self.assertEqual(body["message"].lower().count("nothing was renamed"), 1, body["message"])
+                self.unchanged(before)
+
 
 @unittest.skipIf(sys.platform == "win32", "the identity of a process is read with ps")
 class T8Locked(_Workspace):

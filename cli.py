@@ -1405,10 +1405,18 @@ def _copy_run_edits(options: dict, text: str,
     return text, changes
 
 
-def _copied_mesh_line(new_run_dir: Path) -> str:
-    """One truthful line about a copied mesh: a copied sizing stop still refuses the run."""
+def _copied_mesh_line(new_run_dir: Path, net: bool = False) -> str:
+    """One truthful line about a copied mesh: a copied sizing stop still refuses the run.
+
+    net (the --json door only): any fault of the mesh check gives the cannot-check line, so a copy
+    that stands whole is answered as created and never left without a body."""
     from meshing import mesh_run_state
-    status = mesh_run_state.mesh_status(new_run_dir)
+    try:
+        status = mesh_run_state.mesh_status(new_run_dir)
+    except Exception:  # noqa: BLE001 - the copy stands; the line says that its mesh cannot be checked
+        if not net:
+            raise
+        return "  mesh: copied, but its state cannot be checked - see `fea mesh`."
     if status.state == mesh_run_state.STOPPED:
         return ("  mesh: copied, but STOPPED by a sizing check - `fea run` will refuse it "
                 "until a mesh that passes is built (fea mesh).")
@@ -1453,8 +1461,18 @@ def copy_run_json(words: list[str]) -> int:
                               "Nothing was written."))
     else:
         facts["project"] = typed
-        with contextlib.redirect_stdout(io.StringIO()):     # the texts of the form without --json
-            copy_run_command(typed, words[1:], facts)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):     # the texts of the form without --json
+                copy_run_command(typed, words[1:], facts, net=True)
+        except Exception as exc:  # noqa: BLE001 - ONE body on every path (as job_command); the fault is named
+            new_name = facts.get("new_run")
+            left = bool(new_name) and os.path.lexists(run_layout.runs_dir(PROJECTS_DIR / typed) / str(new_name))
+            facts.update(status="error", run_folder=None, mesh_kept=None, mesh_note=None,
+                         run_folder_left=left,
+                         message=(f"UNEXPECTED ERROR: {type(exc).__name__}: {' '.join(str(exc).split())}. "
+                                  + (f"A run folder named '{new_name}' stands in the project: check it "
+                                     f"(project_status) before it is used." if left else
+                                     "No new run folder stands.")))
     status = facts.pop("status")
     message = facts.pop("message")
     _emit_json({"command": "copy-run", "status": status, "exit_code": COPY_RUN_EXIT_CODES[status],
@@ -1462,14 +1480,15 @@ def copy_run_json(words: list[str]) -> int:
     return COPY_RUN_EXIT_CODES[status]
 
 
-def copy_run_command(project: str, args: list[str], facts: dict | None = None) -> int:
+def copy_run_command(project: str, args: list[str], facts: dict | None = None, net: bool = False) -> int:
     """fea copy-run <project> <source_run> <new_name> [options]: the menu's "Copy a run" with
     the edits given as options (see COPY_RUN_USAGE). All-or-nothing: every option is checked
     before the run folder is created, and if writing the edited config then fails the new
     folder is removed. Exit 0 created, 1 refused / not found, 2 usage.
 
     facts: a dict the outcome is written into for copy_run_json (status, message and the body's
-    keys); the exit code returned is always COPY_RUN_EXIT_CODES[status]."""
+    keys); the exit code returned is always COPY_RUN_EXIT_CODES[status]. net: True from
+    copy_run_json only (a mesh check that raises gives the cannot-check line there)."""
     from tagging import copy_run
 
     facts = {} if facts is None else facts
@@ -1571,7 +1590,7 @@ def copy_run_command(project: str, args: list[str], facts: dict | None = None) -
         return end("error", f"Could not write the edited run_config.py: {error}. {rest}",
                    run_folder_left=left)
 
-    mesh_line = (_copied_mesh_line(result.new_run_dir) if keep_mesh
+    mesh_line = (_copied_mesh_line(result.new_run_dir, net=net) if keep_mesh
                  else "  mesh: none (build one via Mesh)")
     print(f"\n  Created run '{new_name}' in project '{project}': {result.new_run_dir}")
     print(mesh_line)
@@ -1746,7 +1765,16 @@ def _rename_refusal_message(error) -> str:
         return text + (" Every change was taken back: the old name stands." if error.undone else
                        " NOT every change was taken back: check the folder by hand before any other "
                        "command.")
-    return text + " Nothing was renamed."
+    # said once: several refusals of core.run_rename end on these words themselves
+    return text if "nothing was renamed" in text.lower() else text + " Nothing was renamed."
+
+
+def _rename_unexpected(exc: BaseException) -> str:
+    """The `message` of a fault that no rename rule names, under --json (status `failed`, `undone`
+    false: the door cannot say how the names stand, so it never says that nothing was changed)."""
+    return (f"UNEXPECTED ERROR: {type(exc).__name__}: {' '.join(str(exc).split())}. The rename ended on "
+            f"a fault the command does not know, so it cannot say that nothing was changed: check the "
+            f"folder by hand before any other command.")
 
 
 def rename_run_command(args: list[str], as_json: bool = False) -> int:
@@ -1795,6 +1823,10 @@ def rename_run_command(args: list[str], as_json: bool = False) -> int:
     except run_rename.RenameRefused as error:
         return answer(error.status, _rename_refusal_message(error), _rename_refusal_text(error),
                       **named, undone=error.undone)
+    except Exception as exc:  # noqa: BLE001 - under --json ONE body on every path (as job_command)
+        if not as_json:
+            raise
+        return answer("failed", _rename_unexpected(exc), "", **named, undone=False)
     return answer("renamed",
                   f"Renamed run '{old}' to '{new}' in project '{project}'. Old written reports and the "
                   f"text inside solver output keep the old name (history).",
@@ -1848,6 +1880,10 @@ def rename_project_command(args: list[str], as_json: bool = False) -> int:
     except run_rename.RenameRefused as error:
         return answer(error.status, _rename_refusal_message(error), _rename_refusal_text(error),
                       **named, undone=error.undone)
+    except Exception as exc:  # noqa: BLE001 - under --json ONE body on every path (as job_command)
+        if not as_json:
+            raise
+        return answer("failed", _rename_unexpected(exc), "", **named, undone=False)
     return answer("renamed",
                   f"Renamed project '{project}' to '{new}'. Every later call must name the project "
                   f"'{new}'. Old written reports and the text inside solver output keep the old name "

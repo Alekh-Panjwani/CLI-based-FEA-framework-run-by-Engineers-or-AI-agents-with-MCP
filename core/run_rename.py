@@ -148,13 +148,19 @@ def _renamed_manifest(manifest: Path, old: str, new: str) -> dict:
         raise RenameRefused(f"The study manifest {manifest} cannot be read ({error}); "
                             f"nothing was renamed.") from None
     if type(data) is not dict or data.get("run_name") != old:
-        raise RenameRefused(f"The study manifest names run "
-                            f"{data.get('run_name') if type(data) is dict else None!r}, not '{old}'; "
-                            f"nothing was renamed.")
+        raise RenameRefused(f"The study manifest {manifest} names run "
+                            f"{data.get('run_name') if type(data) is dict else None!r}, not '{old}' "
+                            f"(a study folder copied from another run?); nothing was renamed. Put "
+                            f"`run_name` right in that file or remove the study (fea delete-study), "
+                            f"then rename again.")
     data["run_name"] = new
-    for entry in data.get("sizes", []):
+    sizes = data.get("sizes", [])
+    if type(sizes) is not list or any(type(entry) is not dict for entry in sizes):
+        raise RenameRefused(f"The study manifest {manifest} holds `sizes` that is no list of objects; "
+                            f"nothing was renamed.")
+    for entry in sizes:
         name = entry.get("run_name", "")
-        if not name.startswith(old + "/"):
+        if type(name) is not str or not name.startswith(old + "/"):
             raise RenameRefused(f"The study manifest names '{name}', not '{old}/<size>mm'; "
                                 f"nothing was renamed.")
         entry["run_name"] = new + name[len(old):]
@@ -163,18 +169,9 @@ def _renamed_manifest(manifest: Path, old: str, new: str) -> dict:
 
 def _rewrite_manifest(manifest: Path, old: str, new: str) -> None:
     """Base run_name and child names in the study manifest; every other byte of the data is kept
-    (same json.dumps form the writer uses, tools/convergence.py)."""
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    if data.get("run_name") != old:
-        raise RenameRefused(f"The study manifest names run {data.get('run_name')!r}, not '{old}'; "
-                            f"nothing was renamed.")
-    data["run_name"] = new
-    for entry in data.get("sizes", []):
-        name = entry.get("run_name", "")
-        if not name.startswith(old + "/"):
-            raise RenameRefused(f"The study manifest names '{name}', not '{old}/<size>mm'; "
-                                f"nothing was renamed.")
-        entry["run_name"] = new + name[len(old):]
+    (same json.dumps form the writer uses, tools/convergence.py). The data and its checks are
+    _renamed_manifest's: one copy of the rule."""
+    data = _renamed_manifest(manifest, old, new)
     tmp = manifest.with_name(manifest.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, manifest)
@@ -277,8 +274,10 @@ def rename_project(projects_root, old: str, new: str) -> list[tuple[Path, Path]]
         for src, dst in moves:
             os.rename(src, dst)
             done.append((src, dst))
-        config.write_text(new_text, encoding="utf-8")
+        # The flag stands BEFORE the write (GM.20.2.a round 2): a write that breaks off after it
+        # has emptied the file is put back too. Putting back a file that was not changed is harmless.
         config_changed = True
+        config.write_text(new_text, encoding="utf-8")
         os.rename(project_dir, root / new)
     except OSError as error:
         problems = ""
