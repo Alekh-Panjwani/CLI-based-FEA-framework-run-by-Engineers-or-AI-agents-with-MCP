@@ -62,6 +62,12 @@ TARGET_NODES_LINEAR = 20_000
 TARGET_NODES_NONLINEAR = 10_000
 """PROVISIONAL. Target node count of the 'easy' density, nonlinear or plastic."""
 
+TARGET_NODES_MODAL = TARGET_NODES_LINEAR
+"""PROVISIONAL until G5.1.2.i measures a modal solve. Target node count of the 'easy' density of a
+modal run (ANALYSIS "type": "modal"): the linear target, 20,000, with no measured basis of its own.
+The ONE value of it (G5.1.2.d3): the tet sizing loop, the hex target and the menu read it only
+through target_nodes(KIND_MODAL); no other file holds a number for it."""
+
 TIME_LIMIT_LINEAR_S = 5 * 60
 """PROVISIONAL. Per-solve time limit, linear runs (5 minutes)."""
 
@@ -136,8 +142,9 @@ MIN_ELEMENTS_ACROSS = 2
 KIND_LINEAR = "linear"
 KIND_NONLINEAR = "nonlinear"
 KIND_MODAL = "modal"
-"""G5.1.2.b: the kind of a modal run (ANALYSIS "type": "modal"). It takes the LINEAR node ceiling,
-node target and time limit (no number of its own): PROVISIONAL for a modal run until G5.1.2.i."""
+"""G5.1.2.b: the kind of a modal run (ANALYSIS "type": "modal"). It takes the LINEAR node ceiling
+and time limit, and the node target TARGET_NODES_MODAL (G5.1.2.d3; equal to the linear one): all
+PROVISIONAL for a modal run until G5.1.2.i."""
 KINDS = (KIND_LINEAR, KIND_NONLINEAR, KIND_MODAL)
 """Every analysis kind the resource policy knows. Any other word is refused, never sized as
 linear in silence."""
@@ -274,8 +281,15 @@ def node_ceiling(kind: str) -> int:
 
 
 def target_nodes(kind: str) -> int:
-    """The default node target of `kind`; a modal run takes the linear one (PROVISIONAL for it)."""
-    return TARGET_NODES_NONLINEAR if _known_kind(kind) == KIND_NONLINEAR else TARGET_NODES_LINEAR
+    """The default node target of `kind`: TARGET_NODES_LINEAR, TARGET_NODES_NONLINEAR or, for a
+    modal run, TARGET_NODES_MODAL (equal to the linear one, PROVISIONAL until G5.1.2.i). Any other
+    word: PipelineError (_known_kind)."""
+    kind = _known_kind(kind)
+    if kind == KIND_NONLINEAR:
+        return TARGET_NODES_NONLINEAR
+    if kind == KIND_MODAL:
+        return TARGET_NODES_MODAL
+    return TARGET_NODES_LINEAR
 
 
 def time_limit_seconds(kind: str) -> int:

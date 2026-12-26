@@ -129,11 +129,16 @@ class ListJsonTests(FixtureMixin, unittest.TestCase):
         names = [p["name"] for p in body["projects"]]
         self.assertEqual(names, ["alpha", "beta", "gamma"])      # delta has no project_config.py
         alpha, beta, gamma = body["projects"]
-        self.assertEqual(alpha["runs"], [{"name": "r1", "marks": ["solved", "summary", "report"]},
-                                         {"name": "r2", "marks": []}])
+        # G5.1.2.d3: each run also carries analysis_type and analysis_type_error; the fixture's
+        # run_config.py files (tests/_project_builder.py) hold no ANALYSIS, so every run is static.
+        static = {"analysis_type": "static", "analysis_type_error": None}
+        self.assertEqual(alpha["runs"], [{"name": "r1", "marks": ["solved", "summary", "report"], **static},
+                                         {"name": "r2", "marks": [], **static}])
         self.assertEqual((beta["has_geometry"], beta["has_manifest"], beta["runs"]), (False, False, []))
         self.assertEqual((alpha["has_geometry"], alpha["has_manifest"]), (True, True))
-        self.assertEqual(gamma["runs"], [{"name": "only", "marks": []}])
+        self.assertEqual(gamma["runs"], [{"name": "only", "marks": [], **static}])
+        self.assertEqual([list(run) for run in alpha["runs"]],
+                         [["name", "marks", "analysis_type", "analysis_type_error"]] * 2)
 
     def test_no_projects_exit_1_status_no_projects(self):
         with tempfile.TemporaryDirectory() as tmp:

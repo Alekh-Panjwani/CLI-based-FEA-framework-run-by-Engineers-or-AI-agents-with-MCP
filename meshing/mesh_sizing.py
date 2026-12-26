@@ -10,7 +10,8 @@ The procedure, exactly:
 
   1. MEASURE the part: volume V and thinnest dimension t.
   2. CHOOSE the target node count N_target (20,000 linear; 10,000 nonlinear or
-     plastic) unless the caller gives a size or a node count.
+     plastic; modal as linear, PROVISIONAL: core.resource_policy.target_nodes)
+     unless the caller gives a size or a node count.
   3. COMPUTE the opening size h = C * (V / N_target)^(1/3), never below t/8.
   4. BUILD the mesh and COUNT the actual nodes.
   5. ITERATE: within 30 percent of the target accept; otherwise rescale h by

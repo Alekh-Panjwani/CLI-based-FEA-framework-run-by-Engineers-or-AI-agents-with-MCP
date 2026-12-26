@@ -198,12 +198,20 @@ _COMPLETED_WORD = (
     "a solve that failed, was ended or was refused before its solve, and while a run is still "
     "solving. A run start removes the result and report files of the earlier solve.")
 
+_TYPE_WORD = (
+    " analysis_type is the run's analysis type: 'static', 'modal', or the type word its "
+    "run_config.py holds, as it stands; null when the type could not be read, and then "
+    "analysis_type_error holds '<ExceptionType>: <text>' (else null). A run with analysis_type null "
+    "is never a static run. The command imports EVERY run's run_config.py to read its type (the code "
+    "of the file runs); a file that raises or exits gives that run analysis_type null and the other "
+    "runs still answer.")
+
 DESCRIPTIONS = {
     "list_projects": (
         "List every project of the workspace with its runs (command `fea list --json`). No argument. "
-        "data.projects = [{name, has_geometry, has_manifest, runs: [{name, marks}]}]; marks are the "
-        "words 'meshed', 'solved', 'summary', 'report' ([] = not run)." + _COMPLETED_WORD + " An empty workspace is status "
-        "'error' with data.status 'no_projects'." + _ENVELOPE),
+        "data.projects = [{name, has_geometry, has_manifest, runs: [{name, marks, analysis_type, analysis_type_error}]}]; "
+        "marks are the words 'meshed', 'solved', 'summary', 'report' ([] = not run)." + _COMPLETED_WORD + _TYPE_WORD
+        + " An empty workspace is status 'error' with data.status 'no_projects'." + _ENVELOPE),
     "list_geometry": (
         "List the faces (and, with list_edges true, the edges) of a project's STEP geometry (command "
         "`fea tag <project> --list [--list-edges] --json`). Arguments: project (the exact project "
@@ -248,18 +256,22 @@ DESCRIPTIONS = {
     "project_status": (
         "Give the runs of ONE project with their marks and their mesh state (command `fea status "
         "<project> --json`). Argument: project (the exact project name). data.project = {name, "
-        "has_geometry, has_manifest, runs: [{name, marks, mesh_state, mesh_reason, mesh_previous, "
-        "mesh_before_build, mesh_error}]}. name, has_geometry, has_manifest and each run's name and "
-        "marks are built by the code that builds the project's entry of list_projects. marks are "
+        "has_geometry, has_manifest, runs: [{name, marks, analysis_type, analysis_type_error, "
+        "mesh_state, mesh_reason, mesh_previous, "
+        "mesh_before_build, mesh_error}]}. name, has_geometry, has_manifest and each run's name, "
+        "marks, analysis_type and analysis_type_error "
+        "are built by the code that builds the project's entry of list_projects. marks are "
         "the words 'meshed', 'solved', 'summary', 'report', each a test that a file exists: 'meshed' "
-        "is also true for a mesh whose mesh_state is STOPPED or STALE." + _COMPLETED_WORD + " mesh_state is NO_STATE, "
+        "is also true for a mesh whose mesh_state is STOPPED or STALE." + _COMPLETED_WORD + _TYPE_WORD
+        + " mesh_state is NO_STATE, "
         "FILE_MISSING, STALE, CANNOT_CHECK, CURRENT or STOPPED, or null. Status 'ok' does NOT mean "
         "that the mesh state of every run was established: a run whose state check raised has "
         "mesh_state null and the error text in mesh_error. With mesh_state STOPPED and "
         "mesh_before_build true the stop came before the requested mesh was built, and "
         "mesh_previous is then empty or names an OLDER mesh that the stop did not judge. "
         "mesh_reason can hold an absolute path. Read-only means for this tool: the command's own "
-        "code creates, changes or deletes no file. It can run configuration files: only for a run "
+        "code creates, changes or deletes no file. It runs configuration files: every run's "
+        "run_config.py once, for its analysis type; besides, only for a run "
         "that has a mesh record with a mesh file and no stop record can it call the mesh currency "
         "check; unless that check ends earlier it imports that run's run_config.py by path (the "
         "code of the file runs), and after that, unless it ends earlier, it reads "
@@ -377,7 +389,7 @@ DESCRIPTIONS = {
         "the element size in mm, a positive number), target_nodes (optional, a positive whole "
         "number: the node count the sizing procedure aims at). Give size or target_nodes, not both. "
         "With neither, the command's own default holds: the sizing procedure aims at 20,000 nodes "
-        "for a linear run and 10,000 for a nonlinear run. What size means: on tet it is the size "
+        "for a linear run and 10,000 for a nonlinear run; modal as linear (PROVISIONAL). What size means: on tet it is the size "
         "the mesh is built with; on hex it is the element size asked for or found by the sizing, "
         "the mesh is built from whole element counts (data.divisions = [axial, across side a, "
         "across side b]) and mesh_state.json stores the mean edge length of the built elements, so "

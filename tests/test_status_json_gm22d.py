@@ -38,7 +38,9 @@ ROOT = Path(__file__).resolve().parent.parent
 KEYS = ["command", "status", "exit_code", "read_only", "message", "project"]
 PROJECT_KEYS = ["name", "has_geometry", "has_manifest", "runs"]
 MESH_KEYS = ["mesh_state", "mesh_reason", "mesh_previous", "mesh_before_build", "mesh_error"]
-RUN_KEYS = ["name", "marks", *MESH_KEYS]
+TYPE_KEYS = ["analysis_type", "analysis_type_error"]      # G5.1.2.d3 (cli.run_type_keys), right after marks
+RUN_KEYS = ["name", "marks", *TYPE_KEYS, *MESH_KEYS]
+STATIC = {"analysis_type": "static", "analysis_type_error": None}     # every run of fixture W has no ANALYSIS
 MARK_WORDS = ("meshed", "solved", "summary", "report")
 STATUS_WORDS = {"ok": 0, "unknown_project": 1, "usage_error": 2, "error": 1}
 ENVELOPE_KEYS = ["ok", "exit_code", "status", "summary", "data", "paths", "stdout_tail", "next"]
@@ -255,6 +257,7 @@ class DoorD(_Rows):
         expected = {"mesh_state": state, "mesh_reason": "", "mesh_previous": previous,
                     "mesh_before_build": False, "mesh_error": None}
         self.assertEqual({key: got[key] for key in MESH_KEYS}, expected)
+        self.assertEqual({key: got[key] for key in TYPE_KEYS}, STATIC)      # G5.1.2.d3
         child = self.mesh_status_child(FX.workspace, project, run)
         self.assertEqual({key: got[key] for key in child}, child)
 
@@ -312,7 +315,7 @@ class OwnCopy(_Rows):
         self.assertEqual((code, meshed["status"], meshed["stop_reason"]), (3, "resource_stop", "thickness"))
         body = self.status(workspace, ["mbeam", "--json"], 0, "ok")
         self.assertEqual(self.run_of(body, "rs15"), {
-            "name": "rs15", "marks": ["meshed"], "mesh_state": "STOPPED", "mesh_reason": "thickness",
+            "name": "rs15", "marks": ["meshed"], **STATIC, "mesh_state": "STOPPED", "mesh_reason": "thickness",
             "mesh_previous": "tet, 15 mm", "mesh_before_build": False, "mesh_error": None})
 
     def test_m8(self):
@@ -389,6 +392,9 @@ class OwnCopy(_Rows):
         self.assertIsInstance(rm["mesh_error"], str)
         self.assertIn("RuntimeError", rm["mesh_error"])
         self.assertIn("BOOM_GM22D", rm["mesh_error"])
+        # G5.1.2.d3: the type reader ran the same file: null with its error, never static
+        self.assertIsNone(rm["analysis_type"])
+        self.assertIn("BOOM_GM22D", rm["analysis_type_error"])
         self.others_as_d0(body, "rm")
 
     def test_x4(self):
@@ -397,6 +403,7 @@ class OwnCopy(_Rows):
         _, rm = self.rm_body(workspace)
         self.assertIsNone(rm["mesh_state"])
         self.assertEqual(rm["mesh_error"], "SystemExit: 7")
+        self.assertEqual((rm["analysis_type"], rm["analysis_type_error"]), (None, "SystemExit: 7"))   # G5.1.2.d3
 
     def tool_ok(self, workspace) -> dict:
         """The envelope of tool door (i) for mbeam on this row's copy: launch count exactly 1, and
@@ -434,6 +441,9 @@ class OwnCopy(_Rows):
 
     # Rows W1 to W5: the facts of the manual's `writes` cell of the `status` row. How often the code
     # of rm's run_config.py ran is COUNTED by the word that file writes to stderr, never by a file.
+    # G5.1.2.d3: the type reader (cli.run_type_keys) imports every run's run_config.py ONCE more,
+    # whatever the mesh record holds: each count below is the mesh check's count + TYPE_READ.
+    TYPE_READ = 1
 
     def counted(self, mbeam: Path) -> Path:
         """rm's run folder, after its run_config.py gained a line that writes RC_WORD to stderr."""
@@ -446,12 +456,13 @@ class OwnCopy(_Rows):
         return rm, self.last_stderr.count(RC_WORD)
 
     def test_w1(self):
-        """An intact mesh record: the state check is called and rm's run_config.py runs ONCE."""
+        """An intact mesh record: the state check is called and rm's run_config.py runs ONCE in it
+        (and once more for its analysis type)."""
         workspace, mbeam = self.copy()
         self.counted(mbeam)
         rm, count = self.rm_and_count(workspace)
         self.assertEqual((rm["mesh_state"], rm["mesh_error"]), ("CURRENT", None))
-        self.assertEqual(count, 1, self.last_stderr[-800:])
+        self.assertEqual(count, 1 + self.TYPE_READ, self.last_stderr[-800:])
 
     def test_w2(self):
         """The mesh record is `{}` (a mesh file, no stop record): run_config.py runs 0 times."""
@@ -459,7 +470,7 @@ class OwnCopy(_Rows):
         run_layout.mesh_state_file(self.counted(mbeam)).write_text("{}", encoding="utf-8")
         rm, count = self.rm_and_count(workspace)
         self.assertEqual((rm["marks"], rm["mesh_state"], rm["mesh_error"]), (["meshed"], "CANNOT_CHECK", None))
-        self.assertEqual(count, 0, self.last_stderr[-800:])
+        self.assertEqual(count, 0 + self.TYPE_READ, self.last_stderr[-800:])
 
     def test_w3(self):
         """The mesh record is `{"state_version": 1}`: mesh_state null, run_config.py runs 0 times."""
@@ -469,7 +480,7 @@ class OwnCopy(_Rows):
         self.assertIsNone(rm["mesh_state"])
         self.assertIsInstance(rm["mesh_error"], str)
         self.assertTrue(rm["mesh_error"].startswith("TypeError"), rm["mesh_error"])
-        self.assertEqual(count, 0, self.last_stderr[-800:])
+        self.assertEqual(count, 0 + self.TYPE_READ, self.last_stderr[-800:])
 
     def test_w4(self):
         """The record of the mesh's inputs is moved away: the check is called and ends before the
@@ -481,7 +492,7 @@ class OwnCopy(_Rows):
         rm, count = self.rm_and_count(workspace)
         self.assertEqual((rm["mesh_state"], rm["mesh_error"]), ("STALE", None))
         self.assertIn("rebuild once to record the mesh inputs", rm["mesh_reason"])
-        self.assertEqual(count, 0, self.last_stderr[-800:])
+        self.assertEqual(count, 0 + self.TYPE_READ, self.last_stderr[-800:])
 
     def test_w5(self):
         """A stop-only record WITHOUT the key before_build, written by the pipeline's own writer on
@@ -497,9 +508,9 @@ class OwnCopy(_Rows):
         self.assertNotIn("element_size", written)
         self.assertEqual(sorted(written["stop"]), ["message", "reason"])
         rm, count = self.rm_and_count(workspace)
-        self.assertEqual(rm, {"name": "rm", "marks": ["meshed"], "mesh_state": "STOPPED", "mesh_reason": "thickness",
+        self.assertEqual(rm, {"name": "rm", "marks": ["meshed"], **STATIC, "mesh_state": "STOPPED", "mesh_reason": "thickness",
                               "mesh_previous": "", "mesh_before_build": True, "mesh_error": None})
-        self.assertEqual(count, 0, self.last_stderr[-800:])
+        self.assertEqual(count, 0 + self.TYPE_READ, self.last_stderr[-800:])
 
 
 class Unit(_Rows):

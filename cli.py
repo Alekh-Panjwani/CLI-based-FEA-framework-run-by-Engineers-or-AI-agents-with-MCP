@@ -853,15 +853,46 @@ def _emit_json(body: dict) -> None:
     print(json.dumps(body, indent=2, ensure_ascii=False))
 
 
+def run_type_keys(project: str, run: str) -> dict:
+    """G5.1.2.d3: the analysis type of one run as the two keys of a listing: `analysis_type` = the
+    word solving.analysis_options.run_analysis_type gives (the ONE reader: "static", "modal", or a
+    word no door knows, as the file holds it), or null when that reader raised; and
+    `analysis_type_error` = null, or "<ExceptionType>: <text>" of what it raised. The ONE place the
+    listings read a run's type (`fea list`, `fea list --json`, `fea status --json` through
+    _project_entry). The reader IMPORTS the run's run_config.py (the code of the file runs): what it
+    prints through sys.stdout goes to sys.stderr, and an Exception or a SystemExit of it (never a
+    KeyboardInterrupt) is caught here, so one run whose file cannot be read or exits never ends the
+    listing of the others and is never called static."""
+    from solving.analysis_options import run_analysis_type
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            word = run_analysis_type(run_dir_of(project, run))
+    except (Exception, SystemExit) as exc:
+        return {"analysis_type": None, "analysis_type_error": f"{type(exc).__name__}: {exc}"}
+    return {"analysis_type": word, "analysis_type_error": None}
+
+
+def run_type_suffix(keys: dict) -> str:
+    """What the human `fea list` adds after a run's marks (G5.1.2.d3): nothing for a static run (its
+    line is as before), `   [<word>]` for any other word, `   [analysis type unreadable]` when the
+    type could not be read (run_type_keys)."""
+    word = keys["analysis_type"]
+    if word is None:
+        return "   [analysis type unreadable]"
+    return "" if word == "static" else f"   [{word}]"
+
+
 def _project_entry(name: str) -> dict:
-    """One project's entry {name, has_geometry, has_manifest, runs: [{name, marks}]}. The ONE place
-    it is built: list_json (`fea list --json`) and status_json (`fea status <project> --json`) both
-    call it, so the two bodies cannot disagree on these keys."""
+    """One project's entry {name, has_geometry, has_manifest, runs: [{name, marks, analysis_type,
+    analysis_type_error}]}. The ONE place it is built: list_json (`fea list --json`) and status_json
+    (`fea status <project> --json`) both call it, so the two bodies cannot disagree on these keys.
+    The two type keys come from run_type_keys (each run's run_config.py is imported)."""
     return {
         "name": name,
         "has_geometry": has_geometry(name),
         "has_manifest": has_manifest(name),
-        "runs": [{"name": run, "marks": run_marks(name, run)} for run in list_runs(name)],
+        "runs": [{"name": run, "marks": run_marks(name, run), **run_type_keys(name, run)}
+                 for run in list_runs(name)],
     }
 
 
@@ -876,10 +907,17 @@ def list_json() -> tuple[dict, int]:
         error          only when status is "no_projects": the message (absent when ok)
         projects_dir   the projects folder
         projects       [{name, has_geometry, has_manifest,
-                         runs: [{name, marks}]}]   marks = the words the human list prints after
+                         runs: [{name, marks, analysis_type, analysis_type_error}]}]
+                       marks = the words the human list prints after
                        the run name ("meshed", "solved", "summary", "report"; [] = "not run")
+                       analysis_type = the run's analysis type word ("static", "modal", or the
+                       word its run_config.py holds, as it stands), null when it could not be
+                       read; analysis_type_error = null, or "<ExceptionType>: <text>" (run_type_keys)
     Built from the same helpers as the human listing (list_projects, has_geometry, has_manifest,
-    list_runs, run_marks). Only the exact word --json selects it; any other flag is ignored as before.
+    list_runs, run_marks, run_type_keys). Only the exact word --json selects it; any other flag is
+    ignored as before. The command IMPORTS every run's run_config.py (the code of the file runs; its
+    prints go to stderr; one that raises or exits gives that run analysis_type null, the listing
+    goes on and status stays "ok").
     """
     projects = [_project_entry(name) for name in list_projects()]
     code = 0 if projects else 1
@@ -968,7 +1006,9 @@ def status_json(words: list[str]) -> tuple[dict, int]:
                    SystemExit); message is "<ExceptionType>: <text>".
         exit_code  the exit code (cli.main returns the same number)
         read_only  always true. It means: the code of this command creates, changes or deletes no file.
-                   It does NOT mean that no code of the project runs: only for a run that has a mesh
+                   It does NOT mean that no code of the project runs: EVERY run's run_config.py is
+                   imported once to read its analysis type (run_type_keys, G5.1.2.d3; the code of
+                   the file runs). Besides, only for a run that has a mesh
                    record (mesh/mesh_state.json) with a mesh file and no stop record can mesh_status
                    call the mesh currency check (meshing.mesh_state.check_mesh_current). Unless that
                    check ends earlier, it IMPORTS that run's run_config.py by path (the code of the
@@ -993,6 +1033,14 @@ def status_json(words: list[str]) -> tuple[dict, int]:
                    before its solve, or is still running; "summary" = the run's run_summary.txt is a
                    file; "report" = the run's saved HTML report is a file AND that marker does not
                    stand.
+            right after marks, on each run, the two keys of its analysis type (run_type_keys, the
+            same call as `fea list --json`; G5.1.2.d3):
+            analysis_type      "static", "modal", or the type word the run's run_config.py holds,
+                               as it stands (never mapped to "static"); null when the type could
+                               not be read (the file is missing, cannot be imported, raises or
+                               exits; ANALYSIS is no dictionary; "type" is no text)
+            analysis_type_error  null, or "<ExceptionType>: <text>" of what the reader raised;
+                               the other runs still answer and status stays "ok"
             and on each run five more keys, from ONE call of mesh_status(project, run), passed on
             unchanged (no word is mapped or reworded):
             mesh_state         "NO_STATE" (no mesh record) | "FILE_MISSING" (a record that names a
@@ -6180,7 +6228,10 @@ def main(argv: list[str]) -> int:
             print(f"  {project}" + (f"   [{', '.join(flags)}]" if flags else ""))
             for run in list_runs(project):
                 marks = run_marks(project, run)
-                print(f"      {run:<16} {', '.join(marks) or 'not run'}")
+                # G5.1.2.d3: a static run's line as before; any other type word, or an unreadable
+                # type, is named after the marks (run_type_suffix).
+                print(f"      {run:<16} {', '.join(marks) or 'not run'}"
+                      + run_type_suffix(run_type_keys(project, run)))
         print()
         return 0
 

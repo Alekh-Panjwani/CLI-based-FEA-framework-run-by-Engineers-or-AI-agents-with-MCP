@@ -1044,7 +1044,7 @@
       "cli.py:UNTAG_EXIT_CODES": {"id": "untag"}
     },
     "no_table": {
-      "list": "The status words and the exit code of this command are written in cli.py, in the function list_json.",
+      "list": "The status words and the exit code of this command are written in cli.py, in the function list_json. Since G5.1.2.d3 each run of `fea list --json` and of `fea status --json` carries the two keys analysis_type and analysis_type_error (cli.run_type_keys); no status word or exit code changed.",
       "summary": "The status words and the exit codes of this command are written in cli.py, in the functions summary_json and main.",
       "reaction": "The status words of this command are written in tools/reaction_probe.py, in the functions _refused and probe; the function main of that file takes the exit code from the constants EXIT_OK and EXIT_REFUSED."
     }
