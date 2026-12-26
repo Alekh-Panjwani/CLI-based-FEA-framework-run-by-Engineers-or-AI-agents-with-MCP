@@ -840,6 +840,22 @@ def analysis_trailer_lines(analysis: dict) -> list[str]:
     ]
 
 
+def modal_block_lines(analysis: dict) -> list[str]:
+    """G5.1.2.a: the ANALYSIS assignment and its docstring for a MODAL run (a validated block:
+    "type" "modal", "modes", optional "frequency_range"). The numbers are written as given (repr),
+    so the file reads back as the same parsed settings."""
+    span = analysis.get("frequency_range")
+    range_part = (f', "frequency_range": [{span[0]!r}, {span[1]!r}]' if span is not None else "")
+    return [
+        f'ANALYSIS = {{"type": "modal", "modes": {analysis["modes"]!r}{range_part}}}',
+        '"""Modal analysis: the natural frequencies and mode shapes of the supported part. "modes"',
+        'is the number of natural frequencies asked for; "frequency_range", when given, is handed',
+        "to CalculiX as the lower and upper value of *FREQUENCY, in Hz. A modal run takes no load,",
+        "no gravity, no prescribed displacement, no symmetry plane and no validation case - see",
+        'solving/analysis_options.py."""',
+    ]
+
+
 def _constraint_lines(constraints: list[dict]) -> list[str]:
     """The per-entry lines of the CONSTRAINTS list, as render_config() writes them."""
     lines: list[str] = []
@@ -988,7 +1004,10 @@ def render_config(material: str,
     if gravity:
         lines += [""] + _gravity_lines(gravity)
 
-    if analysis and analysis.get("strain") and analysis.get("plasticity"):
+    if analysis and analysis.get("type") == "modal":
+        # G5.1.2.a: a modal block (validated before; it carries no nlgeom, plasticity or strain)
+        lines += [""] + modal_block_lines(analysis)
+    elif analysis and analysis.get("strain") and analysis.get("plasticity"):
         # O1.1: refused in this slice (analysis_options.parse_analysis refuses it too); never written
         # as a plastic block with the strain key silently dropped.
         raise PipelineError("ANALYSIS 'strain' is not supported together with plasticity in this "
@@ -1137,6 +1156,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 f"Run '{run_name}': {problem} Edit values would lose part of it, so nothing "
                 f"was changed. Edit run_config.py by hand. Nothing was written."
             )
+        # G5.1.2.a: the questions rebuild the ANALYSIS block from large deflection and strain only,
+        # so a modal run (any type but "static") is refused here, before the first question.
+        from tagging import config_patch
+        type_refusal = config_patch.analysis_type_refusal(getattr(existing_config, "ANALYSIS", None))
+        if type_refusal:
+            raise PipelineError(type_refusal)
         try:
             parse_gravity(getattr(existing_config, "GRAVITY", None))
         except PipelineError as exc:

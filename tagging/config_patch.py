@@ -355,9 +355,21 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     three-part shape render_config() itself always writes (the assignment
     line, immediately followed by its own triple-quoted docstring comment)
     - a hand-edited ANALYSIS the patcher cannot recognise safely.
+
+    G5.1.2.a: an existing ANALYSIS whose "type" is not "static" (a modal run) is never replaced
+    and never removed: PatchResult(False, reason=analysis_type_refusal(...)). Every door that
+    rebuilds the block reaches this function.
     """
     tree = ast.parse(source)
     node = _find_assignment(tree, "ANALYSIS")
+    if node is not None:
+        try:
+            existing = ast.literal_eval(node.value)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            existing = None
+        refusal = analysis_type_refusal(existing)
+        if refusal is not None:
+            return PatchResult(False, reason=refusal)
     # This patcher only knows large-deflection blocks. A plasticity setting is
     # never edited or silently dropped here: it is tied to the material, so
     # changing it is done by setting up a new run.
@@ -422,6 +434,33 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     new_source = _splice(source, block_start, block_end, new_block)
     new_source = _ensure_analysis_trailer_comment(new_source, analysis)
     return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
+
+
+MODAL_EDIT_REFUSAL = (
+    "This run is a modal analysis: its analysis settings are not edited here yet. Change "
+    "\"modes\" or \"frequency_range\" in run_config.py by hand (fea presolve-check checks the "
+    "file), or write a new run with fea setup <project> <run> --config. Nothing was written.")
+"""G5.1.2.a (CRITIC_PLAN C-3): the one line of every door that would rebuild a modal ANALYSIS."""
+
+
+def analysis_type_refusal(analysis: Any) -> str | None:
+    """G5.1.2.a: None when an existing ANALYSIS value is static (absent, not a dictionary, no "type",
+    or "type" exactly "static"); else the line that refuses to rebuild it: MODAL_EDIT_REFUSAL for a
+    modal run, and for any other type word the same refusal naming that word. Called by
+    patch_analysis and, before they ask or patch anything, by `fea copy-run` / `fea edit-run
+    --nlgeom` (cli._copy_run_edits), the menu action "Large deflection?" of Copy a run
+    (cli._copy_run_menu) and the guided "Edit this run's values" (tagging.setup_run._setup_run)."""
+    if not isinstance(analysis, dict) or "type" not in analysis:
+        return None
+    kind = analysis["type"]
+    if isinstance(kind, str) and kind == "static":
+        return None
+    if isinstance(kind, str) and kind == "modal":
+        return MODAL_EDIT_REFUSAL
+    return (f"This run's ANALYSIS has the type {kind!r}, which is not \"static\": its analysis "
+            f"settings are not edited here. Correct run_config.py by hand (fea presolve-check "
+            f"checks the file), or write a new run with fea setup <project> <run> --config. "
+            f"Nothing was written.")
 
 
 def _analysis_declares_plasticity(node: ast.Assign) -> bool:

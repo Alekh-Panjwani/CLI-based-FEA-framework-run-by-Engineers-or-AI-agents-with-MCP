@@ -27,7 +27,11 @@ JSON format (all keys lower case):
 
 Required: material, constraints, loads. Optional: analysis, symmetry_plane,
 validation, tags, gravity. "loads" may be absent (or empty) ONLY when "gravity" is
-given: a run needs a face load or gravity.
+given: a run needs a face load or gravity. A modal run (G5.1.2.a: "analysis": {"type":
+"modal", "modes": N, "frequency_range": [low, high] optional, in Hz}) is the exception: it takes
+NO load, so "loads" may be absent or empty, and a load, gravity, a prescribed displacement, a
+symmetry plane, a validation block, a material without density or with a plasticity curve, and a
+part with no support are refused (solving.analysis_options.modal_problems).
 
 "gravity": {"direction": [dx, dy, dz], "g": 9810.0} is a self-weight body load on the
 whole body (direction required and never defaulted; g in mm/s^2, default 9810.0). It
@@ -67,9 +71,13 @@ from tagging import run_record
 from solving.validation_block_options import validation_block_problem
 from solving.analysis_options import (
     AnalysisOptions,
+    analysis_problems,
     case_analysis_problem,
     check_material_matches_analysis,
+    is_modal,
+    modal_problems,
     parse_analysis,
+    read_back_settings,
     refuse_unsupported,
 )
 from solving import displacement_options
@@ -150,12 +158,13 @@ def _vector3(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and len(value) == 3 and all(_is_number(v) for v in value)
 
 
-def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: list[str]) -> None:
+def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: list[str],
+                       modal: bool = False) -> None:
     if not isinstance(constraints, list):
         problems.append("constraints must be a list of {\"target\", \"dof\"} objects "
                         "(an entry may carry a \"value\", a prescribed displacement in mm).")
         return
-    if not constraints:
+    if not constraints and not modal:      # a modal run: modal_problems says it (G5.1.2.a)
         problems.append("constraints is empty: at least one constrained region is required "
                         "(an unconstrained part is singular).")
     for i, entry in enumerate(constraints):
@@ -194,14 +203,14 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
 
 
 def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str],
-                 gravity: Any = None, constraints: Any = None) -> None:
+                 gravity: Any = None, constraints: Any = None, modal: bool = False) -> None:
     if not isinstance(loads, list):
         problems.append("loads must be a list of load objects.")
         return
     # ONE rule (L2.2-C2a2): has_any_load counts a face load, gravity or a prescribed
     # displacement (a constraint entry with "value"), so a displacement-driven run may have
-    # an empty list here.
-    if not has_any_load(loads, gravity, constraints):
+    # an empty list here. A modal run takes no load at all (G5.1.2.a).
+    if not modal and not has_any_load(loads, gravity, constraints):
         problems.append(f"{NO_LOADS_TEXT} (loads is empty: at least one load, gravity or a "
                         f"constraint with a \"value\" is required; with nothing driving it every "
                         f"displacement would be zero).")
@@ -377,8 +386,13 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     if not physical_defaults:
         problems.extend(physical_default_problems(config))
 
-    # "loads" is required unless gravity is given (a run needs a face load or gravity).
-    required = [k for k in REQUIRED_KEYS if not (k == "loads" and "gravity" in config)]
+    # G5.1.2.a: whether the run is modal is read from the RAW value of "analysis", so the modal
+    # rules hold also when another key of the block is refused.
+    modal = is_modal(config.get("analysis"))
+    # "loads" is required unless gravity is given (a run needs a face load or gravity), or the run
+    # is modal (a modal run takes no load).
+    required = [k for k in REQUIRED_KEYS
+                if not (k == "loads" and ("gravity" in config or modal))]
     missing = [k for k in required if k not in config]
     if missing:
         problems.append("Missing required field(s): " + ", ".join(missing) + ". "
@@ -431,7 +445,7 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
                 problems.append(f"material {name!r}: {exc}")
 
     if "constraints" in config:
-        _check_constraints(config["constraints"], tags, problems)
+        _check_constraints(config["constraints"], tags, problems, modal=modal)
 
     # gravity (L1.2): parsed with the pipeline's own parser; None when absent or refused
     gravity = None
@@ -448,7 +462,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
         except PipelineError as exc:
             problems.append(str(exc))
     if "loads" in config:
-        _check_loads(config["loads"], tags, problems, gravity, config.get("constraints"))
+        _check_loads(config["loads"], tags, problems, gravity, config.get("constraints"),
+                     modal=modal)
 
     # symmetry plane
     symmetry_plane = None
@@ -465,12 +480,19 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     options = None
     analysis_unparsable = False
     if "analysis" in config and config["analysis"] is not None:
-        try:
-            options = parse_analysis(config["analysis"])
-        except PipelineError as exc:
+        # every problem of the block (G5.1.2.a: the list form; a block without the new keys gives
+        # the one problem parse_analysis raises, as before)
+        block_problems = analysis_problems(config["analysis"])
+        if block_problems:
             analysis_unparsable = True
-            problems.append(f"analysis: {exc}")
-    if options is not None and material is not None:
+            problems.extend(f"analysis: {message}" for _, message in block_problems)
+        else:
+            options = parse_analysis(config["analysis"])
+    if modal:
+        # G5.1.2.a: the material rules of a modal run take the place of the two below (they would
+        # tell the user to switch plasticity on)
+        pass
+    elif options is not None and material is not None:
         try:
             check_material_matches_analysis(options, config["material"], material_loader.has_plasticity(material))
         except PipelineError as exc:
@@ -480,8 +502,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
                         f"switch plasticity on ({{\"plasticity\": true}}); a plastic material is never "
                         f"solved as elastic.")
     loads_ok = isinstance(config.get("loads"), list) and all(isinstance(e, dict) for e in config["loads"])
-    if gravity is not None and "loads" not in config:
-        loads_ok = True          # gravity-only: the load list is simply empty
+    if (gravity is not None or modal) and "loads" not in config:
+        loads_ok = True          # gravity-only or modal: the load list is simply empty
     loads_list = config.get("loads") or []
     # A valued constraint (prescribed displacement) must always reach the check (L2.2-C2a2):
     # it is refused with nlgeom, plasticity, gravity, any load or a symmetry plane.
@@ -493,6 +515,18 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
                                loads_list, symmetry_plane, gravity, constraints_list)
         except PipelineError as exc:
             problems.append(str(exc))
+
+    # G5.1.2.a: a modal run against the rest of its configuration, every rule that applies
+    if modal:
+        problems.extend(message for _, message in modal_problems(
+            constraints=config.get("constraints"),
+            loads=config.get("loads") if isinstance(config.get("loads"), list) else [],
+            symmetry_plane=config.get("symmetry_plane"),
+            gravity_present=config.get("gravity") is not None,
+            validation=config.get("validation"),
+            material_name=config.get("material"),
+            has_density=None if material is None else material_loader.DENSITY_KEY in material,
+            is_plastic=None if material is None else material_loader.has_plasticity(material)))
 
     # validation (only when asked for)
     if "validation" in config and config["validation"] is not None:
@@ -618,7 +652,8 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any,
     norm = _normalised(config)
     if (snapshot.material != config["material"] or snapshot.constraints != norm["constraints"]
             or snapshot.loads != norm["loads"]
-            or parse_gravity(snapshot.gravity) != parse_gravity(config.get("gravity"))):
+            or parse_gravity(snapshot.gravity) != parse_gravity(config.get("gravity"))
+            or not _analysis_reads_back(snapshot.analysis, config.get("analysis"))):
         raise PipelineError("Internal check failed: the rendered run_config.py does not read back "
                             "as the given configuration. Nothing was written.")
     # The menu lists a project only if it has project_config.py (and needs runs/):
@@ -636,6 +671,18 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any,
         previous = run_record.previous_run(project_dir)
     return _create_run(project_dir, run_name, text, previous, entries, geometry_file,
                        say=say, notes=notes)
+
+
+def _analysis_reads_back(written: Any, sent: Any) -> bool:
+    """G5.1.2.a: the ANALYSIS read back from the rendered text gives the same PARSED settings as the
+    sent one (analysis_options.read_back_settings: type, modes, frequency range, nlgeom, plasticity,
+    strain, and max_increments only with nlgeom or plasticity on). Raw objects are not compared:
+    the writer has always left out {}, {"nlgeom": false}, {"strain": false}, {"max_increments": N}
+    and {"type": "static"}. A written block that does not parse does not read back."""
+    try:
+        return read_back_settings(parse_analysis(written)) == read_back_settings(parse_analysis(sent))
+    except PipelineError:
+        return False
 
 
 _RENAME_ATTEMPTS = 5            # Windows only: one try plus four retries

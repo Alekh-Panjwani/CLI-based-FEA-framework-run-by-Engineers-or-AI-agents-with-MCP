@@ -1499,6 +1499,12 @@ def _copy_run_edits(options: dict, text: str,
     snapshot = copy_run.read_snapshot_from_text(text)
     changes: list[str] = []
 
+    # G5.1.2.a: --nlgeom on or off never rebuilds a modal ANALYSIS; refused before any edit
+    if options["nlgeom"] is not None:
+        type_refusal = config_patch.analysis_type_refusal(snapshot.analysis)
+        if type_refusal:
+            raise _CopyRunRefused(type_refusal)
+
     def patched(result):
         if not result.ok:
             raise _CopyRunRefused(result.reason)
@@ -4360,6 +4366,11 @@ def _copy_run_menu(project: str) -> None:
                     snapshot = copy_run.read_snapshot_from_text(current_text)
 
                 elif action == "nlgeom":
+                    # G5.1.2.a: a modal ANALYSIS is never rebuilt here; refused before the question
+                    type_refusal = config_patch.analysis_type_refusal(snapshot.analysis)
+                    if type_refusal:
+                        print(f"\n  {type_refusal}\n")
+                        continue
                     if snapshot.analysis and snapshot.analysis.get("plasticity"):
                         print("\n  This run is a plastic analysis. Large deflection is not "
                               "supported together with plasticity yet, and a plastic run's "

@@ -38,6 +38,7 @@ GRAV = {"direction": [0, 0, -1]}
 BAR = {"case": "bar_prescribed_displacement", "delta": 0.1, "length": 400, "width": 20, "height": 20,
        "youngs_modulus": 193000}
 LD = {"case": "cantilever_plastic_large_deflection", "role": "zzz"}
+MODAL = {"type": "modal", "modes": 10}     # G5.1.2.a
 
 
 def good(**changes):
@@ -97,6 +98,25 @@ PROVOKE = {
     "ANALYSIS_STRAIN_WITH_PLASTICITY": dict(material_name="benchmark_plastic",
                                             analysis_spec={"strain": True, "plasticity": True}),
     "ANALYSIS_MAX_INCREMENTS_INVALID": dict(analysis_spec={"max_increments": 0}),
+    # G5.1.2.a: the analysis type (a modal run takes no load, hence loads=[] beside MODAL)
+    "ANALYSIS_TYPE_UNKNOWN": dict(analysis_spec={"type": "buckling"}),
+    "ANALYSIS_MODES_WITHOUT_MODAL": dict(analysis_spec={"modes": 10}),
+    "ANALYSIS_FREQUENCY_RANGE_WITHOUT_MODAL": dict(analysis_spec={"frequency_range": [50, 2000]}),
+    "ANALYSIS_MAX_INCREMENTS_WITH_MODAL": dict(loads=[], analysis_spec={**MODAL, "max_increments": 50}),
+    "ANALYSIS_MODES_MISSING": dict(loads=[], analysis_spec={"type": "modal"}),
+    "ANALYSIS_MODES_INVALID": dict(loads=[], analysis_spec={"type": "modal", "modes": 0}),
+    "ANALYSIS_FREQUENCY_RANGE_INVALID": dict(loads=[], analysis_spec={**MODAL, "frequency_range": [2000, 50]}),
+    "ANALYSIS_MODAL_WITH_NLGEOM": dict(loads=[], analysis_spec={**MODAL, "nlgeom": True}),
+    "ANALYSIS_MODAL_WITH_PLASTICITY": dict(loads=[], analysis_spec={**MODAL, "plasticity": True}),
+    "ANALYSIS_MODAL_WITH_STRAIN": dict(loads=[], analysis_spec={**MODAL, "strain": True}),
+    "MODAL_MATERIAL_NO_DENSITY": dict(loads=[], analysis_spec=MODAL),       # density removed by a patch below
+    "MODAL_MATERIAL_PLASTIC": dict(loads=[], material_name="benchmark_plastic", analysis_spec=MODAL),
+    "MODAL_WITH_LOADS": dict(analysis_spec=MODAL),
+    "MODAL_WITH_GRAVITY": dict(loads=[], gravity_spec=GRAV, analysis_spec=MODAL),
+    "MODAL_WITH_PRESCRIBED_DISPLACEMENT": dict(constraints=[PLAIN, DRIVEN], loads=[], analysis_spec=MODAL),
+    "MODAL_WITH_SYMMETRY_PLANE": dict(loads=[], symmetry_plane="XZ", analysis_spec=MODAL),
+    "MODAL_WITHOUT_SUPPORT": dict(constraints=[], loads=[], analysis_spec=MODAL),
+    "MODAL_WITH_VALIDATION": dict(loads=[], validation_spec={"case": "cantilever_end_load"}, analysis_spec=MODAL),
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC": dict(material_name="benchmark_plastic"),
     "ANALYSIS_PLASTIC_MATERIAL_ELASTIC": dict(analysis_spec={"plasticity": True}),
     "GRAVITY_MATERIAL_DENSITY": dict(loads=[], gravity_spec=GRAV),          # density removed by a patch below
@@ -126,6 +146,14 @@ PINNED_IDS = (
     "VALIDATION_LOAD_MISMATCH", "MATERIAL_NOT_NAMED", "MATERIAL_UNUSABLE",
     "ANALYSIS_NOT_DICT", "ANALYSIS_UNKNOWN_KEY", "ANALYSIS_NLGEOM_NOT_BOOL", "ANALYSIS_PLASTICITY_NOT_BOOL",
     "ANALYSIS_STRAIN_NOT_BOOL", "ANALYSIS_STRAIN_WITH_PLASTICITY", "ANALYSIS_MAX_INCREMENTS_INVALID",
+    # G5.1.2.a (a deliberate change of contract: the ids of the analysis type, inside the list)
+    "ANALYSIS_TYPE_UNKNOWN", "ANALYSIS_MODES_WITHOUT_MODAL", "ANALYSIS_FREQUENCY_RANGE_WITHOUT_MODAL",
+    "ANALYSIS_MAX_INCREMENTS_WITH_MODAL", "ANALYSIS_MODES_MISSING", "ANALYSIS_MODES_INVALID",
+    "ANALYSIS_FREQUENCY_RANGE_INVALID", "ANALYSIS_MODAL_WITH_NLGEOM", "ANALYSIS_MODAL_WITH_PLASTICITY",
+    "ANALYSIS_MODAL_WITH_STRAIN",
+    "MODAL_MATERIAL_NO_DENSITY", "MODAL_MATERIAL_PLASTIC", "MODAL_WITH_LOADS", "MODAL_WITH_GRAVITY",
+    "MODAL_WITH_PRESCRIBED_DISPLACEMENT", "MODAL_WITH_SYMMETRY_PLANE", "MODAL_WITHOUT_SUPPORT",
+    "MODAL_WITH_VALIDATION",
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
     "GRAVITY_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",
@@ -175,7 +203,7 @@ class ProvokeEachCheckTests(unittest.TestCase):
         for check_id, changes in PROVOKE.items():
             with self.subTest(check_id):
                 with contextlib.ExitStack() as stack:
-                    if check_id == "GRAVITY_MATERIAL_DENSITY":
+                    if check_id in ("GRAVITY_MATERIAL_DENSITY", "MODAL_MATERIAL_NO_DENSITY"):
                         stack.enter_context(mock.patch.object(
                             pc.material_loader, "load_material", return_value=without_density("ss304")))
                     failed = pc.check_presolve(**good(**changes))

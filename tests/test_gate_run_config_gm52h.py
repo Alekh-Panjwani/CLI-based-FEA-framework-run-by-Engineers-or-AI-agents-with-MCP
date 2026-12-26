@@ -18,7 +18,7 @@ bare and assert the SurfaceError, its kind, its file, its table and its line. Ev
 reaches key_table and check_run_config through ONE helper each, which turns a SurfaceError (and
 any other exception) into a failed assertion that carries the error's text: a red row then
 asserts exactly the expected problems, each by its beginning and by the words it names in single
-quotes; a G row asserts the 70 names, then the empty problem list.
+quotes; a G row asserts the 73 names, then the empty problem list.
 
 The literals below (Table K, Table S, the twin pair, the 14 ids) are written out by hand: they
 are never computed from the manifest or from the reader.
@@ -57,7 +57,8 @@ DISPLACEMENT = "solving/displacement_options.py"
 BLOCK = "solving/validation_block_options.py"
 FILES = (SETUP, ANALYSIS, GRAVITY, DISPLACEMENT, BLOCK)
 
-# Table K: the 14 key tables, each a pair (file, NAME), and their names (70 names). A flat table
+# Table K: the 14 key tables, each a pair (file, NAME), and their names (73 names; 70 before
+# G5.1.2.a added "type", "modes" and "frequency_range" to the ANALYSIS table). A flat table
 # is a tuple of names, a keyed one {case: tuple of names}.
 TABLE_K = {
     (SETUP, "REQUIRED_KEYS"): ("material", "constraints", "loads"),
@@ -71,7 +72,8 @@ TABLE_K = {
     (SETUP, "CONSTRAINT_KEYS"): ("target", "dof", "value"),
     (SETUP, "FORCE_KEYS"): ("target", "type", "vector", "offset"),
     (SETUP, "PRESSURE_KEYS"): ("target", "type", "magnitude"),
-    (ANALYSIS, "ALLOWED_KEYS"): ("nlgeom", "max_increments", "plasticity", "strain"),
+    (ANALYSIS, "ALLOWED_KEYS"): ("nlgeom", "max_increments", "plasticity", "strain",
+                                 "type", "modes", "frequency_range"),
     (GRAVITY, "ALLOWED_KEYS"): ("direction", "g"),
     (GRAVITY, "_GRAVITY_VALIDATION_KEYS"): ("case", "target"),
     (DISPLACEMENT, "ALLOWED_ENTRY_KEYS"): ("target", "dof", "value"),
@@ -140,7 +142,8 @@ S = 'SYMMETRY_PLANES = ("XY", "YZ", "XZ")'
 FORCE = 'FORCE_KEYS = {"target", "type", "vector", "offset"}'
 OPTIONAL = 'OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity")'
 LAST_CASE = '    "bar_prescribed_displacement",'
-ANALYSIS_KEYS = 'ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain"}'   # solving/analysis_options.py
+ANALYSIS_KEYS = ('ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain", "type", "modes", '
+                 '"frequency_range"}')   # solving/analysis_options.py
 GRAVITY_KEYS = 'ALLOWED_KEYS = {"direction", "g"}'                          # solving/gravity_options.py
 ENTRY_KEYS = 'ALLOWED_ENTRY_KEYS = {"target", "dof", "value"}'              # solving/displacement_options.py
 LE10_NAME = 'LE10_CASE = "nafems_le10"'                                     # solving/validation_block_options.py
@@ -339,11 +342,11 @@ class _Rows(unittest.TestCase):
         self.assertEqual(len(problems), len(expected), problems)
 
     def assert_green(self, root=None, document=None) -> None:
-        """No SurfaceError of the reader, the 14 tables and their 70 names, then no problem.
+        """No SurfaceError of the reader, the 14 tables and their 73 names, then no problem.
         `root` None: the tree itself."""
         names = self.head() if root is None else self.names(root)
         self.assertEqual(names, NAMES_K)
-        self.assertEqual((len(names), sum(count(value) for value in names.values())), (14, 70))
+        self.assertEqual((len(names), sum(count(value) for value in names.values())), (14, 73))
         self.assertEqual(self.problems(ROOT if root is None else root, document), [])
 
     def with_setup(self, document: dict, tool) -> dict:
@@ -369,8 +372,8 @@ class OnTheTree(_Rows):
                               capture_output=True, timeout=LIMIT)
 
     def test_e1(self):
-        """On the tree the reader gives exactly Table K: 14 tables, 70 names, each list sorted."""
-        self.assertEqual((len(TABLE_K), sum(count(value) for value in TABLE_K.values())), (14, 70))
+        """On the tree the reader gives exactly Table K: 14 tables, 73 names, each list sorted."""
+        self.assertEqual((len(TABLE_K), sum(count(value) for value in TABLE_K.values())), (14, 73))
         for (file, name), expected in TABLE_K.items():
             with self.subTest(file=file, table=name):
                 given = self.table(ROOT, file, name)
@@ -462,7 +465,7 @@ class OnTheTree(_Rows):
                 for names in (held.values() if isinstance(held, dict) else [held]):
                     self.assertEqual(len(names), len(set(names)))
                 held_names += count(held)
-        self.assertEqual(held_names, 59)
+        self.assertEqual(held_names, 62)
 
     def test_e4(self):
         """The reader's names of the twins are the same set: target, dof, value."""
@@ -485,7 +488,7 @@ class OnTheTree(_Rows):
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
             "names = sum(len(value) if isinstance(value, list) else sum(len(item) for item in value.values())\n"
             "            for value in values)\n"
-            "wrong = len(values) != 14 or names != 70 or problems\n"
+            "wrong = len(values) != 14 or names != 73 or problems\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )
         done = self.child(code)
@@ -536,7 +539,8 @@ class Failures(_Rows):
     def test_f1(self):
         """A key added to the ANALYSIS table: red, the table, the name."""
         text = self.swap(self.text(ANALYSIS), ANALYSIS_KEYS,
-                         'ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain", "foo"}')
+                         'ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain", "type", "modes", '
+                         '"frequency_range", "foo"}')
         root = self.copy({ANALYSIS: text})
         self.assertEqual(self.table(root, ANALYSIS, "ALLOWED_KEYS"), sorted(NAMES_K[(ANALYSIS, "ALLOWED_KEYS")] + ["foo"]))
         self.assert_red(self.problems(root), [(ANALYSIS_ID, ("analysis", "foo"))])
@@ -938,7 +942,7 @@ class Refusals(_Rows):
 
 class StaysGreen(_Rows):
     def green(self, file: str, text: str) -> None:
-        """The copy with this text of `file`: the 70 names and no problem."""
+        """The copy with this text of `file`: the 73 names and no problem."""
         self.assertNotEqual(text, self.text(file))
         self.assert_green(self.copy({file: text}))
 

@@ -509,6 +509,13 @@ def _result_facts(parsed: dict, material: dict, clean_result: dict | None) -> di
     return facts
 
 
+MODAL_RUN_NOT_BUILT = (
+    "Run {project}/{run} is a modal analysis (ANALYSIS \"type\": \"modal\"). Solving a modal run is "
+    "not built yet in this version, so the run was stopped after its pre-solve checks, before any "
+    "mesh or solver work; it is never solved as a static run. Nothing was solved.")
+"""G5.1.2.a (D-d as CRITIC_PLAN C-7 has it): the one line of `fea run` on an accepted modal run."""
+
+
 def _run_core(
     project_dir: Path,
     run_name: str,
@@ -592,6 +599,12 @@ def _run_core(
         analysis_spec=getattr(run_config, "ANALYSIS", None), on_gravity=_record_gravity)
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
+    if analysis_options.type == "modal":
+        # G5.1.2.a: until the modal run path (G5.1.2.e) is built, an accepted modal run stops here,
+        # right after the pre-solve checks and before the analysis label and the mesh test: it is
+        # never solved as a static run. Not a pre-solve check id (fea presolve-check passes on it).
+        rec["analysis"] = "modal"
+        raise PipelineError(MODAL_RUN_NOT_BUILT.format(project=project_dir.name, run=run_name))
 
     required_tags = {str(e["target"]).upper() for e in constraints + loads}
     # The validation block measures displacement over a named entity, which is

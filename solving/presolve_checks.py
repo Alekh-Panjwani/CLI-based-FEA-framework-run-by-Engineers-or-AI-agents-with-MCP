@@ -21,6 +21,15 @@ material_analysis_problem, load_material, require_density, check_validation_matc
 refuse_bad_configuration, case_analysis_problem, validation_block_problem); there is no second copy of any text here. The id table below is the only
 new contract. NO new refusal rule is made here.
 
+G5.1.2.a (the analysis type): the ANALYSIS parse lists EVERY problem of analysis_problems (for a
+block without the new keys that is the one problem it always gave), and a run whose raw ANALYSIS is
+modal (analysis_options.is_modal) is held against analysis_options.modal_problems, one id per
+branch (_MODAL_IDS), right after the ANALYSIS parse and also when the parse failed. On a modal run
+two static checks give way to the modal ids, because they would point the wrong way: check 3 (no
+constraints and no loads: a modal run takes no load; MODAL_WITHOUT_SUPPORT says what it lacks) and
+check 9 (a plastic material without "plasticity" on: MODAL_MATERIAL_PLASTIC). On a static run both
+are unchanged.
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
@@ -54,8 +63,11 @@ from solving.validation_block_options import validation_block_problem
 from solving.analysis_options import (
     AnalysisOptions,
     analysis_problem,
+    analysis_problems,
     case_analysis_problem,
+    is_modal,
     material_analysis_problem,
+    modal_problems,
     parse_analysis,
     unsupported_problems,
 )
@@ -76,6 +88,7 @@ L2_BAR = "L2/O2 bar_prescribed_displacement case"
 O1 = "O1 strain"
 G2132 = "G2.13.2.a equilibrium moment"
 EARLIER = "earlier (pre-O3 refusal)"
+G512A = "G5.1.2.a modal analysis"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -111,6 +124,32 @@ _ANALYSIS_IDS = {
     "strain_not_bool": "ANALYSIS_STRAIN_NOT_BOOL",
     "strain_with_plasticity": "ANALYSIS_STRAIN_WITH_PLASTICITY",
     "max_increments_invalid": "ANALYSIS_MAX_INCREMENTS_INVALID",
+    "type_unknown": "ANALYSIS_TYPE_UNKNOWN",
+    "modes_without_modal": "ANALYSIS_MODES_WITHOUT_MODAL",
+    "frequency_range_without_modal": "ANALYSIS_FREQUENCY_RANGE_WITHOUT_MODAL",
+    "max_increments_with_modal": "ANALYSIS_MAX_INCREMENTS_WITH_MODAL",
+    "modes_missing": "ANALYSIS_MODES_MISSING",
+    "modes_invalid": "ANALYSIS_MODES_INVALID",
+    "frequency_range_invalid": "ANALYSIS_FREQUENCY_RANGE_INVALID",
+    "modal_with_nlgeom": "ANALYSIS_MODAL_WITH_NLGEOM",
+    "modal_with_plasticity": "ANALYSIS_MODAL_WITH_PLASTICITY",
+    "modal_with_strain": "ANALYSIS_MODAL_WITH_STRAIN",
+}
+_G512A_ANALYSIS_IDS = {
+    "ANALYSIS_TYPE_UNKNOWN", "ANALYSIS_MODES_WITHOUT_MODAL", "ANALYSIS_FREQUENCY_RANGE_WITHOUT_MODAL",
+    "ANALYSIS_MAX_INCREMENTS_WITH_MODAL", "ANALYSIS_MODES_MISSING", "ANALYSIS_MODES_INVALID",
+    "ANALYSIS_FREQUENCY_RANGE_INVALID", "ANALYSIS_MODAL_WITH_NLGEOM", "ANALYSIS_MODAL_WITH_PLASTICITY",
+    "ANALYSIS_MODAL_WITH_STRAIN"}
+"""The ANALYSIS ids G5.1.2.a added (their owner feature)."""
+_MODAL_IDS = {
+    "modal_material_no_density": "MODAL_MATERIAL_NO_DENSITY",
+    "modal_material_plastic": "MODAL_MATERIAL_PLASTIC",
+    "modal_with_loads": "MODAL_WITH_LOADS",
+    "modal_with_gravity": "MODAL_WITH_GRAVITY",
+    "modal_with_prescribed_displacement": "MODAL_WITH_PRESCRIBED_DISPLACEMENT",
+    "modal_with_symmetry_plane": "MODAL_WITH_SYMMETRY_PLANE",
+    "modal_without_support": "MODAL_WITHOUT_SUPPORT",
+    "modal_with_validation": "MODAL_WITH_VALIDATION",
 }
 _MATERIAL_ANALYSIS_IDS = {
     "plastic_material_elastic_analysis": "MATERIAL_PLASTIC_ANALYSIS_ELASTIC",
@@ -134,7 +173,9 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("VALIDATION_LOAD_MISMATCH", EARLIER),
     ("MATERIAL_NOT_NAMED", EARLIER),
     ("MATERIAL_UNUSABLE", EARLIER),
-    *((i, O1 if i == "ANALYSIS_STRAIN_WITH_PLASTICITY" else EARLIER) for i in _ANALYSIS_IDS.values()),
+    *((i, O1 if i == "ANALYSIS_STRAIN_WITH_PLASTICITY" else G512A if i in _G512A_ANALYSIS_IDS else EARLIER)
+      for i in _ANALYSIS_IDS.values()),
+    *((i, G512A) for i in _MODAL_IDS.values()),
     *((i, EARLIER) for i in _MATERIAL_ANALYSIS_IDS.values()),
     ("GRAVITY_MATERIAL_DENSITY", L1),
     ("DISPLACEMENT_COMBINATION", L2),
@@ -226,6 +267,8 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
               ) -> tuple[list[FailedCheck], PresolveParsed]:
     c = _Collector()
     parsed = PresolveParsed()
+    # G5.1.2.a: read from the RAW value, so the modal rules hold also when the block fails to parse
+    modal = is_modal(analysis_spec)
 
     # 1. GRAVITY parse (L1)
     if gravity_spec is not None:
@@ -253,8 +296,11 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
                   f"meshed or solved.")
     c.guard(_plane)
 
-    # 3. nothing to tag: neither constraints nor loads
+    # 3. nothing to tag: neither constraints nor loads (on a modal run it gives way to the modal ids:
+    # a modal run takes no load, and MODAL_WITHOUT_SUPPORT names what it lacks)
     def _tags():
+        if modal:
+            return
         if not {str(e["target"]).upper() for e in constraints + loads}:
             c.add("NO_CONSTRAINTS_OR_LOADS",
                   "The run configuration defines neither constraints nor loads.")
@@ -296,21 +342,37 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
             material_ok = True
         c.guard(_load, "MATERIAL_UNUSABLE")
 
-    # 8. ANALYSIS parse (earlier features; O1 strain)
+    # 8. ANALYSIS parse (earlier features; O1 strain; G5.1.2.a type, modes, frequency range): every
+    # problem of the block, each under its own id
     if analysis_spec is None:
         parsed.analysis = AnalysisOptions()
     else:
         def _analysis():
-            problem = analysis_problem(analysis_spec)
-            if problem is not None:
-                c.add(_ANALYSIS_IDS[problem[0]], problem[1])
+            problems = analysis_problems(analysis_spec)
+            if problems:
+                for branch, message in problems:
+                    c.add(_ANALYSIS_IDS[branch], message)
             else:
                 parsed.analysis = parse_analysis(analysis_spec)
         c.guard(_analysis)
     analysis = parsed.analysis
 
-    # 9. material and ANALYSIS must agree on plasticity
-    if material_ok and analysis is not None:
+    # 8b. G5.1.2.a: a modal run against the rest of its configuration (also when the parse failed)
+    if modal:
+        def _modal():
+            material = parsed.material if material_ok else None
+            for branch, message in modal_problems(
+                    constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
+                    gravity_present=gravity_spec is not None, validation=validation_spec,
+                    material_name=material_name,
+                    has_density=None if material is None else material_loader.DENSITY_KEY in material,
+                    is_plastic=None if material is None else material_loader.has_plasticity(material)):
+                c.add(_MODAL_IDS[branch], message)
+        c.guard(_modal)
+
+    # 9. material and ANALYSIS must agree on plasticity (on a modal run it gives way to
+    # MODAL_MATERIAL_PLASTIC, which does not tell the user to switch plasticity on)
+    if material_ok and analysis is not None and not modal:
         def _material_analysis():
             found = material_analysis_problem(analysis, material_name,
                                               material_loader.has_plasticity(parsed.material))

@@ -9,19 +9,36 @@ AnalysisOptions, and refuse_unsupported() states plainly what v1 does not
 yet support rather than silently producing a result that was never
 validated for that combination - see 01_PROJECT_AND_PHILOSOPHY.txt's
 guiding principle.
+
+G5.1.2.a: the analysis TYPE. "type" is "static" (also when the key is absent: every existing
+configuration reads exactly as before) or "modal"; any other value is refused. A modal block
+carries "modes" (required, a whole number from 1 to MODES_LIMIT) and an optional
+"frequency_range" [low, high] in Hz. The rules of the block stand in analysis_problems; the
+rules of a modal run against the rest of its configuration (material, loads, gravity, a
+prescribed displacement, a symmetry plane, no support, a validation block) stand in
+modal_problems. Setup, the pre-solve check list and run.py all read these two functions.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
 from core.logging_setup import PipelineError
 from solving import displacement_options
 
-ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain"}
+ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain", "type", "modes", "frequency_range"}
 DEFAULT_MAX_INCREMENTS = 100
 MAX_INCREMENTS_LIMIT = 10000
+
+STATIC = "static"
+MODAL = "modal"
+ANALYSIS_TYPES = (STATIC, MODAL)
+"""The analysis types a run can ask for, compared exactly (lower case). Absent = STATIC."""
+MODES_LIMIT = 200
+"""PROVISIONAL (no measured basis): the largest mode count a modal run may ask for. It stops a
+typing slip; it is not a memory guard (G5.1.2.a PLAN D-a)."""
 
 
 @dataclass(frozen=True)
@@ -34,22 +51,26 @@ class AnalysisOptions:
     strain: bool = False
     """O1.1: also request the total strain (E) from the solver. OPT-IN, default off, so
     the .inp of every run that does not ask for it stays byte-identical."""
+    type: str = STATIC
+    """G5.1.2.a: "static" (the default) or "modal"."""
+    modes: int | None = None
+    """G5.1.2.a: the number of natural frequencies a modal run asks for; None for a static run."""
+    frequency_range: tuple[float, float] | None = None
+    """G5.1.2.a: the optional [low, high] of a modal run in Hz, as floats; None when not given."""
 
 
-def analysis_problem(spec: Any) -> tuple[str, str] | None:
-    """
-    The one place the ANALYSIS block rules live. Returns None when `spec` (the raw value of
-    run_config.ANALYSIS, not None) is acceptable, else (branch, message): the branch is a stable short
-    name (the presolve check list builds its ids from it) and the message is the refusal text, byte for
-    byte what parse_analysis has always raised.
-    """
-    if not isinstance(spec, dict):
-        return ("not_dict", "ANALYSIS in run_config.py must be a dictionary.")
-    unknown = sorted(set(spec) - ALLOWED_KEYS)
-    if unknown:
-        return ("unknown_key",
-                f"ANALYSIS has unrecognised key(s): {', '.join(map(str, unknown))}. "
-                f"Allowed keys: {', '.join(sorted(ALLOWED_KEYS))}.")
+def is_modal(spec: Any) -> bool:
+    """True when the RAW ANALYSIS value is a dictionary whose "type" is exactly "modal". Read from the
+    raw value, so the modal rules apply also when another key of the block is refused."""
+    return isinstance(spec, dict) and isinstance(spec.get("type"), str) and spec["type"] == MODAL
+
+
+def _type_is_known(spec: dict) -> bool:
+    return "type" not in spec or (isinstance(spec["type"], str) and spec["type"] in ANALYSIS_TYPES)
+
+
+def _legacy_problem(spec: dict) -> tuple[str, str] | None:
+    """The rules the block had before G5.1.2.a, first problem only (their text is unchanged)."""
     if not isinstance(spec.get("nlgeom", False), bool):
         return ("nlgeom_not_bool", "ANALYSIS 'nlgeom' must be True or False.")
     if not isinstance(spec.get("plasticity", False), bool):
@@ -68,6 +89,103 @@ def analysis_problem(spec: Any) -> tuple[str, str] | None:
                 f"ANALYSIS 'max_increments' must be a whole number from 1 to "
                 f"{MAX_INCREMENTS_LIMIT}.")
     return None
+
+
+def _modes_valid(value: Any) -> bool:
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and 1 <= value <= MODES_LIMIT)
+
+
+def _range_valid(value: Any) -> bool:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return False
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+               for v in value):
+        return False
+    return 0 <= value[0] < value[1]
+
+
+def analysis_problems(spec: Any) -> list[tuple[str, str]]:
+    """
+    The one place the ANALYSIS block rules live, in list form: every problem of `spec` (the raw value
+    of run_config.ANALYSIS, not None) as (branch, message), [] when the block is acceptable. The
+    branch is a stable short name (the presolve check list builds its ids from it). A block that is
+    not a dictionary, or that holds a key outside ALLOWED_KEYS, gives that one problem only. The rules
+    that existed before G5.1.2.a give their first problem only, with the text parse_analysis has
+    always raised, so a block without the new keys gives exactly the one problem it gave before.
+    """
+    if not isinstance(spec, dict):
+        return [("not_dict", "ANALYSIS in run_config.py must be a dictionary.")]
+    unknown = sorted(set(spec) - ALLOWED_KEYS)
+    if unknown:
+        return [("unknown_key",
+                 f"ANALYSIS has unrecognised key(s): {', '.join(map(str, unknown))}. "
+                 f"Allowed keys: {', '.join(sorted(ALLOWED_KEYS))}.")]
+    found: list[tuple[str, str]] = []
+    if not _type_is_known(spec):
+        found.append((
+            "type_unknown",
+            f"ANALYSIS 'type' {spec['type']!r} is not a known analysis type. Use \"static\" (the "
+            f"default when 'type' is left out) or \"modal\", written exactly so, in lower case."))
+    legacy = _legacy_problem(spec)
+    if legacy is not None:
+        found.append(legacy)
+    if "type" not in spec or spec["type"] == STATIC:
+        if "modes" in spec:
+            found.append((
+                "modes_without_modal",
+                "ANALYSIS 'modes' belongs to a modal analysis, but this ANALYSIS does not ask for "
+                "one, so the key would be ignored and the run is refused. Add \"type\": \"modal\" "
+                "to ANALYSIS, or remove 'modes'."))
+        if "frequency_range" in spec:
+            found.append((
+                "frequency_range_without_modal",
+                "ANALYSIS 'frequency_range' belongs to a modal analysis, but this ANALYSIS does not "
+                "ask for one, so the key would be ignored and the run is refused. Add \"type\": "
+                "\"modal\" to ANALYSIS, or remove 'frequency_range'."))
+    if is_modal(spec):
+        if "max_increments" in spec:
+            found.append((
+                "max_increments_with_modal",
+                "ANALYSIS 'max_increments' belongs to a nonlinear static analysis; a modal analysis "
+                "has no load increments, so the key would be ignored and the run is refused. Remove "
+                "'max_increments' from this modal ANALYSIS."))
+        if "modes" not in spec:
+            found.append((
+                "modes_missing",
+                f"ANALYSIS of type \"modal\" needs 'modes': the number of natural frequencies to "
+                f"find, a whole number from 1 to {MODES_LIMIT}. It is never defaulted."))
+        elif not _modes_valid(spec["modes"]):
+            found.append((
+                "modes_invalid",
+                f"ANALYSIS 'modes' must be a whole number from 1 to {MODES_LIMIT} (the number of "
+                f"natural frequencies to find); {spec['modes']!r} was given."))
+        if "frequency_range" in spec and not _range_valid(spec["frequency_range"]):
+            found.append((
+                "frequency_range_invalid",
+                f"ANALYSIS 'frequency_range' must be two finite numbers [low, high] in Hz with "
+                f"0 <= low < high; {spec['frequency_range']!r} was given. Leave the key out for "
+                f"no range."))
+        for key, words in (("nlgeom", "large deflection (nlgeom)"),
+                           ("plasticity", "plasticity"),
+                           ("strain", "the strain output (strain)")):
+            if spec.get(key) is True:
+                found.append((
+                    f"modal_with_{key}",
+                    f"ANALYSIS asks for a modal analysis together with {words}: a modal analysis "
+                    f"in this version is linear and elastic and has no {key} setting, so the run "
+                    f"is refused. Remove '{key}' from this modal ANALYSIS."))
+    return found
+
+
+def analysis_problem(spec: Any) -> tuple[str, str] | None:
+    """
+    The first problem of analysis_problems(spec), or None when `spec` (the raw value of
+    run_config.ANALYSIS, not None) is acceptable. For a block without the keys of G5.1.2.a this is,
+    byte for byte, what parse_analysis has always raised.
+    """
+    found = analysis_problems(spec)
+    return found[0] if found else None
 
 
 def parse_analysis(spec: Any) -> AnalysisOptions:
@@ -90,10 +208,109 @@ def parse_analysis(spec: Any) -> AnalysisOptions:
     problem = analysis_problem(spec)
     if problem is not None:
         raise PipelineError(problem[1])
+    if is_modal(spec):
+        span = spec.get("frequency_range")
+        return AnalysisOptions(type=MODAL, modes=spec["modes"],
+                               frequency_range=(None if span is None
+                                                else (float(span[0]), float(span[1]))))
     return AnalysisOptions(nlgeom=spec.get("nlgeom", False),
                            max_increments=spec.get("max_increments", DEFAULT_MAX_INCREMENTS),
                            plasticity=spec.get("plasticity", False),
                            strain=spec.get("strain", False))
+
+
+def read_back_settings(options: AnalysisOptions) -> tuple:
+    """What a written run_config.py must give back of a sent ANALYSIS (G5.1.2.a, the read-back of
+    `fea setup --config`): the type, modes, frequency range, nlgeom, plasticity and strain, and
+    max_increments only when nlgeom or plasticity is on (without them the writer has always left
+    max_increments out)."""
+    increments = options.max_increments if (options.nlgeom or options.plasticity) else None
+    return (options.type, options.modes, options.frequency_range, options.nlgeom,
+            options.plasticity, options.strain, increments)
+
+
+def _names(entries: Any, key: str = "target") -> str:
+    """'A', 'B' for the readable targets of a list of entries; '' when none can be read."""
+    names = []
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get(key), str) and entry[key].strip():
+            name = entry[key].upper()
+            if name not in names:
+                names.append(name)
+    return ", ".join(f"'{name}'" for name in names)
+
+
+def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_present: bool,
+                   validation: Any, material_name: Any = None, has_density: bool | None = None,
+                   is_plastic: bool | None = None) -> list[tuple[str, str]]:
+    """
+    G5.1.2.a: the rules of a MODAL run against the rest of its configuration, every one that applies,
+    as (branch, message). The caller applies them only when is_modal(raw ANALYSIS) holds, also when
+    'modes' or 'frequency_range' is refused. An input a frequency step would ignore is refused, never
+    dropped in silence. `has_density` and `is_plastic` are facts of the loaded material, None when the
+    material could not be loaded (then the two material rules are not evaluated).
+    """
+    found: list[tuple[str, str]] = []
+    name = material_name if isinstance(material_name, str) else "?"
+    if has_density is False:
+        found.append((
+            "modal_material_no_density",
+            f"Material '{name}' has no density, and a modal analysis needs one: the natural "
+            f"frequencies come from the part's mass as well as its stiffness. Add \"density\" "
+            f"(tonne/mm^3, e.g. 7.85e-9 for steel) to the material file, or choose a material "
+            f"that has one."))
+    if is_plastic is True:
+        found.append((
+            "modal_material_plastic",
+            f"Material '{name}' has a plasticity curve. A modal analysis in this version is linear "
+            f"and elastic, and a material with a plasticity curve is not validated for it, so the "
+            f"run is refused. Choose a material without a plasticity curve for a modal run."))
+    if isinstance(loads, list) and loads:
+        targets = _names(loads)
+        what = (f"the load(s) on {targets}" if targets else "the entries of loads")
+        found.append((
+            "modal_with_loads",
+            f"A modal analysis (a frequency step) ignores loads: {what} would have no effect on "
+            f"the natural frequencies or the mode shapes, so the run is refused rather than drop "
+            f"them in silence. Remove the loads for a modal run (an empty list is accepted)."))
+    if gravity_present:
+        found.append((
+            "modal_with_gravity",
+            "A modal analysis (a frequency step) ignores GRAVITY: the self-weight would have no "
+            "effect on the natural frequencies or the mode shapes, so the run is refused rather "
+            "than drop it in silence. Remove the gravity for a modal run."))
+    valued = [e for e in constraints if isinstance(e, dict) and "value" in e] \
+        if isinstance(constraints, list) else []
+    if valued:
+        targets = _names(valued)
+        found.append((
+            "modal_with_prescribed_displacement",
+            f"A modal analysis (a frequency step) ignores a prescribed displacement: the "
+            f"constraint \"value\" on {targets or 'a constraint'} would be dropped, so the run is "
+            f"refused rather than drop it in silence. Remove the \"value\" (a constraint without a "
+            f"value is a support) for a modal run."))
+    if symmetry_plane:
+        found.append((
+            "modal_with_symmetry_plane",
+            f"SYMMETRY_PLANE {symmetry_plane!r} declares a check that is made after a static solve "
+            f"only; a modal analysis has no such check, so the run is refused. Remove the symmetry "
+            f"plane for a modal run."))
+    supports = [e for e in constraints if isinstance(e, dict) and "value" not in e] \
+        if isinstance(constraints, list) else []
+    if isinstance(constraints, list) and not supports:
+        found.append((
+            "modal_without_support",
+            "A modal analysis needs at least one support (a constraint without a \"value\"). A "
+            "free part has rigid-body modes at zero frequency, and rigid-body modes are not "
+            "validated in this version, so a free part is refused."))
+    if validation is not None:
+        case = validation.get("case") if isinstance(validation, dict) else None
+        named = f"Validation case {case!r}" if case is not None else "The validation block"
+        found.append((
+            "modal_with_validation",
+            f"{named} checks a static result; no validation case of this version checks a modal "
+            f"analysis, so the run is refused. Remove the validation block for a modal run."))
+    return found
 
 
 def _unsupported_combinations(loads: list[dict[str, Any]],

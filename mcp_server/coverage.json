@@ -782,7 +782,8 @@
       "tagging/setup_config.py:CONSTRAINT_KEYS": ["target", "dof", "value"],
       "tagging/setup_config.py:FORCE_KEYS": ["target", "type", "vector", "offset"],
       "tagging/setup_config.py:PRESSURE_KEYS": ["target", "type", "magnitude"],
-      "solving/analysis_options.py:ALLOWED_KEYS": ["nlgeom", "max_increments", "plasticity", "strain"],
+      "solving/analysis_options.py:ALLOWED_KEYS": ["nlgeom", "max_increments", "plasticity", "strain",
+                                                   "type", "modes", "frequency_range"],
       "tagging/setup_config.py:SYMMETRY_PLANES": ["XY", "YZ", "XZ"],
       "tagging/setup_config.py:VALIDATION_CASES": [
         "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
