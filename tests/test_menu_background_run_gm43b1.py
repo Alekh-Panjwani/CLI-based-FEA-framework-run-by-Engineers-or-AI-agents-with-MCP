@@ -323,7 +323,7 @@ class BusyTests(_Menu):
         number = entries(self.run_screen(run="run2")[0])[BACK_LINE]
         text, _ = self.run_screen(str(number), run="run2")
         self.assertIn(f"\n  Not started: proj / run1 is running in the background since {since}. One "
-                      f"background run at a time: wait for it, or stop it on its run screen.\n", text)
+                      f"background run or study at a time: wait for it, or stop it on its run screen.\n", text)
         self.assertNotIn("Started in the background", text)
         self.assertFalse(os.path.lexists(run_layout.job_record_file(self.run_dir("run2"))))
         self.assertEqual(self.terminal("run-status", "proj", "run2")["status"], "no_job")

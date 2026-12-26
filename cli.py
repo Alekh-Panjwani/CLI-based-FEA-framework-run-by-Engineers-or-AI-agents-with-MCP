@@ -639,11 +639,12 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
     return answer(body)
 
 
-def job_body(door: str, project: str, run: str) -> dict:
-    """What `fea <door> <project> <run>` answers, as its body (core/job_json.py): the menu's
-    entries of a background run call the command a person would type, job_command, with the two
-    words and nothing else, and word their screen from its body (GM.4.3.b1)."""
-    return job_command(door, [project, run], give_body=True)
+def job_body(door: str, project: str, run: str, *words: str) -> dict:
+    """What `fea <door> <project> <run> [words]` answers, as its body (core/job_json.py): the
+    menu's entries of a background job call the command a person would type, job_command, and word
+    their screen from its body (GM.4.3.b1). words: only for start-study, its one --sizes=<text>
+    word (GM.20.3.b1); the other entries add none."""
+    return job_command(door, [project, run, *words], give_body=True)
 
 
 def release_job_lock(argv: list[str]) -> None:
@@ -2904,29 +2905,41 @@ def job_project_mark(job: dict, study: str | None = None) -> str | None:
     return "background run failed"                 # an end with error only
 
 
+def print_busy_line(project: str, run: str, own: dict | None) -> bool:
+    """The one "Not started" line of the menu when a background job makes a start busy
+    (GM.20.3.b1; used by "Run in the background" and "Add mesh sizes in the background").
+    own: the run's own live job (the body or state that holds its `started_at`), else None, and
+    the job of another run is looked for with the command's own scan (run_job._other_live_job,
+    the function the start doors refuse by). True when a job was named and the line printed."""
+    from core import run_job
+    if own is not None:
+        named = (project, run, own["started_at"], job_study(project, run))
+    else:
+        other = run_job._other_live_job(PROJECTS_DIR, run_dir_of(project, run))
+        if other is None:
+            return False
+        named = (other[0], other[1], other[2].get("started_at"), run_job.study_sizes_of(other[2]))
+    doing = ("is running in the background" if named[3] is None
+             else "has a convergence study running in the background")
+    print(f"\n  Not started: {named[0]} / {named[1]} {doing} since {job_since(named[2])}. One "
+          f"background run or study at a time: wait for it, or stop it on its run screen.\n")
+    return True
+
+
 def start_background_run(project: str, run: str) -> dict:
     """The entry "Run in the background": `fea start-run <project> <run>` (job_body), no question.
     Returns the command's body."""
-    from core import job_json, run_job
+    from core import job_json
     body = job_body("start-run", project, run)
     if body["status"] == job_json.STARTED:
         # The job id stands on the head of the Follow screen, not here.
         print("\n  Started in the background. It keeps running when the menu is closed. To see "
               "how far it is: \"Follow the background run\".\n")
         return body
-    if body["status"] == job_json.BUSY:
-        # Which job it is: the run's own (the body names it), else the one the command's own scan
-        # finds (run_job._other_live_job, the function start-run refused by).
-        named = (project, run, body["started_at"]) if body["job"] else None
-        if named is None:
-            other = run_job._other_live_job(PROJECTS_DIR, run_dir_of(project, run))
-            if other is not None:
-                named = (other[0], other[1], other[2].get("started_at"))
-        if named is not None:
-            print(f"\n  Not started: {named[0]} / {named[1]} is running in the background since "
-                  f"{job_since(named[2])}. One background run at a time: wait for it, or stop it "
-                  f"on its run screen.\n")
-            return body
+    # Which job it is: the run's own (the body names it), else the one the command's scan finds.
+    if body["status"] == job_json.BUSY \
+            and print_busy_line(project, run, body if body["job"] else None):
+        return body
     print(f"\n  {body['message']}\n")              # every other refusal: the command's own line
     return body
 
@@ -4360,6 +4373,103 @@ def _copy_run_menu(project: str) -> None:
               f"from the project menu.\n")
 
 
+def ask_study_sizes(project: str, run: str) -> list[str] | None:
+    """The sizes questions of a convergence study, one set for "Add mesh sizes to study" and "Add
+    mesh sizes in the background": the sizes, then one re-solve question per size already recorded.
+    Returns the sizes to solve AS TYPED (one text each), or None when nothing is to be solved (the
+    line that says why is already printed). "/b" and "/q" raise (prompts.GoBack/ChainCancelled)."""
+    from tools import convergence
+
+    manifest = _convergence_manifest(project, run)
+    current_size = _current_element_size(project, run)
+    reminder = f" (your current run uses {current_size:g}mm)" if current_size else ""
+    print(f"\n  Enter mesh sizes to test, comma-separated{reminder} - "
+          f"4 is a typical choice:")
+    raw = prompts.read_answer("  > ")
+    if not raw:
+        print("  No sizes entered.\n")
+        return None
+    typed = [part.strip() for part in raw.split(",") if part.strip()]
+    try:
+        sizes = [float(part) for part in typed]
+    except ValueError:
+        print(f"  Could not parse '{raw}' as a comma-separated list of "
+              f"numbers - try again, e.g. 5,4,3,2.5\n")
+        return None
+    if len(sizes) < 1:
+        print("  Enter at least one mesh size.\n")
+        return None
+
+    # Per-size re-solve confirmation: decided HERE, before the study is
+    # called, which always (re)solves whatever it is given. A size the
+    # user declines to re-solve is simply left out of the call entirely -
+    # its existing entry and persisted run folder are untouched.
+    already_present = convergence.existing_study_sizes(PROJECTS_DIR / project, run)
+    sizes_to_solve, texts = [], []
+    for size, text in zip(sizes, typed):
+        if size in already_present and size not in sizes_to_solve:
+            print()
+            if not prompts.ask_yes_no(
+                f"This run already has a {size:g}mm result. Re-solve "
+                f"and overwrite it?"
+            ):
+                print(f"  Skipping {size:g}mm - existing result unchanged.\n")
+                continue
+        sizes_to_solve.append(size)
+        texts.append(text)
+
+    if not texts:
+        print("  Nothing to solve.\n")
+        return None
+    if manifest is None and len(texts) < 2:
+        print("  A convergence study needs at least two mesh sizes "
+              "the first time - enter two or more.\n")
+        return None
+    return texts
+
+
+# PROVISIONAL: how long the menu reads the state of a study job it has just started, so that a study
+# the pipeline refuses at once shows its one line instead of "Started".
+STUDY_START_WAIT_S = 5.0
+
+
+def start_background_study(project: str, run: str) -> bool:
+    """The entry "Add mesh sizes in the background" (GM.20.3.b1): the same sizes questions as the
+    foreground entry, then `fea start-study <project> <run> --sizes=<text>` (job_body; never
+    --force). A live job of this run or of another one is said BEFORE any question. True when a job
+    was started (the submenu then closes and the run screen follows). No line about an END is
+    printed here: the run screen prints it (job_ended_lines)."""
+    import time
+
+    from core import job_json
+
+    job = job_state(project, run)
+    if print_busy_line(project, run, job if job_running(job) else None):
+        return False
+    sizes = ask_study_sizes(project, run)
+    if sizes is None:
+        return False
+    text = ",".join(sizes)
+    print("\n  Starting the background study ...", flush=True)
+    body = job_body("start-study", project, run, f"--sizes={text}")
+    if body["status"] != job_json.STARTED:
+        if not (body["status"] == job_json.BUSY
+                and print_busy_line(project, run, body if body["job"] else None)):
+            print(f"\n  {body['message']}\n")          # the command's own line
+        return False
+    deadline = time.monotonic() + STUDY_START_WAIT_S
+    while True:
+        now = job_state(project, run)
+        if not job_running(now) or now["job"] != body["job"]:
+            return True                                # ended, or no longer this job
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    print(f"\n  Started in the background: convergence study, sizes {text}. It keeps running when "
+          f"the menu is closed. To see how far it is: \"Follow the background study\".\n")
+    return True
+
+
 def convergence_menu(project: str, run: str) -> None:
     """
     Mesh Convergence submenu for one run: add sizes, delete, view results, or
@@ -4368,13 +4478,15 @@ def convergence_menu(project: str, run: str) -> None:
     Navigation confirmed directly with Alekh: Add mesh sizes is always
     available for a meshed+solved run; Delete study, View results, and
     View individual result only appear once a study actually exists.
+    "Add mesh sizes in the background" stands straight after "Add mesh sizes
+    to study" where there is a background job (start_background_study).
 
     The record is additive, not one-shot (confirmed directly with Alekh
     after live testing showed the previous all-or-nothing model wasting a
     full re-solve of every size just to add one more): every "Add mesh
     sizes" invocation solves whatever sizes are typed and merges them into
     the run's existing record. A typed size already present in the record
-    gets its own y/n re-solve confirmation, decided HERE before calling
+    gets its own y/n re-solve confirmation, decided in ask_study_sizes before
     tools.convergence.run_convergence_study() - that function itself always
     (re)solves whatever it is given, per its own docstring's separation of
     "decide" (this menu) from "do" (that function).
@@ -4391,6 +4503,9 @@ def convergence_menu(project: str, run: str) -> None:
             print(f"\n  {convergence.replaced_line(replaced, convergence.derived_withheld(manifest))}\n")
 
         actions: list[tuple[str, str]] = [("create", "Add mesh sizes to study")]
+        # WINDOWS-UNTESTED [W-GM203B1-1]: on win32 the submenu does not show "Add mesh sizes in the background" (start-study is refused there, W-GM42B-2); the submenu was not run on Windows | RISK: LOW | VERIFY: on Windows open "Check mesh convergence" of a solved run: the second entry is not the background one
+        if background_run_offered():
+            actions.append(("create_background", "Add mesh sizes in the background"))
         if manifest is not None:
             actions.append(("delete", "Delete study"))
             actions.append(("view", "View results"))
@@ -4402,63 +4517,24 @@ def convergence_menu(project: str, run: str) -> None:
 
         try:
             if action == "create":
-                current_size = _current_element_size(project, run)
-                reminder = f" (your current run uses {current_size:g}mm)" if current_size else ""
-                print(f"\n  Enter mesh sizes to test, comma-separated{reminder} - "
-                      f"4 is a typical choice:")
-                raw = prompts.read_answer("  > ")
-                if not raw:
-                    print("  No sizes entered.\n")
+                sizes = ask_study_sizes(project, run)
+                if sizes is None:
                     continue
-                try:
-                    sizes = [float(part.strip()) for part in raw.split(",") if part.strip()]
-                except ValueError:
-                    print(f"  Could not parse '{raw}' as a comma-separated list of "
-                          f"numbers - try again, e.g. 5,4,3,2.5\n")
-                    continue
-                if len(sizes) < 1:
-                    print("  Enter at least one mesh size.\n")
-                    continue
-
-                # Per-size re-solve confirmation: decided HERE, before calling
-                # into run_convergence_study(), which always (re)solves
-                # whatever it is given. A size the user declines to re-solve is
-                # simply left out of the call entirely - its existing entry and
-                # persisted run folder are untouched.
-                already_present = convergence.existing_study_sizes(PROJECTS_DIR / project, run)
-                sizes_to_solve = []
-                for size in sizes:
-                    if size not in already_present or size in sizes_to_solve:
-                        sizes_to_solve.append(size)
-                        continue
-                    print()
-                    if prompts.ask_yes_no(
-                        f"This run already has a {size:g}mm result. Re-solve "
-                        f"and overwrite it?"
-                    ):
-                        sizes_to_solve.append(size)
-                    else:
-                        print(f"  Skipping {size:g}mm - existing result unchanged.\n")
-
-                if not sizes_to_solve:
-                    print("  Nothing to solve.\n")
-                    continue
-                if manifest is None and len(sizes_to_solve) < 2:
-                    print("  A convergence study needs at least two mesh sizes "
-                          "the first time - enter two or more.\n")
-                    continue
-
                 try:
                     outcome = convergence.run_convergence_study(
                         project_dir=PROJECTS_DIR / project,
                         run_name=run,
-                        sizes=sizes_to_solve,
+                        sizes=[float(size) for size in sizes],
                     )
                 except PipelineError as exc:
                     print(f"\n{exc}\n")
                 else:
                     if outcome["failed"]:
                         print(convergence.failure_summary(outcome["failed"]))
+
+            elif action == "create_background":
+                if start_background_study(project, run):
+                    return
 
             elif action == "delete":
                 print()

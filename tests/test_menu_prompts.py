@@ -236,7 +236,7 @@ class ConvergenceMenuTests(MenuTestCase):
     def test_view_runs_the_report_only_command(self):
         manifest = {"sizes": [{"run_name": run_layout.child_ref("r1", 5), "size": 5}]}
         with mock.patch.object(cli, "_convergence_manifest", lambda p, r: manifest):
-            with typed("3", "b"):
+            with typed("4", "b"):      # "View results": one lower since GM.20.3.b1
                 cli.convergence_menu("proj", "r1")
         self.assertIn("--report-only", self.calls[-1][1])
 
