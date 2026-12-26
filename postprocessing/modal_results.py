@@ -20,7 +20,9 @@ Reading rules of the .dat file:
      effective-mass rows = integer + 6; the effective-mass block ends with `TOTAL` + 6; TOTAL
      EFFECTIVE MASS and FRACTION OF TOTALS = exactly one row of 6. Tokens are split on blanks; NaN,
      Inf and `*` fields are unreadable. A non-blank line outside every block whose first token is a
-     number is refused.
+     number is refused. A .dat whose text is not empty and does not end with a line end is refused as
+     cut, before any block is read (a number cut inside the last row would still parse, e.g.
+     `0.1000000E+01` cut to `0.1000000`).
   D3 Mode numbers rise by exactly 1, no gap, no repeat; the first is kept as printed (never
      renumbered); the participation and effective-mass blocks list exactly the modes of the
      eigenvalue table, in the same order.
@@ -142,7 +144,7 @@ class ModalResult:
 
 
 # ----------------------------------------------------------------------------- shared helpers
-def _read_lines(path: Path, kind: str) -> list:
+def _read_text(path: Path, kind: str) -> str:
     # WINDOWS-UNTESTED [W-085]: a CRLF-ended solver file reads the same after splitlines() (fixed
     # columns are counted after the line end is removed) | RISK: LOW | VERIFY: a .dat and .frd of a
     # Windows ccx modal run read with the same modes, frequencies and node rows as on macOS
@@ -150,9 +152,13 @@ def _read_lines(path: Path, kind: str) -> list:
     if not path.is_file():
         raise ModalResultError(f"{path}: the {kind} file of the modal result does not exist")
     try:
-        return path.read_text(encoding="utf-8").splitlines()
+        return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise ModalResultError(f"{path}: the {kind} file cannot be read as text ({exc})") from None
+
+
+def _read_lines(path: Path, kind: str) -> list:
+    return _read_text(path, kind).splitlines()
 
 
 def _is_number(token: str) -> bool:
@@ -292,7 +298,10 @@ def read_dat_modes(dat_path) -> ModalTable:
     cannot be read, a gap or repeat of mode numbers, a mode missing from or added to a block, and
     for a file with no mode."""
     path = Path(dat_path)
-    blocks = _dat_blocks(path, _read_lines(path, ".dat"))
+    text = _read_text(path, ".dat")
+    if text and not text.endswith(("\n", "\r")):
+        raise ModalResultError(f"{path}: cut .dat: its last line has no line end")
+    blocks = _dat_blocks(path, text.splitlines())
 
     eigen = blocks.get(EIGEN)
     if eigen is None:

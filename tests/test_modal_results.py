@@ -224,6 +224,22 @@ class DatRefusals(_Edits):
         no_rows = self.write("m6_norows.dat", self.without(_lines(TET_DAT), 8, 9, 10))
         self.refused(lambda: M.read_dat_modes(no_rows), no_rows, "no mode")
 
+    def test_cut_inside_the_last_number_of_the_last_row(self):
+        # round 2, CRITIC_WORK C-1: the cut token still parses (0.8, 0.1000000), so only the missing
+        # line end shows the cut. The base fixtures (ending with a line end) read as E1 to E5 above.
+        for name, source, number, keep in (("tet_cut.dat", TET_DAT, 39, "0.8"),
+                                           ("hex_cut.dat", HEX_DAT, 30, "0.1000000")):
+            with self.subTest(name):
+                lines = _lines(source)[:number]
+                last = lines[-1]
+                lines[-1] = last[:last.rindex(last.split()[-1]) + len(keep)]
+                self.assertTrue(lines[-1].endswith(keep))
+                path = self.tmp / name
+                path.write_text("\n".join(lines), encoding="utf-8")
+                self.refused(lambda: M.read_dat_modes(path), path, "cut")
+                frd = TET_FRD if source == TET_DAT else HEX_FRD
+                self.refused(lambda: M.read_modal_result(path, frd), path, "cut")
+
 
 class FrdRefusals(_Edits):
     def test_m7_x2_block_of_mode_2_removed(self):
