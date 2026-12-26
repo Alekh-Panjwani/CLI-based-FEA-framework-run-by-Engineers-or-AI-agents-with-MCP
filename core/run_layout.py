@@ -31,6 +31,12 @@ _LAYOUT = {
     "render":            (("report",), "render_{stem}_{field}.png"),
     "render_whole":      (("report",), "render_{stem}.png"),
     "view_settings":     (("results", "raw"), "view_settings.json"),
+    # The pictures of the machine door `fea view-picture <project> <run> --field F --json`
+    # (GM.20.2.c1): one PNG per field, a second one per field and increment when an increment was
+    # named. They lie under results/, so a run start removes them with the results they show. The
+    # file name holds no run name: a rename of the run leaves nothing to rename here.
+    "picture":           (("results", "pictures"), "{field}.png"),
+    "picture_increment": (("results", "pictures"), "{field}_inc{increment}.png"),
     "record":            (("setup",), "run_meta.json"),
     "manifest":          (("setup",), "tag_manifest.json"),
     "tagging_geo":       (("setup",), "_tagging.geo"),
@@ -350,6 +356,16 @@ def render_file(run_folder, field: str, ref: str | None = None) -> Path:
 
 def render_whole_file(run_folder, ref: str | None = None) -> Path:
     return _file(run_folder, "render_whole", stem=stem_of(run_folder, ref))
+
+
+def picture_file(run_folder, field: str, increment: int | None = None) -> Path:
+    """The ONE place of a result picture made without a window (GM.20.2.c1): inside the run folder,
+    results/pictures/<field>.png, or results/pictures/<field>_inc<k>.png when the caller NAMED the
+    increment k. A second picture of the same field and increment replaces the first. Never the
+    report's render file (render_file): the report folder is not touched by a picture."""
+    if increment is None:
+        return _file(run_folder, "picture", field=field)
+    return _file(run_folder, "picture_increment", field=field, increment=int(increment))
 
 
 def link_from_report(run_folder, path) -> str:

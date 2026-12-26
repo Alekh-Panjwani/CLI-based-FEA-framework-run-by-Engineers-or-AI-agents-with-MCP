@@ -536,6 +536,42 @@
     ],
     "additionalProperties": false
    }
+  },
+  {
+   "name": "render_picture",
+   "description": "WRITES. Write ONE picture (a PNG file) of ONE result field of a solved run, without a window (command `fea view-picture <project> <run> --field F [--increment N] [--scale S] [--no-undeformed] --json`, the same code as at the terminal). The pipeline chooses the place: inside the run folder, results/pictures/<field>.png, or results/pictures/<field>_inc<N>.png when increment is given. No argument names a file or a folder: a call that gives one is refused and no process is started. One field per call, one picture per answer: call again for another field. Arguments: project, run (both exact names), field (ONE field key, such as \"U\" or \"S_Mises\"; letters, digits and underscore only, else the call is 'refused' and no process is started; which keys the result file holds is the command's answer), increment (optional, a positive whole number; left out = the last increment), scale (optional: \"default\", \"true\", \"auto\" or a positive number; left out = the view saved by the results window for that field, else the default rule), no_undeformed (optional, true or false: true hides the undeformed outline). NO picture without a window exists for the mesh, the tags or the geometry: this tool shows result fields only, and the pipeline shows those three in a Gmsh window only, which no tool opens. What it writes and REPLACES without a question: the picture of that field (and increment), and a VTU result file when none stands (a run solved without one); every file written beside the picture is named in data.also_written. A run start removes the pictures with the results they show. It changes no mesh, no result and no report file. It renders the results of the last solve and does not check that they belong to the mesh on disk: after mesh_run, solve again before a picture. While it works it holds the run's lock; the files of an ENDED background job of the run (what run_status reads) are removed before the picture is written, as render_report does. With status 'ok', data.picture_path (also paths.picture_path) is the PNG file, its real absolute path; data.field the field shown; data.peak the value of largest magnitude of that field, with its sign, and data.peak_unit its unit (mm for U, MPa for S_Mises); data.scale the factor the deformation is drawn with and data.scale_mode the rule that gave it; data.increment the increment shown; data.show_undeformed whether the undeformed outline is drawn; data.used_saved_view whether a view saved by the results window gave the scale and the outline switch; data.also_written the other files written ([] when none). Under status 'error', data.status says why: 'no_results' (the run holds no results), 'solve_failed' (the marker of a run not completed stands: no solve has completed since the last start of this run; nothing is rendered), 'unknown_field' (the field key is no field of the pipeline or the results of this run do not hold it; data.message names it and lists the fields that can be shown; no picture is written or replaced), 'locked' (another live process writes into this run and holds its lock, or the lock could not be checked; nothing was changed; data.message names the holder: wait until it has ended and call again), 'unknown_project', 'unknown_run', 'error' (everything else the command words itself: an increment the run does not hold; a result file under another job name; an old run layout), all exit code 1, and 'usage_error' (2). The word 'no_picture_route' (exit code 1) belongs to the terminal form with --geometry, --tags or --mesh; this tool never passes those words. data.also_written is a list under every data.status. The call WAITS until the command ends; time limit 900 s, PROVISIONAL (not measured). A call that the limit ends answers status 'error' with exit_code null and the `next` text of an interrupted writer, and can leave a picture half written. The off-screen render is untested on Windows. A run is named by its exact name; the form \"<run>/<study child>\" passes the name check when that study child exists under the run. The answer is one object with the keys ok, exit_code, status, summary, data, paths, stdout_tail, next. status is 'ok' (the command delivered: data holds its JSON body), 'error' or 'refused'; this tool never answers 'resource_stop' or 'untrusted'. 'error': the command did not deliver. exit_code is the return code of its process when one was read (read data.status, summary and stdout_tail for the reason); it is null when the process could not be started, ran into its time limit or the wait for it failed. An answer that holds a value that is not finite (NaN, Infinity) is not passed on: 'error' with data {} and the process's exit_code. 'refused': no process was started. With data {} the request is at fault and summary names what to correct; when data.reason is set the server's own set-up is at fault and the client has nothing to correct. An argument name that is not listed is refused, never ignored, and each value must have its own JSON type: a text such as \"true\" or \"[0,0,0]\" is refused, never converted.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string"
+     },
+     "run": {
+      "type": "string"
+     },
+     "field": {
+      "type": "string"
+     },
+     "increment": {
+      "type": "integer"
+     },
+     "scale": {
+      "type": [
+       "string",
+       "number"
+      ]
+     },
+     "no_undeformed": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "project",
+     "run",
+     "field"
+    ],
+    "additionalProperties": false
+   }
   }
  ]
 }

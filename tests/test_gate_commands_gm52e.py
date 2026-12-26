@@ -46,7 +46,8 @@ W = "frobnicate"    # the invented command word of the F and G rows
 HELP_SPELLINGS = ("-h", "--help", "help")
 ABOVE_THE_TUPLE = ("new", "list", "status", "materials", "start-run", "run-status", "stop-run",   # these three: GM.4.2.b
                    "mcp",                                                                       # GM.6.2.b
-                   "start-study")                                                               # GM.20.2.b2
+                   "start-study",                                                               # GM.20.2.b2
+                   "view-picture")                                                              # GM.20.2.c1
 TUPLE_WORDS = ("run", "view", "tag", "untag", "setup", "converge", "check", "mesh", "reaction",
                "presolve-check", "summary", "open-report", "copy-run", "edit-run", "delete-run",
                "delete-study", "delete-project", "rename-run", "rename-project")
@@ -67,7 +68,8 @@ NEVER_ROUTES = (("tag", "click"), ("view", "window"), ("new", "picker"), ("setup
 TOOL_WORDS = ("list", "summary", "tag", "reaction", "presolve-check", "status", "materials", "new", "setup",
               "mesh", "view", "start-run", "run-status", "stop-run", "copy-run", "rename-run", "rename-project",
               "edit-run", "untag",
-              "start-study")                                # GM.20.2.b3: the tool start_convergence_study
+              "start-study",                                # GM.20.2.b3: the tool start_convergence_study
+              "view-picture")                               # GM.20.2.c1: the tool render_picture
 SECTION_ITEMS = ("run", "converge", "check", "open-report",
                  "delete-run", "delete-study", "delete-project",
                  "help", "python -m mcp_server", "(no word)",
@@ -219,7 +221,7 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_e1(self):
         """On the tree the reader gives exactly the 26 texts of Table W."""
-        self.assertEqual(len(set(TABLE_W)), 31)     # 29 before GM.6.2.b (`mcp`); 30 before GM.20.2.b2 (`start-study`)
+        self.assertEqual(len(set(TABLE_W)), 32)     # 31 before GM.20.2.c1 (`view-picture`); 29 before GM.6.2.b (`mcp`); 30 before GM.20.2.b2 (`start-study`)
         words = self.words(ROOT)
         self.assertEqual(words, sorted(TABLE_W))
         records = surface.command_compares(ROOT)
@@ -237,7 +239,7 @@ class OnTheTree(_Rows):
         from tests import test_operator_manual_g312a as manual_guard
         items = {SPELLINGS.get(word, word) for word in self.words(ROOT)}
         self.assertEqual(items, manual_guard.dispatched_words())
-        self.assertEqual(len(items), 29)     # 27 before GM.6.2.b (`mcp`); 28 before GM.20.2.b2 (`start-study`)
+        self.assertEqual(len(items), 30)     # 29 before GM.20.2.c1 (`view-picture`); 27 before GM.6.2.b (`mcp`); 28 before GM.20.2.b2 (`start-study`)
 
     def test_e3(self):
         """The gate on the tree is green: no problem; the section stands at the top level and holds
@@ -254,7 +256,7 @@ class OnTheTree(_Rows):
         self.assertEqual({word: sorted(routes) for word, routes in section["excluded_routes"].items()}, SECTION_ROUTES)
         items = {SPELLINGS.get(word, word) for word in words}
         commands = document["runner"]["commands"]
-        self.assertEqual(len(set(TOOL_WORDS)), 20)     # 19 before GM.20.2.b3 (`start-study`)
+        self.assertEqual(len(set(TOOL_WORDS)), 21)     # 20 before GM.20.2.c1 (`view-picture`); 19 before GM.20.2.b3 (`start-study`)
         self.assertEqual(sorted(name for name, entry in commands.items() if type(entry["tool"]) is str and name in items),
                          sorted(TOOL_WORDS))
         self.assertEqual(sorted(TOOL_WORDS + tuple(item for item in SECTION_ITEMS if item not in EXEMPT)), sorted(items))
@@ -276,9 +278,9 @@ class OnTheTree(_Rows):
         table = coverage.load(built)
         self.assertEqual(table, coverage.load(bare))
         self.assertEqual(table, coverage.load())
-        self.assertEqual(len(table), 22)     # 21 before GM.20.2.b3 (`start-study`)
+        self.assertEqual(len(table), 23)     # 22 before GM.20.2.c1 (`view-picture`); 21 before GM.20.2.b3 (`start-study`)
         tools = [entry["tool"] for entry in table.values()]
-        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (21, 1))
+        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (22, 1))
 
     def test_n5(self):
         """SECTIONS is the tuple of the five names; the note of coverage.json names each of them and
@@ -313,7 +315,7 @@ class PlaceAndForm(_Rows):
             f"problems = surface.check_commands(words, document, {EXEMPT!r}, {NEVER_WORDS!r}, {NEVER_ROUTES!r},\n"
             f"                                  {SPELLINGS!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = (len(words) != 31 or problems or 'cli.py' not in files\n"
+            "wrong = (len(words) != 32 or problems or 'cli.py' not in files\n"
             "         or 'mcp_server/surface.py' not in files)\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )

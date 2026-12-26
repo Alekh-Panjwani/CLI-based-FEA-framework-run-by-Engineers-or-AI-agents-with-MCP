@@ -63,6 +63,7 @@ SETUP_CONFIG = "tagging/setup_config.py"
 SETUP_RUN = "tagging/setup_run.py"
 VIEW = "view.py"
 CONVERGENCE = "tools/convergence.py"       # GM.20.2.b: `fea converge --json`
+PICTURE = "core/picture_json.py"           # GM.20.2.c1: the word --picture of the picture door
 P, H, T = "parsed", "handed_on", "text"
 
 # Table W: the 66 pairs (file, function, word) in 7 files, each with its class and, for the class
@@ -127,7 +128,8 @@ TABLE_W = {
     (CLI, "main", "--json"): (P, ("list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup",
                                  "view", "copy-run", "rename-run", "rename-project",      # these three: GM.20.2.a
                                  "edit-run", "untag",                                    # GM.20.2.b1
-                                 "converge")),                                           # GM.20.2.b
+                                 "converge",                                             # GM.20.2.b
+                                 "view-picture")),                                       # GM.20.2.c1
     (CLI, "main", "--project-error"): (H, None),
     (CLI, "main", "--run"): (P, ("untag",)),
     (CLI, "main", "--list"): (P, ("tag",)),
@@ -143,6 +145,7 @@ TABLE_W = {
     (RUN, MODULE_LEVEL, "--json"): (P, ("run",)),
     (RUN, "_handled", "--verbose"): (P, ("run",)),
     (HELPER, MODULE_LEVEL, "--json"): (P, ("tag", "mesh", "tagging.resolve")),
+    (PICTURE, MODULE_LEVEL, "--picture"): (P, ("view-picture",)),                       # GM.20.2.c1
     (PICK, "build_entries", "--tag"): (T, None),
     (PICK, "build_entries", "--tag-edge"): (T, None),
     (CHECK, "_main_json", "--json"): (P, ("check",)),
@@ -151,9 +154,10 @@ TABLE_W = {
     (PLASTIC, "mesh_runs", "--size"): (H, None),
 }
 PAIRS_W = set(TABLE_W)
-PAIRS_OF_FILE = {CLI: 61, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1, CONVERGENCE: 1}
+PAIRS_OF_FILE = {CLI: 61, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1, CONVERGENCE: 1,
+                 PICTURE: 1}
 CLASSES_OF_FILE = {(CLI, P): 34, (CLI, H): 26, (CONVERGENCE, P): 1, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,
-                   (PICK, T): 2, (CHECK, P): 2, (PLASTIC, H): 1}
+                   (PICK, T): 2, (CHECK, P): 2, (PLASTIC, H): 1, (PICTURE, P): 1}
 
 # Table H: the pairs (command or door, word) parsed by hand: 36 under 18 command words and 1 door.
 # H1 is its named part, the 23 of the done_test (words that no parser holds).
@@ -186,14 +190,17 @@ TABLE_H = {
     ("mcp", "--print-config"),                                                         # GM.6.2.b
     ("converge", "--json"),                                                            # GM.20.2.b
     ("start-study", "--json"), ("start-study", "--sizes"), ("start-study", "--force"), # GM.20.2.b2
+    ("view-picture", "--picture"), ("view-picture", "--json"),                         # GM.20.2.c1
 }
 
 # The ten ids of runner.commands and their 15 pairs of Table H: 12 in an argv template, 3 with a reason.
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
            "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run",
            "copy-run", "rename-run", "rename-project", "edit-run", "untag",
-           "start-study")                                                         # GM.20.2.b3
+           "start-study",                                                         # GM.20.2.b3
+           "view-picture")                                                        # GM.20.2.c1
 IN_TEMPLATE = {
+    ("view-picture", "--picture"), ("view-picture", "--json"),                         # GM.20.2.c1
     ("start-study", "--json"), ("start-study", "--sizes"), ("start-study", "--force"),   # GM.20.2.b3
     ("edit-run", "--json"), ("untag", "--json"), ("untag", "--run"),                   # GM.20.2.b1
     ("edit-run", "--force"), ("edit-run", "--axis"), ("edit-run", "--material"), ("edit-run", "--nlgeom"),
@@ -220,7 +227,7 @@ TABLE_J = {CLI: ["own"], HELPER: ["own"], RUN: ["own"], CHECK: ["own"], CONVERGE
            VIEW: ["helper"]}
 FOUR_FILES = (MESH_CLI, PICK, RESOLVE, CHECK)
 TAKERS = {MESH_CLI: ("mesh",), PICK: ("tag",), RESOLVE: ("tagging.resolve",), CHECK: ("check",),
-          RUN: ("run",), CLI: None, HELPER: None, SETUP_RUN: ("setup",), VIEW: ("view",),
+          RUN: ("run",), CLI: None, HELPER: None, SETUP_RUN: ("setup",), VIEW: ("view", "view-picture"),
           CONVERGENCE: ("converge",)}
 
 TOP_LEVEL_KEYS = ("schema", "note", "runner", "manifest_commands", "manifest_parser_options",
@@ -442,24 +449,24 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_literals(self):
         """The hand-written tables agree with their own counts (no reader, no manifest)."""
-        self.assertEqual(len(TABLE_W), 74)     # 66 before GM.4.2.b (cli.job_command); 69 before GM.6.2.b (cli.mcp_command); 70 before GM.20.2.b (`--json` of converge); 72 before GM.20.2.b2 (`--sizes`, `--force` of start-study)
+        self.assertEqual(len(TABLE_W), 75)     # 74 before GM.20.2.c1 (`--picture` of core/picture_json.py); 66 before GM.4.2.b (cli.job_command); 69 before GM.6.2.b (cli.mcp_command); 70 before GM.20.2.b (`--json` of converge); 72 before GM.20.2.b2 (`--sizes`, `--force` of start-study)
         self.assertEqual({file: sum(1 for pair in TABLE_W if pair[0] == file) for file in PAIRS_OF_FILE}, PAIRS_OF_FILE)
-        self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 34)
-        self.assertEqual(len({word for _, _, word in TABLE_W}), 40)     # 39 before GM.20.2.b2 (`--sizes`)
+        self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 35)     # 34 before GM.20.2.c1
+        self.assertEqual(len({word for _, _, word in TABLE_W}), 41)     # 40 before GM.20.2.c1 (`--picture`); 39 before GM.20.2.b2 (`--sizes`)
         self.assertEqual(sum(1 for _, _, word in TABLE_W if word == "--json"), 17)
         counts = {}
         for (file, _, _), (key, names) in TABLE_W.items():
             counts[(file, key)] = counts.get((file, key), 0) + 1
             self.assertEqual(names is None, key != P)
         self.assertEqual(counts, CLASSES_OF_FILE)
-        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [40, 30, 4])
+        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [41, 30, 4])
         given = {(name, word) for (_, _, word), (key, names) in TABLE_W.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual((len(TABLE_H), len(H1)), (55, 23))
+        self.assertEqual((len(TABLE_H), len(H1)), (57, 23))
         self.assertLess(H1, TABLE_H)
-        self.assertEqual(len({name for name, _ in TABLE_H}), 29)
+        self.assertEqual(len({name for name, _ in TABLE_H}), 30)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
-        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (37, 10))     # 34 before GM.20.2.b3 (the three pairs of start-study)
+        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (39, 10))     # 37 before GM.20.2.c1 (the two pairs of view-picture); 34 before GM.20.2.b3 (the three pairs of start-study)
         self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (10, 4))
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))
@@ -469,10 +476,10 @@ class OnTheTree(_Rows):
         pairs = self.pairs(ROOT)
         self.assertEqual(sorted(pairs - PAIRS_W), [], "pairs the reader lists and Table W does not hold")
         self.assertEqual(sorted(PAIRS_W - pairs), [], "pairs of Table W the reader does not list")
-        self.assertEqual(len(pairs), 74)
+        self.assertEqual(len(pairs), 75)
         self.assertEqual({file: sum(1 for pair in pairs if pair[0] == file) for file in {pair[0] for pair in pairs}},
                          PAIRS_OF_FILE)
-        self.assertEqual(len(self.files()), 111)     # 110 before GM.20.2.b (core/study_json.py);     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py); 109 before GM.6.2.a (mcp_server/manual.py)
+        self.assertEqual(len(self.files()), 112)     # 111 before GM.20.2.c1 (core/picture_json.py); 110 before GM.20.2.b (core/study_json.py);     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py); 109 before GM.6.2.a (mcp_server/manual.py)
 
     def test_e2(self):
         """Table J by literal: 7 files, 4 by a literal of their own, 3 through the helper; the four
@@ -502,10 +509,10 @@ class OnTheTree(_Rows):
                     held[(file, function, word)] = (key, tuple(sorted(value)) if key == P else None)
         expected = {pair: (key, None if names is None else tuple(sorted(names))) for pair, (key, names) in TABLE_W.items()}
         self.assertEqual(held, expected)
-        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [40, 30, 4])
+        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [41, 30, 4])
         given = {(name, word) for (_, _, word), (key, names) in held.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual(len(given), 55)
+        self.assertEqual(len(given), 57)
         self.assertLess(H1, given)
         commands = document["runner"]["commands"]
         self.assertEqual(sorted(commands), sorted(TEN_IDS))
@@ -545,7 +552,7 @@ class OnTheTree(_Rows):
                               cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
         answer = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual((answer["pairs"], answer["distinct"]), (74, 74))
+        self.assertEqual((answer["pairs"], answer["distinct"]), (75, 75))
         self.assertEqual(answer["takers"], sorted(TABLE_J))
         self.assertEqual(answer["problems"], [])
         self.assertIn("mcp_server", answer["loaded"])

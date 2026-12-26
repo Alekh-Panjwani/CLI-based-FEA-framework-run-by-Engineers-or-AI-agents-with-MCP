@@ -63,7 +63,8 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import mesh_json, prompts, run_json, run_layout, run_lock, study_json, tagging_json, view_json, workspace
+from core import (mesh_json, picture_json, prompts, run_json, run_layout, run_lock, study_json, tagging_json,
+                  view_json, workspace)
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
 from tagging import run_record
@@ -486,7 +487,13 @@ def view_json_command(words: list[str]) -> int:
     No project word, an unknown project or several matches: status unknown_project, exit 1 (as
     the mesh sibling). Otherwise view.py is started with --json: it builds the body itself, and
     it refuses every route but --report as usage_error (exit 2) before any window. The child
-    gets this process's stdout; a child that a signal ends writes no body."""
+    gets this process's stdout; a child that a signal ends writes no body.
+
+    THE PICTURE DOOR (GM.20.2.c1): with the exact word --picture among the words the command is
+    `fea view-picture <project> <run> --field F --json` (main adds the word) and every body, the
+    refusal made here included, is the body of core/picture_json.build_body (other keys and the
+    command word "view-picture"). view.py decides everything else of that door before any window."""
+    picture = picture_json.OPTION in words
     typed = words[0] if words and not words[0].startswith("-") else ""
     reason = None if typed else "no project was given. Try:  fea list"
     project = None
@@ -496,6 +503,10 @@ def view_json_command(words: list[str]) -> int:
         except SystemExit as exc:
             reason = str(exc.code)
     if reason is not None:
+        if picture:
+            body = picture_json.build_body(picture_json.UNKNOWN_PROJECT, reason)
+            _write_stdout(picture_json.dumps(body).encode("ascii"))
+            return body["exit_code"]
         body = view_json.build_body(view_json.UNKNOWN_PROJECT, reason)
         _write_stdout(view_json.dumps(body).encode("ascii"))
         return body["exit_code"]
@@ -5517,6 +5528,15 @@ fea - FEA pipeline
                                object on stdout (status ok 0; no_results, solve_failed,
                                unknown_project, unknown_run, error 1; usage_error 2);
                                no web browser is opened; --json stands only with --report
+  fea view-picture <project> <run> --field F --json [--increment N] [--scale S] [--no-undeformed]
+                               write ONE picture of ONE result field of a solved run
+                               without a window, inside the run folder at
+                               results/pictures/F.png (F_incN.png with --increment N),
+                               and print ONE JSON object on stdout (status ok 0;
+                               no_results, solve_failed, unknown_field, no_picture_route,
+                               locked, unknown_project, unknown_run, error 1;
+                               usage_error 2). It takes no file word; for a person:
+                               fea view <project> <run> --results --field F --screenshot FILE
   fea tag <project> --run R    click faces and edges in Gmsh to tag run R (a terminal)
   fea tag <project> --list     list the faces and edges (the coordinate table route);
                                record with: fea tag <project> --run R --tag NAME=<n>
@@ -5856,6 +5876,16 @@ def main(argv: list[str]) -> int:
         # above the lines that print "Which project?": with --json ONE JSON object on every path.
         return job_command(command, rest)
 
+    if command == "view-picture":
+        # `fea view-picture <project> <run> --field F --json` (GM.20.2.c1): ONE picture of ONE field
+        # without a window. It has the machine form only; view.py decides everything else.
+        if "--json" not in rest:
+            print("Usage:  fea view-picture <project> <run> --field F --json  (the machine form only). "
+                  "For a person:  fea view <project> <run> --results --field F --screenshot FILE",
+                  file=sys.stderr)
+            return 2
+        return view_json_command([a for a in rest if a != "--json"] + [picture_json.OPTION])
+
     if command == "mcp":
         # `fea mcp [--print-config]` (GM.6.2.b): the MCP server on standard input and output.
         # Answered here, above every line that prints: nothing may reach standard output
@@ -5975,6 +6005,14 @@ def main(argv: list[str]) -> int:
     if command == "view" and "--json" in rest:
         # `fea view <project> <run> --report ... --json` (GM.3.2.b): ONE JSON object on every path,
         # so the refusal cli.py makes itself (the project) is JSON too; no banner, no browser.
+        if picture_json.OPTION in rest:
+            # One door per picture (GM.20.2.c1): the picture without a window is `fea view-picture`.
+            body = picture_json.build_body(
+                picture_json.USAGE_ERROR,
+                "fea view does not take --picture: use  fea view-picture <project> <run> --field F "
+                "--json  (ONE picture of one field, without a window). Nothing was written.")
+            _write_stdout(picture_json.dumps(body).encode("ascii"))
+            return body["exit_code"]
         return view_json_command([a for a in rest if a != "--json"])
 
     if command == "converge" and "--json" in rest:

@@ -51,7 +51,7 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
                                              run layout, a result file under another job name, no
                                              run word, a fault nobody foresaw (1)
                           "usage_error"      the command line was not accepted, or --json stands
-                                             without --report (2)
+                                             with neither --report nor --picture (2)
                           "locked"           another process is writing into this run and holds
                                              its lock, or the lock file could not be checked
                                              (core/run_lock.py); nothing was rendered, converted

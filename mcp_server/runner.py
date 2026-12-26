@@ -51,6 +51,9 @@ TAG_NAME = re.compile(r"[A-Za-z0-9_]+")
 # The field keys of a report, joined by commas (or the one word "all"): letters, digits and
 # underscore only. Which keys a result file holds is the command's answer, not this door's.
 FIELD_LIST = re.compile(r"[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*")
+# ONE field key (the field of a picture, GM.20.2.c1): the form of one member of FIELD_LIST. Which
+# keys exist, and which of them a result file holds, is the command's answer, not this door's.
+FIELD_KEY = re.compile(r"[A-Za-z0-9_]+")
 # The id of a background job as `fea start-run` gives it (core.run_job.JOB_ID, restated: no pipeline
 # module is imported at import time).
 JOB_ID = re.compile(r"job-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
@@ -178,6 +181,11 @@ def _plain_text(name: str, spec: dict, value):
         if type(value) is not str or FIELD_LIST.fullmatch(value) is None:
             _refuse(f"parameter '{name}' must be ONE text of field keys joined by commas, or 'all' "
                     f"(letters, digits, underscore and comma only; no blank)")
+        return value
+    if kind == "field_key":
+        if type(value) is not str or FIELD_KEY.fullmatch(value) is None:
+            _refuse(f"parameter '{name}' must be ONE field key, such as \"U\" or \"S_Mises\" (letters, "
+                    f"digits and underscore only: no comma, no blank, no path)")
         return value
     if kind == "job_id":
         if type(value) is not str or JOB_ID.fullmatch(value) is None:
@@ -443,8 +451,8 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
 
     command        a command id of coverage.json ("list", "summary", "run", "mesh", "tag", "reaction",
                    "presolve-check", "tagging.resolve", "status", "materials", "new", "setup",
-                   "view", "start-run", "run-status", "stop-run", "start-study"); any other word is
-                   refused
+                   "view", "start-run", "run-status", "stop-run", "start-study", "view-picture"); any
+                   other word is refused
     params         {name: value} of that command's typed parameters; an unknown or extra name, a
                    missing required one, a wrong type or a criteria nested deeper than the limit of
                    core.tagging_json is refused before any process

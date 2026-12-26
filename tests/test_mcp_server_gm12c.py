@@ -173,7 +173,8 @@ class T1ClientRoundTrip(unittest.TestCase):
                                  "setup_run", "mesh_run",
                                  "render_report", "start_run", "run_status", "stop_run",
                                  "copy_run", "rename_run", "rename_project",
-                                 "edit_run", "untag", "start_convergence_study"])  # server_info and the twenty-one tools of the pipeline
+                                 "edit_run", "untag", "start_convergence_study",
+                                 "render_picture"])  # server_info and the twenty-two tools of the pipeline
         self.assertFalse(res.isError)
         info = json.loads(res.content[0].text)
         self.assertEqual(info["status"], "ok")
@@ -216,7 +217,7 @@ class T2StdoutHygiene(unittest.TestCase):
                                                 "setup_run", "mesh_run", "render_report",
                                                 "start_run", "run_status", "stop_run",
                                                 "copy_run", "rename_run", "rename_project", "edit_run", "untag",
-                                                "start_convergence_study"]))
+                                                "start_convergence_study", "render_picture"]))
         self.assertFalse(self.call["result"].get("isError"), self.call)
         self.assertEqual(json.loads(self.call["result"]["content"][0]["text"])["child_rc"], 0)
 
@@ -305,7 +306,7 @@ class P8ShippedMain(unittest.TestCase):
                           "run_summary", "reaction", "project_status", "list_materials", "new_project",
                           "setup_run", "mesh_run", "render_report", "start_run", "run_status", "stop_run",
                           "copy_run", "rename_run", "rename_project", "edit_run", "untag",
-                                                "start_convergence_study"])
+                                                "start_convergence_study", "render_picture"])
         self.assertEqual(self.rc, 0)
 
 

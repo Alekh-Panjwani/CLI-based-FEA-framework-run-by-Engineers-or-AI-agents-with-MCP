@@ -680,7 +680,8 @@ class Surface(_ToolRows):
     def test_u4(self):
         expected = [*TOOLS_BEFORE, TOOL, "new_project", "setup_run", "mesh_run", "render_report",
                     "start_run", "run_status", "stop_run",
-                    "copy_run", "rename_run", "rename_project", "edit_run", "untag", "start_convergence_study"]
+                    "copy_run", "rename_run", "rename_project", "edit_run", "untag", "start_convergence_study",
+                    "render_picture"]     # GM.20.2.c1
         listed = asyncio.run(build_server().list_tools())
         self.assertEqual([tool.name for tool in listed], expected)
         self.assertEqual(self.own_schema(listed), NO_INPUT_SCHEMA)

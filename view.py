@@ -66,7 +66,21 @@ MACHINE-READABLE REPORT (GM.3.2.b)
         Started as a process with the exact word --json among the arguments: stdout holds ONE
         JSON object and nothing else (schema: the docstring of core/view_json.build_body), every
         other text goes to stderr, and NO web browser is opened whatever else is set. The exit
-        codes are those of the form without --json (0, 1, 2). --json stands only with --report.
+        codes are those of the form without --json (0, 1, 2). --json stands only with --report
+        or with the picture form (below).
+
+MACHINE-READABLE PICTURE (GM.20.2.c1)
+-------------------------------------
+    python view.py projects/beam_cantilever run_01 --field U --picture --json
+                                                   [--increment N] [--scale S] [--no-undeformed]
+        At the terminal:  fea view-picture <project> <run> --field U --json  (cli.py adds
+        --picture; --results is accepted and never needed).
+        ONE picture of ONE field, rendered off-screen (no window), written inside the run folder
+        at the place the pipeline chooses (core/run_layout.picture_file: results/pictures/U.png,
+        or results/pictures/U_inc3.png when --increment 3 was given). --picture takes no file
+        word, implies --results and stands only with the exact word --json: stdout holds ONE JSON
+        object and nothing else (schema: the docstring of core/picture_json.build_body). For a
+        person the route is --results --screenshot FILE, which is unchanged.
 """
 
 import argparse
@@ -78,7 +92,7 @@ PROJECT_ROOT = Path(__file__).parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import json_stdout, run_layout, run_lock, view_json  # noqa: E402
+from core import json_stdout, picture_json, run_layout, run_lock, view_json  # noqa: E402
 from core.logging_setup import PipelineError, setup_logging  # noqa: E402
 
 
@@ -101,8 +115,28 @@ class SolveFailed(PipelineError):
 
 
 class UsageFault(Exception):
-    """--json only: the command line was not accepted (the parser's own message, or --json
-    without --report). Never raised without --json: the parser then ends the process itself."""
+    """--json only: the command line was not accepted (the parser's own message, --json with
+    neither --report nor --picture, or --picture with a word it does not stand with). Never raised
+    without --json: the parser then ends the process itself."""
+
+
+class UnknownField(PipelineError):
+    """The picture door only: the field word is no field key, or the results do not hold it."""
+
+
+class NoPictureRoute(PipelineError):
+    """The picture door only: --picture stood with --geometry, --tags or --mesh, for which no
+    picture without a window exists."""
+
+
+# The value of outcome["door"] that json_picture_body sets: _main then works as the picture door.
+PICTURE_DOOR = "picture"
+# The routes --picture is refused with, named by the parser's own destinations (the option word is
+# made from the destination by _word_of, so each word is written once, at its add_argument call).
+_PICTURE_USAGE_DESTS = ("screenshot", "report", "paraview", "export_vtu", "report_only")
+_PICTURE_NO_ROUTE_DESTS = (("geometry", "the geometry"), ("tags", "the tags"), ("mesh", "the mesh"))
+_PICTURE_PERSON_ROUTE = ("For a person the route is --results --field F --screenshot FILE, which "
+                         "writes the picture to the file named.")
 
 
 def _raise_usage_fault(message):
@@ -203,10 +237,12 @@ def main(argv: list[str] | None = None, outcome: dict | None = None) -> int:
 
 
 def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
-    """outcome: None for every caller but json_body. A dict = the --json form: the parser's fault
-    is raised as UsageFault instead of ending the process, only --report is accepted, no browser
-    is opened, and the dict is filled with what was established (project, run, and after the
-    report was written: report_path, report_data_path, images, fields, increment)."""
+    """outcome: None for every caller but json_body and json_picture_body. A dict = the --json
+    form: the parser's fault is raised as UsageFault instead of ending the process, only --report
+    (json_body) or --picture (json_picture_body, outcome["door"] == PICTURE_DOOR) is
+    accepted, no browser and no window is opened, and the dict is filled with what was established
+    (project, run, and after the report was written: report_path, report_data_path, images, fields,
+    increment; for the picture door the keys of core/picture_json.build_body)."""
     parser = argparse.ArgumentParser(
         description="Visualise geometry, mesh and results.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -217,6 +253,8 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
                         help="Run name. Required for mesh and result views.")
 
     what = parser.add_mutually_exclusive_group(required=True)
+    # --picture implies --results (GM.20.2.c1): with it no route word is required.
+    what.required = picture_json.OPTION not in (sys.argv[1:] if argv is None else argv)
     what.add_argument("--geometry", action="store_true",
                       help="Show the solid with face tag numbers labelled.")
     what.add_argument("--tags", action="store_true",
@@ -256,6 +294,11 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
                              "opens it).")
     parser.add_argument("--screenshot", type=Path, default=None,
                         help="With --results: render off-screen to this image.")
+    parser.add_argument("--picture", action="store_true",
+                        help="With --results and --json: render ONE picture of --field "
+                             "off-screen into the run folder, at the place the pipeline "
+                             "chooses, and answer with ONE JSON object. Takes no file "
+                             "word. For a person: --screenshot FILE.")
     parser.add_argument("--report-only", action="store_true",
                         help="With --results: write the HTML/JSON report (and "
                              "its isometric render) without opening the "
@@ -271,8 +314,16 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
     if outcome is not None:
         parser.error = _raise_usage_fault
     args = parser.parse_args(argv)
-    if outcome is not None and not args.report:
-        raise UsageFault("--json stands only with --report: it answers for the written report. "
+    if args.picture and not any((args.geometry, args.tags, args.mesh, args.report, args.paraview,
+                                 args.export_vtu)):
+        args.results = True
+    picture_door = outcome is not None and outcome.get("door") == PICTURE_DOOR
+    if args.picture or picture_door:
+        # Decided here, before any project is read and before any window code (GM.20.2.c1, E7 (b)).
+        _check_picture_words(parser, args, picture_door, outcome)
+    elif outcome is not None and not args.report:
+        raise UsageFault("--json stands only with --report (it answers for the written report) or "
+                         "as  fea view-picture  (it answers for the picture written). "
                          "No window was opened and nothing was written.")
     setup_logging()
 
@@ -332,8 +383,12 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
     # The report door WRITES into the run (the .vtu conversion below, the pictures, the page):
     # one writer per run (GM.4.2.a). Taken before the marker is read, so a run that is solving in
     # another process answers "locked" (wait), not "solve_failed".
+    # The picture door writes too (a conversion where no .vtu stands, the picture): the same lock,
+    # at the same place, before anything is converted (GM.20.2.c1, E7 (c)).
     if args.report or args.report_only:
         held.enter_context(run_lock.held(run_dir, run_lock.WHAT_REPORT))
+    elif args.picture:
+        held.enter_context(run_lock.held(run_dir, run_lock.WHAT_PICTURE))
 
     # The marker of a run not completed is read FIRST (G-H.14.2.b1): its own text, then the one
     # fixed line. Nothing is shown, converted or written while it stands.
@@ -344,10 +399,13 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
 
     jobname = run_layout.jobname(project_dir, args.run_name) if args.run_name else None
 
-    try:
-        vtu_path = vtu_export.find_vtu(results_dir, jobname=jobname)
-    except PipelineError:
-        vtu_path = vtu_export.frd_to_vtu(find_frd(results_dir, jobname=jobname))
+    if args.picture:
+        vtu_path = _picture_vtu(results_dir, jobname, args.field, outcome)
+    else:
+        try:
+            vtu_path = vtu_export.find_vtu(results_dir, jobname=jobname)
+        except PipelineError:
+            vtu_path = vtu_export.frd_to_vtu(find_frd(results_dir, jobname=jobname))
 
     if args.export_vtu:
         print(f"\n{vtu_path}\n")
@@ -386,6 +444,11 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
     if increment != increments.resolve_increment(results_dir, jobname, "last"):
         vtu_path = vtu_export.find_vtu_for_increment(results_dir, jobname, increment)
     caption = increments.increment_caption(results_dir, jobname, increment)
+
+    # -------------------------------------------------------------- picture
+    if args.picture:
+        return _write_picture(args, outcome, run_dir, results_dir, jobname, vtu_path, increment,
+                              caption, nlgeom)
 
     # ------------------------------------------------------- report-only (legacy alias)
     if args.report_only:
@@ -492,6 +555,134 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
     return 0
 
 
+def _word_of(dest: str) -> str:
+    """The option word of an argparse destination of this parser (export_vtu: the word with a hyphen)."""
+    return "--" + dest.replace("_", "-")
+
+
+def _check_picture_words(parser, args, picture_door: bool, outcome: dict | None) -> None:
+    """The command line of --picture, judged before anything else (GM.20.2.c1, E1 and E7 (b)).
+    Without the exact words --picture and --json it is a usage error (the parser's own, exit 2,
+    when no --json stands). With --screenshot, --report, --paraview, --export-vtu or
+    --report-only: UsageFault. With --geometry, --tags or --mesh: NoPictureRoute, which names the
+    word. No window code is reached from here on any of these."""
+    if outcome is None:
+        parser.error("--picture is the internal word of  fea view-picture <project> <run> --field F "
+                     "--json  and stands only with the exact word --json: it is the machine form "
+                     "(ONE JSON object on stdout, the picture at the place the pipeline chooses). "
+                     + _PICTURE_PERSON_ROUTE)
+    if not picture_door or not args.picture:
+        raise UsageFault("the picture door is  fea view-picture <project> <run> --field F --json: "
+                         "no shortened form of --picture and no value of another option selects "
+                         "it. Nothing was written.")
+    outcome["field"] = args.field
+    for dest in _PICTURE_USAGE_DESTS:
+        word = _word_of(dest)
+        if getattr(args, dest):
+            raise UsageFault(f"--picture does not stand with {word}: it takes no file word and "
+                             f"stands only with --results. " + _PICTURE_PERSON_ROUTE
+                             + " Nothing was written.")
+    for dest, thing in _PICTURE_NO_ROUTE_DESTS:
+        word = _word_of(dest)
+        if getattr(args, dest):
+            raise NoPictureRoute(
+                f"No picture without a window exists for {thing} ({word}): --picture stands only "
+                f"with --results, for one field of a run's results. {word} can only open a Gmsh "
+                f"window, which this door never does. Nothing was opened and nothing was written.")
+
+
+def _picture_vtu(results_dir: Path, jobname: str | None, field: str, outcome: dict) -> Path:
+    """The .vtu the picture door reads (GM.20.2.c1, E7 (c)); the run's lock is held by the caller.
+    Where one stands, it is returned and nothing is written. Where none stands, the result file is
+    found first (NoResults when there is none); a field word that is no key of viewing/fields.py
+    is then refused BEFORE any conversion; else the door converts as the report door does, and
+    every .vtu file the conversion added is named in outcome["also_written"], also when the
+    conversion or a later step fails."""
+    from viewing import fields as field_catalogue
+    from viewing import vtu_export
+
+    try:
+        return vtu_export.find_vtu(results_dir, jobname=jobname)
+    except PipelineError:
+        pass
+    frd_path = find_frd(results_dir, jobname=jobname)
+    catalogue = [spec.key for spec in field_catalogue.FIELD_CATALOGUE]
+    if field not in catalogue:
+        raise UnknownField(
+            f"Unknown field '{field}': it is no field key of the pipeline (viewing/fields.py). The "
+            f"field keys of the pipeline: {', '.join(catalogue)}. Which of them the results of this "
+            f"run hold was not read: no .vtu file stands for this run, and none is converted for a "
+            f"word that is no field key. Nothing was converted and nothing was written.")
+    before = set(run_layout.vtu_files(results_dir))
+    try:
+        return vtu_export.frd_to_vtu(frd_path)
+    finally:
+        outcome["also_written"] = sorted(
+            str(path) for path in set(run_layout.vtu_files(results_dir)) - before)
+
+
+def _write_picture(args, outcome: dict, run_dir: Path, results_dir: Path, jobname: str | None,
+                   vtu_path: Path, increment: int, caption, nlgeom: bool) -> int:
+    """The last part of the picture door (GM.20.2.c1): the field is held against what THIS result
+    file holds (UnknownField lists those keys; decided here, before the render), then ONE picture
+    is rendered off-screen by the same call the route --screenshot uses, into
+    run_layout.picture_file. No window is opened whatever the environment says, and no view
+    setting is saved. The run's lock is held by the caller."""
+    import pyvista as pv
+
+    from viewing import fields as field_catalogue
+    from viewing import quick_view, view_settings
+
+    point_data = pv.read(str(vtu_path)).point_data.keys()
+    available = [spec.key for spec in field_catalogue.available_fields(point_data)]
+    if args.field not in available:
+        raise UnknownField(
+            f"Unknown or unavailable field for this result file: '{args.field}'. The fields that "
+            f"can be shown for this run: {', '.join(available) or 'none'}. No picture was written "
+            f"or replaced.")
+
+    # The scale and the outline switch, as the results route takes them (the saved view of the
+    # window wins unless --scale was given).
+    used_saved_view = False
+    saved = view_settings.field_settings(run_dir, _frd_for(results_dir, jobname), args.field)
+    if saved is not None and args.scale is None:
+        scale_arg = saved["scale"]
+        show_undeformed = bool(saved["show_undeformed"])
+        used_saved_view = True
+    else:
+        scale_arg = args.scale if args.scale is not None else "default"
+        show_undeformed = not args.no_undeformed
+
+    named = None if str(args.increment).strip().lower() == "last" else int(increment)
+    picture = run_layout.picture_file(run_dir, args.field, named)
+    # From here the door WRITES. As the report door does, it first removes the record, result and
+    # log of an ENDED background job of this run (core/run_job.clear_ended; run_layout: they are
+    # "removed by the next door that takes the run's lock and writes"). A call refused above
+    # removed nothing of them.
+    from core import run_job
+    run_job.clear_ended(run_dir)
+    run_layout.ensure_parent(picture)
+    # WINDOWS-UNTESTED [W-GM202C1-1]: the off-screen PyVista/VTK render writes the PNG as on macOS; on a headless Windows Server the off-screen render crashed the process (W-022, viewing/quick_view.py), and the door would then end with no JSON body | RISK: MEDIUM | VERIFY: on Windows with a working OpenGL driver, `fea view-picture <p> <r> --field U --json` must print ONE JSON object with status ok and leave the PNG at picture_path
+    summary = quick_view.quick_view(
+        vtu_path=vtu_path,
+        field=args.field,
+        scale=scale_arg,
+        show_undeformed=show_undeformed,
+        screenshot=picture,
+        material=load_run_material(run_dir),
+        equilibrium_report=load_equilibrium_report(results_dir),
+        nlgeom=nlgeom,
+        increment_caption=caption,
+    )
+    outcome.update(
+        field=args.field, picture_path=str(picture.resolve()),
+        peak=float(summary["peak_value"]), peak_unit=str(summary["peak_unit"]),
+        scale=float(summary["scale_factor"]), scale_mode=str(summary["scale_mode"]),
+        increment=int(increment), show_undeformed=show_undeformed,
+        used_saved_view=used_saved_view)
+    return 0
+
+
 def _frd_for(results_dir: Path, jobname: str | None) -> Path:
     """The .frd this run's own jobname should have, for fingerprinting -
     does not need to exist yet for the caller's purposes (view_settings
@@ -587,7 +778,75 @@ def json_body(argv: list[str]) -> dict:
         fields=outcome["fields"], increment=outcome["increment"])
 
 
+_PICTURE_OK_KEYS = ("field", "picture_path", "peak", "peak_unit", "scale", "scale_mode", "increment",
+                    "show_undeformed", "used_saved_view")
+
+
+def json_picture_body(argv: list[str]) -> dict:
+    """The body of `python view.py <project folder> <run> --field F --picture --json`
+    (schema: core/picture_json.build_body); argv = the arguments WITHOUT the word --json. main()
+    does the work as the picture door; the status word comes from the class of the fault, which
+    the place that met it chose, never from a message text. EVERY fault ends as a body here (a
+    fault nobody foresaw as "error", its traceback on stderr), so that a file a conversion added
+    before the fault stands under also_written on every ending."""
+    outcome: dict = {"door": PICTURE_DOOR, "also_written": []}
+    status = picture_json.OK
+    try:
+        main(argv, outcome=outcome)
+        message = f"Picture written: {outcome.get('picture_path')}"
+        if outcome["also_written"]:
+            message += (" Also written (a .vtu file converted from the result file, none stood): "
+                        + ", ".join(outcome["also_written"]))
+    except UsageFault as fault:
+        status, message = picture_json.USAGE_ERROR, str(fault)
+    except SystemExit:
+        status = picture_json.USAGE_ERROR
+        message = ("--help was given together with --json: the help text was printed on stderr "
+                   "and nothing was run.")
+    except NoPictureRoute as fault:
+        status, message = picture_json.NO_PICTURE_ROUTE, str(fault)
+    except UnknownField as fault:
+        status, message = picture_json.UNKNOWN_FIELD, str(fault)
+    except UnknownProject as fault:
+        status, message = picture_json.UNKNOWN_PROJECT, str(fault)
+    except UnknownRun as fault:
+        status, message = picture_json.UNKNOWN_RUN, str(fault)
+    except NoResults as fault:
+        status, message = picture_json.NO_RESULTS, str(fault)
+    except SolveFailed as fault:
+        status, message = picture_json.SOLVE_FAILED, str(fault)
+    except run_lock.RunLocked as fault:
+        status, message = picture_json.LOCKED, str(fault)
+    except PipelineError as fault:
+        status, message = picture_json.ERROR, str(fault)
+    except Exception as fault:  # noqa: BLE001 - one body on every ending, with also_written
+        import traceback
+        traceback.print_exc()
+        status = picture_json.ERROR
+        message = (f"INTERNAL ERROR at the picture door ({type(fault).__name__}: {fault}). The "
+                   f"traceback is on stderr.")
+    names = {"project": outcome.get("project"), "run": outcome.get("run"),
+             "field": outcome.get("field"), "also_written": outcome["also_written"]}
+    if status == picture_json.OK:
+        try:
+            return picture_json.build_body(
+                status, message, **names, **{key: outcome[key] for key in _PICTURE_OK_KEYS[1:]})
+        except ValueError as fault:
+            status = picture_json.ERROR
+            message = (f"The picture was written ({outcome.get('picture_path')}) but its answer "
+                       f"could not be built: {fault}.")
+    if status != picture_json.OK and not message.strip():
+        message = f"The picture door ended with status {status} and no text."
+    return picture_json.build_body(status, message, **names)
+
+
 if __name__ == "__main__":
+    if json_stdout.requested(sys.argv[1:]) and picture_json.OPTION in sys.argv[1:]:
+        # The picture door (GM.20.2.c1): chosen by the exact word --picture beside --json.
+        sys.exit(json_stdout.run_process(
+            lambda: json_picture_body(json_stdout.without_flag(sys.argv[1:])),
+            lambda text: picture_json.build_body(picture_json.ERROR, text),
+            picture_json.dumps))
     if json_stdout.requested(sys.argv[1:]):
         # ONE JSON object on stdout on every ending; descriptor 1 is moved to stderr first.
         sys.exit(json_stdout.run_process(

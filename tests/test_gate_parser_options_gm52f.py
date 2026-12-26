@@ -49,13 +49,15 @@ LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seco
 
 SECTION = "manifest_parser_options"
 
-# Table A: every file with an `.add_argument(` call and its option words (18 files, 67 pairs;
-# 66 before GM.20.2.b gave tools/convergence.py the word --json).
+# Table A: every file with an `.add_argument(` call and its option words (18 files, 68 pairs;
+# 66 before GM.20.2.b gave tools/convergence.py the word --json; 67 before GM.20.2.c1 gave view.py
+# the word --picture).
 TABLE_A = {
     "run.py": ("--no-vtu", "--verbose", "--no-report", "--accept-resource-risk", "--json"),
     "view.py": ("--geometry", "--tags", "--mesh", "--results", "--report", "--paraview", "--export-vtu",
                 "--quality", "--field", "--fields", "--scale", "--increment", "--no-undeformed", "--no-open",
-                "--screenshot", "--report-only"),
+                "--screenshot", "--report-only",
+                "--picture"),                                                  # GM.20.2.c1
     "tagging/pick.py": ("--list", "--list-edges", "--tag", "--tag-edge", "--run"),
     "tagging/resolve.py": ("--dim", "--criteria", "--tag", "--run"),
     "tagging/setup_run.py": ("--edit", "--verbose", "--config", "--no-physical-defaults"),
@@ -98,7 +100,8 @@ REASON = (("run.py", "--no-vtu"), ("run.py", "--verbose"), ("run.py", "--no-repo
           ("tagging/setup_run.py", "--edit"), ("tagging/setup_run.py", "--verbose"),
           ("view.py", "--geometry"), ("view.py", "--tags"), ("view.py", "--mesh"), ("view.py", "--results"),
           ("view.py", "--paraview"), ("view.py", "--export-vtu"), ("view.py", "--quality"),
-          ("view.py", "--field"), ("view.py", "--screenshot"), ("view.py", "--report-only"))
+          ("view.py", "--field"), ("view.py", "--screenshot"), ("view.py", "--report-only"),
+          ("view.py", "--picture"))     # GM.20.2.c1: a word of the template of the id view-picture, not of view
 COMMAND_OF = {"tools/convergence.py": "converge",
               "tools/check_solver_determinism.py": "check"}
 ONE_REASON = ("fixtures/make_le10_plate.py", "fixtures/make_symmetric_plate.py", "fixtures/make_test_beam.py",
@@ -324,7 +327,7 @@ class OnTheTree(_Rows):
 
     def test_e1(self):
         """On the tree the reader gives exactly Table A: the 18 files, and for each its words."""
-        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (18, 67, 67))
+        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (18, 68, 68))     # 67 before GM.20.2.c1 (`--picture` of view.py)
         options = self.options(ROOT)
         self.assertEqual(sorted(options), sorted(TABLE_A))
         self.assertNotIn("mcp_server/surface.py", options)
@@ -374,7 +377,7 @@ class OnTheTree(_Rows):
 
     def test_e3(self):
         """The gate on the tree is green, and every (file, word) has the place of Table P: 19 words
-        in a template, 23 with a reason, 6 covered by a command, 7 files with one reason."""
+        in a template, 24 with a reason, 6 covered by a command, 7 files with one reason."""
         options = self.head()
         document = self.loads(self.document())
         self.assertEqual(self.problems(options, document), [])
@@ -383,7 +386,7 @@ class OnTheTree(_Rows):
         commands = document["runner"]["commands"]
         excluded = document["manifest_commands"]["excluded"]
         self.assertEqual(sorted(section), sorted(TABLE_A))
-        self.assertEqual((len(set(TEMPLATE)), len(set(REASON)), len(ONE_REASON)), (19, 23, 7))
+        self.assertEqual((len(set(TEMPLATE)), len(set(REASON)), len(ONE_REASON)), (19, 24, 7))     # 23 with a reason before GM.20.2.c1 (`--picture` of view.py)
         self.assertEqual(sorted((*RUNNER_OF, *COMMAND_OF, *ONE_REASON)), sorted(TABLE_A))
         for name, identifier in RUNNER_OF.items():
             with self.subTest(file=name):
@@ -414,7 +417,7 @@ class OnTheTree(_Rows):
         self.assertEqual(sum(len(TABLE_A[name]) for name in ONE_REASON), 18)
         reasons = [text for name in RUNNER_OF for text in section[name]["reasons"].values()]
         reasons += [section[name]["reason"] for name in ONE_REASON]
-        self.assertEqual(len(reasons), 30)
+        self.assertEqual(len(reasons), 31)     # 30 before GM.20.2.c1 (`--picture` of view.py)
         self.assertTrue(all(type(text) is str and text.strip() for text in reasons))
         for word in NEVER_PARAMETERS:
             self.assertEqual([name for name, entry in commands.items() if word in template_words(entry)], [])
@@ -437,7 +440,7 @@ class OnTheTree(_Rows):
             f"problems = surface.check_parser_options(options, document, {NEVER_PARAMETERS!r},\n"
             f"                                        {TEMPLATE_WORDS_NO_PARSER!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = len(options) != 18 or sum(len(records) for records in options.values()) != 67 or problems\n"
+            "wrong = len(options) != 18 or sum(len(records) for records in options.values()) != 68 or problems\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )
         done = self.child(code)
@@ -845,12 +848,12 @@ class StaysGreen(_Rows):
 
     def test_g8(self):
         """The limit of the form `reason`: an option added to a file that has one reason and no
-        word list is read (67 pairs) and leaves the gate green."""
+        word list is read (68 pairs) and leaves the gate green."""
         name = "fixtures/make_test_beam.py"
         text = self.above_line(self.text(name), PARSE, FOO)
         options = self.options(self.copy({name: text}))
         self.assertEqual(pairs(options), sorted(PAIRS_A + [(name, "--foo")]))
-        self.assertEqual(len(pairs(options)), 68)     # Table A (67) and the one option this test adds
+        self.assertEqual(len(pairs(options)), 69)     # Table A (68) and the one option this test adds
         self.assertEqual(self.problems(options), [])
 
     def test_n2d(self):

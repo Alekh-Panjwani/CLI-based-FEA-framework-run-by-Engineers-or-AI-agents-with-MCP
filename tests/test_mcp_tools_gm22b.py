@@ -60,7 +60,8 @@ JOB_WRITING = ["start_run", "stop_run"]
 COPY_RENAME_COMMANDS = (("copy_run", "copy-run"), ("rename_run", "rename-run"),
                         ("rename_project", "rename-project"),
                         ("edit_run", "edit-run"), ("untag", "untag"),      # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
-                        ("start_convergence_study", "start-study"))      # GM.20.2.b3 (tests/test_mcp_study_tool_gm202b3.py)
+                        ("start_convergence_study", "start-study"),      # GM.20.2.b3 (tests/test_mcp_study_tool_gm202b3.py)
+                        ("render_picture", "view-picture"))             # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
 COPY_RENAME = [tool for tool, _ in COPY_RENAME_COMMANDS]
 LATER = [*WRITING, *JOB, *COPY_RENAME]          # every tool listed after the eight read-only ones
 LISTED = ["server_info", *SIX, *LATER]
@@ -133,6 +134,11 @@ SCHEMAS = {
                                                          "minItems": 1},
                                                "force": {"type": "boolean"}},
                                 "required": ["project", "run", "sizes"], "additionalProperties": False},
+    "render_picture": {"type": "object",
+                       "properties": {"project": STRING, "run": STRING, "field": STRING,
+                                      "increment": {"type": "integer"}, "scale": {"type": ["string", "number"]},
+                                      "no_undeformed": {"type": "boolean"}},
+                       "required": ["project", "run", "field"], "additionalProperties": False},
 }
 
 
@@ -245,7 +251,7 @@ class ToolTable(_Checks):
         table = tools.tool_table()
         self.assertEqual([(name, entry["command"]) for name, entry in table.items()],
                          [*TOOL_COMMANDS, *WRITING_COMMANDS, *JOB_COMMANDS, *COPY_RENAME_COMMANDS])
-        self.assertEqual(len(table), 21)     # 20 before GM.20.2.b3
+        self.assertEqual(len(table), 22)     # 21 before GM.20.2.c1; 20 before GM.20.2.b3
         commands = coverage.load()
         slots = {command: entry["tool"] for command, entry in commands.items()}
         self.assertEqual(slots, dict({command: tool for tool, command in (*TOOL_COMMANDS, *WRITING_COMMANDS,

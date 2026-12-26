@@ -1,5 +1,5 @@
 """The tools of the MCP door: one tool = one command of the runner's coverage table. Nine are
-read-only; the tools named in WRITING_TOOLS write (twelve, since GM.20.2.b3), and no other tool may.
+read-only; the tools named in WRITING_TOOLS write (thirteen, since GM.20.2.c1), and no other tool may.
 
 A tool call waits until its command has ended. A SOLVE is the one thing that is not waited for:
 start_run (`fea start-run`) starts the run as a background job and returns at once, run_status
@@ -42,14 +42,14 @@ from mcp_server import coverage, envelope, runner
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
               "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
               "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project",
-              "edit_run", "untag", "start_convergence_study")
+              "edit_run", "untag", "start_convergence_study", "render_picture")
 
 # The ONE tuple of the tools that WRITE. A command with "writes": true is offered only when its
 # tool stands here; every other tool slot on a writing command is a ToolTableError (tool_table).
 # A tool named here does not carry the read-only sentence: its own text says what it writes.
 WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report", "start_run", "stop_run",
                  "copy_run", "rename_run", "rename_project", "edit_run", "untag",
-                 "start_convergence_study")
+                 "start_convergence_study", "render_picture")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -105,8 +105,8 @@ _ENVELOPE_WORDS_STATUS = (
 _ENVELOPE_STATUS = (_ENVELOPE_KEYS + _ENVELOPE_WORDS_STATUS + _ENVELOPE_REST + _READ_ONLY
                     + _ENVELOPE_TAIL)
 
-# The closing text of copy_run, rename_run and rename_project (GM.20.2.a) and of edit_run and
-# untag (GM.20.2.b1): two words, no third.
+# The closing text of copy_run, rename_run and rename_project (GM.20.2.a), of edit_run and
+# untag (GM.20.2.b1) and of render_picture (GM.20.2.c1): two words, no third.
 _ENVELOPE_WORDS_COPY_RENAME = (
     "'error' or 'refused'; this tool never answers 'resource_stop' or 'untrusted'. ")
 _ENVELOPE_COPY_RENAME = _ENVELOPE_KEYS + _ENVELOPE_WORDS_COPY_RENAME + _ENVELOPE_REST + _ENVELOPE_TAIL
@@ -727,6 +727,53 @@ DESCRIPTIONS = {
         "'unknown_run', 'usage_error' (2). Time limit of this call: 120 s, PROVISIONAL (it is "
         "the start alone; the study has its own limits)."
         + _RUN_WORD_JOB + _ENVELOPE_STUDY),
+    "render_picture": (
+        "WRITES. Write ONE picture (a PNG file) of ONE result field of a solved run, without a "
+        "window (command `fea view-picture <project> <run> --field F [--increment N] [--scale S] "
+        "[--no-undeformed] --json`, the same code as at the terminal). The pipeline "
+        "chooses the place: inside the run folder, results/pictures/<field>.png, or "
+        "results/pictures/<field>_inc<N>.png when increment is given. No argument names a file or "
+        "a folder: a call that gives one is refused and no process is started. One field per "
+        "call, one picture per answer: call again for another field. Arguments: project, run "
+        "(both exact names), field (ONE field key, such as \"U\" or \"S_Mises\"; letters, digits and "
+        "underscore only, else the call is 'refused' and no process is started; which keys the "
+        "result file holds is the command's answer), increment (optional, a positive whole "
+        "number; left out = the last increment), scale (optional: \"default\", \"true\", \"auto\" or "
+        "a positive number; left out = the view saved by the results window for that field, else "
+        "the default rule), no_undeformed (optional, true or false: true hides the undeformed "
+        "outline). NO picture without a window exists for the mesh, the tags or the geometry: "
+        "this tool shows result fields only, and the pipeline shows those three in a Gmsh window "
+        "only, which no tool opens. What it writes and REPLACES without a question: the picture "
+        "of that field (and increment), and a VTU result file when none stands (a run solved "
+        "without one); every file written beside the picture is named in data.also_written. A "
+        "run start removes the pictures with the results they show. It changes no mesh, no "
+        "result and no report file. It renders the results of the last solve and does not check "
+        "that they belong to the mesh on disk: after mesh_run, solve again before a picture. "
+        "While it works it holds the run's lock; the files of an ENDED background job of the run "
+        "(what run_status reads) are removed before the picture is written, as render_report "
+        "does. With status 'ok', data.picture_path (also paths.picture_path) is the PNG file, its "
+        "real absolute path; data.field the field shown; data.peak the value of largest "
+        "magnitude of that field, with its sign, and data.peak_unit its unit (mm for U, MPa for "
+        "S_Mises); data.scale the factor the deformation is drawn with and data.scale_mode the "
+        "rule that gave it; data.increment the increment shown; data.show_undeformed whether the "
+        "undeformed outline is drawn; data.used_saved_view whether a view saved by the results "
+        "window gave the scale and the outline switch; data.also_written the other files written "
+        "([] when none). Under status 'error', data.status says why: 'no_results' (the run holds "
+        "no results), 'solve_failed' (the marker of a run not completed stands: no solve has "
+        "completed since the last start of this run; nothing is rendered), 'unknown_field' (the "
+        "field key is no field of the pipeline or the results of this run do not hold it; "
+        "data.message names it and lists the fields that can be shown; no picture is written or "
+        "replaced), 'locked' (another live process writes into this run and holds its lock, or "
+        "the lock could not be checked; nothing was changed; data.message names the holder: wait "
+        "until it has ended and call again), 'unknown_project', 'unknown_run', 'error' "
+        "(everything else the command words itself: an increment the run does not hold; a result "
+        "file under another job name; an old run layout), all exit code 1, and 'usage_error' (2). "
+        "The word 'no_picture_route' (exit code 1) belongs to the terminal form with --geometry, "
+        "--tags or --mesh; this tool never passes those words. data.also_written is a list under "
+        "every data.status. The call WAITS until the command ends; time limit 900 s, PROVISIONAL "
+        "(not measured). A call that the limit ends answers status 'error' with exit_code null "
+        "and the `next` text of an interrupted writer, and can leave a picture half written. The "
+        "off-screen render is untested on Windows." + _RUN_WORD + _ENVELOPE_COPY_RENAME),
 }
 
 # Parameter type of the coverage table -> its JSON schema.
@@ -744,6 +791,7 @@ _SCHEMA_OF = {
     "step_path": {"type": "string"},
     "stdin_json": {"type": "object"},
     "field_list": {"type": "string"},
+    "field_key": {"type": "string"},     # ONE field key (render_picture, GM.20.2.c1)
     "report_scale": {"type": ["string", "number"]},
     "job_id": {"type": "string"},
     # The four types of edit_run (GM.20.2.b1). The two objects take exactly their two keys.

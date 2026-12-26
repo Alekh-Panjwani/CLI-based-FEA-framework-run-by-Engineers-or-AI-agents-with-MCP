@@ -551,6 +551,40 @@
         "path_keys": [],
         "timeout_s": 120,
         "writes": true
+      },
+      "view-picture": {
+        "tool": "render_picture",
+        "entry": "cli",
+        "module": null,
+        "argv": ["view-picture", {"value": "project"}, {"value": "run"}, "--results",
+                 {"option": "--field", "value": "field"}, {"option": "--increment", "value": "increment"},
+                 {"option": "--scale", "value": "scale"}, {"flag": "no_undeformed", "word": "--no-undeformed"},
+                 "--picture", "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "field": {"type": "field_key", "required": true},
+          "increment": {"type": "positive_int", "required": false},
+          "scale": {"type": "report_scale", "required": false},
+          "no_undeformed": {"type": "flag", "required": false}
+        },
+        "exclusive": [],
+        "body": {"command": "view-picture", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "ok": {"exit_code": 0, "envelope": "ok"},
+          "no_results": {"exit_code": 1, "envelope": "error"},
+          "solve_failed": {"exit_code": 1, "envelope": "error"},
+          "unknown_field": {"exit_code": 1, "envelope": "error"},
+          "no_picture_route": {"exit_code": 1, "envelope": "error"},
+          "locked": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"}
+        },
+        "path_keys": ["picture_path"],
+        "timeout_s": 900,
+        "writes": true
       }
     }
   },
@@ -600,9 +634,10 @@
         "--tags": "It can open a Gmsh window.",
         "--mesh": "It can open a Gmsh window.",
         "--quality": "It stands with --mesh, which can open a Gmsh window.",
-        "--results": "It can open a PyVista window.",
-        "--field": "It stands with --results, which can open a PyVista window.",
-        "--screenshot": "It stands with --results; no tool parameter is built for this option yet.",
+        "--results": "Without --picture or --screenshot it can open a PyVista window. The tool render_picture (the id view-picture, the same parser) passes it together with --picture, which opens no window.",
+        "--field": "It stands with --results. The tool render_picture (the id view-picture, the same parser) passes it as its parameter field, together with --picture.",
+        "--picture": "The tool render_picture (the id view-picture, the same parser) passes this word: ONE picture of one field, at the place the pipeline chooses, with ONE JSON object as the answer. The template of the id view, the report, does not hold it.",
+        "--screenshot": "It takes a file path of the caller, which can lie outside the run folder and the workspace. No tool parameter is built for it: the tool render_picture passes --picture instead, and the pipeline chooses the place of the picture.",
         "--report-only": "It stands with --results; the tool passes --report, which does the same.",
         "--paraview": "It can start the ParaView application.",
         "--export-vtu": "No tool parameter is built for this option yet."
@@ -842,7 +877,7 @@
           "--help": {"parsed": ["help"]},
           "--step": {"parsed": ["new"]},
           "--json": {"parsed": ["list", "presolve-check", "summary", "check", "run", "tag", "mesh", "new", "setup", "view",
-                                "copy-run", "rename-run", "rename-project", "edit-run", "untag", "converge"]},
+                                "copy-run", "rename-run", "rename-project", "edit-run", "untag", "converge", "view-picture"]},
           "--project-error": {"handed_on": "The code can put this word into, or test it in, the word list it builds for tools.presolve_check."},
           "--run": {"parsed": ["untag"]},
           "--list": {"parsed": ["tag"]},
@@ -869,6 +904,11 @@
       "core/json_stdout.py": {
         "module level": {
           "--json": {"parsed": ["tag", "mesh", "tagging.resolve"]}
+        }
+      },
+      "core/picture_json.py": {
+        "module level": {
+          "--picture": {"parsed": ["view-picture"]}
         }
       },
       "tagging/setup_config.py": {
@@ -906,7 +946,7 @@
       "tagging/pick.py": {"for": ["tag"]},
       "tagging/resolve.py": {"for": ["tagging.resolve"]},
       "tagging/setup_run.py": {"for": ["setup"]},
-      "view.py": {"for": ["view"]},
+      "view.py": {"for": ["view", "view-picture"]},
       "tools/check_solver_determinism.py": {"for": ["check"]},
       "tools/convergence.py": {"for": ["converge"]},
       "run.py": {"for": ["run"]},
@@ -948,6 +988,7 @@
       "cli.py:NEW_EXIT_CODES": {"id": "new"},
       "tagging/setup_config.py:SETUP_EXIT_CODES": {"id": "setup"},
       "core/view_json.py:EXIT_CODES": {"id": "view"},
+      "core/picture_json.py:EXIT_CODES": {"id": "view-picture"},
       "core/study_json.py:EXIT_CODES": {"reason": "The command converge has no tool, so no id of the runner carries these status words: the table is the status table of `fea converge --json` (ten words; `locked` since GM.20.2.b2), and an agent reads them in data.result of run_status after it started the study with the tool start_convergence_study (the command start-study). Output shape since GM.20.2.b4, no new status word and no new exit code: the study manifest, `manifest` of this body (data.result.manifest of run_status) and convergence.data of the report data file (render_report) hold the key replaced_not_completed, a list of element sizes, ONLY when a size that was on record was begun again by a study and not recorded; the texts of run_status, stop_run and render_report say so."},
       "core/job_json.py:START_EXIT_CODES": {"id": "start-run"},
       "core/job_json.py:STATUS_EXIT_CODES": {"id": "run-status"},

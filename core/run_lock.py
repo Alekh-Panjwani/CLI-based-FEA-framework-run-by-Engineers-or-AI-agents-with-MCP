@@ -106,6 +106,7 @@ from core.logging_setup import PipelineError
 WHAT_RUN = "run"
 WHAT_MESH = "mesh"
 WHAT_REPORT = "report"
+WHAT_PICTURE = "picture"         # the picture door `fea view-picture --json` (GM.20.2.c1)
 WHAT_STUDY = "study"             # the lock of a BASE run while a convergence study of it runs (GM.20.2.b2)
 WHAT_JOB_START = "job-start"     # the lock of a background job while `fea start-run` still holds it
 WHAT_JOB = "job"                 # the lock of a background job, held by the job

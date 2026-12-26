@@ -83,6 +83,7 @@ T_NEW_PROJECT = "cli.py:NEW_EXIT_CODES"
 T_SETUP = "tagging/setup_config.py:SETUP_EXIT_CODES"
 T_VIEW = "core/view_json.py:EXIT_CODES"
 T_STUDY = "core/study_json.py:EXIT_CODES"      # GM.20.2.b: `fea converge --json`
+T_PICTURE = "core/picture_json.py:EXIT_CODES"      # GM.20.2.c1: `fea view --results --picture --json`
 T_JOB_START = "core/job_json.py:START_EXIT_CODES"       # GM.4.2.b: three tables of one file
 T_JOB_STATUS = "core/job_json.py:STATUS_EXIT_CODES"
 T_JOB_STOP = "core/job_json.py:STOP_EXIT_CODES"
@@ -112,6 +113,8 @@ TABLE_T = {
     T_SETUP: {"written": 0, "refused": 1, "resource_stop": 3, "error": 1, "usage_error": 2},
     T_VIEW: {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_project": 1, "unknown_run": 1, "error": 1,
              "usage_error": 2, "locked": 1},
+    T_PICTURE: {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_field": 1, "no_picture_route": 1,
+                "locked": 1, "unknown_project": 1, "unknown_run": 1, "usage_error": 2, "error": 1},
     T_STUDY: {"ok": 0, "size_failed": 2, "resource_stop": 3, "refused": 1, "error": 1, "usage_error": 2,
               "unknown_project": 1, "unknown_run": 1, "ambiguous_run": 1, "locked": 1},
     T_JOB_START: {"started": 0, "locked": 1, "busy": 1, "study_child": 1, "error": 1, "unknown_project": 1, "unknown_run": 1,
@@ -141,7 +144,8 @@ TIES = {T_RUN: "run", T_MESH: "mesh", T_PICK: "tag", T_RESOLVE: "tagging.resolve
         T_JOB_START: "start-run", T_JOB_STATUS: "run-status", T_JOB_STOP: "stop-run",
         T_COPY_RUN: "copy-run", T_RENAME_RUN: "rename-run", T_RENAME_PROJECT: "rename-project",
         T_EDIT_RUN: "edit-run", T_UNTAG: "untag",
-        T_JOB_START_STUDY: "start-study"}        # GM.20.2.b3: the tool start_convergence_study
+        T_JOB_START_STUDY: "start-study",        # GM.20.2.b3: the tool start_convergence_study
+        T_PICTURE: "view-picture"}               # GM.20.2.c1: the tool render_picture
 REASONED = (T_STUDY,)      # GM.20.2.b: a table with a reason and no tie (`converge` has no tool); the table of `start-study` stood here from GM.20.2.b2 until GM.20.2.b3
 
 
@@ -159,7 +163,8 @@ NO_TABLE = ("list", "summary", "reaction")
 TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check", "tagging.resolve",
            "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run",
            "copy-run", "rename-run", "rename-project", "edit-run", "untag",
-           "start-study")                                                         # GM.20.2.b3
+           "start-study",                                                         # GM.20.2.b3
+           "view-picture")                                                        # GM.20.2.c1
 
 PARTS = ("commands", "parser_options", "hand_options", "run_config", "status")
 
@@ -454,7 +459,7 @@ class _Rows(unittest.TestCase):
         """The 7 tables and the 37 pairs."""
         tables = self.tables(root)
         self.assertEqual(tables, TABLE_T)
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (20, 143))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (21, 153))
 
     def assert_green(self, root=ROOT, document=None) -> None:
         """The 7 tables, the 37 pairs and no problem."""
@@ -516,20 +521,20 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_literals(self):
         """The hand-written tables agree with their own counts (no reader, no manifest)."""
-        self.assertEqual(len(TABLE_T), 20)     # 18 before GM.20.2.b (core/study_json.py); 19 before GM.20.2.b2 (START_STUDY_EXIT_CODES)
-        self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in TABLE_T}), 9)
+        self.assertEqual(len(TABLE_T), 21)     # 20 before GM.20.2.c1 (core/picture_json.py); 18 before GM.20.2.b (core/study_json.py); 19 before GM.20.2.b2 (START_STUDY_EXIT_CODES)
+        self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in TABLE_T}), 10)
         self.assertEqual(len({identifier.rsplit(":", 1)[1] for identifier in TABLE_T}), 15)
         self.assertEqual([len(TABLE_T[key]) for key in (T_RUN, T_MESH, T_PICK, T_RESOLVE, T_PRESOLVE, T_STATUS,
                                                         T_MATERIALS)], [9, 9, 4, 6, 4, 4, 4])
         codes = [code for table in TABLE_T.values() for code in table.values()]
-        self.assertEqual(len(codes), 143)       # 131 before GM.3.2.b1 (mesh: target_undecided); 122 before GM.20.2.b (the study table: 9 pairs);       # 106 before GM.20.2.b1 (edit-run 8, untag 8); 89 before GM.20.2.a (copy-run 5, the two renames 6 each);       # 61 before GM.4.2.b (the three job tables: 28 pairs; study_child in round 2)
-        self.assertEqual([codes.count(code) for code in range(5)], [22, 84, 21, 7, 3])     # GM.20.2.b2: 143 pairs, 132 before (study: locked; run-status: size_failed, refused; start-study: 8 pairs)
-        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 46)
+        self.assertEqual(len(codes), 153)       # 143 before GM.20.2.c1 (the picture table: 10 pairs); 131 before GM.3.2.b1 (mesh: target_undecided); 122 before GM.20.2.b (the study table: 9 pairs);       # 106 before GM.20.2.b1 (edit-run 8, untag 8); 89 before GM.20.2.a (copy-run 5, the two renames 6 each);       # 61 before GM.4.2.b (the three job tables: 28 pairs; study_child in round 2)
+        self.assertEqual([codes.count(code) for code in range(5)], [23, 92, 22, 7, 3])     # GM.20.2.c1: 153 pairs (the picture table: 1, 8, 1); [22, 84, 21, 7, 3] before. GM.20.2.b2: 143 pairs, 132 before (study: locked; run-status: size_failed, refused; start-study: 8 pairs)
+        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 48)     # 46 before GM.20.2.c1 (unknown_field, no_picture_route)
         self.assertEqual(TABLE_T[T_STATUS], TABLE_T[T_PICK])
         self.assertEqual(set(TIES) | set(REASONED), set(TABLE_T))
-        self.assertEqual(len(set(TIES.values())), 19)     # 18 before GM.20.2.b3 (start-study)
+        self.assertEqual(len(set(TIES.values())), 20)     # 19 before GM.20.2.c1 (view-picture); 18 before GM.20.2.b3 (start-study)
         self.assertEqual(sorted([*TIES.values(), *NO_TABLE]), sorted(TEN_IDS))
-        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 22))
+        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 23))
 
     def test_e1(self):
         """Table T by literal: 9 tables in 6 files, 51 pairs, 0 more, 0 fewer, no error."""
@@ -538,8 +543,8 @@ class OnTheTree(_Rows):
         self.assertEqual(sorted(set(TABLE_T) - set(tables)), [], "tables of Table T the reader does not give")
         for identifier in TABLE_T:
             self.assertEqual(tables[identifier], TABLE_T[identifier], identifier)
-        self.assertEqual(sum(len(table) for table in tables.values()), 143)     # 122 before GM.20.2.b; 132 before GM.20.2.b2
-        self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in tables}), 9)     # 8 before GM.20.2.b (core/study_json.py)
+        self.assertEqual(sum(len(table) for table in tables.values()), 153)     # 143 before GM.20.2.c1; 122 before GM.20.2.b; 132 before GM.20.2.b2
+        self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in tables}), 10)     # 9 before GM.20.2.c1 (core/picture_json.py); 8 before GM.20.2.b (core/study_json.py)
 
     def test_e2(self):
         """The gate is green and the section holds exactly the ties of Table C: 7 tables each tied
@@ -576,7 +581,7 @@ class OnTheTree(_Rows):
             for code in held.values():
                 self.assertIs(type(code), int, name)
             pairs += len(held)
-        self.assertEqual(pairs, 133)        # 125 before GM.20.2.b3 (start-study: 8 pairs); 122 before GM.3.2.b1 (mesh: target_undecided); 123 before GM.20.2.b2 (run-status: size_failed, refused)
+        self.assertEqual(pairs, 143)        # 133 before GM.20.2.c1 (view-picture: 10 pairs); 125 before GM.20.2.b3 (start-study: 8 pairs); 122 before GM.3.2.b1 (mesh: target_undecided); 123 before GM.20.2.b2 (run-status: size_failed, refused)
         self.assertEqual(sum(len(commands[name]["statuses"]) for name in NO_TABLE), 11)
         self.assertEqual(self.problems(ROOT, document), [])
 
@@ -1014,7 +1019,7 @@ class Green(_Rows):
         document[SECTION]["tables"][T_NEW] = {"reason": "x"}
         tables = self.tables(root)
         self.assertEqual(tables, {**TABLE_T, T_NEW: NEW_TABLE})
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (21, 145))
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (22, 155))
         self.assertEqual(self.problems(root, document), [])
 
     def test_g10(self):
@@ -1072,7 +1077,7 @@ class ZEntry(_Rows):
             self.assertEqual(head[part], readers[part], part)
         self.assertEqual(sorted(head["hand_options"]), ["json_takers", "pairs"])
         self.assertEqual(head["status"], TABLE_T)
-        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (74, 10))     # 69 before GM.6.2.b (cli.mcp_command); 70 and 9 before GM.20.2.b; 72 before GM.20.2.b2
+        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (75, 10))     # 74 before GM.20.2.c1 (`--picture`); 69 before GM.6.2.b (cli.mcp_command); 70 and 9 before GM.20.2.b; 72 before GM.20.2.b2
         self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
         self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
                          (14, 70))
