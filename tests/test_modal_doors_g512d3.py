@@ -27,8 +27,9 @@ line) and x_hex (the file calls sys.exit(3)).
     Q5b the must-fail case: the run whose type word is "buckling" is shown with that word (at the
         parent commit the key is absent).
     Q3  `fea summary` prints the stored summary as it is; `fea start-run` and `fea run-status` show
-        the stop line of G5.1.2.a (run.MODAL_RUN_NOT_BUILT): a real job on a workspace copy, the
-        solver a stand-in that leaves a marker, the run without a mesh file.
+        the job's end on this fixture (since G5.1.2.e the modal path's mesh test: the record says a
+        mesh was built, the file is missing): a real job on a workspace copy, the solver a stand-in
+        that leaves a marker, the run without a mesh file.
     Q4  the run screen (cli.run_menu) driven headless by scripted answers: View results, Generate
         report, Open a saved report, Open results in ParaView, Reaction at a tagged face, Check mesh
         convergence (Add mesh sizes to study), Check solver determinism each print the line of its
@@ -468,10 +469,14 @@ class JobAndSummaryTests(unittest.TestCase):
             time.sleep(0.5)
 
     def test_start_run_run_status_and_summary(self):
+        # G5.1.2.e took out the stop line of G5.1.2.a: the job now takes the modal path to the shared
+        # mesh test, which ends it on this fixture (a mesh RECORD, no mesh file) before any solver work.
         for run in MODAL_RUNS:
             with self.subTest(run=run):
-                line = run_module.MODAL_RUN_NOT_BUILT.format(project=PROJECT, run=run)
                 folder = run_layout.run_root(self.project, run)
+                head = f"Mesh state for {PROJECT}/{run} says a mesh was built, but"
+                line = (f"{head} {os.path.realpath(run_layout.mesh_file(folder))} is missing. "
+                        f"Rebuild it via 'Mesh (Create/Edit)'.")
                 code, out, err = self.fea("start-run", PROJECT, run, "--json")
                 started = json.loads(out)
                 self.assertEqual((code, started["status"]), (0, "started"), started)
@@ -480,7 +485,8 @@ class JobAndSummaryTests(unittest.TestCase):
                                   body["result"]["message"]), ("run", 1, line), body)
                 self.assertIn(line, " ".join(str(body["message"]).split()), body)
                 code, out, _ = self.fea("run-status", PROJECT, run)
-                self.assertIn(line, " ".join(out.split()))
+                self.assertIn(head, " ".join(out.split()))
+                self.assertIn("Rebuild it via 'Mesh (Create/Edit)'.", " ".join(out.split()))
                 # nothing meshed, nothing solved
                 self.assertFalse(self.marker.exists(), "the stand-in solver was started")
                 self.assertFalse(run_layout.mesh_file(folder).exists(), "a mesh was built")

@@ -76,6 +76,9 @@ _RESULT_FILES = {
     "symmetry": "symmetry.txt",
     "validation": "validation.txt",
     "validation_report": "validation_report.json",
+    # A modal run (G5.1.2.e): the mode table and the mode shapes, under names no static reader opens
+    "mode_table": "mode_table.json",
+    "mode_shapes": "mode_shapes.npz",
 }
 # key -> file name, for the files in results/raw/ (their names are the same in every layout)
 _RAW_FILES = {
@@ -486,6 +489,17 @@ def validation_file(results_folder) -> Path:
 
 def validation_report_file(results_folder) -> Path:
     return _result(results_folder, "validation_report")
+
+
+def mode_table_file(results_folder) -> Path:
+    """The mode table of a modal run (G5.1.2.e): JSON, one entry per mode, written by run.py."""
+    return _result(results_folder, "mode_table")
+
+
+def mode_shapes_file(results_folder) -> Path:
+    """The mode shapes of a modal run (G5.1.2.e): numpy .npz (modes, frequency_hz, node_ids,
+    displacement), written by run.py. Never parsed_results.npz: no static reader opens it."""
+    return _result(results_folder, "mode_shapes")
 
 
 def misplaced_equilibrium_file(run_folder) -> Path:

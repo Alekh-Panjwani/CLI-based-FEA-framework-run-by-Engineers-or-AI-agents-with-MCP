@@ -822,7 +822,7 @@ def _follow_solver(
 def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM_THREADS,
          verbose: bool = False, quiet: bool = False,
          time_limit_s: float | None = None, memory_limit_bytes: int | None = None,
-         previous_elapsed_s: float | None = None) -> Path:
+         previous_elapsed_s: float | None = None, frequency_step: bool = False) -> Path:
     """
     Write the CalculiX input file and run the solver.
 
@@ -852,6 +852,11 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             which reads it from the earlier solver log BEFORE a run start removes that log
             (G-H.14.2.b1). A positive value is used as the reference of the progress line in
             place of the read of the solver log here; None (the default) reads the log as before.
+        frequency_step: True for a modal run (one *FREQUENCY step, G5.1.2.e). It skips ONLY the
+            .sta completion gate at the end (whether CalculiX writes a usable .sta for a frequency
+            step is not established: leaf G5.1.2.h measures it); the exit-status, error-marker and
+            empty-.frd checks stay. The caller (run.py) then applies the completion rule of a
+            frequency step on the .dat and .frd files. False (the default): every check, as before.
 
     Returns:
         Path to the produced .frd result file.
@@ -1040,7 +1045,17 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             f"See {solver_log}."
         )
 
-    # Completion gate, applied to EVERY run, linear included. CalculiX can
+    if frequency_step:
+        # A modal run (G5.1.2.e): the .sta gate below reads increment rows up to the step time of a
+        # static step, which a frequency step does not have. Its completion rule (the .dat holds no
+        # *ERROR line and postprocessing.modal_results.read_modal_result reads the .dat and the .frd
+        # without error) is applied by run.py right after this returns; this module imports nothing
+        # of postprocessing.
+        log.info("Solve ended (frequency step). Results: %s (%.1f kB); the completion check of a "
+                 "frequency step follows", frd_path, frd_path.stat().st_size / 1024)
+        return frd_path
+
+    # Completion gate, applied to EVERY static run, linear included. CalculiX can
     # exit status 0 with no *ERROR text and still have written an .frd whose
     # step never reached its full time period (e.g. it kept subdividing
     # increments, ran into its increment budget, and gave up without a

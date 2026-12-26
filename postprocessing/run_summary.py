@@ -23,9 +23,16 @@ STATUS_TRUSTED = "COMPLETED - result trusted"
 STATUS_UNTRUSTED = "COMPLETED - RESULT NOT TRUSTED"
 STATUS_STOP = "RESOURCE STOP - run NOT completed"
 STATUS_ERROR = "ERROR - run NOT completed"
+STATUS_MODAL = "COMPLETED - modal result (no check of a modal result is built yet)"
+"""G5.1.2.e: a modal run whose frequency step completed and whose mode table and mode shapes were saved.
+No check judges a modal result in this version, so the phrase never says "trusted"."""
+
+MODAL_NOT_APPLICABLE = "not applicable: modal run"
+"""The EQUILIBRIUM and VALIDATION lines of a modal run (run.py sets them; no static check runs)."""
 
 STATUS_WORD = {
     STATUS_TRUSTED: run_json.OK,
+    STATUS_MODAL: run_json.OK,
     STATUS_UNTRUSTED: run_json.UNTRUSTED,
     STATUS_STOP: run_json.RESOURCE_STOP,
     STATUS_ERROR: run_json.ERROR,
@@ -173,7 +180,14 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     out += _lines_for("SOLVER", solver)
 
     res = rec.get("results")
-    if res:
+    modal = rec.get("modal_result")
+    if modal:
+        # G5.1.2.e: a modal run names how many modes were found and where the mode table is; the
+        # frequency table itself is leaf G5.1.2.f's.
+        out += _lines_for("RESULT", [
+            f"Modes found : {modal['modes']} ({modal['first_hz']:.6g} to {modal['last_hz']:.6g} Hz)",
+            f"Mode table  : {modal['mode_table']}"])
+    elif res:
         rows = [f"Peak displacement          : {res['peak_displacement']:.6g} mm at node {res['peak_displacement_node']}",
                 f"Peak von Mises (whole model): {res['peak_mises']:.6g} MPa at node {res['peak_mises_node']}"]
         if res.get("clean_peak") is not None:

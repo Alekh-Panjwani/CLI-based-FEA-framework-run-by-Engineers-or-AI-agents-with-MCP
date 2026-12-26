@@ -11,8 +11,9 @@ What is held here (PLAN.md of the leaf with its amendment A; the cases of PLAN_C
   * the rules of a modal run against the rest of its configuration (rows U4 to U10): refused at set-up
     with nothing written, and listed under their own id by `fea presolve-check` for a hand-written
     run_config.py; the case F (three faults, all named);
-  * `fea run` on an accepted modal run ends with its own line and exit code 1 before any mesh or solver
-    work (D-d as CRITIC_PLAN C-7 has it);
+  * `fea run` on an accepted modal run without a mesh: since G5.1.2.e it takes the modal path to the
+    shared mesh test, which refuses it (exit 1) before any solver work (the stop line of G5.1.2.a is
+    taken out);
   * no door rebuilds a modal ANALYSIS (A3): config_patch.patch_analysis, `fea copy-run` and `fea edit-run`
     with --nlgeom, the menu action "Large deflection?" of Copy a run, the guided "Edit this run's values";
     in each the file is byte-identical afterwards.
@@ -347,19 +348,21 @@ class RefusedTests(_Project):
 
 # --------------------------------------------------------------------------- fea run stops
 class RunStopsTests(_Project):
-    def test_r1_fea_run_on_m1_ends_with_its_line_before_any_mesh_or_solver_work(self):
+    def test_r1_fea_run_on_m1_takes_the_modal_path_to_the_mesh_test(self):
+        # G5.1.2.e took out the stop line of G5.1.2.a (run.MODAL_RUN_NOT_BUILT): an accepted modal run
+        # now passes its pre-solve checks and reaches the shared mesh test, which refuses this run
+        # (it has no mesh) before any solver work. Never solved as a static run.
         path = self.write(M1)
         run_dir = path.parent
         done = subprocess.run([sys.executable, "run.py", str(self.project), "r1"], cwd=REPO,
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 1, done.stderr)
-        line = run_module.MODAL_RUN_NOT_BUILT.format(project=PROJECT, run="r1")
-        self.assertIn(line, done.stderr)
+        self.assertFalse(hasattr(run_module, "MODAL_RUN_NOT_BUILT"))
+        self.assertIn(f"No mesh has been built for {PROJECT}/r1", done.stderr)
         self.assertNotIn("Check id:", done.stderr)
-        self.assertNotIn("No mesh has been built", done.stderr)
         self.assertNotIn("UNEXPECTED ERROR", done.stderr)
         summary = run_dir / "run_summary.txt"
-        self.assertIn("modal", summary.read_text(encoding="utf-8"))
+        self.assertIn("Analysis type : modal (frequency step), 10 modes asked", summary.read_text(encoding="utf-8"))
         self.assertNotIn("linear static", summary.read_text(encoding="utf-8"))
         solver_files = [p.name for p in run_dir.rglob("*") if p.suffix in (".inp", ".frd", ".dat", ".sta")]
         self.assertEqual(solver_files, [])

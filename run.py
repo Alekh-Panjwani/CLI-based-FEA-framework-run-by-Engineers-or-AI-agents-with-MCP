@@ -304,10 +304,19 @@ def _run_locked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, coll
                        reason=str(exc) or type(exc).__name__)
             raise
         rec["exit_code"] = code
-        rec["status"] = run_summary.STATUS_TRUSTED if code == 0 else run_summary.STATUS_UNTRUSTED
+        if code == 0 and rec.get("modal_result"):
+            # G5.1.2.e: a modal run whose results were saved; no check of a modal result exists, so
+            # its phrase never says "trusted" (the status word stays ok: run_summary.STATUS_WORD).
+            rec["status"] = run_summary.STATUS_MODAL
+        else:
+            rec["status"] = run_summary.STATUS_TRUSTED if code == 0 else run_summary.STATUS_UNTRUSTED
         if code != 0 and not rec.get("untrusted"):
             rec["untrusted"] = ["a validation or plastic-result check failed (see the validation text)"]
-        if report:
+        if report and rec.get("modal_result"):
+            # The HTML report shows a static result only (its door refuses a modal run, G5.1.2.d): it
+            # is not started on a modal run, and the summary says so in one line.
+            rec["report_note"] = MODAL_REPORT_NOTE
+        elif report:
             _report_after_run(project_dir, run_name, run_dir, rec, export_vtu)
         return code
     finally:
@@ -518,11 +527,214 @@ def _result_facts(parsed: dict, material: dict, clean_result: dict | None) -> di
     return facts
 
 
-MODAL_RUN_NOT_BUILT = (
-    "Run {project}/{run} is a modal analysis (ANALYSIS \"type\": \"modal\"). Solving a modal run is "
-    "not built yet in this version, so the run was stopped after its pre-solve checks, before any "
-    "mesh or solver work; it is never solved as a static run. Nothing was solved.")
-"""G5.1.2.a (D-d as CRITIC_PLAN C-7 has it): the one line of `fea run` on an accepted modal run."""
+# --------------------------------------------------------------------------- the modal run (G5.1.2.e)
+MODAL_REPORT_NOTE = ("HTML report: not written for a modal run (the report shows a static result only; "
+                     "the screens of a modal result are not built yet).")
+
+MODAL_TABLE_COLUMNS = ["X", "Y", "Z", "RX", "RY", "RZ"]
+"""The six columns of the participation and effective-mass rows, in the order of the .dat file."""
+
+MODAL_TABLE_UNITS = {
+    "eigenvalue": "(rad/s)^2",
+    "frequency_hz": "Hz (cycles per second)",
+    "imaginary": "rad/s",
+    "participation": "X, Y, Z: t^0.5 (sqrt of tonne); RX, RY, RZ: t^0.5*mm",
+    "effective_mass": "X, Y, Z: t (tonne); RX, RY, RZ: t*mm^2",
+    "note": ("PROVISIONAL: the units of the model (t, mm, s) as CalculiX is understood to print them; "
+             "not measured on a file of CalculiX 2.23 (leaf G5.1.2.h). Mode shapes are mass-"
+             "normalised and have no physical size."),
+}
+"""The `units` block of mode_table.json: the text of each quantity, PROVISIONAL (no file measured)."""
+
+FREQUENCY_STEP_NOT_COMPLETED = (
+    "The frequency step of {project}/{run} did not complete: {why} A modal run is complete only "
+    "when the solver ended with exit status 0, its .dat file holds no *ERROR line, and the mode "
+    "table of the .dat file and a mode shape in the .frd file for every one of its modes are read "
+    "without error. Nothing of this run is shown as a result. See {log}.")
+"""G5.1.2.e, the completion rule of a frequency step (plan R-2 with CRITIC_PLAN C-1): the failure line."""
+
+
+def _dat_error_lines(dat_path: Path) -> list[str]:
+    """The lines of the .dat file that hold `*ERROR` in any case ([] when the file is absent: the
+    reader then names the missing file)."""
+    if not dat_path.is_file():
+        return []
+    text = dat_path.read_text(encoding="utf-8", errors="replace")
+    return [line.strip() for line in text.splitlines() if "*error" in line.lower()]
+
+
+def modal_completion(results_dir: Path, jobname: str, frd_path: Path, solver_log: Path, where: dict):
+    """The completion rule of a frequency step (G5.1.2.e, plan R-2 as CRITIC_PLAN C-1 words it),
+    applied right after solve_runner.solve(..., frequency_step=True) returned (which already held
+    the exit status, the error markers of the solver's output and a non-empty .frd): the .dat file
+    holds no line with `*ERROR` (any case), and postprocessing.modal_results.read_modal_result reads
+    the .dat and the .frd without error. That reader IS the cross-check, both ways (every mode of
+    the .dat has its shape in the .frd and the reverse, frequencies within its FREQUENCY_REL_TOL); no
+    second copy of it here. Fewer modes than asked is not a failed solve here (leaf G5.1.2.f).
+    Returns the ModalResult; anything else is a PipelineError naming the reason."""
+    from postprocessing import modal_results
+
+    dat_path = run_layout.dat_file(results_dir, jobname)
+    errors = _dat_error_lines(dat_path)
+    if errors:
+        why = (f"its .dat file ({dat_path}) holds {len(errors)} line{'s' if len(errors) != 1 else ''} "
+               f"with *ERROR: {' | '.join(errors[:5])}.")
+        raise PipelineError(FREQUENCY_STEP_NOT_COMPLETED.format(why=why, log=solver_log, **where))
+    try:
+        return modal_results.read_modal_result(dat_path, frd_path)
+    except modal_results.ModalResultError as exc:
+        why = f"its result files cannot be read as a complete modal result ({exc})."
+        raise PipelineError(FREQUENCY_STEP_NOT_COMPLETED.format(why=why, log=solver_log, **where)) from None
+
+
+def mode_table(result) -> dict:
+    """mode_table.json of a ModalResult (CRITIC_PLAN C-3): values as read_modal_result gives them, in
+    the order of the .dat file. Nothing is computed here: share_of_total of a mode is null (the .dat
+    holds no share of one mode; leaf G5.1.2.f works them out), and the FRACTION OF TOTALS row of the
+    .dat, one row for the whole table, stands as fraction_of_totals (null when the .dat has none)."""
+    table = result.table
+
+    def row(values) -> list:
+        return [float(v) for v in values]
+
+    return {
+        "modes": [{"mode": int(mode),
+                   "eigenvalue": float(table.eigenvalue[i]),
+                   "frequency_hz": float(table.frequency[i]),
+                   "imaginary": float(table.imaginary[i]),
+                   "participation": row(table.participation[i]),
+                   "effective_mass": row(table.effective_mass[i]),
+                   "share_of_total": None}
+                  for i, mode in enumerate(table.modes)],
+        "effective_mass_total": row(table.effective_mass_total),
+        "total_mass": row(table.total_mass),
+        "fraction_of_totals": None if table.fraction is None else row(table.fraction),
+        "columns": list(MODAL_TABLE_COLUMNS),
+        "units": dict(MODAL_TABLE_UNITS),
+    }
+
+
+def mode_shapes(result) -> dict:
+    """The arrays of mode_shapes.npz (CRITIC_PLAN C-3): modes int (m), frequency_hz (m), node_ids int
+    (n, ascending), displacement (m, n, 3), row j of every mode being node node_ids[j]. The reader
+    holds every mode to the same id set (its rule F3); a mode whose ids differ is refused here too."""
+    import numpy as np
+
+    shapes = result.shapes
+    node_ids = np.sort(np.asarray(shapes[0].node_ids, dtype=np.int64))
+    displacement = np.empty((len(shapes), len(node_ids), 3), dtype=np.float64)
+    for index, shape in enumerate(shapes):
+        ids = np.asarray(shape.node_ids, dtype=np.int64)
+        order = np.argsort(ids)
+        if not np.array_equal(ids[order], node_ids):
+            raise PipelineError(f"mode {shape.mode} of the .frd file does not carry the node ids of "
+                                f"mode {shapes[0].mode}: the mode shapes were not saved.")
+        displacement[index] = np.asarray(shape.displacement, dtype=np.float64)[order]
+    return {"modes": np.asarray(result.modes, dtype=np.int64),
+            "frequency_hz": np.asarray(result.frequency, dtype=np.float64),
+            "node_ids": node_ids,
+            "displacement": displacement}
+
+
+def save_modal_result(result, results_dir: Path) -> tuple[Path, Path]:
+    """Write mode_table.json and mode_shapes.npz (paths from core/run_layout.py) and read both back:
+    the JSON must load equal to the table written and the .npz (read with allow_pickle=False) must
+    hold the same arrays, names, dtypes and values. Any difference is a PipelineError, raised before
+    the marker of a run not completed is removed. Returns (table path, shapes path)."""
+    import numpy as np
+
+    table = mode_table(result)
+    arrays = mode_shapes(result)
+    table_path = run_layout.mode_table_file(results_dir)
+    shapes_path = run_layout.mode_shapes_file(results_dir)
+    run_layout.ensure_parent(table_path).write_text(json.dumps(table, indent=2, allow_nan=False) + "\n",
+                                                    encoding="utf-8")
+    with open(shapes_path, "wb") as handle:
+        np.savez(handle, **arrays)
+    back = json.loads(table_path.read_text(encoding="utf-8"))
+    with np.load(shapes_path, allow_pickle=False) as stored:
+        same_arrays = (sorted(stored.files) == sorted(arrays)
+                       and all(stored[name].dtype == arrays[name].dtype
+                               and stored[name].shape == arrays[name].shape
+                               and np.array_equal(stored[name], arrays[name]) for name in arrays))
+    if back != table or not same_arrays:
+        which = [name for name, same in ((table_path.name, back == table), (shapes_path.name, same_arrays))
+                 if not same]
+        raise PipelineError(f"The modal result was written but did not read back equal "
+                            f"({', '.join(which)} in {results_dir}): it is not shown as a result.")
+    return table_path, shapes_path
+
+
+def _modal_label(options) -> str:
+    """The `Analysis type` line of a modal run's summary."""
+    text = f"modal (frequency step), {options.modes} mode{'s' if options.modes != 1 else ''} asked"
+    if options.frequency_range is not None:
+        low, high = options.frequency_range
+        text += f", range {low:g} to {high:g} Hz"
+    return text
+
+
+def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Path, mesh_path: Path,
+               required_tags: set, constraints: list, loads: list, material: dict, entity_centroids: dict,
+               manifest: dict, analysis_options, gravity, preflight, verbose: bool, quiet: bool, rec: dict,
+               solve_failed_marker: Path) -> tuple[Path, Path, dict]:
+    """The modal path of _run_core (G5.1.2.e), after the shared start (pre-solve checks, mesh test,
+    resource check): the deck of solving/pygccx_builder.build_model (one *FREQUENCY step; loads and
+    constraints handed as LISTS, G5.1.2.b CRITIC_WORK C-1), the solve with the resource check's time
+    and memory limits and frequency_step=True (no .sta gate), the completion rule of a frequency step
+    (modal_completion), then mode_table.json and mode_shapes.npz written and read back
+    (save_modal_result). Every PipelineError of the solve, the rule or the save writes its text into
+    the marker of a run not completed (it stays) and is raised: exit 1. A ResourceStop passes as in a
+    static run. Returns (table path, shapes path, the facts of the summary); the caller removes the
+    marker."""
+    from solving import pygccx_builder, solve_runner
+
+    log.stage("--- Solving stage (modal: one frequency step) ---")
+    jobname = run_layout.jobname(project_dir, run_name)
+    where = {"project": project_dir.name, "run": run_name}
+    solver_log = run_layout.solver_log_file(results_dir, jobname)
+    with pygccx_builder.create_model(
+        ccx_path=cfg.CCX_PATH,
+        cgx_path=cfg.CGX_PATH,
+        jobname=jobname,
+        working_dir=run_layout.raw_dir(run_dir),
+    ) as model:
+        pygccx_builder.load_mesh_into_model(model, mesh_path, required_tags, verbose=verbose)
+        pygccx_builder.build_model(
+            model,
+            material=material,
+            constraints=list(constraints),
+            loads=list(loads),
+            face_centroids=entity_centroids,
+            entity_dims={name.upper(): entry["dim"] for name, entry in manifest["tags"].items()},
+            analysis=analysis_options,
+            gravity=gravity,
+        )
+        try:
+            earlier = ({"previous_elapsed_s": rec["_previous_solve_seconds"]}
+                       if rec.get("_previous_solve_seconds") else {})
+            frd_path = solve_runner.solve(
+                model, results_dir, jobname, verbose=verbose, quiet=quiet,
+                time_limit_s=preflight.time_limit_s,
+                memory_limit_bytes=preflight.budget_bytes,
+                frequency_step=True,
+                **earlier,
+            )
+        except PipelineError as exc:
+            solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
+            raise
+
+    log.stage("--- Modal result: completion check, mode table, mode shapes ---")
+    try:
+        result = modal_completion(results_dir, jobname, frd_path, solver_log, where)
+        table_path, shapes_path = save_modal_result(result, results_dir)
+    except PipelineError as exc:
+        solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
+        raise
+    frequency = [float(f) for f in result.frequency]
+    facts = {"modes": len(result.modes), "first_hz": frequency[0], "last_hz": frequency[-1],
+             "mode_table": str(table_path), "mode_shapes": str(shapes_path)}
+    return table_path, shapes_path, facts
 
 
 def _run_core(
@@ -540,7 +752,8 @@ def _run_core(
 
     # The marker of a run not completed (G-H.14.2.b1). run() wrote it at the start of this run; it
     # is NOT removed here. A solve that fails writes its failure text into it (below); it is
-    # removed at ONE place, after the results of a completed solve were saved (below), so a run
+    # removed only after the results of a completed solve were saved (below: one place for a static
+    # run, one for a modal run after its mode table and mode shapes were read back), so a run
     # that is refused before its solve, is ended or is still solving is unmistakable from outside
     # this process (view.py, the marks, the reaction probe).
     solve_failed_marker = run_layout.solve_failed_file(results_dir)
@@ -608,12 +821,10 @@ def _run_core(
         analysis_spec=getattr(run_config, "ANALYSIS", None), on_gravity=_record_gravity)
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
-    if analysis_options.type == "modal":
-        # G5.1.2.a: until the modal run path (G5.1.2.e) is built, an accepted modal run stops here,
-        # right after the pre-solve checks and before the analysis label and the mesh test: it is
-        # never solved as a static run. Not a pre-solve check id (fea presolve-check passes on it).
-        rec["analysis"] = "modal"
-        raise PipelineError(MODAL_RUN_NOT_BUILT.format(project=project_dir.name, run=run_name))
+    # G5.1.2.e: a modal run (accepted by the pre-solve checks: supports, no load, density) shares the
+    # start below with a static run (mesh test, resource check) and takes its OWN path after the
+    # resource check (_run_modal): no static check is entered and nothing static is written.
+    modal = analysis_options.type == "modal"
 
     required_tags = {str(e["target"]).upper() for e in constraints + loads}
     # The validation block measures displacement over a named entity, which is
@@ -626,6 +837,10 @@ def _run_core(
                                     ("plasticity", analysis_options.plasticity)) if on]
     rec["analysis"] = ((" + ".join(_kinds) + f", max_increments {analysis_options.max_increments}")
                        if _kinds else "linear static")
+    if modal:
+        from postprocessing.run_summary import MODAL_NOT_APPLICABLE
+        rec["analysis"] = _modal_label(analysis_options)
+        rec.update(equilibrium=MODAL_NOT_APPLICABLE, validation=MODAL_NOT_APPLICABLE)
     rec["material"] = f"{material_name} ({material.get('display_name', material_name)})"
 
     # ------------------------------------------------------- mesh precondition
@@ -745,6 +960,27 @@ def _run_core(
             log.warning(line)
             print(f"  *** {line} ***")
 
+    if modal:
+        # G5.1.2.e: the modal path. It returns after the mode table and the mode shapes were saved and
+        # read back, BEFORE parse_frd and every static check (clean stress, equilibrium, yield,
+        # symmetry, plasticity, validation) and before the .vtu export: none of them runs or writes.
+        table_path, shapes_path, facts = _run_modal(
+            project_dir, run_name, run_dir, results_dir, mesh_path, required_tags, constraints, loads,
+            material, entity_centroids, manifest, analysis_options, gravity, preflight, verbose, quiet,
+            rec, solve_failed_marker)
+        # The marker of a run not completed goes only now: both files were written and read back.
+        solve_failed_marker.unlink(missing_ok=True)
+        rec["modal_result"] = facts
+        log.stage("Run complete (modal). Outputs in %s", results_dir)
+        print()
+        print(f"  Modal run complete: {facts['modes']} mode{'s' if facts['modes'] != 1 else ''} found, "
+              f"{facts['first_hz']:.6g} to {facts['last_hz']:.6g} Hz.")
+        print(f"  Mode table : {table_path}")
+        print(f"  Mode shapes: {shapes_path}")
+        print("  No check of a modal result is built yet in this version.")
+        print()
+        return 0
+
     # ---------------------------------------------------------------- solving
     from postprocessing import (clean_peeq, clean_stress, displacement_validation, equilibrium, frd_parser,
                                 plastic_ld_validation, symmetry, validation)
@@ -806,7 +1042,7 @@ def _run_core(
     frd_parser.save_results(parsed, results_dir, material=material,
                              clean_stress_text=clean_stress_text,
                              clean_result=clean_result)
-    solve_failed_marker.unlink(missing_ok=True)   # the ONE place: a solve completed, its results are saved
+    solve_failed_marker.unlink(missing_ok=True)   # the ONE place of a static run: a solve completed, its results are saved
 
     # Nonlinear solve report: nlgeom runs and plastic runs ONLY (both are
     # solved incrementally). A linear run's summary.txt and console output

@@ -65,7 +65,9 @@ EXIT_OF = {"ok": 0, "untrusted": 2, "resource_stop": 3, "error": 1, "unknown_run
            "usage_error": 2, "unknown_project": 1, "ambiguous_run": 1, "locked": 1}
 EXTRA_KEYS = {"untrusted": {"untrusted_reasons"}, "resource_stop": {"stop_reason"}}
 PHRASE_WORD = {"COMPLETED - result trusted": "ok", "COMPLETED - RESULT NOT TRUSTED": "untrusted",
-               "RESOURCE STOP - run NOT completed": "resource_stop", "ERROR - run NOT completed": "error"}
+               "RESOURCE STOP - run NOT completed": "resource_stop", "ERROR - run NOT completed": "error",
+               # G5.1.2.e: a completed modal run; no new status word
+               "COMPLETED - modal result (no check of a modal result is built yet)": "ok"}
 STATUS_PREFIX = "Status      : "
 EXIT_PREFIX = "Exit code   : "
 TRUSTED = "COMPLETED - result trusted"

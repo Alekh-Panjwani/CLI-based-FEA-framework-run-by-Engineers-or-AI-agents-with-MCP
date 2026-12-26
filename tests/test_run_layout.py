@@ -62,6 +62,8 @@ EXPECTED = {
     "symmetry_file": (lambda: L.symmetry_file(RES), "/w/projects/beam/runs/r1/results/symmetry.txt"),
     "validation_file": (lambda: L.validation_file(RES), "/w/projects/beam/runs/r1/results/validation.txt"),
     "validation_report_file": (lambda: L.validation_report_file(RES), "/w/projects/beam/runs/r1/results/validation_report.json"),
+    "mode_table_file": (lambda: L.mode_table_file(RES), "/w/projects/beam/runs/r1/results/mode_table.json"),     # G5.1.2.e
+    "mode_shapes_file": (lambda: L.mode_shapes_file(RES), "/w/projects/beam/runs/r1/results/mode_shapes.npz"),  # G5.1.2.e
     "misplaced_equilibrium_file": (lambda: L.misplaced_equilibrium_file(R), "/w/projects/beam/runs/r1/equilibrium.txt"),
     "inp_file": (lambda: L.inp_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.inp"),
     "frd_file": (lambda: L.frd_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.frd"),
