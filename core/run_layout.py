@@ -82,6 +82,9 @@ _RAW_FILES = {
     "parsed_results": "parsed_results.npz",
     "inp": "{job}.inp",
     "frd": "{job}.frd",
+    # The solver's printed tables (*NODE PRINT, *EL PRINT; for a frequency step the eigenvalue,
+    # participation and effective-mass tables read by postprocessing/modal_results.py, G5.1.2.c)
+    "dat": "{job}.dat",
     "sta": "{job}.sta",
     "cvg": "{job}.cvg",
     "solver_log": "{job}_solver.log",
@@ -500,6 +503,11 @@ def inp_file(results_folder, job: str) -> Path:
 
 def frd_file(results_folder, job: str) -> Path:
     return frd_in_raw(Path(results_folder) / RAW_FOLDER, job)
+
+
+def dat_file(results_folder, job: str) -> Path:
+    """The solver's .dat file of `job` (printed tables; the mode table of a modal run)."""
+    return _raw(results_folder, "dat", job=job)
 
 
 def sta_file(results_folder, job: str) -> Path:

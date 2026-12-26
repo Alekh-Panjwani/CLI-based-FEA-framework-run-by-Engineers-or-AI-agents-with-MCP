@@ -66,6 +66,7 @@ EXPECTED = {
     "inp_file": (lambda: L.inp_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.inp"),
     "frd_file": (lambda: L.frd_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.frd"),
     "frd_in_raw": (lambda: L.frd_in_raw(RES / "raw", "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.frd"),
+    "dat_file": (lambda: L.dat_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.dat"),     # G5.1.2.c
     "sta_file": (lambda: L.sta_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.sta"),
     "cvg_file": (lambda: L.cvg_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.cvg"),
     "solver_log_file": (lambda: L.solver_log_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1_solver.log"),
