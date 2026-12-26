@@ -349,6 +349,13 @@ def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_
         return body(job_json.ERROR, "There is no background job on this system (it needs a POSIX "
                                     "process group). Nothing was started. Use `fea run` instead.")
     run_dir = run_layout.run_root(project_dir, run_name)
+    if check and run_layout.solve_failed_file(run_layout.results_dir(run_dir)).exists():
+        # A solve that failed, was stopped or was ended leaves its solver input behind; the marker
+        # tells. Refused before a lock or `.job`, so the earlier job's record stays readable.
+        return body(job_json.ERROR, f"Run '{run_name}': its last solve did not complete; solve it "
+                                    f"first (`fea run {project_dir.name} {run_name}`), then check. "
+                                    f"A solve of the run that is still going reads the same. "
+                                    f"Nothing was started and nothing was changed.")
     if check and not run_layout.inp_files(run_layout.results_dir(run_dir)):
         # Refused at the door, before a lock or a job folder is made (the check keeps its own test).
         return body(job_json.ERROR, f"Run '{run_name}' has no solver input yet: it must be solved "

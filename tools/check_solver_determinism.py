@@ -65,9 +65,10 @@ Fields of the object (the status word is the single verdict; narrative is only i
     solver             the ccx executable used (null when not reached)
     trials             solves requested per thread count
     results            one entry per thread count that was COMPLETED: {threads, trials, deterministic
-                       (bool), max_deviation, magnitude_spread, magnitudes}. Non-finite numbers are
+                       (bool; null with --trials 1: nothing was compared), max_deviation,
+                       magnitude_spread, magnitudes}. Non-finite numbers are
                        written as the strings "nan"/"inf"
-    safe_threads, unsafe_threads   lists of thread counts
+    safe_threads, unsafe_threads   lists of thread counts (both empty with --trials 1)
     solves_run         number of CalculiX solves actually STARTED (int)
     trial_folders_left paths of _determinism_trial_* folders that EXIST on disk when the JSON is
                        written (measured with is_dir at that moment): none after a fully good check
@@ -232,7 +233,7 @@ def check_determinism(inp_path: Path, threads: int, trials: int, pin_solver: boo
     outcome = {
         "threads": threads,
         "trials": trials,
-        "deterministic": deterministic,
+        "deterministic": None if trials < 2 else deterministic,   # None: nothing was compared
         "max_deviation": max_deviation,
         "magnitude_spread": spread,
         "magnitudes": magnitudes,
@@ -340,7 +341,7 @@ def _check_body(args, ctx: dict) -> tuple[str, str, int]:
         finally:   # measured while the run is still held: no other check can have made one
             ctx["left"] = sorted(str(p) for p in inp_path.parent.glob("_determinism_trial_*")
                                  if p.is_dir())
-    unsafe = [r for r in _TALLY["results"] if not r["deterministic"]]
+    unsafe = [r for r in _TALLY["results"] if r["deterministic"] is False]
     if unsafe:
         return "non_deterministic", "", 2
     if args.trials < 2:   # one solve per thread count: nothing was compared; exit code stays 0 as in human mode
@@ -398,8 +399,8 @@ def _human_check(args, results_dir: Path) -> int:
     outcomes = [check_determinism(inp_path, t, args.trials, pin_solver=pin_solver)
                 for t in thread_counts]
 
-    safe = [o["threads"] for o in outcomes if o["deterministic"]]
-    unsafe = [o["threads"] for o in outcomes if not o["deterministic"]]
+    safe = [o["threads"] for o in outcomes if o["deterministic"] is True]
+    unsafe = [o["threads"] for o in outcomes if o["deterministic"] is False]
 
     print()
     print("=" * 68)
@@ -419,7 +420,8 @@ def _human_check(args, results_dir: Path) -> int:
 
     if args.trials < 2:
         print(f"RESULT: not compared: one solve per thread count, at "
-              f"{', '.join(str(t) for t in safe)} thread(s). Nothing is established; use --trials 2 or more.")
+              f"{', '.join(str(o['threads']) for o in outcomes)} thread(s). "
+              f"Nothing is established; use --trials 2 or more.")
     else:
         print(f"RESULT: reproducible at {', '.join(str(t) for t in safe)} thread(s)")
     print("=" * 68)

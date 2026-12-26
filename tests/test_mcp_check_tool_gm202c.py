@@ -141,6 +141,23 @@ class ToolCalls(job._Base):
         self.assertIsNone(run_job.read_record(self.run_dir))
 
 
+    def test_run_whose_last_solve_did_not_complete(self):
+        # the solver input of the ended solve is there (setUp); the marker tells
+        marker = check.run_layout.solve_failed_file(check.run_layout.results_dir(self.run_dir))
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("not completed\n", encoding="utf-8")
+        before = sorted(str(p) for p in self.run_dir.rglob("*"))
+        with mock.patch.object(run_job.run_lock, "take", side_effect=AssertionError("lock")):
+            body = run_job.start(self.run_dir.parent.parent, "r1", [], kind=run_job.KIND_CHECK)
+        self.assertEqual(body["status"], "error", body)      # no lock was asked for
+        answer = self.tool(TOOL, NAMES, "deterministic")
+        self.assertEqual((answer["status"], answer["exit_code"], answer["data"]["status"]),
+                         ("error", 1, "error"), answer)
+        self.assertIn("its last solve did not complete; solve it first", answer["data"]["message"])
+        self.assertIsNone(run_job.read_record(self.run_dir))
+        self.assertEqual(sorted(str(p) for p in self.run_dir.rglob("*")), before)
+
+
 class Listing(unittest.TestCase):
     def test_listing_schema_writing_tuple_and_table(self):
         table = tools.tool_table()

@@ -311,6 +311,22 @@ class NotFiniteTests(_Base):
                 self.assertEqual((code, body["status"], result["deterministic"], result["max_deviation"]),
                                  expected)
 
+    def test_one_trial_calls_no_thread_count_safe(self):
+        for trials, verdict, safe, flag in ((1, "not_compared", [], None), (2, "deterministic", [3], True)):
+            with self.subTest(trials=trials):
+                words = ("--threads", "3", "--trials", str(trials))
+                ccx = self.stand_in(FINITE)
+                code, out = self.run_tool(ccx, "--json", *words)
+                body = json.loads(out)
+                self.assertEqual((code, body["status"], body["solves_run"]), (0, verdict, trials), out)
+                self.assertEqual((body["safe_threads"], body["unsafe_threads"],
+                                  body["results"][0]["deterministic"]), (safe, [], flag))
+                code, out = self.run_tool(ccx, *words)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("NON-DETERMINISTIC", out)
+                self.assertIn("RESULT: not compared: one solve per thread count, at 3 thread(s)"
+                              if trials == 1 else "RESULT: reproducible at 3 thread(s)", out)
+
     def test_the_fea_door_human_and_json(self):
         ccx = self.stand_in(ONE_NAN)
         done = self.fea(ccx, "--json", "--trials", "2")

@@ -64,8 +64,9 @@ def build_body(status: str, exit_code: int, message: str, *, project, run, input
         "project": project, "run": run, "input": input_name,
         "solver": solver, "trials": trials,
         "results": results,
-        "safe_threads": [r["threads"] for r in results if r["deterministic"]],
-        "unsafe_threads": [r["threads"] for r in results if not r["deterministic"]],
+        # "deterministic" is None where one solve was compared with nothing: in neither list
+        "safe_threads": [r["threads"] for r in results if r["deterministic"] is True],
+        "unsafe_threads": [r["threads"] for r in results if r["deterministic"] is False],
         "solves_run": solves_run,
         "trial_folders_left": trial_folders_left,
         "message": message,
