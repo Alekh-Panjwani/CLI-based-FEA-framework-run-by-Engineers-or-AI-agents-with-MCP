@@ -303,7 +303,8 @@
           "unknown_run": {"exit_code": 1, "envelope": "error"},
           "error": {"exit_code": 1, "envelope": "error"},
           "usage_error": {"exit_code": 2, "envelope": "error"},
-          "locked": {"exit_code": 1, "envelope": "error"}
+          "locked": {"exit_code": 1, "envelope": "error"},
+          "not_static": {"exit_code": 1, "envelope": "error"}
         },
         "path_keys": ["report_path", "report_data_path"],
         "timeout_s": 900,
@@ -583,7 +584,8 @@
           "unknown_project": {"exit_code": 1, "envelope": "error"},
           "unknown_run": {"exit_code": 1, "envelope": "error"},
           "usage_error": {"exit_code": 2, "envelope": "error"},
-          "error": {"exit_code": 1, "envelope": "error"}
+          "error": {"exit_code": 1, "envelope": "error"},
+          "not_static": {"exit_code": 1, "envelope": "error"}
         },
         "path_keys": ["picture_path"],
         "timeout_s": 900,

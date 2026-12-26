@@ -308,14 +308,7 @@ def _run_locked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, coll
         if code != 0 and not rec.get("untrusted"):
             rec["untrusted"] = ["a validation or plastic-result check failed (see the validation text)"]
         if report:
-            try:
-                if not export_vtu:
-                    raise PipelineError("the HTML report needs the .vtu export (--no-vtu was given)")
-                _write_report(project_dir, run_name)
-                rec["report_note"] = f"HTML report: {run_layout.report_file(run_dir, run_name).name} (written without opening a browser)."
-            except Exception as exc:  # noqa: BLE001 - the report is never load-bearing
-                rec["report_note"] = f"HTML report NOT written: {exc}"
-                log.warning("HTML report not written: %s", exc)
+            _report_after_run(project_dir, run_name, run_dir, rec, export_vtu)
         return code
     finally:
         logging.getLogger().removeHandler(collector)
@@ -468,6 +461,22 @@ def _earlier_solve_files(run_dir: Path) -> list[Path]:
 def removed_line(count: int) -> str:
     """The one line a run start says about the files it removed (count >= 1)."""
     return REMOVED_LINE.format(count=count, s="" if count == 1 else "s", were="was" if count == 1 else "were")
+
+
+def _report_after_run(project_dir: Path, run_name: str, run_dir: Path, rec: dict,
+                      export_vtu: bool) -> None:
+    """The automatic report after a run: rec["report_note"] says whether it was written. The report
+    is never load-bearing: any fault becomes the note "HTML report NOT written: <its text>" and
+    leaves the run's exit code and status as they were. A run whose ANALYSIS is not static is
+    refused by the report door (G5.1.2.d, NotStaticRun): that line is the note."""
+    try:
+        if not export_vtu:
+            raise PipelineError("the HTML report needs the .vtu export (--no-vtu was given)")
+        _write_report(project_dir, run_name)
+        rec["report_note"] = f"HTML report: {run_layout.report_file(run_dir, run_name).name} (written without opening a browser)."
+    except Exception as exc:  # noqa: BLE001 - the report is never load-bearing
+        rec["report_note"] = f"HTML report NOT written: {exc}"
+        log.warning("HTML report not written: %s", exc)
 
 
 def _write_report(project_dir: Path, run_name: str) -> None:

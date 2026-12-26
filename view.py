@@ -94,6 +94,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from core import json_stdout, picture_json, run_layout, run_lock, view_json  # noqa: E402
 from core.logging_setup import PipelineError, setup_logging  # noqa: E402
+from solving.analysis_options import NotStaticRun  # noqa: E402  (G5.1.2.d: status not_static)
 
 
 # The faults whose PLACE in the code decides the status word of the --json body (json_body). Each is
@@ -137,6 +138,14 @@ _PICTURE_USAGE_DESTS = ("screenshot", "report", "paraview", "export_vtu", "repor
 # Words another route reads and the picture does not (--fields is refused on its own line).
 _PICTURE_UNREAD_DESTS = ("quality", "no_open")
 _PICTURE_NO_ROUTE_DESTS = (("geometry", "the geometry"), ("tags", "the tags"), ("mesh", "the mesh"))
+# G5.1.2.d: the doors of the results section, in plain words, as the refusal of a run that is not
+# static names them (solving.analysis_options.refuse_unless_static; _results_door picks one).
+DOOR_RESULTS = "the results window (View results, fea view with results)"
+DOOR_SCREENSHOT = "the off-screen picture (fea view with results and screenshot)"
+DOOR_PICTURE = "the picture door (fea view-picture)"
+DOOR_REPORT = "the report (Generate report, fea view with report)"
+DOOR_PARAVIEW = "the ParaView hand-off (Open results in ParaView, fea view with paraview)"
+DOOR_EXPORT_VTU = "the VTU export (fea view with export-vtu)"
 _PICTURE_PERSON_ROUTE = ("For a person the route is --results --field F --screenshot FILE, which "
                          "writes the picture to the file named.")
 
@@ -385,6 +394,14 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
     if not results_dir.is_dir():
         raise NoResults(f"No results directory at {results_dir}. Run the analysis first.")
 
+    # G5.1.2.d: every route into the results (the window, the off-screen picture, the picture door,
+    # the report and its legacy alias, ParaView, the VTU export, a run word with no route word)
+    # passes this ONE guard, before the lock, the marker, any conversion and any result file read
+    # or removed. A run whose ANALYSIS is not static is refused here (NotStaticRun).
+    from solving import analysis_options
+    analysis_options.refuse_unless_static(run_dir, _results_door(args, picture_door),
+                                          f"{project_dir.name}/{args.run_name}")
+
     # The report door WRITES into the run (the .vtu conversion below, the pictures, the page):
     # one writer per run (GM.4.2.a). Taken before the marker is read, so a run that is solving in
     # another process answers "locked" (wait), not "solve_failed".
@@ -558,6 +575,23 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
         )
 
     return 0
+
+
+def _results_door(args, picture_door: bool) -> str:
+    """G5.1.2.d: the door of a call into the results section, in plain words (the refusal of a run
+    that is not static names it). The menu's View results and Generate report name the same
+    words (DOOR_RESULTS, DOOR_REPORT) before they read the result file for their questions."""
+    if args.picture or picture_door:
+        return DOOR_PICTURE
+    if args.report or args.report_only:
+        return DOOR_REPORT
+    if args.paraview:
+        return DOOR_PARAVIEW
+    if args.export_vtu:
+        return DOOR_EXPORT_VTU
+    if args.screenshot is not None:
+        return DOOR_SCREENSHOT
+    return DOOR_RESULTS
 
 
 def _word_of(dest: str) -> str:
@@ -784,6 +818,8 @@ def json_body(argv: list[str]) -> dict:
         status, message = view_json.SOLVE_FAILED, str(fault)
     except run_lock.RunLocked as fault:
         status, message = view_json.LOCKED, str(fault)
+    except NotStaticRun as fault:
+        status, message = view_json.NOT_STATIC, str(fault)
     except PipelineError as fault:
         status, message = view_json.ERROR, str(fault)
     names = {"project": outcome.get("project"), "run": outcome.get("run")}
@@ -834,6 +870,8 @@ def json_picture_body(argv: list[str]) -> dict:
         status, message = picture_json.SOLVE_FAILED, str(fault)
     except run_lock.RunLocked as fault:
         status, message = picture_json.LOCKED, str(fault)
+    except NotStaticRun as fault:
+        status, message = picture_json.NOT_STATIC, str(fault)
     except PipelineError as fault:
         status, message = picture_json.ERROR, str(fault)
     except Exception as fault:  # noqa: BLE001 - one body on every ending, with also_written

@@ -24,9 +24,10 @@ UNKNOWN_PROJECT = "unknown_project"
 UNKNOWN_RUN = "unknown_run"
 USAGE_ERROR = "usage_error"
 ERROR = "error"
+NOT_STATIC = "not_static"
 
 EXIT_CODES = {OK: 0, NO_RESULTS: 1, SOLVE_FAILED: 1, UNKNOWN_FIELD: 1, NO_PICTURE_ROUTE: 1, LOCKED: 1,
-              UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, USAGE_ERROR: 2, ERROR: 1}
+              UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, USAGE_ERROR: 2, ERROR: 1, NOT_STATIC: 1}
 """The exit code that belongs to each status word: the codes the same words have at
 `fea view --report --json` (core/view_json.EXIT_CODES); the two words new here (unknown_field,
 no_picture_route) are refusals and take 1. A status is never looked up FROM a code."""
@@ -76,6 +77,11 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
                                               increment the run does not hold, an old run layout, a
                                               result file under another job name, no run word, a
                                               fault nobody foresaw (1)
+                          "not_static"        the run's run_config.py asks for an analysis type
+                                              other than static (a modal run, or a type word no
+                                              door knows): the picture shows a static result
+                                              only; no result file was read and nothing was
+                                              written (G5.1.2.d) (1)
                           The word is set by the PLACE in the code that met the fault, never by
                           reading a message text.
         exit_code         the code of the status word (EXIT_CODES); the process ends with it

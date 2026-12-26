@@ -1269,11 +1269,34 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
     return 0
 
 
+DOOR_OPEN_REPORT = "the saved report (Open a saved report, fea open-report)"
+
+
+def refused_not_static(project: str, run: str, door: str) -> bool:
+    """G5.1.2.d: True (after the one line is printed) when the run cannot be shown by a door of a
+    static result: its run_config.py asks for another analysis type (the line of
+    solving.analysis_options.refuse_unless_static), or the type cannot be read (the error naming
+    the file). False for a static run; nothing is read but run_config.py and nothing is written.
+    False also when the run has no run_config.py at all (no run): the door then says that itself."""
+    from solving import analysis_options
+    if not run_layout.config_file(run_dir_of(project, run)).is_file():
+        return False
+    try:
+        analysis_options.refuse_unless_static(run_dir_of(project, run), door, f"{project}/{run}")
+    except PipelineError as refusal:
+        print("\n  " + str(refusal).replace("\n", "\n  ") + "\n")
+        return True
+    return False
+
+
 def open_saved_report(project: str, run: str, opener=None) -> Path | None:
     """Open the run's saved HTML report in the default browser WITHOUT regenerating
     it. Returns the report path, or None (with a message) when there is none.
     `opener` replaces webbrowser.open (used by the tests)."""
     path = run_layout.report_file(run_dir_of(project, run), run)
+    # G5.1.2.d: a run whose ANALYSIS is not static is refused before anything is read or opened.
+    if refused_not_static(project, run, DOOR_OPEN_REPORT):
+        return None
     # The marker of a run not completed is read FIRST (G-H.14.2.b1): nothing is opened.
     not_completed = run_record.not_completed_text(run_layout.results_dir(run_dir_of(project, run)))
     if not_completed is not None:
@@ -3966,6 +3989,9 @@ def view_results_menu(project: str, run: str) -> None:
     at the first question and "/q" anywhere cancel without opening a viewer.
     Nothing is written or started before the last question.
     """
+    import view
+    if refused_not_static(project, run, view.DOOR_RESULTS):      # G5.1.2.d: before the result file
+        return
     field_choices = _vtu_field_choices(project, run)
     if not field_choices:
         return
@@ -4097,6 +4123,9 @@ def generate_report_menu(project: str, run: str) -> None:
     the mesh-convergence sizes prompt below, then write the HTML report
     with one rendered image per field - no PyVista window.
     """
+    import view
+    if refused_not_static(project, run, view.DOOR_REPORT):       # G5.1.2.d: before the result file
+        return
     field_choices = _vtu_field_choices(project, run)
     if not field_choices:
         return
@@ -5765,7 +5794,8 @@ fea - FEA pipeline
   fea view <project> <run> --report --json [--fields F] [--increment N] [--scale S] [--no-undeformed]
                                write the HTML report of a solved run and print ONE JSON
                                object on stdout (status ok 0; no_results, solve_failed,
-                               unknown_project, unknown_run, error 1; usage_error 2);
+                               unknown_project, unknown_run, not_static, error 1;
+                               usage_error 2);
                                no web browser is opened; --json stands only with --report
   fea view-picture <project> <run> --field F --json [--increment N] [--scale S] [--no-undeformed]
                                write ONE picture of ONE result field of a solved run
@@ -5773,7 +5803,7 @@ fea - FEA pipeline
                                results/pictures/F.png (F_incN.png with --increment N),
                                and print ONE JSON object on stdout (status ok 0;
                                no_results, solve_failed, unknown_field, no_picture_route,
-                               locked, unknown_project, unknown_run, error 1;
+                               locked, unknown_project, unknown_run, not_static, error 1;
                                usage_error 2). It takes no file word; for a person:
                                fea view <project> <run> --results --field F --screenshot FILE
   fea tag <project> --run R    click faces and edges in Gmsh to tag run R (a terminal)

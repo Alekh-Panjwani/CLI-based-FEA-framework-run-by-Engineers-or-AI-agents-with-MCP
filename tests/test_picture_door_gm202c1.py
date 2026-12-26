@@ -45,7 +45,8 @@ KEYS = ["command", "status", "exit_code", "project", "run", "field", "picture_pa
         "peak_unit", "scale", "scale_mode", "increment", "show_undeformed", "used_saved_view",
         "also_written", "message"]
 STATUS_CODES = {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_field": 1, "no_picture_route": 1,
-                "locked": 1, "unknown_project": 1, "unknown_run": 1, "usage_error": 2, "error": 1}
+                "locked": 1, "unknown_project": 1, "unknown_run": 1, "usage_error": 2, "error": 1,
+                "not_static": 1}        # G5.1.2.d: a run whose ANALYSIS is not static (also at view_json)
 HOLDER = ("import sys\n"
           "sys.path.insert(0, {root!r})\n"
           "from core import run_lock\n"

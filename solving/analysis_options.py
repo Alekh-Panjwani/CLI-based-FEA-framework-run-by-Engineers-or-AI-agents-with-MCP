@@ -17,6 +17,10 @@ carries "modes" (required, a whole number from 1 to MODES_LIMIT) and an optional
 rules of a modal run against the rest of its configuration (material, loads, gravity, a
 prescribed displacement, a symmetry plane, no support, a validation block) stand in
 modal_problems. Setup, the pre-solve check list and run.py all read these two functions.
+
+G5.1.2.d: run_analysis_type(run_dir) is THE reader of a run's analysis type, and
+refuse_unless_static(run_dir, door) the guard every door that shows a static result calls before it
+reads any result file (NotStaticRun; status word "not_static" at the JSON doors).
 """
 
 from __future__ import annotations
@@ -227,6 +231,79 @@ def read_back_settings(options: AnalysisOptions) -> tuple:
     increments = options.max_increments if (options.nlgeom or options.plasticity) else None
     return (options.type, options.modes, options.frequency_range, options.nlgeom,
             options.plasticity, options.strain, increments)
+
+
+class NotStaticRun(PipelineError):
+    """G5.1.2.d: a door that shows the result of a STATIC analysis was asked for a run whose
+    run_config.py asks for another analysis type (refuse_unless_static). Its text is the one line of
+    not_static_line. At a JSON door it is the status word "not_static" (exit code 1)."""
+
+
+def run_analysis_type(run_dir) -> str:
+    """G5.1.2.d: THE analysis type of a run, read from its run_config.py (the ONE reader every door
+    asks). No ANALYSIS, ANALYSIS = None, or an ANALYSIS without "type" gives "static", as
+    parse_analysis reads it; otherwise the type WORD the file holds, as it stands ("modal", or a
+    word no door knows yet: never mapped to "static"). The file is imported only through
+    core.config_loader.load_config_module (the one importer of a run_config.py). A file that is
+    missing, cannot be imported or executed, an ANALYSIS that is not a dictionary, or a "type"
+    that is not a text gives a PipelineError naming the file: never "static" in silence.
+
+    This reads the run_config.py of NOW, not the type the results on disk were made with: a
+    solved modal run whose file is edited by hand back to static is read as static (G5.1.2.c and
+    G5.1.2.e carry the reader of the result file itself)."""
+    from core import run_layout
+    from core.config_loader import load_config_module
+
+    path = run_layout.config_file(run_dir)
+    try:
+        module = load_config_module(path, "_run_config_analysis_type")
+    except PipelineError as fault:
+        raise PipelineError(
+            f"The analysis type of this run could not be read: {fault} Nothing was shown.") from fault
+    except Exception as fault:  # noqa: BLE001 - any fault of the import names the file
+        raise PipelineError(
+            f"The analysis type of this run could not be read: {path} could not be imported "
+            f"({type(fault).__name__}: {fault}). Nothing was shown.") from fault
+    spec = getattr(module, "ANALYSIS", None)
+    if spec is None:
+        return STATIC
+    if not isinstance(spec, dict):
+        raise PipelineError(
+            f"The analysis type of this run could not be read: ANALYSIS in {path} is not a "
+            f"dictionary. Nothing was shown.")
+    if "type" not in spec:
+        return STATIC
+    word = spec["type"]
+    if not isinstance(word, str):
+        raise PipelineError(
+            f"The analysis type of this run could not be read: ANALYSIS \"type\" in {path} is not "
+            f"a text. Nothing was shown.")
+    return word
+
+
+def not_static_line(run_label: str, word: str, door: str) -> str:
+    """G5.1.2.d: the ONE line of a result door that refuses a run whose analysis type `word` is not
+    "static". It names the run, its type word and the door, and what to use instead."""
+    if word == MODAL:
+        return (f"Run {run_label} is a modal analysis (ANALYSIS \"type\": \"modal\"), and {door} "
+                f"shows the result of a static analysis only: a modal run has no static result to "
+                f"show. Its mode table and mode shapes come with the modal result screens, which "
+                f"are not built yet in this version. Nothing was read, opened or written.")
+    return (f"Run {run_label} has the analysis type {word!r} (ANALYSIS \"type\" in its "
+            f"run_config.py), which {door} does not know: it shows the result of a static "
+            f"analysis only, and a run of another type is never shown as one. Use \"static\" or "
+            f"\"modal\", or a door built for that type. Nothing was read, opened or written.")
+
+
+def refuse_unless_static(run_dir, door: str, run_label: str | None = None) -> None:
+    """G5.1.2.d: THE guard of every door that shows a static result. Called BEFORE any result file
+    is read: raises NotStaticRun (the line of not_static_line) for every type word other than
+    "static" (so a later buckling run is never shown as static or as modal), and the PipelineError
+    of run_analysis_type when the type cannot be read. `door` names the door in plain words;
+    `run_label` names the run (default: the run folder's path)."""
+    word = run_analysis_type(run_dir)
+    if word != STATIC:
+        raise NotStaticRun(not_static_line(run_label or str(run_dir), word, door))
 
 
 def _names(entries: Any, key: str = "target") -> str:
