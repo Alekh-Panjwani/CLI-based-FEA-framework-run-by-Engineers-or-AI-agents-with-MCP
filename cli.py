@@ -63,7 +63,7 @@ except ImportError:
     pass  # Windows has no readline; behaviour unchanged there
 
 from core.fs_safety import open_files_warning, remove_file, remove_tree
-from core import (mesh_json, picture_json, prompts, run_json, run_layout, run_lock, study_json, tagging_json,
+from core import (check_json, mesh_json, picture_json, prompts, run_json, run_layout, run_lock, study_json, tagging_json,
                   view_json, workspace)
 from core.logging_setup import PipelineError
 from core.names import ask_valid_name, check_directory_name, check_project_name_input
@@ -403,6 +403,35 @@ def _relay_study_json(command: list[str], printable: str) -> int:
         child_exit_code=done.returncode))
 
 
+def _relay_check_json(command: list[str], printable: str) -> int:
+    """The safety net of `fea check <project> [run] ... --json` (GM.20.2.c3): start
+    tools.check_solver_determinism with its stdout captured (its stderr passes through live) and
+    write ONE JSON object on stdout whatever the child did. No banner is printed.
+
+    The child's body (check_json.read_child_body) is passed on unchanged with its code. Anything
+    else (nothing, a cut-off text, a child ended by a signal): what the child wrote goes to stderr,
+    and the net writes check_json.net_body: status "error", exit code 1, child_exit_code."""
+    done = subprocess.run(command, cwd=str(PROJECT_ROOT), stdout=subprocess.PIPE)
+    data = done.stdout if isinstance(done.stdout, bytes) else b""
+    if check_json.read_child_body(data, done.returncode) is not None:
+        _write_stdout(data)
+        return done.returncode
+    if data:
+        sys.stderr.write(data.decode("utf-8", errors="replace"))
+        sys.stderr.flush()
+    # WINDOWS-UNTESTED [W-GM202C3-1]: a negative return code means "ended by that signal" on POSIX only; on Windows a killed child gives a positive code and the message then says "ended with exit code" | RISK: LOW | VERIFY: a Windows run that ends the tools.check_solver_determinism child of `fea check ... --json` must still give ONE body with status error, exit code 1 and the child's raw code in child_exit_code
+    how = (f"was ended by signal {-done.returncode}" if done.returncode < 0
+           else f"ended with exit code {done.returncode}")
+    body = check_json.net_body(
+        f"tools.check_solver_determinism {how} without writing exactly one JSON body that matches it "
+        f"(child_exit_code {done.returncode}); this body says nothing about the solver: trial solves "
+        f"may have been started and a _determinism_trial_* folder may be left in the run. Whatever "
+        f"the check wrote on stdout was passed to stderr. Command: {printable}",
+        done.returncode)
+    _emit_json(body)
+    return body["exit_code"]
+
+
 def converge_json_command(words: list[str]) -> int:
     """`fea converge <project> [run] --sizes a,b[,c] [--force] --json` (GM.20.2.b): words = what
     stands after `converge` with the exact word --json taken out (it may stand anywhere). ONE JSON
@@ -684,13 +713,16 @@ def execute_module(module: str, arguments: list[str]) -> int:
     # the same treatment, through _relay_study_json. GM.20.2.b.
     if module == "tools.convergence" and "--json" in arguments:
         return _relay_study_json(command, printable)
+    # `fea check ... --json` (tools.check_solver_determinism with the exact word --json): the same
+    # promise and the same treatment, through _relay_check_json. GM.20.2.c3.
+    if module == "tools.check_solver_determinism" and "--json" in arguments:
+        return _relay_check_json(command, printable)
     # `fea reaction ... --json` promises PURE JSON on stdout (it is piped into a parser), so this one
     # command prints no banner when --json is given. Every other command keeps its banner as before.
     # `fea presolve-check <unknown project> <run>` hands the resolver's message to the tool with the internal
     # --project-error flag; the tool prints that error itself (status line and note), so the banner, which
     # would echo the flag and the same multi-line text, is left out. Scoped to this one tool.
-    # `fea check ... --json` (tools.check_solver_determinism) is pure JSON on stdout as well (GM.1.2.a).
-    quiet = (module in ("tools.reaction_probe", "tools.presolve_check", "tools.check_solver_determinism")
+    quiet = (module in ("tools.reaction_probe", "tools.presolve_check")
              and "--json" in arguments) or \
             (module == "tools.presolve_check" and "--project-error" in arguments)
     if not quiet:
@@ -1152,13 +1184,14 @@ def _json_refusal(command: str, status: str, code: int, message: str, **fields) 
     summary / check ones)."""
     if command == "run":
         return _emit_run_json(run_json.build_body(status, code, message, **fields))
+    if command == "check":   # a refusal before any solve: nothing was started, nothing was written
+        body = check_json.refusal_body(status, code, message, **fields)
+        _emit_json(body)
+        return code
     body = {"command": command, "status": status, "exit_code": code, "project": None, "run": None}
     if command == "summary":
         body["read_only"] = True
-    if command == "check":   # a refusal before any solve: nothing was started, nothing was written
-        body.update(read_only=False, results=[], solves_run=0, trial_folders_left=[])
-    else:
-        body.update(summary_path=None, summary_text=None)
+    body.update(summary_path=None, summary_text=None)
     body.update(fields)
     body["message"] = message
     body["error"] = message   # the error message under the key "error" (kept equal to "message")

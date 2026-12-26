@@ -3,7 +3,7 @@
 A run folder has ONE writer at a time. The lock is the file core.run_layout.lock_file(run folder),
 in the folder core.run_layout.job_dir(run folder). It is created with O_CREAT | O_EXCL, so of two
 processes that arrive together exactly one creates it. Its record (one JSON object) says who holds
-it: `what` (run, mesh, report), `pid`, `identity` (the start time of that process, read as
+it: `what` (run, mesh, report, picture, study, check, job), `pid`, `identity` (the start time of that process, read as
 solving/lifeline.py reads it), `host`, `token` (a random text only the holder knows) and `at`
 (local time). The record stores no project name, run name or path, so a rename leaves nothing stale.
 
@@ -70,7 +70,11 @@ as its first act on the run, before any refusal of its own) for the whole study,
 solve and mesh build takes the child's own lock inside it. delete-study and the menu's delete of
 a study are refused by refuse_if_locked, read BEFORE they look for the study's manifest.
 
-Not closed, named: a door that takes no lock is not stopped by one (`fea check`, tag with a
+The determinism check (GM.20.2.c3, tools/check_solver_determinism.py) writes trial folders into
+a run and so is a writer too: it holds the lock (what = "check") for its whole length, adopting a
+job's lock first.
+
+Not closed, named: a door that takes no lock is not stopped by one (tag with a
 run: the manual names them; untag of a named tag is refused by refuse_if_locked since GM.20.2.b1). The check of refuse_if_locked and the act that follows it are two steps:
 a writer that starts between them is not seen. A folder on a network or synced drive: the
 exclusive create is assumed to hold there, not tested.
@@ -108,6 +112,7 @@ WHAT_MESH = "mesh"
 WHAT_REPORT = "report"
 WHAT_PICTURE = "picture"         # the picture door `fea view-picture --json` (GM.20.2.c1)
 WHAT_STUDY = "study"             # the lock of a BASE run while a convergence study of it runs (GM.20.2.b2)
+WHAT_CHECK = "check"             # the lock of a run while the determinism check solves it (GM.20.2.c3)
 WHAT_JOB_START = "job-start"     # the lock of a background job while `fea start-run` still holds it
 WHAT_JOB = "job"                 # the lock of a background job, held by the job
 

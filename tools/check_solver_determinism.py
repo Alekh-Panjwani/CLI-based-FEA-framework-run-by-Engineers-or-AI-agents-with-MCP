@@ -47,6 +47,9 @@ Fields of the object (the status word is the single verdict; narrative is only i
                        "error"             the check could not be completed (no run, no .inp, ccx not
                                            found, a trial failed, unexpected error); exit 1
                        "help"              --help was asked; exit 0
+                       "locked"            another live process holds the run (or its lock could not
+                                           be checked): no solve was started, nothing was changed;
+                                           "message" is the lock's line; exit 1
                        (the wrapper `fea check` adds, with its own JSON and the same exit code as its
                        human text: "unknown_project", "usage_error", "no_solved_run", "ambiguous_run": exit 1)
     exit_code          the process exit code (same number as the shell sees)
@@ -68,14 +71,22 @@ Fields of the object (the status word is the single verdict; narrative is only i
                        written (measured with is_dir at that moment): none after a fully good check
                        (a good trial deletes its folder), the failed trial's folder after an error
     message            error / usage text, "" otherwise
-    error              the error message (equal to "message"); present only when status is "error" or
-                       "usage_error"
+    error              the error message (equal to "message"); present only when status is "error",
+                       "usage_error" or "locked"
+
+The body is built by core/check_json.py. A check process that leaves no such body (ended by a
+signal) is answered by the safety net of `fea check --json` in cli.py.
+
+THE RUN'S LOCK
+--------------
+The check holds the run's lock (core/run_lock.py, what = "check") from before its first trial folder
+until its end: a second check, `fea run` and `fea view --report` on the run are refused meanwhile,
+and a check on a run another process holds is refused. A check ended by a signal leaves the lock
+file and the trial folder in flight; the next door replaces the stale lock.
 """
 
 import argparse
 import contextlib
-import json
-import math
 import os
 import shutil
 import subprocess
@@ -88,7 +99,7 @@ PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import pipeline_config as cfg, run_layout  # noqa: E402
+from core import check_json, pipeline_config as cfg, run_layout, run_lock  # noqa: E402
 from core.fs_safety import remove_tree  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from postprocessing import frd_parser  # noqa: E402
@@ -180,7 +191,10 @@ def check_determinism(inp_path: Path, threads: int, trials: int, pin_solver: boo
     deterministic = max_deviation <= EXACT_TOLERANCE
     spread = max(magnitudes) - min(magnitudes)
 
-    print(f"  {'reproducible' if deterministic else 'NON-DETERMINISTIC'}")
+    if trials < 2:   # one solve: nothing was compared
+        print("  one solve, not compared")
+    else:
+        print(f"  {'reproducible' if deterministic else 'NON-DETERMINISTIC'}")
     if not deterministic:
         print(f"      max nodal deviation between trials : {max_deviation:.6e} mm")
         print(f"      spread in peak displacement        : {spread:.6e} mm")
@@ -224,15 +238,16 @@ def _build_parser(parser_class=argparse.ArgumentParser) -> argparse.ArgumentPars
     return parser
 
 
-def _clean(value):
-    """JSON-safe copy: non-finite floats become the strings 'nan' / 'inf' (strict JSON has none)."""
-    if isinstance(value, float) and not math.isfinite(value):
-        return str(value)
-    if isinstance(value, dict):
-        return {k: _clean(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_clean(v) for v in value]
-    return value
+@contextlib.contextmanager
+def _run_held(run_dir: Path):
+    """The run's lock for the whole check: a job's own lock is adopted first (as run.py does)."""
+    job_hold = run_lock.adopt_job(run_dir)
+    try:
+        with run_lock.held(run_dir, run_lock.WHAT_CHECK):
+            yield
+    finally:
+        if job_hold is not None:
+            run_lock.release(job_hold)
 
 
 def _main_json(argv: list[str]) -> int:
@@ -241,7 +256,7 @@ def _main_json(argv: list[str]) -> int:
     _TALLY["solves_started"] = 0
     _TALLY["results"] = []
     ctx = {"project": None, "run": None, "input": None, "solver": None, "trials": None,
-           "pinned": True, "sweep": False, "folder": None}
+           "pinned": True, "sweep": False, "left": []}
     status, message, code = "error", "", 1
     try:
         with contextlib.redirect_stdout(sys.stderr):
@@ -256,39 +271,19 @@ def _main_json(argv: list[str]) -> int:
                 if exc.code not in (0, None):
                     raise
                 status, message, code = "help", "", 0
+            except run_lock.RunLocked as exc:
+                status, message, code = "locked", str(exc), 1
             except PipelineError as exc:
                 status, message, code = "error", str(exc), 1
             except Exception as exc:  # the one JSON object must exist on every path
                 status, message, code = "error", f"UNEXPECTED ERROR: {type(exc).__name__}: {exc}", 1
     finally:
-        results = list(_TALLY["results"])
-        left = []
-        if ctx["folder"] is not None:
-            left = sorted(str(p) for p in Path(ctx["folder"]).glob("_determinism_trial_*") if p.is_dir())
-        body = {
-            "command": "check",
-            "status": status,
-            "exit_code": code,
-            "read_only": False,
-            "mode": "sweep" if ctx["sweep"] else ("pinned" if ctx["pinned"] else "unpinned"),
-            "pinned": ctx["pinned"],
-            "sweep": ctx["sweep"],
-        }
-        if not ctx["pinned"]:
-            body["describes_real_runs"] = False
-        body.update({
-            "project": ctx["project"], "run": ctx["run"], "input": ctx["input"],
-            "solver": ctx["solver"], "trials": ctx["trials"],
-            "results": results,
-            "safe_threads": [r["threads"] for r in results if r["deterministic"]],
-            "unsafe_threads": [r["threads"] for r in results if not r["deterministic"]],
-            "solves_run": _TALLY["solves_started"],
-            "trial_folders_left": left,
-            "message": message,
-        })
-        if status in ("error", "usage_error"):
-            body["error"] = message   # the error message under the key "error" (equal to "message")
-        real_stdout.write(json.dumps(_clean(body), indent=2, allow_nan=False) + "\n")
+        body = check_json.build_body(
+            status, code, message, project=ctx["project"], run=ctx["run"], input_name=ctx["input"],
+            solver=ctx["solver"], trials=ctx["trials"], pinned=ctx["pinned"], sweep=ctx["sweep"],
+            results=list(_TALLY["results"]), solves_run=_TALLY["solves_started"],
+            trial_folders_left=ctx["left"])
+        real_stdout.write(check_json.dumps(body))
         real_stdout.flush()
     return code
 
@@ -299,20 +294,23 @@ def _check_body(args, ctx: dict) -> tuple[str, str, int]:
     import logging
     logging.getLogger("postprocessing.frd_parser").setLevel(logging.WARNING)
 
-    results_dir = run_layout.results_dir(
-        run_layout.require_existing_run(args.project_dir.resolve(), args.run_name))
-    inp_files = run_layout.inp_files(results_dir)
-    if not inp_files:
-        raise PipelineError(
-            f"No CalculiX input file in {results_dir}. Run the analysis once first.")
-    inp_path = inp_files[0]
-    ctx["input"] = inp_path.name
-    ctx["folder"] = inp_path.parent
-    ctx["solver"] = check_solver_available(cfg.CCX_PATH)
-
-    thread_counts = [1, 2, 4, 8] if args.sweep else [args.threads or cfg.CCX_NUM_THREADS]
-    for t in thread_counts:
-        check_determinism(inp_path, t, args.trials, pin_solver=not args.unpinned)
+    run_dir = run_layout.require_existing_run(args.project_dir.resolve(), args.run_name)
+    with _run_held(run_dir):
+        results_dir = run_layout.results_dir(run_dir)
+        inp_files = run_layout.inp_files(results_dir)
+        if not inp_files:
+            raise PipelineError(
+                f"No CalculiX input file in {results_dir}. Run the analysis once first.")
+        inp_path = inp_files[0]
+        ctx["input"] = inp_path.name
+        try:
+            ctx["solver"] = check_solver_available(cfg.CCX_PATH)
+            thread_counts = [1, 2, 4, 8] if args.sweep else [args.threads or cfg.CCX_NUM_THREADS]
+            for t in thread_counts:
+                check_determinism(inp_path, t, args.trials, pin_solver=not args.unpinned)
+        finally:   # measured while the run is still held: no other check can have made one
+            ctx["left"] = sorted(str(p) for p in inp_path.parent.glob("_determinism_trial_*")
+                                 if p.is_dir())
     unsafe = [r for r in _TALLY["results"] if not r["deterministic"]]
     if unsafe:
         return "non_deterministic", "", 2
@@ -333,8 +331,13 @@ def main(argv: list[str] | None = None) -> int:
     import logging
     logging.getLogger("postprocessing.frd_parser").setLevel(logging.WARNING)
 
-    results_dir = run_layout.results_dir(
-        run_layout.require_existing_run(args.project_dir.resolve(), args.run_name))
+    run_dir = run_layout.require_existing_run(args.project_dir.resolve(), args.run_name)
+    with _run_held(run_dir):
+        return _human_check(args, run_layout.results_dir(run_dir))
+
+
+def _human_check(args, results_dir: Path) -> int:
+    """The human form of the check, from the solver input on; the caller holds the run's lock."""
     inp_files = run_layout.inp_files(results_dir)
     if not inp_files:
         raise PipelineError(
@@ -385,7 +388,11 @@ def main(argv: list[str] | None = None) -> int:
             print("build before relying on any result from it.")
         return 2
 
-    print(f"RESULT: reproducible at {', '.join(str(t) for t in safe)} thread(s)")
+    if args.trials < 2:
+        print(f"RESULT: not compared: one solve per thread count, at "
+              f"{', '.join(str(t) for t in safe)} thread(s). Nothing is established; use --trials 2 or more.")
+    else:
+        print(f"RESULT: reproducible at {', '.join(str(t) for t in safe)} thread(s)")
     print("=" * 68)
     print()
     return 0

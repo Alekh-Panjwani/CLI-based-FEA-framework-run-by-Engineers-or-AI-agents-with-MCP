@@ -35,13 +35,19 @@ ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = json.loads((Path(__file__).parent / "golden_gm12a_human.json").read_text(encoding="utf-8"))
 
 
-def cli_call(root, argv, child_returncode=0):
+def child_body(code):
+    """The stdout of a fake check child that ended with `code`: one body of command check."""
+    status = {0: "deterministic", 1: "error", 2: "non_deterministic"}[code]
+    return (json.dumps({"command": "check", "status": status, "exit_code": code}) + "\n").encode()
+
+
+def cli_call(root, argv, child_returncode=0, child_stdout=b""):
     out = io.StringIO()
     calls = []
 
     def fake_run(command, **kwargs):
         calls.append(list(command[1:]))
-        return mock.Mock(returncode=child_returncode)
+        return mock.Mock(returncode=child_returncode, stdout=child_stdout)
 
     with mock.patch.object(cli, "PROJECTS_DIR", Path(root)), \
             mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
@@ -87,7 +93,8 @@ class HumanOutputUnchangedTests(unittest.TestCase):
 
     def test_banner_dropped_only_for_check_with_json(self):
         out = io.StringIO()
-        with mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+        done = mock.Mock(returncode=0, stdout=child_body(0))
+        with mock.patch.object(cli.subprocess, "run", return_value=done), \
                 contextlib.redirect_stdout(out):
             cli.execute_module("tools.check_solver_determinism", ["projects/p", "r1", "--json"])
             cli.execute_module("tools.presolve_check", ["projects/p", "r1"])
@@ -185,14 +192,15 @@ class SummaryJsonTests(FixtureMixin, unittest.TestCase):
 
 class CheckWrapperJsonTests(FixtureMixin, unittest.TestCase):
     def test_json_is_forwarded_and_banner_is_quiet(self):
-        code, out, calls = cli_call(self.root, ["check", "alpha", "r1", "--json", "--trials", "2"], 2)
-        self.assertEqual((code, out), (2, ""))                       # child's exit code kept, no banner
+        code, out, calls = cli_call(self.root, ["check", "alpha", "r1", "--json", "--trials", "2"], 2,
+                                    child_body(2))
+        self.assertEqual((code, out), (2, child_body(2).decode()))   # child's body and code kept, no banner
         self.assertEqual(calls, [["-m", "tools.check_solver_determinism", str(self.root / "alpha"), "r1",
                                   "--json", "--trials", "2"]])
 
     def test_run_derived_when_exactly_one_solved_run(self):
-        _, out, calls = cli_call(self.root, ["check", "alpha", "--json"])
-        self.assertEqual(out, "")
+        _, out, calls = cli_call(self.root, ["check", "alpha", "--json"], child_stdout=child_body(0))
+        self.assertEqual(out, child_body(0).decode())
         self.assertEqual(calls[0][-2:], ["r1", "--json"])
 
     def test_no_solved_run_and_several_solved_runs_are_json(self):
@@ -218,7 +226,8 @@ class CheckWrapperJsonTests(FixtureMixin, unittest.TestCase):
 
     def test_exit_code_of_the_check_is_the_exit_code_of_the_wrapper(self):
         for child in (0, 1, 2):
-            self.assertEqual(cli_call(self.root, ["check", "alpha", "r1", "--json"], child)[0], child)
+            self.assertEqual(cli_call(self.root, ["check", "alpha", "r1", "--json"], child,
+                                      child_body(child))[0], child)
 
 
 def _displacement(scale=1.0, n=4):
@@ -378,7 +387,7 @@ class ToolJsonTests(FixtureMixin, unittest.TestCase):
             code = tool.main([str(self.root / "alpha"), "r1", "--trials", "1"])
         self.assertEqual(code, 0)
         self.assertIn("SOLVER DETERMINISM SELF-TEST", out.getvalue())
-        self.assertIn("RESULT: reproducible at", out.getvalue())
+        self.assertIn("RESULT: not compared", out.getvalue())
 
     def test_one_trial_is_not_compared_exit_code_unchanged(self):
         code, body, _ = self.run_tool(["--json", "--threads", "2", "--trials", "1"], solve=self.same)

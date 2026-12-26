@@ -563,10 +563,10 @@ DESCRIPTIONS = {
         "the letter case of the name (run1 to RUN1) is refused by this tool before any process "
         "is started, because the new name counts as taken; it is done at the terminal. A run "
         "that the first call renamed away is unknown to a second call under its old name "
-        "('refused' before launch: no such run). 'locked' covers a solve, a mesh build and a "
-        "report only: do not rename while a convergence study or `fea check` runs on it or the "
-        "user has it open in the menu, a viewer or a tagging session; ask the user first. Time "
-        "limit: 120 s, PROVISIONAL."
+        "('refused' before launch: no such run). 'locked' covers a solve, a mesh build, a report, "
+        "a picture, a convergence study and `fea check`: do not rename while the user has it "
+        "open in the menu, a viewer or a tagging session; ask the user first. Time limit: 120 s, "
+        "PROVISIONAL."
         + _NEW_RUN_WORD + _RUN_WORD + _ENVELOPE_COPY_RENAME),
     "rename_project": (
         "WRITES. Rename a whole project (command `fea rename-project <project> <new project> "
@@ -593,9 +593,9 @@ DESCRIPTIONS = {
         "taken back and the old name stands; data.undone false = taking back failed too: files "
         "can stand under the old and the new name, use neither and tell the user to check the "
         "project folder by hand), 'unknown_project'; 'usage_error' (2). 'locked' covers a solve, "
-        "a mesh build and a report only: do not rename while a convergence study or `fea check` "
-        "runs on it or the user has it open in the menu, a viewer or a tagging session; ask the "
-        "user first. Time limit: 120 s, PROVISIONAL." + _ENVELOPE_COPY_RENAME),
+        "a mesh build, a report, a picture, a convergence study and `fea check`: do not rename "
+        "while the user has it open in the menu, a viewer or a tagging session; ask the user "
+        "first. Time limit: 120 s, PROVISIONAL." + _ENVELOPE_COPY_RENAME),
     "edit_run": (
         "WRITES. Change values of the set-up of an EXISTING run in place (command `fea edit-run "
         "<project> <run> [--force=TAG=VALUE] [--axis=TAG=x|y|z] [--material NAME] [--nlgeom on|off] "
@@ -629,9 +629,9 @@ DESCRIPTIONS = {
         "says which), 'error' (run_config.py could not be written, or the command met a fault it "
         "does not know; data.written false = the original stands), 'unknown_project'; "
         "'usage_error' (2). A force, axis, material, nlgeom or validation_force of the wrong form "
-        "is 'refused' before any process is started. 'locked' covers a solve, a mesh build and a "
-        "report only: do not edit while a convergence study or `fea check` runs on the run or the "
-        "user has it open in the menu. After an edit the run's mesh stands as it was; solve the "
+        "is 'refused' before any process is started. 'locked' covers a solve, a mesh build, a "
+        "report, a picture, a convergence study and `fea check`: do not edit while the user has "
+        "the run open in the menu. After an edit the run's mesh stands as it was; solve the "
         "run again (start_run) for results of the new values. Time limit: 120 s, PROVISIONAL."
         + _RUN_WORD + _ENVELOPE_COPY_RENAME),
     "untag": (
