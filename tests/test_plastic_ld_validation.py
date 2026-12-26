@@ -560,6 +560,24 @@ class NlgeomRoleAt350(ProjectCase):
         self.assertIn("Not measured for this element type", r.reason)
         self.assertIn("No numbers are given", r.report())
 
+    def test_first_order_tet_fixtures_are_inconclusive_with_no_numbers(self):    # G6.4.2.a
+        plain = inp_text(nlgeom=True)
+        mixed = plain.replace("*ELEMENT, TYPE=C3D10",
+                              "*ELEMENT, TYPE=C3D4, ELSET=BODY\n99, 1, 2, 3, 4\n*ELEMENT, TYPE=C3D10", 1)
+        for inp, types in ((inp_text(element_type="C3D4", nlgeom=True), "(C3D4)"), (mixed, "(C3D10, C3D4)")):
+            with self.subTest(types=types), tempfile.TemporaryDirectory() as tmp:
+                project = Path(tmp) / "p"
+                run_dir = write_run(project, "nl", self.project.nl, inp=inp)
+                r = pv.validate_cantilever_plastic_large_deflection(
+                    self.project.nl, NODE_SETS, spec_for(self.P), MATERIAL, project_dir=project,
+                    run_dir=run_dir, tolerances=TOL_OK)
+                self.assertEqual(r.state, "inconclusive")
+                self.assertEqual(checks_by_name(r)["C0.element_type"].status, "inconclusive")
+                self.assertTrue(r.no_numbers)
+                self.assertIsNone(r.numbers.get("e_dy"))
+                self.assertIn(f"Not measured for this element type {types}", r.reason)
+                self.assertIn("(C3D10) only", r.reason)
+
     def test_missing_solved_input_is_inconclusive(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = write_run(Path(tmp) / "p", "nl", self.project.nl, inp=None)

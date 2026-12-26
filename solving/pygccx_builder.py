@@ -143,6 +143,27 @@ def _body_elements(mesh, body_set) -> list[tuple[str, tuple[int, ...]]]:
     return out
 
 
+def _load_surface(mesh, surface_name: str, load_set, target: str, load_type: str):
+    """
+    The element-face surface of one load. pygccx builds an EMPTY surface without
+    a word for element types it has no face table for (C3D8, C3D8R, C3D20), and
+    the load would then act on nothing: refused here, before the solver.
+
+    Limit: a mesh that mixes a type with faces and one without gives a non-empty
+    but incomplete surface, which this check does not see.
+    """
+    surface = mesh.add_surface_from_node_set(surface_name, load_set, enums.ESurfTypes.EL_FACE)
+    if not surface.element_faces:     # never len(): the question is only "any face?"
+        body_set = mesh.get_el_set_by_name(BODY_GROUP_NAME)
+        types = ", ".join(sorted({t for t, _ in _body_elements(mesh, body_set)}))
+        raise PipelineError(
+            f"The {load_type} load on '{target}' cannot be applied: the tagged surface gives no "
+            f"element faces in the solid mesh (element type {types}), so the load would be lost. "
+            f"The solver was not started."
+        )
+    return surface
+
+
 def _check_gravity_element_types(mesh) -> None:
     """Refuse loudly, before any solve, if the body has an element type whose
     gravity load is not computed independently (solving.body_force)."""
@@ -438,9 +459,7 @@ def build_model(
                 raise PipelineError(f"Pressure on '{name}' is zero.")
 
             load_set = mesh.get_node_set_by_name(name)
-            surface = mesh.add_surface_from_node_set(
-                f"{name}_PSURF", load_set, enums.ESurfTypes.EL_FACE
-            )
+            surface = _load_surface(mesh, f"{name}_PSURF", load_set, name, "pressure")
             step_keywords.append(SurfacePressure(surface.name, magnitude))
 
             metadata["loads"].append(
@@ -495,11 +514,9 @@ def build_model(
             if offset is not None else list(face_centroids[name])
         )
 
-        pilot_id = mesh.add_node(tuple(pilot_position))
         load_set = mesh.get_node_set_by_name(name)
-        surface = mesh.add_surface_from_node_set(
-            f"{name}_SURF", load_set, enums.ESurfTypes.EL_FACE
-        )
+        surface = _load_surface(mesh, f"{name}_SURF", load_set, name, "force")
+        pilot_id = mesh.add_node(tuple(pilot_position))
         model.add_model_keywords(
             mk.Coupling(
                 enums.ECouplingTypes.DISTRIBUTING,

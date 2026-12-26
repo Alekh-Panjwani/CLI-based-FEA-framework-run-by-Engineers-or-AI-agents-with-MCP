@@ -60,7 +60,7 @@ C3_ROTATION_OBSERVABLE = "theta"
 # label of the one number that still uses the PREREG_1 twin d(sin) (reported, never an error line)
 DEFECTIVE_LABEL = "defective for a linear twin, reported only"
 ROLES = ("plastic_nlgeom", "control")
-TET_TYPES = ("C3D4", "C3D10")
+TET_TYPES = ("C3D10",)
 
 SCOPE_SENTENCE = ("beyond x1 = 20 mm only; tet meshes only; whole-tip and clamp-layer behaviour "
                   "not checked; PROVISIONAL (one platform, one geometry)")
@@ -618,7 +618,7 @@ def validate_cantilever_plastic_large_deflection(
     types = sorted(this_facts["element_types"])
     if not types or any(t not in TET_TYPES for t in types):
         result.reason = (f"Not measured for this element type ({', '.join(types) or 'none found'}): this "
-                         f"validator is measured on tetrahedral meshes (C3D4, C3D10) only (rulebook 5.9; "
+                         f"validator is measured on second-order tetrahedral meshes (C3D10) only (rulebook 5.9; "
                          f"the hexahedral case is out of scope).")
         checks.append(Check("C0.element_type", "precondition", "inconclusive", result.reason))
         result.no_numbers = True

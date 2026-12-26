@@ -53,6 +53,26 @@ def build(gravity, loads=(), material=None, etype=enums.EEtypes.C3D8, constraint
     return meta, text
 
 
+def build_tet(gravity, loads):
+    """One C3D4 tetrahedron (it has element faces and a gravity load)."""
+    coords = {1: (0.0, 0.0, 0.0), 2: (1.0, 0.0, 0.0), 3: (0.0, 1.0, 0.0), 4: (0.0, 0.0, 1.0)}
+    with tempfile.TemporaryDirectory() as tmp:
+        with pygccx_builder.create_model(cfg.CCX_PATH, cfg.CGX_PATH, "t", Path(tmp)) as model:
+            mesh = model.mesh
+            for nid in sorted(coords):
+                mesh.add_node(coords[nid], id=nid)
+            body = mesh.add_set("BODY", enums.ESetTypes.ELEMENT, [])
+            mesh.add_element(enums.EEtypes.C3D4, (1, 2, 3, 4), el_set=body)
+            mesh.add_set("FIXED_END", enums.ESetTypes.NODE, [1, 3, 4])
+            mesh.add_set("LOAD_FACE", enums.ESetTypes.NODE, [2, 3, 4])
+            meta = pygccx_builder.build_model(
+                model, MATERIAL, CONSTRAINTS, list(loads),
+                face_centroids={"LOAD_FACE": [1 / 3, 1 / 3, 1 / 3]}, gravity=gravity)
+            model.write_ccx_input_file()
+            text = (Path(tmp) / "t.inp").read_text()
+    return meta, text
+
+
 class GravityInpTests(unittest.TestCase):
     def setUp(self):
         self.gravity = parse_gravity({"direction": [2, 0, 0]})     # not unit on purpose
@@ -97,13 +117,13 @@ class GravityInpTests(unittest.TestCase):
         json.dumps(self.meta["gravity"])
 
     def test_non_gravity_metadata_has_no_gravity_key(self):
-        meta, text = build(None, FORCE)
+        meta, text = build(None, FORCE, etype=enums.EEtypes.C3D8I)
         self.assertNotIn("gravity", meta)
         self.assertNotIn("*DENSITY", text)
         self.assertNotIn("GRAV", text)
 
     def test_gravity_with_a_force_keeps_the_force_and_the_body_load(self):
-        meta, text = build(self.gravity, FORCE)
+        meta, text = build_tet(self.gravity, FORCE)
         self.assertIn("*DLOAD", text)
         self.assertIn("*CLOAD", text)
         self.assertEqual(len(meta["loads"]), 1)
