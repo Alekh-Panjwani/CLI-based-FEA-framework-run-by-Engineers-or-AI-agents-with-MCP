@@ -110,6 +110,12 @@ KIB_PER_NODE_HEX = 50
 """PROVISIONAL. Memory estimate per node, hexahedra (earlier measurements up to
 47 KiB per node; not re-measured)."""
 
+MODAL_BYTES_PER_NODE_PER_MODE = 144
+"""PROVISIONAL (no measured basis; G5.1.2.i measures a modal solve). The term a modal run adds
+to the memory estimate, per node and per requested mode: 3 degrees of freedom x 8 bytes x
+(5 x modes Lanczos vectors, the solver's ncv = 5 x modes, + the modes kept) = 144 bytes. The
+mass matrix and ARPACK's work array of ncv squared are NOT counted."""
+
 SIZING_C = 2.08
 """PROVISIONAL. Calibration constant of the mesh-sizing procedure,
 h = C * (V / N_target)^(1/3). Fitted on a prismatic beam; parts with curvature
@@ -129,6 +135,12 @@ MIN_ELEMENTS_ACROSS = 2
 
 KIND_LINEAR = "linear"
 KIND_NONLINEAR = "nonlinear"
+KIND_MODAL = "modal"
+"""G5.1.2.b: the kind of a modal run (ANALYSIS "type": "modal"). It takes the LINEAR node ceiling,
+node target and time limit (no number of its own): PROVISIONAL for a modal run until G5.1.2.i."""
+KINDS = (KIND_LINEAR, KIND_NONLINEAR, KIND_MODAL)
+"""Every analysis kind the resource policy knows. Any other word is refused, never sized as
+linear in silence."""
 
 EXIT_CODE_RESOURCE_STOP = 3
 """run.py exit code for a clean stop by the resource policy (a refusal that is
@@ -219,11 +231,26 @@ class ResourceStop(PipelineError):
 # --------------------------------------------------------------------------- #
 
 def analysis_kind(analysis_options) -> str:
-    """'nonlinear' when large deflection or plasticity is on, else 'linear'.
+    """'modal' when the parsed settings' type is "modal"; for type "static" (or no type, or no
+    settings) 'nonlinear' when large deflection or plasticity is on, else 'linear', exactly as
+    before G5.1.2.b.
 
     Args:
         analysis_options: a solving.analysis_options.AnalysisOptions (or None).
+
+    Raises:
+        PipelineError: for any other type word (one line that names it): a kind this policy does
+            not know is never sized as a linear run in silence.
     """
+    from solving.analysis_options import MODAL, STATIC
+
+    type_word = getattr(analysis_options, "type", STATIC) if analysis_options is not None else STATIC
+    if type_word == MODAL:
+        return KIND_MODAL
+    if type_word != STATIC:
+        raise PipelineError(
+            f"The analysis type {type_word!r} has no resource limits in this version (known: "
+            f"\"{STATIC}\" and \"{MODAL}\"), so the run is not sized or solved.")
     if analysis_options is not None and (
         getattr(analysis_options, "nlgeom", False)
         or getattr(analysis_options, "plasticity", False)
@@ -232,16 +259,28 @@ def analysis_kind(analysis_options) -> str:
     return KIND_LINEAR
 
 
+def _known_kind(kind: str) -> str:
+    """`kind` itself when it is one of KINDS; else PipelineError naming the word."""
+    if kind not in KINDS:
+        raise PipelineError(
+            f"The analysis kind {kind!r} has no resource limits in this version (known: "
+            f"{', '.join(KINDS)}), so nothing is sized or solved for it.")
+    return kind
+
+
 def node_ceiling(kind: str) -> int:
-    return NODE_CEILING_NONLINEAR if kind == KIND_NONLINEAR else NODE_CEILING_LINEAR
+    """The node ceiling of `kind`; a modal run takes the linear one (PROVISIONAL for it)."""
+    return NODE_CEILING_NONLINEAR if _known_kind(kind) == KIND_NONLINEAR else NODE_CEILING_LINEAR
 
 
 def target_nodes(kind: str) -> int:
-    return TARGET_NODES_NONLINEAR if kind == KIND_NONLINEAR else TARGET_NODES_LINEAR
+    """The default node target of `kind`; a modal run takes the linear one (PROVISIONAL for it)."""
+    return TARGET_NODES_NONLINEAR if _known_kind(kind) == KIND_NONLINEAR else TARGET_NODES_LINEAR
 
 
 def time_limit_seconds(kind: str) -> int:
-    return TIME_LIMIT_NONLINEAR_S if kind == KIND_NONLINEAR else TIME_LIMIT_LINEAR_S
+    """The per-solve time limit of `kind`; a modal run takes the linear one (PROVISIONAL for it)."""
+    return TIME_LIMIT_NONLINEAR_S if _known_kind(kind) == KIND_NONLINEAR else TIME_LIMIT_LINEAR_S
 
 
 # --------------------------------------------------------------------------- #
@@ -314,10 +353,15 @@ def solver_budget_bytes(ram_bytes: int | None = None, step: str = STEP_RUN) -> i
     return int(ram * BUDGET_FRACTION)
 
 
-def memory_estimate_bytes(nodes: int, mesher: str) -> int:
-    """Estimated solver memory: 0.25 GiB plus 30 KiB per node (tet) or 50 KiB (hex)."""
+def memory_estimate_bytes(nodes: int, mesher: str, modes: int = 0) -> int:
+    """Estimated solver memory: 0.25 GiB plus 30 KiB per node (tet) or 50 KiB (hex), plus, for a
+    modal run, nodes x modes x MODAL_BYTES_PER_NODE_PER_MODE (144 bytes). The modal term is
+    PROVISIONAL (no measured basis; G5.1.2.i): the mass matrix and ARPACK's work array of ncv
+    squared are not counted. modes=0 (the default, every caller but a modal solve's preflight)
+    gives exactly the estimate of before G5.1.2.b."""
     per_node = KIB_PER_NODE_HEX if mesher == "hex" else KIB_PER_NODE_TET
-    return MEMORY_BASE_BYTES + int(nodes) * per_node * KIB
+    return (MEMORY_BASE_BYTES + int(nodes) * per_node * KIB
+            + int(nodes) * int(modes) * MODAL_BYTES_PER_NODE_PER_MODE)
 
 
 # --------------------------------------------------------------------------- #
@@ -367,22 +411,30 @@ class Preflight:
     time_limit_s: int
     overrides: tuple = ()
     """Human-readable lines for each limit the user knowingly accepted."""
+    modes: int = 0
+    """G5.1.2.b: the mode count of a modal run, whose memory term the estimate holds; 0 otherwise."""
 
     def summary(self) -> str:
-        return (
+        text = (
             f"Resource check: {self.nodes:,} nodes ({self.mesher}, {self.kind}); "
             f"ceiling {self.ceiling:,}; memory estimate {self.estimate_bytes / GIB:.2f} GiB "
             f"of a {self.budget_bytes / GIB:.1f} GiB budget (installed "
             f"{self.ram_bytes / GIB:.1f} GiB); time limit {self.time_limit_s // 60} min."
             + "".join(f"\n  {line}" for line in self.overrides)
         )
+        if self.kind == KIND_MODAL:
+            term = self.nodes * self.modes * MODAL_BYTES_PER_NODE_PER_MODE
+            text += (f"\n  Modal run: the ceiling, the time limit and the term of {self.modes} "
+                     f"modes ({term / GIB:.2f} GiB) are PROVISIONAL (not measured for a modal run).")
+        return text
 
 
 def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None,
                 what: str = "The mesh", accepted: tuple = (),
                 project_dir=None, run_name: str | None = None,
                 offer_override: bool = False, command: str | None = None,
-                step: str = STEP_RUN, size_given: bool | None = None) -> Preflight:
+                step: str = STEP_RUN, size_given: bool | None = None,
+                modes: int = 0) -> Preflight:
     """Refuse a node count above the ceiling or above the memory budget.
 
     Args:
@@ -402,13 +454,15 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
             --size. False: the pipeline chose the size from the node target, so (b) names a lower
             --target-nodes. None: the old text (hex names --size, tet the generic phrase).
         mesher: 'tet' or 'hex'.
-        kind: KIND_LINEAR or KIND_NONLINEAR.
+        kind: KIND_LINEAR, KIND_NONLINEAR or KIND_MODAL (any other word: PipelineError).
         ram_bytes: installed RAM (read from the machine when None).
         what: the subject of the message ("The mesh", "A size of 2 mm" ...).
         accepted: reasons (subset of OVERRIDABLE_REASONS) the user knowingly
             accepted for this one run. Only those checks are skipped, and each
             skip is recorded in Preflight.overrides. The RAM minimum is checked
             first and can never be accepted.
+        modes: the mode count of a modal run (G5.1.2.b); only preflight_for_run passes it, so
+            `fea mesh` and every other caller check a modal mesh without the modal memory term.
 
     Raises:
         ResourceStop: above the registered RAM minimum check, the ceiling, or the
@@ -417,7 +471,7 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
     ram = installed_ram_bytes() if ram_bytes is None else int(ram_bytes)
     budget = solver_budget_bytes(ram, step)
     ceiling = node_ceiling(kind)
-    estimate = memory_estimate_bytes(nodes, mesher)
+    estimate = memory_estimate_bytes(nodes, mesher, modes)
     accepted = tuple(accepted)
     unknown = [a for a in accepted if a not in OVERRIDABLE_REASONS]
     if unknown:
@@ -486,23 +540,27 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
         )
     return Preflight(kind=kind, nodes=int(nodes), mesher=mesher, ceiling=ceiling,
                      ram_bytes=ram, budget_bytes=budget, estimate_bytes=estimate,
-                     time_limit_s=time_limit_seconds(kind), overrides=tuple(overrides))
+                     time_limit_s=time_limit_seconds(kind), overrides=tuple(overrides),
+                     modes=int(modes))
 
 
 def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = None,
                       accepted: tuple = (), project_dir=None,
                       run_name: str | None = None) -> Preflight:
     """The preflight run.py calls before solving: count the BUILT mesh's nodes and
-    apply check_nodes with the run's mesher type and analysis kind."""
+    apply check_nodes with the run's mesher type and analysis kind (and, for a modal run, its
+    mode count, G5.1.2.b)."""
     from meshing import mesh_run_state
 
     run_dir = Path(run_dir)
     state = mesh_run_state.load_built_state(run_dir)
     mesher = state["mesher_type"] if state else "tet"
     nodes = count_mesh_nodes(run_layout.mesh_file(run_dir))
-    return check_nodes(nodes, mesher, analysis_kind(analysis_options), ram_bytes,
+    kind = analysis_kind(analysis_options)
+    modes = (getattr(analysis_options, "modes", None) or 0) if kind == KIND_MODAL else 0
+    return check_nodes(nodes, mesher, kind, ram_bytes,
                        accepted=accepted, project_dir=project_dir, run_name=run_name,
-                       offer_override=True)
+                       offer_override=True, modes=modes)
 
 
 def predicted_nodes_from_size(volume_mm3: float, size_mm: float, c: float = SIZING_C) -> float:

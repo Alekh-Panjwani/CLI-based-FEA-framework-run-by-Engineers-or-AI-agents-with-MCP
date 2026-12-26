@@ -46,8 +46,13 @@ from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from meshing.physical_groups import BODY_GROUP_NAME
 from solving.analysis_options import (
+    DEFAULT_MAX_INCREMENTS,
+    MODAL,
+    STATIC,
     AnalysisOptions,
+    analysis_problems,
     check_material_matches_analysis,
+    modal_problems,
     refuse_unsupported,
 )
 from solving import body_force, displacement_options
@@ -56,6 +61,47 @@ from solving.gravity_options import NO_LOADS_TEXT, GravityOptions, has_any_load
 log = get_logger(__name__)
 
 _DOF_LABELS = {1: "x", 2: "y", 3: "z"}
+
+MODAL_FREQUENCY_STORAGE = False
+"""G5.1.2.b, the ONE seam for the later dynamics feature: when True, the *FREQUENCY card of a modal
+run would carry STORAGE=YES (CalculiX then stores the eigenmodes and the mass and stiffness
+matrices in jobname.eig for a following modal dynamic step). Nothing in this version sets it."""
+
+
+def _settings_block(options: AnalysisOptions) -> dict[str, Any]:
+    """The ANALYSIS block that `options` stands for (only the keys it sets), so that a modal or other
+    non-static AnalysisOptions handed straight to build_model is judged by G5.1.2.a's own rules
+    (analysis_options.analysis_problems), with their words: none are written here."""
+    block: dict[str, Any] = {"type": options.type}
+    if options.modes is not None:
+        block["modes"] = options.modes
+    if options.frequency_range is not None:
+        block["frequency_range"] = list(options.frequency_range)
+    for key in ("nlgeom", "plasticity", "strain"):
+        if getattr(options, key):
+            block[key] = True
+    if options.max_increments != DEFAULT_MAX_INCREMENTS:
+        block["max_increments"] = options.max_increments
+    return block
+
+
+def _refuse_non_static(options: AnalysisOptions, material: dict[str, Any],
+                       constraints: list[dict[str, Any]], loads: list[dict[str, Any]],
+                       gravity: GravityOptions | None) -> None:
+    """G5.1.2.b: a run whose type is not static is judged, before anything is added to the model,
+    by G5.1.2.a's rules: the block (analysis_problems) and, for a modal run, the ONE rule function
+    of a modal run against its loads, gravity, constraints and material (modal_problems). All
+    problems are raised in ONE PipelineError, in the words of those functions."""
+    problems = [message for _, message in analysis_problems(_settings_block(options))]
+    if options.type == MODAL:
+        problems += [message for _, message in modal_problems(
+            constraints=constraints, loads=loads, symmetry_plane=None,
+            gravity_present=gravity is not None, validation=None,
+            material_name=material.get("name"),
+            has_density=material_loader.DENSITY_KEY in material,
+            is_plastic=material_loader.has_plasticity(material))]
+    if problems:
+        raise PipelineError(" ".join(problems))
 
 
 @dataclass
@@ -244,17 +290,30 @@ def build_model(
             refused here (a second entry point besides run.py). A run may have
             gravity and no face load.
 
+    A MODAL run (analysis.type "modal", G5.1.2.b) gets one plain *STEP (no NLGEOM parameter) with
+    *FREQUENCY (the mode count, and the range in Hz when given), the material's *DENSITY, the
+    supports as model-level *BOUNDARY and *NODE FILE U only: no load card, no *EL FILE. A modal run
+    with a load, gravity, a prescribed displacement, no support, a material without density or
+    with a plasticity curve, or nlgeom, plasticity or strain on, is refused BEFORE the first
+    keyword is added to the model (G5.1.2.a's rules and words). The static deck is unchanged.
+
     Returns:
         Metadata about what was applied, for logging and post-processing.
     """
     mesh = model.mesh
     metadata: dict[str, Any] = {"constraints": [], "loads": [], "pilot_nodes": {}}
 
+    options = analysis if analysis is not None else AnalysisOptions()
+    if options.type != STATIC:
+        # G5.1.2.b: refused here, before the first model.add_model_keywords (defence in depth:
+        # set-up and the pre-solve checks refuse the same first).
+        _refuse_non_static(options, material, constraints, loads, gravity)
+    modal = options.type == MODAL
+
     # Plasticity: the pairing of material and ANALYSIS is re-checked here, not
     # only in run.py, because this is a second entry point. A material with a
     # plasticity curve must never be built without its *PLASTIC card, and
     # plasticity must never be requested for a material that has no curve.
-    options = analysis if analysis is not None else AnalysisOptions()
     plastic = options.plasticity
     check_material_matches_analysis(
         options, material["name"], material_loader.has_plasticity(material)
@@ -273,9 +332,14 @@ def build_model(
         # computed here independently of the solver; refuse BEFORE solving
         # (pygccx's default 8-node brick is C3D8I, which is refused).
         _check_gravity_element_types(mesh)
+    elif modal:
+        # The natural frequencies come from the mass: the density is read through the same reader
+        # gravity uses (its presence was checked above, in modal_problems' words).
+        density = material_loader.require_density(material)
 
     model.add_model_keywords(
-        mk.Heading("FEA_pipeline_plastic_static" if plastic
+        mk.Heading("FEA_pipeline_modal_frequency" if modal
+                   else "FEA_pipeline_plastic_static" if plastic
                    else "FEA_pipeline_linear_static")
     )
 
@@ -287,7 +351,7 @@ def build_model(
         material=ccx_material,
     )
     material_keywords: list[Any] = [ccx_material, elastic]
-    if gravity is not None:
+    if gravity is not None or modal:
         # pygccx's own Density (tonne/mm^3); its default temperature row (294)
         # matches Elastic's, and CalculiX accepts it (MEASURED, MEASURE_0 item 1).
         material_keywords.append(Density(density))
@@ -386,8 +450,31 @@ def build_model(
             log.info("Constraint: '%s' fixed in %s (%d nodes)", name, label, len(node_set.ids))
 
     # ------------------------------------------------------------------- loads
-    if not has_any_load(loads, gravity, constraints):
+    # A modal run has no load (refused above if it had one): the no-loads refusal is for a static run.
+    if not modal and not has_any_load(loads, gravity, constraints):
         raise PipelineError(NO_LOADS_TEXT)
+
+    if modal:
+        # G5.1.2.b: one plain *STEP (nlgeom=None writes no NLGEOM parameter; the linear static
+        # branch's nlgeom=False writes NLGEOM=NO) with the installed pygccx's *FREQUENCY: the mode
+        # count, and the range in Hz when given. Output: the mode shapes (U) only; a mass-
+        # normalised mode has no physical size, so no stress is asked for (D-4).
+        span = options.frequency_range
+        step = sk.Step(nlgeom=None)
+        step.add_step_keywords(
+            sk.Frequency(storage=MODAL_FREQUENCY_STORAGE, no_frequencies=options.modes,
+                         lower_frequency_value=None if span is None else span[0],
+                         upper_frequency_value=None if span is None else span[1]),
+            sk.NodeFile([enums.ENodeFileResults.U]),
+        )
+        model.add_steps(step)
+        log.info(
+            "Model assembled: modal (frequency step), %d modes%s, nlgeom not written, unit system %s",
+            options.modes,
+            "" if span is None else f", range {span[0]:g} to {span[1]:g} Hz",
+            cfg.UNIT_SYSTEM,
+        )
+        return metadata
 
     # A plastic run always uses the incremental step, even with nlgeom off:
     # plasticity is path dependent, so the load is applied in increments the

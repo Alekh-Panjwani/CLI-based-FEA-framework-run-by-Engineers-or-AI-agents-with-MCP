@@ -362,9 +362,9 @@ MISSING_RUN_HINT = ("Write the run configuration first (fea setup <project> <run
 
 
 def run_kind(project_dir: Path, run_name: str) -> str:
-    """Linear or nonlinear, read from the run's ANALYSIS block WITHOUT executing
-    run_config.py (a plain literal parse, so the bytecode-cache hazard cannot
-    apply)."""
+    """Linear, nonlinear or modal (G5.1.2.b; core.resource_policy.analysis_kind), read from the
+    run's ANALYSIS block WITHOUT executing run_config.py (a plain literal parse, so the
+    bytecode-cache hazard cannot apply)."""
     from solving.analysis_options import parse_analysis
     from tagging import copy_run
 
