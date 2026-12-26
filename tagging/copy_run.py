@@ -218,9 +218,35 @@ def describe_gravity(gravity: Any) -> str:
     return f"Gravity: direction ({direction}), g = {g:g} mm/s^2 (self-weight, whole body)"
 
 
+def _g(value: Any) -> str:
+    """A number with :g; any other value as it stands (a hand-edited block is shown, never fixed)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"{value:g}"
+    return repr(value)
+
+
+def describe_analysis_type(analysis: Any) -> str:
+    """G5.1.2.d2: the ONE summary line of a run whose ANALYSIS "type" is not static (it takes the
+    place of the "Large deflection" line, which a modal run does not have): "Analysis: modal, N
+    modes" and ", frequency range LOW to HIGH Hz" when a range is given; for any other type word
+    "Analysis: type '<word>' (not shown here)"."""
+    if analysis_options.is_modal(analysis):
+        line = f"Analysis: modal, {_g(analysis.get('modes'))} modes"
+        if "frequency_range" in analysis:
+            span = analysis["frequency_range"]
+            if isinstance(span, (list, tuple)) and len(span) == 2:
+                line += f", frequency range {_g(span[0])} to {_g(span[1])} Hz"
+            else:
+                line += f", frequency range {span!r}"
+        return line
+    return f"Analysis: type {analysis.get('type')!r} (not shown here)"
+
+
 def summarize(snapshot: RunSnapshot) -> list[str]:
     """Plain lines describing a run's current configuration, for the
-    "print a plain summary" step of the edit loop."""
+    "print a plain summary" step of the edit loop. A run whose ANALYSIS "type" is not static
+    (config_patch.analysis_type_refusal: the raw "type" of the block) gets the line of
+    describe_analysis_type instead of "Large deflection" (G5.1.2.d2)."""
     lines = [f"Material: {snapshot.material}"]
     force_entries = [e for e in snapshot.loads if e.get("type") == "force"]
     driven = [e for e in (snapshot.constraints if isinstance(snapshot.constraints, list) else [])
@@ -239,7 +265,9 @@ def summarize(snapshot: RunSnapshot) -> list[str]:
             from solving.displacement_options import describe_entry
             lines.append(f"Prescribed displacement - {entry.get('target')}: dof {entry.get('dof')}, "
                          f"{describe_entry(entry)} (kept unchanged in a copy)")
-    if snapshot.analysis and snapshot.analysis.get("nlgeom"):
+    if config_patch.analysis_type_refusal(snapshot.analysis) is not None:
+        lines.append(describe_analysis_type(snapshot.analysis))
+    elif snapshot.analysis and snapshot.analysis.get("nlgeom"):
         lines.append(
             f"Large deflection: ON (max_increments="
             f"{snapshot.analysis.get('max_increments', 100)})"
@@ -270,6 +298,57 @@ def editable_force_targets(snapshot: RunSnapshot) -> list[str]:
     here - per the task's own "pressure loads, offsets... are NOT editable
     here" rule)."""
     return [e["target"] for e in snapshot.loads if e.get("type") == "force"]
+
+
+MODAL_NO_LOAD_REFUSAL = (
+    "This run is a modal analysis (ANALYSIS \"type\": \"modal\"): a modal run has no load, so it "
+    "has no force, load direction or validation force to change.")
+"""G5.1.2.d2 (CRITIC_PLAN A4): the ONE line of --force, --axis and --validation-force (fea copy-run,
+fea edit-run, MCP edit_run) and of the menu entries Change a force and Change the load direction
+(axis) of Copy a run, on a modal run. The terminal adds "Nothing was written." on its own line."""
+
+
+def load_edit_refusal(analysis: Any) -> str | None:
+    """G5.1.2.d2: None when the raw ANALYSIS value is static (config_patch.analysis_type_refusal, the
+    raw "type" of the block, the reader the --nlgeom doors use); MODAL_NO_LOAD_REFUSAL for a modal
+    run; for any other type word the line of config_patch.analysis_type_refusal. Asked BEFORE any
+    force lookup, so a modal run never gets "No editable force loads"."""
+    type_refusal = config_patch.analysis_type_refusal(analysis)
+    if type_refusal is None:
+        return None
+    if analysis_options.is_modal(analysis):
+        return MODAL_NO_LOAD_REFUSAL
+    return type_refusal
+
+
+MODAL_MATERIAL_BRANCHES = ("modal_material_no_density", "modal_material_plastic")
+"""The branches of analysis_options.modal_problems that refuse a material change (G5.1.2.d2 A3)."""
+
+
+def modal_material_refusal(snapshot: RunSnapshot, material_name: str) -> str | None:
+    """G5.1.2.d2 (CRITIC_PLAN A3): the ONE material check of a modal run at the copy and edit doors
+    (cli._copy_run_edits and the material entry of cli._copy_run_menu), asked FIRST, before
+    validate_new_material and validate_material_analysis. None unless analysis_options.is_modal holds
+    for the snapshot's raw ANALYSIS. Calls G5.1.2.a's rule function analysis_options.modal_problems
+    (no second copy of the density or plasticity rule) with material_name, has_density =
+    DENSITY_KEY in the loaded material, is_plastic = has_plasticity(material), the other arguments
+    from the snapshot; only the branches MODAL_MATERIAL_BRANCHES refuse here. The text is their
+    messages joined by one space, in the order the function returns them, nothing added. A material
+    that cannot be loaded gives None here: validate_new_material, asked next, names that fault."""
+    if not analysis_options.is_modal(snapshot.analysis):
+        return None
+    try:
+        material = material_loader.load_material(material_name)
+    except PipelineError:
+        return None
+    found = analysis_options.modal_problems(
+        constraints=snapshot.constraints, loads=snapshot.loads,
+        symmetry_plane=snapshot.symmetry_plane, gravity_present=snapshot.gravity is not None,
+        validation=snapshot.validation, material_name=material_name,
+        has_density=material_loader.DENSITY_KEY in material,
+        is_plastic=material_loader.has_plasticity(material))
+    messages = [message for branch, message in found if branch in MODAL_MATERIAL_BRANCHES]
+    return " ".join(messages) or None
 
 
 def force_axis_and_value(snapshot: RunSnapshot, target: str) -> tuple[int, float]:

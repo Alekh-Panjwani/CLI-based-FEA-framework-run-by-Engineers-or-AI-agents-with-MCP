@@ -1534,6 +1534,10 @@ def _copy_run_edits(options: dict, text: str,
         return result.new_text
 
     def force_target(tag: str) -> tuple[int, float]:
+        # G5.1.2.d2: a modal run has no load; said before any force lookup
+        load_refusal = copy_run.load_edit_refusal(snapshot.analysis)
+        if load_refusal:
+            raise _CopyRunRefused(load_refusal)
         targets = copy_run.editable_force_targets(snapshot)
         if not targets:
             raise _CopyRunRefused(
@@ -1578,6 +1582,10 @@ def _copy_run_edits(options: dict, text: str,
                 f"Unknown material '{choice}' (available: "
                 f"{', '.join(material_loader.available_materials())}).")
         if choice != snapshot.material:
+            # G5.1.2.d2: the modal material rule of G5.1.2.a first (no density, a plasticity curve)
+            modal_problem = copy_run.modal_material_refusal(snapshot, choice)
+            if modal_problem:
+                raise _CopyRunRefused(modal_problem)
             problem = copy_run.validate_new_material(choice, snapshot.gravity)
             if problem:
                 raise _CopyRunRefused(problem)
@@ -1628,6 +1636,9 @@ def _copy_run_edits(options: dict, text: str,
             snapshot = copy_run.read_snapshot_from_text(text)
 
     if options["validation_force"] is not None:
+        load_refusal = copy_run.load_edit_refusal(snapshot.analysis)
+        if load_refusal:
+            raise _CopyRunRefused(load_refusal)
         if not (snapshot.validation and "force" in snapshot.validation):
             raise _CopyRunRefused("This run has no VALIDATION force to change.")
         old_force = snapshot.validation.get("force")
@@ -4319,6 +4330,12 @@ def _copy_run_menu(project: str) -> None:
                 break
             saved_text, saved_changes = current_text, list(changes)
             try:
+                if action in ("force", "axis", "validation_force"):
+                    # G5.1.2.d2: a modal run has no load; said before any force lookup
+                    load_refusal = copy_run.load_edit_refusal(snapshot.analysis)
+                    if load_refusal:
+                        print(f"\n  {load_refusal}\n")
+                        continue
                 if action == "force":
                     targets = copy_run.editable_force_targets(snapshot)
                     if not targets:
@@ -4379,6 +4396,11 @@ def _copy_run_menu(project: str) -> None:
                                       if snapshot.material in available else 1),
                     )
                     if choice == snapshot.material:
+                        continue
+                    # G5.1.2.d2: the modal material rule of G5.1.2.a first (no density, a plasticity curve)
+                    modal_problem = copy_run.modal_material_refusal(snapshot, choice)
+                    if modal_problem:
+                        print(f"\n  {modal_problem}\n")
                         continue
                     problem = copy_run.validate_new_material(choice, snapshot.gravity)
                     if problem:
