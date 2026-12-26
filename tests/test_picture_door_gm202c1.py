@@ -652,7 +652,7 @@ class TheTool(_Door):
         for word in ("results/pictures/<field>.png", "data.picture_path", "data.also_written", "unknown_field",
                      "'locked'", "No argument names a file or a folder"):
             self.assertIn(word, text)
-        self.assertEqual(tools.TOOL_ORDER[-1], TOOL)
+        self.assertEqual(tools.TOOL_ORDER[-2], TOOL)     # [-1] before GM.20.2.c: start_determinism_check
 
 
 if __name__ == "__main__":

@@ -38,7 +38,8 @@ class B7ToolTable(_Case):
         later = ["copy_run", "rename_run", "rename_project",                 # GM.20.2.a (tests/test_mcp_copy_rename_gm202a.py)
                  "edit_run", "untag",                                         # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
                  "start_convergence_study",                                   # GM.20.2.b3 (tests/test_mcp_study_tool_gm202b3.py)
-                 "render_picture"]                                            # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
+                 "render_picture",                                            # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
+                 "start_determinism_check"]                                   # GM.20.2.c (tests/test_mcp_check_tool_gm202c.py)
         self.assertEqual(list(table), FIFTEEN + later)            # with server_info: twenty-three
         self.assertEqual(tools.TOOL_ORDER, tuple(FIFTEEN + later))
         self.assertEqual(tools.WRITING_TOOLS, ("new_project", "setup_run", "mesh_run", "render_report",

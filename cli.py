@@ -3250,7 +3250,8 @@ def run_menu(project: str, run: str) -> None:
         doing = "check" if check else "run" if study is None else "study"
         print(f"\n  {project} / {run}  -  mesh state: "
               f"{mesh_run_state.mesh_label(mesh_status(project, run))}"
-              + (f"  -  " + ("" if study is None else f"convergence study (sizes {study}) ")
+              + (f"  -  " + ("determinism check " if check else
+                             "" if study is None else f"convergence study (sizes {study}) ")
                  + f"running in the background since {job_since(job['started_at'])}"
                  if running else ""))
         if job is not None and not running:

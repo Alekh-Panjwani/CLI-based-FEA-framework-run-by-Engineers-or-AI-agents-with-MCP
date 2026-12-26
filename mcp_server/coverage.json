@@ -588,6 +588,34 @@
         "path_keys": ["picture_path"],
         "timeout_s": 900,
         "writes": true
+      },
+      "start-check": {
+        "tool": "start_determinism_check",
+        "entry": "cli",
+        "module": null,
+        "argv": ["start-check", {"value": "project"}, {"value": "run"}, {"option": "--threads", "value": "threads"},
+                 {"option": "--trials", "value": "trials"}, "--json"],
+        "parameters": {
+          "project": {"type": "project", "required": true},
+          "run": {"type": "run", "required": true},
+          "threads": {"type": "positive_int", "required": false},
+          "trials": {"type": "positive_int", "required": false}
+        },
+        "exclusive": [],
+        "body": {"command": "start-check", "status_key": "status", "exit_code_key": "exit_code"},
+        "statuses": {
+          "started": {"exit_code": 0, "envelope": "ok"},
+          "locked": {"exit_code": 1, "envelope": "error"},
+          "busy": {"exit_code": 1, "envelope": "error"},
+          "study_child": {"exit_code": 1, "envelope": "error"},
+          "error": {"exit_code": 1, "envelope": "error"},
+          "unknown_project": {"exit_code": 1, "envelope": "error"},
+          "unknown_run": {"exit_code": 1, "envelope": "error"},
+          "usage_error": {"exit_code": 2, "envelope": "error"}
+        },
+        "path_keys": [],
+        "timeout_s": 120,
+        "writes": true
       }
     }
   },
@@ -596,8 +624,7 @@
       "help": "It prints the usage text.",
       "run": "It waits until the solve has ended. An agent starts a run with the tool start_run (the command start-run), which starts this command as a background job.",
       "converge": "It waits until every size of the study is meshed and solved, which can take from minutes to hours, and the runner ends the process group of a call at its time limit. No tool is built for this word: an agent starts a study with the tool start_convergence_study (the command start-study), which starts this command as a background job.",
-      "check": "No tool is built for this word yet (GM.20.2.c). Since GM.20.2.c3 `fea check --json` can also answer the status word locked (exit 1), and the error body of its safety net carries the key child_exit_code.",
-      "start-check": "No tool is built for this word yet: the tool comes with GM.20.2.c.",
+      "check": "It waits until every solve of the check has ended, which can take from minutes to hours, and the runner ends the process group of a call at its time limit. No tool is built for this word: an agent starts a check with the tool start_determinism_check (the command start-check), which starts this command as a background job. Since GM.20.2.c3 `fea check --json` can also answer the status word locked (exit 1), and the error body of its safety net carries the key child_exit_code.",
       "open-report": "It can open the saved report of a run in a web browser.",
       "delete-run": "It can remove a run folder.",
       "delete-study": "It can remove the convergence study folder of a run.",
@@ -978,6 +1005,10 @@
       "start-run": {
         "--accept-resource-risk": "It can make the resource check of the run inside the job pass a mesh that is above the node ceiling or whose memory estimate is above the budget."
       },
+      "start-check": {
+        "--sweep": "The command start-check refuses this word: a background check makes no resource check. The sweep is the foreground command `fea check --sweep`.",
+        "--unpinned": "The command start-check refuses this word: it is a diagnostic of the foreground command `fea check`, not how the pipeline solves."
+      },
       "tag": {
         "--tag": "No tool parameter is built for this word.",
         "--tag-edge": "No tool parameter is built for this word."
@@ -1002,7 +1033,7 @@
       "core/job_json.py:STATUS_EXIT_CODES": {"id": "run-status"},
       "core/job_json.py:STOP_EXIT_CODES": {"id": "stop-run"},
       "core/job_json.py:START_STUDY_EXIT_CODES": {"id": "start-study"},
-      "core/job_json.py:START_CHECK_EXIT_CODES": {"reason": "No tool is built for the command start-check yet, so no id of the runner carries these status words; the tool comes with GM.20.2.c."},
+      "core/job_json.py:START_CHECK_EXIT_CODES": {"id": "start-check"},
       "cli.py:COPY_RUN_EXIT_CODES": {"id": "copy-run"},
       "cli.py:RENAME_RUN_EXIT_CODES": {"id": "rename-run"},
       "cli.py:RENAME_PROJECT_EXIT_CODES": {"id": "rename-project"},

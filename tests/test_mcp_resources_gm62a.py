@@ -44,7 +44,7 @@ SIX = ["new_project", "setup_run", "mesh_run", "start_run", "run_status", "rende
 TOOLS = ["server_info", "list_projects", "list_geometry", "find_entity", "presolve_check",
          "run_summary", "reaction", "project_status", "list_materials", "new_project", "setup_run",
          "mesh_run", "render_report", "start_run", "run_status", "stop_run", "copy_run", "rename_run",
-         "rename_project", "edit_run", "untag", "start_convergence_study", "render_picture"]
+         "rename_project", "edit_run", "untag", "start_convergence_study", "render_picture", "start_determinism_check"]
 TITLES = ["Task index", "Command reference", "Config schemas", "Exit codes", "Refusals", "Limits",
           "Recovery", "Needs a human", "Feature entries"]
 HEADING_8A = "### 8a. Ask the user, never guess"

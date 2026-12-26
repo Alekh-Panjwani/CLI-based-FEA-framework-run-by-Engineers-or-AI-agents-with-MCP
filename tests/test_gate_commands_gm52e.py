@@ -70,12 +70,12 @@ TOOL_WORDS = ("list", "summary", "tag", "reaction", "presolve-check", "status", 
               "mesh", "view", "start-run", "run-status", "stop-run", "copy-run", "rename-run", "rename-project",
               "edit-run", "untag",
               "start-study",                                # GM.20.2.b3: the tool start_convergence_study
-              "view-picture")                               # GM.20.2.c1: the tool render_picture
+              "view-picture",                               # GM.20.2.c1: the tool render_picture
+              "start-check")                                # GM.20.2.c: the tool start_determinism_check
 SECTION_ITEMS = ("run", "converge", "check", "open-report",
                  "delete-run", "delete-study", "delete-project",
                  "help", "python -m mcp_server", "(no word)",
                  "mcp")                                       # GM.6.2.b: the word that starts the server; `start-study` stood here from GM.20.2.b2 until its tool came (GM.20.2.b3)
-SECTION_ITEMS += ("start-check",)                  # GM.20.2.c4: no tool yet (GM.20.2.c)
 SECTION_ROUTES = {"tag": ["click"], "new": ["picker"], "setup": ["guided"], "view": ["window"]}
 
 FIVE_SECTIONS = ("manifest_commands", "manifest_parser_options", "manifest_hand_options",
@@ -253,12 +253,12 @@ class OnTheTree(_Rows):
         self.assertNotIn("manifest_commands", document["runner"])
         section = document["manifest_commands"]
         self.assertEqual(sorted(section), ["excluded", "excluded_routes"])
-        self.assertEqual(len(set(SECTION_ITEMS)), 12)     # 11 before GM.20.2.c4; 10 before GM.6.2.b (`mcp`); 12 from GM.20.2.b2 to GM.20.2.b3 (`start-study`, which now carries a tool)
+        self.assertEqual(len(set(SECTION_ITEMS)), 11)     # 12 before GM.20.2.c (`start-check` now carries a tool);11 before GM.20.2.c4; 10 before GM.6.2.b (`mcp`); 12 from GM.20.2.b2 to GM.20.2.b3 (`start-study`, which now carries a tool)
         self.assertEqual(sorted(section["excluded"]), sorted(SECTION_ITEMS))
         self.assertEqual({word: sorted(routes) for word, routes in section["excluded_routes"].items()}, SECTION_ROUTES)
         items = {SPELLINGS.get(word, word) for word in words}
         commands = document["runner"]["commands"]
-        self.assertEqual(len(set(TOOL_WORDS)), 21)     # 20 before GM.20.2.c1 (`view-picture`); 19 before GM.20.2.b3 (`start-study`)
+        self.assertEqual(len(set(TOOL_WORDS)), 22)     # 21 before GM.20.2.c (`start-check`);20 before GM.20.2.c1 (`view-picture`); 19 before GM.20.2.b3 (`start-study`)
         self.assertEqual(sorted(name for name, entry in commands.items() if type(entry["tool"]) is str and name in items),
                          sorted(TOOL_WORDS))
         self.assertEqual(sorted(TOOL_WORDS + tuple(item for item in SECTION_ITEMS if item not in EXEMPT)), sorted(items))
@@ -280,9 +280,9 @@ class OnTheTree(_Rows):
         table = coverage.load(built)
         self.assertEqual(table, coverage.load(bare))
         self.assertEqual(table, coverage.load())
-        self.assertEqual(len(table), 23)     # 22 before GM.20.2.c1 (`view-picture`); 21 before GM.20.2.b3 (`start-study`)
+        self.assertEqual(len(table), 24)     # 23 before GM.20.2.c (`start-check`);22 before GM.20.2.c1 (`view-picture`); 21 before GM.20.2.b3 (`start-study`)
         tools = [entry["tool"] for entry in table.values()]
-        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (22, 1))
+        self.assertEqual((sum(type(tool) is str for tool in tools), tools.count(None)), (23, 1))
 
     def test_n5(self):
         """SECTIONS is the tuple of the five names; the note of coverage.json names each of them and

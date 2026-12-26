@@ -138,7 +138,7 @@ class Links(_Rows):
         self.assertEqual(self.links(document), [])
         self.assertEqual(self.problems(document), [])
         kinds = [entry["entry"] for entry in self.commands_of(document).values()]
-        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (23, 22, 1))     # (22, 21, 1) before GM.20.2.c1 (`view-picture`); (21, 20, 1) before GM.20.2.b3 (`start-study`)
+        self.assertEqual((len(kinds), kinds.count("cli"), kinds.count("module")), (24, 23, 1))     # (23, 22, 1) before GM.20.2.c (`start-check`);(22, 21, 1) before GM.20.2.c1 (`view-picture`); (21, 20, 1) before GM.20.2.b3 (`start-study`)
 
     def test_l2(self):
         """The first argv item of `list` is another word: one problem, the id, the word."""

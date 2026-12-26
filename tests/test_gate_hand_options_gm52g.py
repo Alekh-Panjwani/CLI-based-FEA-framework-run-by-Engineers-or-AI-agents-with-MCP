@@ -204,8 +204,10 @@ TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check"
            "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run",
            "copy-run", "rename-run", "rename-project", "edit-run", "untag",
            "start-study",                                                         # GM.20.2.b3
-           "view-picture")                                                        # GM.20.2.c1
+           "view-picture",                                                        # GM.20.2.c1
+           "start-check")                                                         # GM.20.2.c
 IN_TEMPLATE = {
+    ("start-check", "--json"), ("start-check", "--threads"), ("start-check", "--trials"),  # GM.20.2.c
     ("view-picture", "--picture"), ("view-picture", "--json"),                         # GM.20.2.c1
     ("start-study", "--json"), ("start-study", "--sizes"), ("start-study", "--force"),   # GM.20.2.b3
     ("edit-run", "--json"), ("untag", "--json"), ("untag", "--run"),                   # GM.20.2.b1
@@ -220,7 +222,8 @@ IN_TEMPLATE = {
     ("reaction", "--json"), ("presolve-check", "--json"), ("mesh", "--json"), ("tagging.resolve", "--json"),
     ("run", "--json"), ("tag", "--json"), ("tag", "--list"), ("tag", "--list-edges"),
 }
-NEED_REASON = {("run", "--verbose"), ("tag", "--tag"), ("tag", "--tag-edge"),
+NEED_REASON = {("start-check", "--sweep"), ("start-check", "--unpinned"),                # GM.20.2.c
+               ("run", "--verbose"),("tag", "--tag"), ("tag", "--tag-edge"),
                ("start-run", "--accept-resource-risk"),
                ("copy-run", "--force"), ("copy-run", "--axis"), ("copy-run", "--material"),
                ("copy-run", "--nlgeom"), ("copy-run", "--validation-force"),
@@ -472,7 +475,7 @@ class OnTheTree(_Rows):
         self.assertLess(H1, TABLE_H)
         self.assertEqual(len({name for name, _ in TABLE_H}), 31)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
-        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (39, 10))     # 37 before GM.20.2.c1 (the two pairs of view-picture); 34 before GM.20.2.b3 (the three pairs of start-study)
+        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (42, 12))     # (39, 10) before GM.20.2.c (the five pairs of start-check);37 before GM.20.2.c1 (the two pairs of view-picture); 34 before GM.20.2.b3 (the three pairs of start-study)
         self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (10, 4))
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))

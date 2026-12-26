@@ -451,7 +451,8 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
 
     command        a command id of coverage.json ("list", "summary", "run", "mesh", "tag", "reaction",
                    "presolve-check", "tagging.resolve", "status", "materials", "new", "setup",
-                   "view", "start-run", "run-status", "stop-run", "start-study", "view-picture"); any
+                   "view", "start-run", "run-status", "stop-run", "start-study", "view-picture",
+                   "start-check"); any
                    other word is refused
     params         {name: value} of that command's typed parameters; an unknown or extra name, a
                    missing required one, a wrong type or a criteria nested deeper than the limit of

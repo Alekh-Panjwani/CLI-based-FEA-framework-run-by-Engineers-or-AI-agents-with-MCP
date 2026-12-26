@@ -421,14 +421,15 @@ class T7ToolTable(_Case):
                                        "new_project", "setup_run", "mesh_run", "render_report",
                                        "start_run", "run_status", "stop_run",
                                        "copy_run", "rename_run", "rename_project", "edit_run", "untag",
-                                       "start_convergence_study", "render_picture"])
-        self.assertEqual(tools.WRITING_TOOLS, ("new_project", "setup_run", "mesh_run", "render_report",
+                                       "start_convergence_study", "render_picture", "start_determinism_check"])
+        self.assertEqual(tools.WRITING_TOOLS,("new_project", "setup_run", "mesh_run", "render_report",
                                                "start_run", "stop_run", "copy_run", "rename_run", "rename_project",
-                                               "edit_run", "untag", "start_convergence_study", "render_picture"))
+                                               "edit_run", "untag", "start_convergence_study", "render_picture",
+                                               "start_determinism_check"))
         commands = coverage.load()
         writing = sorted(entry["tool"] for entry in commands.values() if entry["tool"] and entry["writes"])
         self.assertEqual(writing, ["copy_run", "edit_run", "mesh_run", "new_project", "rename_project", "rename_run",
-                                   "render_picture", "render_report", "setup_run", "start_convergence_study", "start_run", "stop_run", "untag"])
+                                   "render_picture", "render_report", "setup_run", "start_convergence_study", "start_determinism_check", "start_run", "stop_run", "untag"])
         self.assertEqual((table["new_project"]["command"], table["setup_run"]["command"]), ("new", "setup"))
         read_only = "Read-only: the tool changes no file"
         for name, tool in table.items():
@@ -457,7 +458,8 @@ class T7ToolTable(_Case):
         # ONE fault: the real table, with setup_run taken out of the tuple of writing tools.
         with mock.patch.object(tools, "WRITING_TOOLS", ("new_project", "mesh_run", "render_report", "start_run",
                                                       "stop_run", "copy_run", "rename_run", "rename_project", "edit_run", "untag",
-                                                      "start_convergence_study", "render_picture")):
+                                                      "start_convergence_study", "render_picture",
+                                                      "start_determinism_check")):
             with self.assertRaises(tools.ToolTableError) as caught:
                 tools.tool_table()
             self.assertIn("the tool slot 'setup_run' stands on the command 'setup', which writes", str(caught.exception))

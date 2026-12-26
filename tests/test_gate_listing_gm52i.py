@@ -79,7 +79,7 @@ OWN_TOOL = "server_info"            # the tool of the listing that is no pipelin
 MAX_ITEMS = '"minItems": 3, "maxItems": 3}'                                    # T
 ADDITIONAL = '"additionalProperties": False,'                                  # T
 MATERIALS_ITEM = '    "list_materials": (\n'                                   # T
-ORDER_END = '"rename_project",\n              "edit_run", "untag", "start_convergence_study", "render_picture")'                              # T
+ORDER_END = '"rename_project",\n              "edit_run", "untag", "start_convergence_study", "render_picture", "start_determinism_check")'   # T
 PROJECTS_ITEM = '    "list_projects": (\n'                                     # T
 GEOMETRY_ITEM = '    "list_geometry": (\n'                                     # T
 PROJECTS_KEY = '"list_projects": ('                                            # T
@@ -308,7 +308,7 @@ class Rows(unittest.TestCase):
             commands["things"] = entry
         self.on_c(root, change)
         self.replace(root, T, MATERIALS_ITEM, '    "list_things": "List things.",\n' + MATERIALS_ITEM)
-        self.replace(root, T, ORDER_END, '"rename_project",\n              "edit_run", "untag", "start_convergence_study", "render_picture", "list_things")')
+        self.replace(root, T, ORDER_END, '"rename_project",\n              "edit_run", "untag", "start_convergence_study", "render_picture", "start_determinism_check", "list_things")')
 
     def optional_run(self, root) -> None:
         """D3: required made optional."""

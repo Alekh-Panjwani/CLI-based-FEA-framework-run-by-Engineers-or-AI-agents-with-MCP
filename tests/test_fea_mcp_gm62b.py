@@ -171,7 +171,7 @@ class ServerThroughTheLauncher(_Folders):
         self.assertEqual(first["id"], 1)
         self.assertIn("serverInfo", first["result"])
         tools = _strict(self.reference["second"].decode("utf-8"))["result"]["tools"]
-        self.assertEqual(len(tools), 23)     # 22 before GM.20.2.c1 (render_picture); 21 before GM.20.2.b3 (start_convergence_study)
+        self.assertEqual(len(tools), 24)     # 23 before GM.20.2.c (start_determinism_check); 22 before GM.20.2.c1 (render_picture); 21 before GM.20.2.b3 (start_convergence_study)
 
     def test_t1_fea_mcp_from_an_empty_folder(self):
         for term in TERMS:

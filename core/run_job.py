@@ -668,7 +668,7 @@ def _remove_trial_folders(record: dict, run_dir) -> str:
             left.append(f"{entry} ({error})")
     if left:
         return f" {TRIALS_LEFT}, could not be removed: {'; '.join(left)}."
-    return f" The check's {len(found)} trial folder(s) were removed."
+    return f" {len(found)} determinism trial folder(s) were removed from beside the solver input."
 
 
 def _job_refusal(command: str, run_dir, job, names: dict):

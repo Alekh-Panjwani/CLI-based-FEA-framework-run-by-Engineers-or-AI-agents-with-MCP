@@ -582,8 +582,8 @@ class TextSchemaAndDescription(unittest.TestCase):
 
     def test_the_table_the_schema_and_the_statuses(self):
         table = tools.tool_table()
-        self.assertEqual(list(table)[-2], TOOL)     # [-1] before GM.20.2.c1: render_picture stands after it
-        self.assertEqual((tools.TOOL_ORDER[-2], tools.WRITING_TOOLS[-2]), (TOOL, TOOL))
+        self.assertEqual(list(table)[-3], TOOL)     # [-2] before GM.20.2.c: two tools stand after it
+        self.assertEqual((tools.TOOL_ORDER[-3], tools.WRITING_TOOLS[-3]), (TOOL, TOOL))
         self.assertEqual((table[TOOL]["command"], table[TOOL]["inputSchema"]), ("start-study", SCHEMA))
         self.assertIn("number_list", coverage.PARAMETER_TYPES)
         entry = coverage.load()["start-study"]

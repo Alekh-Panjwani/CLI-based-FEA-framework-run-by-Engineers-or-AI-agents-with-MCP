@@ -44,7 +44,8 @@ UNTAG_KEYS = ["command", "status", "exit_code", "project", "run", "removed", "ta
               "message"]
 TWENTY = [*base.EIGHTEEN, "edit_run", "untag"]
 AFTER = ["start_convergence_study",         # GM.20.2.b3 (tests/test_mcp_study_tool_gm202b3.py): listed after the twenty
-         "render_picture"]                  # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
+         "render_picture",                  # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
+         "start_determinism_check"]         # GM.20.2.c (tests/test_mcp_check_tool_gm202c.py)
 OVERRIDE = "--allow-stale-results"
 
 
@@ -328,7 +329,7 @@ class T7ToolTable(unittest.TestCase):
         table = tools.tool_table()
         self.assertEqual(list(table), TWENTY + AFTER)             # with server_info: twenty-three
         self.assertEqual(tools.TOOL_ORDER, tuple(TWENTY + AFTER))
-        self.assertEqual(tools.WRITING_TOOLS[-4:-2], ("edit_run", "untag"))     # [-3:-1] before GM.20.2.c1 (render_picture stands last)
+        self.assertEqual(tools.WRITING_TOOLS[-5:-3], ("edit_run", "untag"))     # [-4:-2] before GM.20.2.c (start_determinism_check stands last)
         self.assertEqual([table[name]["command"] for name in TWENTY[-2:]], ["edit-run", "untag"])
         commands = coverage.load()
         for word in ("edit-run", "untag"):

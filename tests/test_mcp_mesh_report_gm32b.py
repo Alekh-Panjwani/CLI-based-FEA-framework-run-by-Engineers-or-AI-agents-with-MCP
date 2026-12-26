@@ -54,7 +54,8 @@ TWELVE = ["list_projects", "list_geometry", "find_entity", "presolve_check", "ru
           "copy_run", "rename_run", "rename_project",     # GM.20.2.a (tests/test_mcp_copy_rename_gm202a.py)
           "edit_run", "untag",                            # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
           "start_convergence_study",                      # GM.20.2.b3 (tests/test_mcp_study_tool_gm202b3.py)
-          "render_picture"]                               # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
+          "render_picture",                               # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
+          "start_determinism_check"]                      # GM.20.2.c (tests/test_mcp_check_tool_gm202c.py)
 STOP_TEXT = "RESOURCE STOP: the mesh would have 13200000 nodes, above the node ceiling."
 
 

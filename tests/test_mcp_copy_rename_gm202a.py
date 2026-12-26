@@ -56,7 +56,8 @@ EIGHTEEN = ["list_projects", "list_geometry", "find_entity", "presolve_check", "
             "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project"]
 LATER = ["edit_run", "untag",         # GM.20.2.b1 (tests/test_mcp_edit_untag_gm202b1.py)
          "start_convergence_study",   # GM.20.2.b3 (tests/test_mcp_study_tool_gm202b3.py)
-         "render_picture"]            # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
+         "render_picture",            # GM.20.2.c1 (tests/test_picture_door_gm202c1.py)
+         "start_determinism_check"]   # GM.20.2.c (tests/test_mcp_check_tool_gm202c.py)
 
 
 def tree(folder: Path) -> dict:
@@ -553,7 +554,7 @@ class T7ToolTable(unittest.TestCase):
         table = tools.tool_table()
         self.assertEqual(list(table), EIGHTEEN + LATER)           # with server_info: twenty-three
         self.assertEqual(tools.TOOL_ORDER, tuple(EIGHTEEN + LATER))
-        self.assertEqual(tools.WRITING_TOOLS[-7:-4], ("copy_run", "rename_run", "rename_project"))     # [-6:-3] before GM.20.2.c1 (render_picture stands last)
+        self.assertEqual(tools.WRITING_TOOLS[-8:-5], ("copy_run", "rename_run", "rename_project"))     # [-7:-4] before GM.20.2.c (start_determinism_check stands last)
         self.assertEqual([table[name]["command"] for name in EIGHTEEN[-3:]],
                          ["copy-run", "rename-run", "rename-project"])
         commands = coverage.load()

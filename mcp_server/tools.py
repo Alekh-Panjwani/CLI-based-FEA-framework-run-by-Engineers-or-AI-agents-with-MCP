@@ -1,12 +1,14 @@
 """The tools of the MCP door: one tool = one command of the runner's coverage table. Nine are
-read-only; the tools named in WRITING_TOOLS write (thirteen, since GM.20.2.c1), and no other tool may.
+read-only; the tools named in WRITING_TOOLS write (fourteen, since GM.20.2.c), and no other tool may.
 
 A tool call waits until its command has ended. A SOLVE is the one thing that is not waited for:
 start_run (`fea start-run`) starts the run as a background job and returns at once, run_status
 (`fea run-status`) reads its state and stop_run (`fea stop-run`) ends it (GM.4.2.b). The job is
 a process of its own, detached by design: it goes on when the server ends. A CONVERGENCE STUDY
 is started the same way by start_convergence_study (`fea start-study`, GM.20.2.b3) and is read
-and ended with the same run_status and stop_run: there is no second set of job tools.
+and ended with the same run_status and stop_run: there is no second set of job tools. The solver
+DETERMINISM CHECK is started the same way by start_determinism_check (`fea start-check`,
+GM.20.2.c).
 
 Which tool is which command is written in ONE place: the `tool` slot of the commands of
 mcp_server/coverage.json (section "runner"). This module holds the text a client reads for each
@@ -42,14 +44,14 @@ from mcp_server import coverage, envelope, runner
 TOOL_ORDER = ("list_projects", "list_geometry", "find_entity", "presolve_check", "run_summary", "reaction",
               "project_status", "list_materials", "new_project", "setup_run", "mesh_run", "render_report",
               "start_run", "run_status", "stop_run", "copy_run", "rename_run", "rename_project",
-              "edit_run", "untag", "start_convergence_study", "render_picture")
+              "edit_run", "untag", "start_convergence_study", "render_picture", "start_determinism_check")
 
 # The ONE tuple of the tools that WRITE. A command with "writes": true is offered only when its
 # tool stands here; every other tool slot on a writing command is a ToolTableError (tool_table).
 # A tool named here does not carry the read-only sentence: its own text says what it writes.
 WRITING_TOOLS = ("new_project", "setup_run", "mesh_run", "render_report", "start_run", "stop_run",
                  "copy_run", "rename_run", "rename_project", "edit_run", "untag",
-                 "start_convergence_study", "render_picture")
+                 "start_convergence_study", "render_picture", "start_determinism_check")
 
 # `next` of an answer that was not passed on because it is not strict JSON (call).
 NEXT_NOT_PASSED_ON = (
@@ -99,6 +101,12 @@ _ENVELOPE_WORDS_STUDY = (
     "'error' or 'refused'; no resource limit and no size is judged by this tool itself (the "
     "study inside the job judges them, and run_status gives its answer). ")
 _ENVELOPE_STUDY = _ENVELOPE_KEYS + _ENVELOPE_WORDS_STUDY + _ENVELOPE_REST + _ENVELOPE_TAIL
+# The closing text of start_determinism_check (GM.20.2.c): the same two words; no resource limit
+# is judged anywhere, the check inside the job makes no resource check.
+_ENVELOPE_WORDS_CHECK = (
+    "'error' or 'refused'; neither this tool nor the check inside the job judges a resource "
+    "limit, and the check's verdict is given by run_status. ")
+_ENVELOPE_CHECK = _ENVELOPE_KEYS + _ENVELOPE_WORDS_CHECK + _ENVELOPE_REST + _ENVELOPE_TAIL
 _ENVELOPE_WORDS_STATUS = (
     "'untrusted' (the job's run finished and its result is NOT trusted, exit_code 2; "
     "for a determinism check job: the solves did NOT reproduce each other), "
@@ -165,9 +173,11 @@ _STUDY_JOB_STOP = (
 # The job of a run may be its determinism check (GM.20.2.c4), said for the two tools that read and
 # end a job.
 _CHECK_JOB_STATUS = (
-    " The run's job can also be its solver DETERMINISM CHECK, started at the terminal with `fea "
-    "start-check` (no tool starts one). While it runs data.message names the check and "
-    "data.log_tail holds the last lines of the job's own log. When it has ended: status 'ok' with "
+    " The run's job can also be its solver DETERMINISM CHECK, started with the tool "
+    "start_determinism_check or at the terminal with `fea start-check`. While it runs "
+    "data.message names the check and data.log_tail holds the last lines of the job's own log. "
+    "'lost' and 'stopped' of a check job say nothing about the run's results: the check does not "
+    "change them. When it has ended: status 'ok' with "
     "data.status 'deterministic' (exit_code 0: the solves reproduced each other) or 'not_compared' "
     "(exit_code 0: one solve, NOTHING is established), status 'untrusted' with data.status "
     "'non_deterministic' (exit_code 2), or status 'error' (the check failed). These words speak of "
@@ -176,8 +186,8 @@ _CHECK_JOB_STATUS = (
 _CHECK_JOB_STOP = (
     " When the run's job is a DETERMINISM CHECK (`fea start-check`), this tool ends the check: NO "
     "marker of a run not completed is written and the results of the run are not touched; the "
-    "trial folders of the check are removed (data.message names any that are left), and the run's "
-    "lock.")
+    "determinism trial folders beside the run's solver input are removed (data.message names any "
+    "that are left), and the run's lock.")
 
 # What the marks 'solved' and 'report' say since G-H.14.2.b1, said once for the two tools that give marks.
 _COMPLETED_WORD = (
@@ -473,8 +483,8 @@ DESCRIPTIONS = {
     "run_status": (
         "Read the state of the background job of a run (command `fea run-status <project> <run> "
         "[--job ID] --json`). It starts nothing and writes nothing. Arguments: project, run (both "
-        "exact names), job (optional: the id start_run or start_convergence_study gave; when given "
-        "and the run's job is "
+        "exact names), job (optional: the id start_run, start_convergence_study or "
+        "start_determinism_check gave; when given and the run's job is "
         "another one, data.status is 'other_job'). Pass job whenever you have it: a later job "
         "of the same run is then never read as yours. Without job the answer is for the run's "
         "current job, which may be one you did not start (the user's own, or another agent's). "
@@ -493,15 +503,17 @@ DESCRIPTIONS = {
         "--json` (status, message, run_folder, summary_path, untrusted_reasons, stop_reason). "
         "Other data.status words, all status 'error', exit code 1: 'lost' (no process of the job "
         "is left and it left no answer: it was ended from outside or the machine was restarted; "
-        "the results are incomplete or of an earlier solve), 'stopped' (the job was ended by "
+        "of a run's job the results are then incomplete or of an earlier solve; a determinism "
+        "check does not change them), 'stopped' (the job was ended by "
         "stop_run), 'no_job' (the run has no job: none was started, or a later command that "
         "wrote into the run, such as mesh_run or a run at the terminal, removed the record of "
         "the ended job), 'other_job', 'unknown_project', 'unknown_run'; 'usage_error' (2). Time "
         "limit: 120 s, PROVISIONAL." + _STUDY_JOB_STATUS + _CHECK_JOB_STATUS + _RUN_WORD_JOB + _ENVELOPE_STATUS),
     "stop_run": (
         "WRITES. End the background job of a run (command `fea stop-run <project> <run> [--job ID] "
-        "--json`). Arguments: project, run (both exact names), job (optional: the id start_run "
-        "gave; when given and the run's job is another one, nothing is ended and data.status is "
+        "--json`). Arguments: project, run (both exact names), job (optional: the id start_run, "
+        "start_convergence_study or start_determinism_check gave; when given and the run's job is "
+        "another one, nothing is ended and data.status is "
         "'other_job'). Pass job whenever you have it: a later job of the same run is then never "
         "ended as yours. Without job this tool ends the run's current job, which may be one you "
         "did NOT start (the user's own solve, or another agent's). WHEN NOT TO STOP: never end a "
@@ -792,6 +804,49 @@ DESCRIPTIONS = {
         "(not measured). A call that the limit ends answers status 'error' with exit_code null "
         "and the `next` text of an interrupted writer, and can leave a picture half written. The "
         "off-screen render is untested on Windows." + _RUN_WORD + _ENVELOPE_COPY_RENAME),
+    "start_determinism_check": (
+        "WRITES. Start the solver DETERMINISM CHECK of a solved run as a BACKGROUND JOB and return "
+        "at once (command `fea start-check <project> <run> [--threads N] [--trials N] --json`). The "
+        "check solves the run's solver input several times over with the same number of threads "
+        "and compares the displacements. It is about REPEATABILITY ONLY, never about whether the "
+        "results are right. The job is `fea check <project> <run> [--threads N] [--trials N] "
+        "--json` in a process of its own. It is DETACHED: it goes on when this server ends or is "
+        "restarted. It is followed with run_status and ended with stop_run: there is no second set "
+        "of status or stop tools. Arguments: project, run (both exact names; the run must have "
+        "been SOLVED first, else 'error' and nothing is changed), threads (optional, a whole "
+        "number of 1 or more; left out = the pipeline's thread setting; a number above that "
+        "setting, CCX_NUM_THREADS, is refused by the command with 'usage_error'), trials "
+        "(optional, a whole number of 1 or more: the number of solves; left out = 6, so 6 solves "
+        "by default). An argument that is left out is not passed on: the command's own default "
+        "holds. 1 trial compares nothing: its verdict is 'not_compared'. There is no sweep over "
+        "thread counts and no unpinned run here: to compare thread counts, call once per count, "
+        "one after the other, each after the job before it has ended; the wider check is the "
+        "foreground `fea check --sweep` at the terminal. NO MEMORY OR TIME LIMIT stands on these "
+        "solves and NO RESOURCE CHECK is made at the start: each solve is a full solve of the "
+        "run's input. This tool does NOT wait. With status 'ok' (data.status "
+        "'started', exit_code 0) data.job is the id of the job and data.started_at its start "
+        "time: 'ok' says only that the job was started, NOTHING about determinism. Call "
+        "run_status (pass data.job as job) until it no longer says 'running'. The verdict is that "
+        "answer: status 'ok' with data.status 'deterministic' (the solves reproduced each other) "
+        "or 'not_compared' (one solve: nothing is established); status 'untrusted' with "
+        "data.status 'non_deterministic' (exit_code 2: the solves did NOT reproduce each other, "
+        "so do not trust results solved with that thread count); status 'error' (the check "
+        "failed: nothing is established). data.result is then the whole answer of `fea check "
+        "--json`. ONE background job per run and ONE per workspace at a time, the solve of a run, "
+        "a study and a check alike. The answer of the run's earlier job is REPLACED by this one. "
+        "What it writes: the run's lock and the job's record, result file and log in the run's "
+        "job folder (.job), and while it works one trial folder per solve beside the run's solver "
+        "input, removed after a solve that ended well. The results of the run are not changed. Under "
+        "status 'error', data.status says why, all exit code 1 but the last: 'locked' (another "
+        "live process writes into this run, a job of this run included, or its lock could not be "
+        "checked; nothing was changed; data.message names the holder), 'busy' (a background job "
+        "of this workspace is alive; data.message names its project, run and id. Wait for it "
+        "with run_status. It may be a job you did not start: do NOT end it with stop_run to make "
+        "room; end it only when the user says so), 'study_child' (the run word names a "
+        "convergence-study child: a check job is started for a run only), 'error' (the run is "
+        "not solved yet, or the job could not be started; data.message says which), "
+        "'unknown_project', 'unknown_run', 'usage_error' (2). Time limit of this call: 120 s, "
+        "PROVISIONAL (it is the start alone)." + _RUN_WORD_JOB + _ENVELOPE_CHECK),
 }
 
 # Parameter type of the coverage table -> its JSON schema.

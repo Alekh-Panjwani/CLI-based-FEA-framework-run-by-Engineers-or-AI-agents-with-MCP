@@ -149,8 +149,9 @@ TIES = {T_RUN: "run", T_MESH: "mesh", T_PICK: "tag", T_RESOLVE: "tagging.resolve
         T_COPY_RUN: "copy-run", T_RENAME_RUN: "rename-run", T_RENAME_PROJECT: "rename-project",
         T_EDIT_RUN: "edit-run", T_UNTAG: "untag",
         T_JOB_START_STUDY: "start-study",        # GM.20.2.b3: the tool start_convergence_study
-        T_PICTURE: "view-picture"}               # GM.20.2.c1: the tool render_picture
-REASONED = (T_STUDY, T_JOB_START_CHECK)      # GM.20.2.c4: `start-check` has no tool yet; GM.20.2.b: a table with a reason and no tie (`converge` has no tool); the table of `start-study` stood here from GM.20.2.b2 until GM.20.2.b3
+        T_PICTURE: "view-picture",               # GM.20.2.c1: the tool render_picture
+        T_JOB_START_CHECK: "start-check"}        # GM.20.2.c: the tool start_determinism_check
+REASONED = (T_STUDY,)      #GM.20.2.b: a table with a reason and no tie (`converge` has no tool); the table of `start-study` stood here from GM.20.2.b2 until GM.20.2.b3
 
 
 def _ties_and_reasons(tables: dict) -> dict:
@@ -168,7 +169,8 @@ TEN_IDS = ("list", "summary", "run", "mesh", "tag", "reaction", "presolve-check"
            "status", "materials", "new", "setup", "view", "start-run", "run-status", "stop-run",
            "copy-run", "rename-run", "rename-project", "edit-run", "untag",
            "start-study",                                                         # GM.20.2.b3
-           "view-picture")                                                        # GM.20.2.c1
+           "view-picture",                                                        # GM.20.2.c1
+           "start-check")                                                         # GM.20.2.c
 
 PARTS = ("commands", "parser_options", "hand_options", "run_config", "status")
 
@@ -536,9 +538,9 @@ class OnTheTree(_Rows):
         self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 51)     # 48 before GM.20.2.c4; 46 before GM.20.2.c1 (unknown_field, no_picture_route)
         self.assertEqual(TABLE_T[T_STATUS], TABLE_T[T_PICK])
         self.assertEqual(set(TIES) | set(REASONED), set(TABLE_T))
-        self.assertEqual(len(set(TIES.values())), 20)     # 19 before GM.20.2.c1 (view-picture); 18 before GM.20.2.b3 (start-study)
+        self.assertEqual(len(set(TIES.values())), 21)     # 20 before GM.20.2.c (start-check);19 before GM.20.2.c1 (view-picture); 18 before GM.20.2.b3 (start-study)
         self.assertEqual(sorted([*TIES.values(), *NO_TABLE]), sorted(TEN_IDS))
-        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 23))
+        self.assertEqual((len(NO_TABLE), len(TEN_IDS)), (3, 24))
 
     def test_e1(self):
         """Table T by literal: 9 tables in 6 files, 51 pairs, 0 more, 0 fewer, no error."""
@@ -585,7 +587,7 @@ class OnTheTree(_Rows):
             for code in held.values():
                 self.assertIs(type(code), int, name)
             pairs += len(held)
-        self.assertEqual(pairs, 146)        # 143 before GM.20.2.c4; 133 before GM.20.2.c1 (view-picture: 10 pairs); 125 before GM.20.2.b3 (start-study: 8 pairs); 122 before GM.3.2.b1 (mesh: target_undecided); 123 before GM.20.2.b2 (run-status: size_failed, refused)
+        self.assertEqual(pairs, 154)        # 146 before GM.20.2.c (start-check: 8 pairs);143 before GM.20.2.c4; 133 before GM.20.2.c1 (view-picture: 10 pairs); 125 before GM.20.2.b3 (start-study: 8 pairs); 122 before GM.3.2.b1 (mesh: target_undecided); 123 before GM.20.2.b2 (run-status: size_failed, refused)
         self.assertEqual(sum(len(commands[name]["statuses"]) for name in NO_TABLE), 11)
         self.assertEqual(self.problems(ROOT, document), [])
 

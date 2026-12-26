@@ -89,6 +89,8 @@ WRITING_PARAMS = {
     "start-study": {"project": "mbeam", "run": "r1", "sizes": [5, 4]},
     # GM.20.2.c1: the picture door (its own rows: tests/test_picture_door_gm202c1.py)
     "view-picture": {"project": "mbeam", "run": "r1", "field": "U"},
+    # GM.20.2.c: the determinism check's door (its own rows: tests/test_mcp_check_tool_gm202c.py)
+    "start-check": {"project": "mbeam", "run": "r1"},
 }
 
 
@@ -216,6 +218,11 @@ A_ROWS = {
                               "unknown_field": (1, "error"), "no_picture_route": (1, "error"),
                               "locked": (1, "error"), "unknown_project": (1, "error"),
                               "unknown_run": (1, "error"), "usage_error": (2, "error"), "error": (1, "error")}),
+    # GM.20.2.c: the door of a check job, word for word the words of start-run.
+    "start-check": ("start-check", {"started": (0, "ok"), "locked": (1, "error"), "busy": (1, "error"),
+                                    "study_child": (1, "error"),
+                                    "error": (1, "error"), "unknown_project": (1, "error"),
+                                    "unknown_run": (1, "error"), "usage_error": (2, "error")}),
 }
 OK_WORD = {command: next(word for word, (_, status) in words.items() if status == "ok")
            for command, (_, words) in A_ROWS.items()}
@@ -291,7 +298,7 @@ class TableA(_Rows):
                     self.assertEqual(result["exit_code"], code)
                     self.assertEqual(result["data"], body)
                     count += 1
-        self.assertEqual(count, 157)         # 154 before GM.20.2.c4 (run-status: 3 check words); 144 before GM.20.2.c1 (view-picture: 10 words); 136 before GM.20.2.b3 (start-study: 8 words); 134 before GM.20.2.b2 (run-status: size_failed, refused); 133 before GM.3.2.b1 (mesh: target_undecided); 117 before GM.20.2.b1 (edit-run 8, untag 8); 100 before GM.20.2.a (copy-run 5, the two renames 6 each); 72 before GM.4.2.b: the 28 words of the three job commands
+        self.assertEqual(count, 165)         # 157 before GM.20.2.c (start-check: 8 words);154 before GM.20.2.c4 (run-status: 3 check words); 144 before GM.20.2.c1 (view-picture: 10 words); 136 before GM.20.2.b3 (start-study: 8 words); 134 before GM.20.2.b2 (run-status: size_failed, refused); 133 before GM.3.2.b1 (mesh: target_undecided); 117 before GM.20.2.b1 (edit-run 8, untag 8); 100 before GM.20.2.a (copy-run 5, the two renames 6 each); 72 before GM.4.2.b: the 28 words of the three job commands
 
     def test_the_table_as_built_holds_these_words_and_no_other(self):
         table = coverage.load()
@@ -315,10 +322,11 @@ class TableA(_Rows):
                                              "rename-project": "rename_project", "edit-run": "edit_run",
                                              "untag": "untag",
                                              "start-study": "start_convergence_study",
-                                             "view-picture": "render_picture"}.get(command), command)
+                                             "view-picture": "render_picture",
+                                             "start-check": "start_determinism_check"}.get(command), command)
             for _, status in words.values():
                 split[status] = split.get(status, 0) + 1
-        self.assertEqual(split, {"ok": 28, "untrusted": 3, "resource_stop": 4, "error": 122})     # GM.20.2.c4: ok 26, untrusted 2 before; ok 25 and error 113 before GM.20.2.c1 (view-picture); ok 24 and error 106 before GM.20.2.b3 (start-study); 104 before GM.20.2.b2 (run-status: size_failed, refused)
+        self.assertEqual(split, {"ok": 29, "untrusted": 3, "resource_stop": 4, "error": 129})     # GM.20.2.c: ok 28, error 122 before (start-check);GM.20.2.c4: ok 26, untrusted 2 before; ok 25 and error 113 before GM.20.2.c1 (view-picture); ok 24 and error 106 before GM.20.2.b3 (start-study); 104 before GM.20.2.b2 (run-status: size_failed, refused)
 
     def test_one_source_the_five_code_tables_equal_the_coverage_file(self):
         from core import mesh_json, run_json, tagging_json
