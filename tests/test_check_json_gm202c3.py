@@ -212,6 +212,118 @@ class LockEndTests(_Base):
         self.assert_no_lock()
 
 
+def frd_text(rows) -> str:
+    """A hand-made ASCII .frd with one DISP block: one (D1, D2, D3) row per node, fixed columns."""
+    head = [f"    1PSTEP{1:26d}{1:12d}{1:12d}",
+            f"  100CL  101{1.0:12.9f}{len(rows):12d}{'':20}{0:2d}{1:5d}{'':10}{1:2d}",
+            " -4  DISP        4    1"]
+    head += [f" -5  D{i}          1    2    {i}    0" for i in (1, 2, 3)]
+    head.append(" -5  ALL         1    2    0    0    1ALL")
+    nodes = [f" -1{n:10d}" + "".join(f"{v:12.5E}" for v in row) for n, row in enumerate(rows, 1)]
+    return "\n".join(head + nodes + [" -3"]) + "\n"
+
+
+NAN, INF = float("nan"), float("inf")
+FINITE = [[0.0, 0.0, 0.0], [1.0, 2.0, 2.0]]
+ONE_NAN = [[0.0, 0.0, 0.0], [1.0, NAN, 2.0]]
+
+
+@unittest.skipIf(sys.platform == "win32", "a shell stand-in")
+class NotFiniteTests(_Base):
+    """W-1: displacements that are not finite, read by the real parser from a stand-in's .frd."""
+
+    def setUp(self):
+        super().setUp()
+        inp = self.solver_input()
+        inp.write_text("*NODE\n1, 0.0, 0.0, 0.0\n2, 1.0, 0.0, 0.0\n", encoding="utf-8")
+
+    def stand_in(self, *trials) -> str:
+        """A ccx whose trial N writes trials[N]; a later trial writes the last one given."""
+        for n in range(8):
+            (self.tmp / f"{n}.frd").write_text(frd_text(trials[min(n, len(trials) - 1)]), encoding="utf-8")
+        return str(self.script(f'cp "{self.tmp}/${{PWD##*_}}.frd" "$2.frd"\n'))
+
+    def run_tool(self, ccx, *words):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(tool, "check_solver_available", return_value=ccx), \
+                mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+            code = tool.main([str(self.project), "r1", *words])
+        return code, out.getvalue()
+
+    def assert_difference(self, *trials):
+        ccx = self.stand_in(*trials)
+        code, out = self.run_tool(ccx, "--json", "--threads", "1", "--trials", "2")
+        body = json.loads(out)
+        self.assertEqual((code, body["status"], body["exit_code"]), (2, "non_deterministic", 2), out)
+        self.assertEqual((body["safe_threads"], body["unsafe_threads"]), ([], [1]))
+        result = body["results"][0]
+        self.assertEqual((result["deterministic"], result["max_deviation"], result["magnitude_spread"]),
+                         (False, "inf", "inf"))
+        code, out = self.run_tool(ccx, "--threads", "1", "--trials", "2")
+        self.assertEqual(code, 2, out)
+        self.assertIn("RESULT: NON-DETERMINISTIC AT 1 thread(s)", out)
+        self.assert_no_lock()
+
+    def assert_nothing_established(self, trials, *frds):
+        ccx = self.stand_in(*frds)
+        words = ("--threads", "3", "--trials", str(trials))
+        code, out = self.run_tool(ccx, "--json", *words)
+        body = json.loads(out)
+        self.assertEqual((code, body["status"], body["exit_code"]), (1, "error", 1), out)
+        self.assertIn("displacements are not finite", body["message"])
+        self.assertIn("at 3 thread(s)", body["message"])
+        self.assertEqual((body["results"], body["safe_threads"], body["unsafe_threads"],
+                          body["solves_run"]), ([], [], [], trials))
+        with self.assertRaisesRegex(tool.PipelineError, r"not finite.*3 thread\(s\)|3 thread\(s\).*not finite"):
+            self.run_tool(ccx, *words)
+        self.assert_no_lock()
+
+    def test_nan_in_the_second_trial_only(self):
+        self.assert_difference(FINITE, ONE_NAN)
+
+    def test_nan_in_the_first_trial_only(self):
+        self.assert_difference(ONE_NAN, FINITE)
+
+    def test_nan_at_another_place_or_another_kind_or_beside_a_finite_difference(self):
+        for label, second in (("place", [[NAN, 0.0, 0.0], [1.0, 2.0, 2.0]]),
+                              ("kind", [[0.0, 0.0, 0.0], [1.0, INF, 2.0]]),
+                              ("finite value", [[0.0, 0.0, 0.0], [1.5, NAN, 2.0]])):
+            with self.subTest(label):
+                self.assert_difference(ONE_NAN, second)
+
+    def test_the_same_nan_in_every_trial(self):
+        self.assert_nothing_established(2, ONE_NAN)
+
+    def test_nan_with_one_trial(self):
+        self.assert_nothing_established(1, ONE_NAN)
+
+    def test_the_same_infinity_in_every_trial(self):
+        self.assert_nothing_established(2, [[0.0, 0.0, 0.0], [INF, 2.0, 2.0]])
+
+    def test_finite_displacements_are_judged_as_before(self):
+        other = [[0.0, 0.0, 0.0], [1.0, 2.0, 2.5]]
+        for trials, expected in (((FINITE,), (0, "deterministic", True, 0.0)),
+                                 ((FINITE, other), (2, "non_deterministic", False, 0.5))):
+            with self.subTest(expected=expected):
+                code, out = self.run_tool(self.stand_in(*trials), "--json", "--trials", "2")
+                body = json.loads(out)
+                result = body["results"][0]
+                self.assertEqual((code, body["status"], result["deterministic"], result["max_deviation"]),
+                                 expected)
+
+    def test_the_fea_door_human_and_json(self):
+        ccx = self.stand_in(ONE_NAN)
+        done = self.fea(ccx, "--json", "--trials", "2")
+        body = json.loads(done.stdout)
+        self.assertEqual((done.returncode, body["status"]), (1, "error"), done.stderr)
+        self.assertIn("not finite", body["message"])
+        done = self.fea(ccx, "--trials", "2")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("PIPELINE ERROR", done.stderr)
+        self.assertIn("not finite", done.stderr)
+        self.assertNotIn("RESULT", done.stdout)
+
+
 @unittest.skipIf(sys.platform == "win32", "the identity of a process is read with ps")
 class HeldRunTests(_Base):
     """A check is held in a child process; every other door of the run is refused."""

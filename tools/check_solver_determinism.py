@@ -45,7 +45,9 @@ Fields of the object (the status word is the single verdict; narrative is only i
                                            established; exit 0 (as without --json); "message" says so
                        "usage_error"       bad command line (argparse); exit 2
                        "error"             the check could not be completed (no run, no .inp, ccx not
-                                           found, a trial failed, unexpected error); exit 1
+                                           found, a trial failed, unexpected error), or the trials
+                                           of a thread count agree on displacements that are not
+                                           finite (also with --trials 1); exit 1
                        "help"              --help was asked; exit 0
                        "locked"            another live process holds the run (or its lock could not
                                            be checked): no solve was started, nothing was changed;
@@ -116,6 +118,24 @@ EXACT_TOLERANCE = 1e-12
 floating-point noise indicates non-determinism, not imprecision."""
 
 
+def _deviation(reference: np.ndarray, field: np.ndarray) -> float:
+    """
+    Largest nodal difference between two displacement fields.
+
+    A NaN is never the larger side of a comparison, so values that are not finite are judged
+    here: infinity when the two fields differ in where or what they are not finite, or hold
+    such values and differ elsewhere; 0.0 when such fields agree.
+    """
+    finite = np.isfinite(reference)
+    if finite.all() and np.isfinite(field).all():
+        return float(np.abs(field - reference).max())
+    if reference.shape == field.shape and np.array_equal(finite, np.isfinite(field)) \
+            and np.array_equal(reference[~finite], field[~finite], equal_nan=True) \
+            and (np.abs(field[finite] - reference[finite]) <= EXACT_TOLERANCE).all():
+        return 0.0
+    return float("inf")
+
+
 def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = True) -> dict:
     """Run CalculiX once on an existing input file in an isolated directory."""
     work_dir = inp_path.parent / f"_determinism_trial_{trial}"
@@ -168,6 +188,9 @@ def check_determinism(inp_path: Path, threads: int, trials: int, pin_solver: boo
     Returns:
         Dictionary describing whether every trial agreed, and by how much they
         differed if not.
+
+    Raises:
+        PipelineError: If every trial agreed but the displacements are not finite.
     """
     print(f"\n  {threads} thread(s), {trials} trials", end="", flush=True)
 
@@ -183,13 +206,19 @@ def check_determinism(inp_path: Path, threads: int, trials: int, pin_solver: boo
         if reference is None:
             reference = result["displacement"]
         else:
-            deviation = float(np.abs(result["displacement"] - reference).max())
+            deviation = _deviation(reference, result["displacement"])
             max_deviation = max(max_deviation, deviation)
 
         print("." if max_deviation <= EXACT_TOLERANCE else "X", end="", flush=True)
 
     deterministic = max_deviation <= EXACT_TOLERANCE
-    spread = max(magnitudes) - min(magnitudes)
+    if deterministic and not np.isfinite(reference).all():
+        print()
+        raise PipelineError(
+            f"The solver's displacements are not finite (NaN or infinity) at {threads} thread(s): "
+            f"nothing can be established about determinism.")
+    # max() and min() pass over a NaN or not by its place in the list
+    spread = max(magnitudes) - min(magnitudes) if np.isfinite(magnitudes).all() else float("inf")
 
     if trials < 2:   # one solve: nothing was compared
         print("  one solve, not compared")
