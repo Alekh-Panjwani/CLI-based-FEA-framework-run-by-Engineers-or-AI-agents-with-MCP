@@ -781,7 +781,7 @@ class StaysGreen(_Rows):
         text = self.swap(self.text(MESH), 'help="Element size in mm (bypasses the sizing loop, not the guard).")',
                          'help="Element size in mm; not --foo.")')
         self.assert_green(self.options(self.copy({MESH: text})))
-        text = self.swap(self.text("view.py"), '    parser.add_argument("--field", type=str, default="S_Mises",\n',
+        text = self.swap(self.text("view.py"), '    parser.add_argument("--field", type=str, default=None,\n',
                          '    parser.add_argument("--field", type=str, default="--foo",\n')
         self.assert_green(self.options(self.copy({"view.py": text})))
 

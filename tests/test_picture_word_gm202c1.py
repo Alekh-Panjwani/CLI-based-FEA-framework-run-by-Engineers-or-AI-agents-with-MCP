@@ -55,6 +55,41 @@ class Word(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (2, b""))
         self.assertIn("--screenshot FILE", done.stderr.decode("utf-8"))
 
+    def refused(self, words, *named):
+        run = run_layout.run_root(self.mbeam, "r1")
+        before = sorted(run.rglob("*"))
+        body = self.answer(["view-picture", "mbeam", "r1", *words, "--json"])
+        self.assertEqual((body["status"], body["exit_code"]), ("usage_error", 2), body)
+        for word in named:
+            self.assertIn(word, body["message"])
+        self.assertEqual(sorted(run.rglob("*")), before)
+
+    def test_the_report_word_fields_is_refused_in_every_spelling(self):
+        for words in (["--fields", "U"], ["--fields=U"], ["--fields="],
+                      ["--field", "U", "--fields", "U"]):
+            with self.subTest(words=words):
+                self.refused(words, "--fields", "--field F")
+
+    def test_a_call_without_a_field_is_refused(self):
+        self.refused([], "--field F is required")
+
+    def test_the_words_the_picture_does_not_read_are_refused(self):
+        for word, named in (("--quality", "--quality"), ("--no-open", "--no-open"),
+                            ("--qual", "--quality"), ("--no-op", "--no-open")):
+            with self.subTest(word=word):
+                self.refused(["--field", "U", word], named)
+
+    def test_the_other_view_routes_keep_the_default_field_and_take_fields(self):
+        """No result file: the answer is no_results, so the words were accepted."""
+        for words in (["--report"], ["--report", "--fields", "U"]):
+            with self.subTest(words=words):
+                done = self.start(["view", "mbeam", "r1", *words, "--json"])
+                self.assertEqual(json.loads(done.stdout.decode("utf-8"))["status"], "no_results")
+        for words in (["--results", "--screenshot", "unused.png"], ["--results", "--report-only"]):
+            with self.subTest(words=words):
+                with self.assertRaises(view.NoResults):
+                    view.main([str(self.mbeam), "r1", *words])
+
     def test_fea_view_with_the_picture_word_names_the_door(self):
         body = self.answer(["view", "mbeam", "r1", "--results", "--field", "U", "--picture", "--json"])
         self.assertEqual(body["status"], "usage_error", body)

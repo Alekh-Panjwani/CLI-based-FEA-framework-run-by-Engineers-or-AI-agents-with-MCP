@@ -134,6 +134,8 @@ PICTURE_DOOR = "picture"
 # The routes --picture is refused with, named by the parser's own destinations (the option word is
 # made from the destination by _word_of, so each word is written once, at its add_argument call).
 _PICTURE_USAGE_DESTS = ("screenshot", "report", "paraview", "export_vtu", "report_only")
+# Words another route reads and the picture does not (--fields is refused on its own line).
+_PICTURE_UNREAD_DESTS = ("quality", "no_open")
 _PICTURE_NO_ROUTE_DESTS = (("geometry", "the geometry"), ("tags", "the tags"), ("mesh", "the mesh"))
 _PICTURE_PERSON_ROUTE = ("For a person the route is --results --field F --screenshot FILE, which "
                          "writes the picture to the file named.")
@@ -274,9 +276,10 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
 
     parser.add_argument("--quality", action="store_true",
                         help="With --mesh: add an element quality colour map.")
-    parser.add_argument("--field", type=str, default="S_Mises",
+    parser.add_argument("--field", type=str, default=None,
                         help="With --results: field to colour by (viewing/fields.py "
-                             "key). Default S_Mises.")
+                             "key). Default S_Mises; fea view-picture has no default "
+                             "and requires it.")
     parser.add_argument("--fields", type=str, default=None,
                         help="With --report: comma-separated field keys, or 'all'. "
                              "Default: S_Mises,U.")
@@ -325,6 +328,8 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
         raise UsageFault("--json stands only with --report (it answers for the written report) or "
                          "as  fea view-picture  (it answers for the picture written). "
                          "No window was opened and nothing was written.")
+    if args.field is None:
+        args.field = "S_Mises"      # every other route; the picture door refused this above
     setup_logging()
 
     project_dir = args.project_dir.resolve()
@@ -589,6 +594,18 @@ def _check_picture_words(parser, args, picture_door: bool, outcome: dict | None)
                 f"No picture without a window exists for {thing} ({word}): --picture stands only "
                 f"with --results, for one field of a run's results. {word} can only open a Gmsh "
                 f"window, which this door never does. Nothing was opened and nothing was written.")
+    # Words the picture does not read are refused, never dropped (hard rule 13). `is not None`:
+    # an empty --fields is a word given too.
+    if args.fields is not None:
+        raise UsageFault("--picture does not stand with --fields (the report's word): one picture "
+                         "shows one field, given with --field F. Nothing was written.")
+    for dest in _PICTURE_UNREAD_DESTS:
+        if getattr(args, dest):
+            raise UsageFault(f"--picture does not stand with {_word_of(dest)}: the picture does "
+                             f"not read it. Leave it out. Nothing was written.")
+    if args.field is None:
+        raise UsageFault("--field F is required: the picture shows one field and there is no "
+                         "default. Nothing was written.")
 
 
 def _picture_vtu(results_dir: Path, jobname: str | None, field: str, outcome: dict) -> Path:
