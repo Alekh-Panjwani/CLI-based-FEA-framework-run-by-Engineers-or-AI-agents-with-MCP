@@ -3497,6 +3497,10 @@ def reaction_probe_menu(project: str, run: str) -> None:
     if problem:
         print(f"\n  {problem}\n")
         return
+    # G5.1.2.d1: a run whose ANALYSIS is not static is refused before the first question (after
+    # the tag list, which reads run_config.py only, so an unreadable file keeps its own message).
+    if refused_not_static(project, run, reaction_probe.DOOR_REACTION):
+        return
     if not tags:
         print("\n  No tag of this run holds a degree of freedom, so there is no support "
               "reaction to read. (A tag that carries a load is not offered either.)\n")
@@ -4701,6 +4705,10 @@ def convergence_menu(project: str, run: str) -> None:
 
         try:
             if action == "create":
+                # G5.1.2.d1: a run whose ANALYSIS is not static is refused before the sizes
+                # question; the convergence screen comes back.
+                if refused_not_static(project, run, convergence.DOOR_CONVERGE):
+                    continue
                 sizes = ask_study_sizes(project, run)
                 if sizes is None:
                     continue
@@ -4717,6 +4725,8 @@ def convergence_menu(project: str, run: str) -> None:
                         print(convergence.failure_summary(outcome["failed"]))
 
             elif action == "create_background":
+                if refused_not_static(project, run, convergence.DOOR_CONVERGE):
+                    continue
                 if start_background_study(project, run):
                     return
 

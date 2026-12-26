@@ -63,6 +63,11 @@ NOT_FINITE_SIZE = ("No size run was built: an element size must be a finite posi
 """The refusal of a size that is inf, -inf or nan (G-H.59.2.a): before anything is read, built
 or written, on a tet and on a hex base alike."""
 
+DOOR_CONVERGE = "the convergence study (Check mesh convergence, fea converge)"
+"""The door's words in the one line of the guard (solving.analysis_options.refuse_unless_static):
+a base run whose ANALYSIS is not static is refused as StudyRefused with that line unchanged
+(G5.1.2.d1)."""
+
 
 class StudyLocked(PipelineError):
     """The BASE run of the study is held by another live process (or its lock could not be
@@ -1004,6 +1009,11 @@ def run_convergence_study(
     each way out of this door; without a token, the terminal and the menu, it does nothing).
     Then a size that is not finite (inf, -inf, nan) is refused, before anything is read or
     written and before the lock of the base run is taken (StudyRefused, NOT_FINITE_SIZE). Then
+    a base run whose run_config.py asks for an analysis type other than static is refused, before
+    the lock is taken, before the mesh record is read and before any size run or folder under
+    studies/ exists, on a tet and a hex base alike (G5.1.2.d1): StudyRefused with the one line of
+    solving.analysis_options.refuse_unless_static; a type that cannot be read is that reader's
+    PipelineError (status "error" of --json). Then
     the base run is held (what = "study") until the study has ended on any way out,
     KeyboardInterrupt included. A base run held by another live process, or a lock that cannot
     be checked: StudyLocked with the lock's own line, nothing read or written. Args and result:
@@ -1017,6 +1027,7 @@ def run_convergence_study(
             for size in sizes:
                 if not math.isfinite(size):
                     raise StudyRefused(NOT_FINITE_SIZE.format(size=size))
+            _refuse_unless_static(base_run_dir, project_dir, run_name)
             hold = run_lock.take(base_run_dir, run_lock.WHAT_STUDY)
         except run_lock.RunLocked as locked:
             raise StudyLocked(str(locked)) from None
@@ -1026,6 +1037,17 @@ def run_convergence_study(
             run_lock.release(hold)
         if adopted is not None:
             run_lock.release(adopted)
+
+
+def _refuse_unless_static(base_run_dir: Path, project_dir: Path, run_name: str) -> None:
+    """G5.1.2.d1: the guard of G5.1.2.d for the study door. NotStaticRun becomes StudyRefused
+    with its text unchanged; the reader's PipelineError (a type that cannot be read) passes."""
+    from solving import analysis_options
+    try:
+        analysis_options.refuse_unless_static(base_run_dir, DOOR_CONVERGE,
+                                              f"{project_dir.name}/{run_name}")
+    except analysis_options.NotStaticRun as refusal:
+        raise StudyRefused(str(refusal)) from None
 
 
 def _study(

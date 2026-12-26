@@ -18,6 +18,11 @@ Exit codes: 0 = status ok. 1 = status refused (see REASON CODES). 2 = bad comman
 
 REASON CODES of a refusal (the "reason" field):
   run_not_found     the run folder does not exist
+  not_static        the run's run_config.py asks for an analysis type other than static (modal, or
+                    a word no door knows): the probe shows the reaction of a static analysis only.
+                    Refused before any result file or the rest of run_config.py is read; the
+                    message is the one line of solving.analysis_options.refuse_unless_static
+                    (G5.1.2.d1). A type that cannot be read is no_config with the reader's text.
   no_results        the run has no parsed results yet (solve it first)
   results_incomplete  the results file lacks node ids, coordinates or nodal forces
   no_config         run_config.py is missing or cannot be read
@@ -58,11 +63,15 @@ from core import run_layout  # noqa: E402
 from core.config_loader import load_config_module  # noqa: E402
 from core.logging_setup import PipelineError  # noqa: E402
 from postprocessing import equilibrium  # noqa: E402
+from solving import analysis_options  # noqa: E402
 from solving.analysis_options import parse_analysis  # noqa: E402
 
 EXIT_OK = 0
 EXIT_REFUSED = 1
 EXIT_USAGE = 2
+
+DOOR_REACTION = "the reaction probe (Reaction at a tagged face, fea reaction)"
+"""The door's words in the one line of the guard (solving.analysis_options.refuse_unless_static)."""
 
 SIGN_CONVENTION = ("RF is the force the support exerts on the body; the moment is sum of "
                    "(r - reference_point) x F over the held node-DOFs, r in undeformed coordinates (mm).")
@@ -198,6 +207,15 @@ def probe(project_dir: Path, run: str, tag: str, about: list[float] | None = Non
     base = {"tag": tag_name, "run": run_id}
     if not run_dir.is_dir():
         return _refused("run_not_found", f"Run folder not found: {run_dir}", **base)
+
+    # G5.1.2.d1: a run whose ANALYSIS is not static is refused HERE, before the marker, the .npz
+    # and the rest of run_config.py are read (the one reader and guard of G5.1.2.d).
+    try:
+        analysis_options.refuse_unless_static(run_dir, DOOR_REACTION, run_id)
+    except analysis_options.NotStaticRun as refusal:
+        return _refused("not_static", str(refusal), **base)
+    except PipelineError as fault:
+        return _refused("no_config", str(fault), **base)
 
     results = run_layout.results_dir(run_dir)
     npz_path = run_layout.parsed_results_file(results)

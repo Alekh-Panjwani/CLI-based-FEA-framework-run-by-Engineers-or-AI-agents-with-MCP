@@ -52,6 +52,12 @@ Fields of the object (the status word is the single verdict; narrative is only i
                        "locked"            another live process holds the run (or its lock could not
                                            be checked): no solve was started, nothing was changed;
                                            "message" is the lock's line; exit 1
+                       "not_static"        the run's run_config.py asks for an analysis type other
+                                           than static (modal, or a word no door knows): refused
+                                           before the lock and before any solve; "message" is the
+                                           one line of solving.analysis_options.refuse_unless_static;
+                                           exit 1 (G5.1.2.d1). A type that cannot be read is
+                                           "error".
                        (the wrapper `fea check` adds, with its own JSON and the same exit code as its
                        human text: "unknown_project", "usage_error", "no_solved_run", "ambiguous_run": exit 1)
     exit_code          the process exit code (same number as the shell sees)
@@ -106,9 +112,14 @@ from core import check_json, pipeline_config as cfg, run_layout, run_lock  # noq
 from core.fs_safety import remove_tree  # noqa: E402
 from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa: E402
 from postprocessing import frd_parser  # noqa: E402
+from solving import analysis_options  # noqa: E402
 from solving.solve_runner import check_solver_available  # noqa: E402
 
 log = get_logger(__name__)
+
+DOOR_CHECK = "the determinism check (Check solver determinism, fea check)"
+"""The door's words in the one line of the guard (solving.analysis_options.refuse_unless_static):
+a run whose ANALYSIS is not static is refused before the lock and before any solve (G5.1.2.d1)."""
 
 # What the run has done so far, kept for the --json body (also when a trial raises half-way).
 # Reset at the start of every main().
@@ -303,6 +314,8 @@ def _main_json(argv: list[str]) -> int:
                 status, message, code = "help", "", 0
             except run_lock.RunLocked as exc:
                 status, message, code = "locked", str(exc), 1
+            except analysis_options.NotStaticRun as exc:
+                status, message, code = check_json.NOT_STATIC, str(exc), 1
             except PipelineError as exc:
                 status, message, code = "error", str(exc), 1
             except Exception as exc:  # the one JSON object must exist on every path
@@ -325,6 +338,7 @@ def _check_body(args, ctx: dict) -> tuple[str, str, int]:
     logging.getLogger("postprocessing.frd_parser").setLevel(logging.WARNING)
 
     run_dir = run_layout.require_existing_run(args.project_dir.resolve(), args.run_name)
+    _refuse_unless_static(run_dir, args)
     with _run_held(run_dir):
         results_dir = run_layout.results_dir(run_dir)
         inp_files = run_layout.inp_files(results_dir)
@@ -362,8 +376,17 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("postprocessing.frd_parser").setLevel(logging.WARNING)
 
     run_dir = run_layout.require_existing_run(args.project_dir.resolve(), args.run_name)
+    _refuse_unless_static(run_dir, args)
     with _run_held(run_dir):
         return _human_check(args, run_layout.results_dir(run_dir))
+
+
+def _refuse_unless_static(run_dir: Path, args) -> None:
+    """G5.1.2.d1: the guard of G5.1.2.d, right after the run is found and before its lock and any
+    solve: NotStaticRun (the one line) for a run whose ANALYSIS is not static, the reader's
+    PipelineError for a type that cannot be read."""
+    analysis_options.refuse_unless_static(
+        run_dir, DOOR_CHECK, f"{args.project_dir.resolve().name}/{args.run_name}")
 
 
 def _human_check(args, results_dir: Path) -> int:

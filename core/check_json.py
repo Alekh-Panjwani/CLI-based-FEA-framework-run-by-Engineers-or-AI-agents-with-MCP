@@ -8,8 +8,9 @@ Nothing in this module prints, reads a file or imports another pipeline module.
 The status words and their exit codes (STATUS_CODES):
     deterministic 0, non_deterministic 2, not_compared 0, usage_error 2, error 1, help 0,
     locked 1 (the run is held by another live process, or its lock could not be checked; no solve
-    was started and nothing was changed), and the refusals of cli.py: unknown_project 1,
-    no_solved_run 1, ambiguous_run 1.
+    was started and nothing was changed), not_static 1 (the run's run_config.py asks for an
+    analysis type other than static: refused before the lock and before any solve, G5.1.2.d1),
+    and the refusals of cli.py: unknown_project 1, no_solved_run 1, ambiguous_run 1.
 The keys of a body are described in the docstring of tools/check_solver_determinism.py.
 """
 
@@ -25,12 +26,14 @@ USAGE_ERROR = "usage_error"
 ERROR = "error"
 HELP = "help"
 LOCKED = "locked"
+NOT_STATIC = "not_static"
 UNKNOWN_PROJECT = "unknown_project"
 NO_SOLVED_RUN = "no_solved_run"
 AMBIGUOUS_RUN = "ambiguous_run"
 
 STATUS_CODES = {DETERMINISTIC: 0, NON_DETERMINISTIC: 2, NOT_COMPARED: 0, USAGE_ERROR: 2, ERROR: 1,
-                HELP: 0, LOCKED: 1, UNKNOWN_PROJECT: 1, NO_SOLVED_RUN: 1, AMBIGUOUS_RUN: 1}
+                HELP: 0, LOCKED: 1, NOT_STATIC: 1, UNKNOWN_PROJECT: 1, NO_SOLVED_RUN: 1,
+                AMBIGUOUS_RUN: 1}
 """The exit code that belongs to each status word; read_child_body() holds a child's body to it."""
 
 
