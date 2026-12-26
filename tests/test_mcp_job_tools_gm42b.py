@@ -68,7 +68,7 @@ class B7ToolTable(_Case):
                 self.assertEqual({w: s["exit_code"] for w, s in commands[word]["statuses"].items()}, codes)
         status = commands["run-status"]["statuses"]
         self.assertEqual(status["running"], {"exit_code": 4, "envelope": "ok"})
-        self.assertEqual([w for w, s in status.items() if s["envelope"] == "ok"], ["running", "ok"])
+        self.assertEqual([w for w, s in status.items() if s["envelope"] == "ok"], ["running", "ok", "deterministic", "not_compared"])
         self.assertEqual((status["untrusted"]["envelope"], status["resource_stop"]["envelope"]),
                          ("untrusted", "resource_stop"))
         self.assertEqual([w for w, s in commands["start-run"]["statuses"].items() if s["envelope"] == "ok"],

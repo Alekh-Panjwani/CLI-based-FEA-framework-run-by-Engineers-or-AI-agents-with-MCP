@@ -31,6 +31,13 @@ the limit of the machine is now ONE background solve PLUS whatever else is start
 foreground `fea run` on another run is not refused while a job lives, and one tool call of the
 MCP server (a mesh build that loads Gmsh and a STEP file) can run beside the job.
 
+A job can also be the solver determinism CHECK of the run (`fea start-check`, GM.20.2.c4: the job
+is `fea check <project> <run> [--threads N] [--trials N] --json`; kind "check"). It is refused at
+the door for a run with no solver input. NO resource check is made and the check's solves have no
+memory or time limit. status reads the body of core/check_json.py; the log tail is the JOB's log;
+stop writes NO marker, removes the trial folders the ended check left beside the solver input
+(only while the run's lock is the job's or no lock stands) and then the lock by the token.
+
 A record stores no project name, run name or path, so a rename leaves nothing stale. The record
 holds the lock's token: it stands in the same folder as the lock file, which holds it too.
 
@@ -73,6 +80,7 @@ import time
 from pathlib import Path
 
 from core import job_json, run_layout, run_lock
+from core.fs_safety import remove_tree
 from core.logging_setup import PipelineError
 
 JOB_ID = re.compile(r"job-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
@@ -101,6 +109,12 @@ PHASE_STARTED = "started"
 
 KIND_RUN = "run"
 KIND_STUDY = "study"
+KIND_CHECK = "check"
+
+CHECK_RUNNING_MESSAGE = ("The background job {job}, the determinism check of run '{run}', is NOT "
+                         "finished (started {at}, {seconds} s ago). Ask again with `fea run-status`.")
+TRIALS_LEFT = "Trial folder(s) left"
+"""The words with which stop's message names trial folders it did not remove (the menu looks for them)."""
 
 STUDY_RUNNING_MESSAGE = ("The background job {job}, the convergence study of run '{run}' (sizes "
                          "{sizes}), is NOT finished (started {at}, {seconds} s ago). Ask again with "
@@ -151,10 +165,18 @@ def read_record(run_dir) -> dict | None:
     return record
 
 
+def kind_of(record: dict | None) -> str | None:
+    """The kind of a record's job, "run" | "study" | "check" (a record without `kind` is a run),
+    or None when there is no record. THE one reader of the kind."""
+    if record is None:
+        return None
+    return record["kind"] if record.get("kind") in (KIND_STUDY, KIND_CHECK) else KIND_RUN
+
+
 def study_sizes_of(record: dict | None) -> str | None:
     """The sizes text of a record whose job is a convergence study, or None when the job is a run
     (a record without `kind` is a run) or there is no record."""
-    if record is None or record.get("kind") != KIND_STUDY:
+    if kind_of(record) != KIND_STUDY:
         return None
     return str(record.get("sizes") or "")
 
@@ -304,11 +326,14 @@ def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_
           sizes: str | None = None) -> dict:
     """`fea start-run`: one body of core/job_json.py (command "start-run"). run_words: the words of
     the job's `fea run`, from the command word on. kind "study" (`fea start-study`, command
-    "start-study"): run_words are the words of the job's `fea converge`, sizes its --sizes text."""
-    if kind not in (KIND_RUN, KIND_STUDY):
+    "start-study"): run_words are the words of the job's `fea converge`, sizes its --sizes text.
+    kind "check" (`fea start-check`, command "start-check"): the words of the job's `fea check`."""
+    if kind not in (KIND_RUN, KIND_STUDY, KIND_CHECK):
         raise ValueError(f"{kind!r} is no kind of a background job")
     study = kind == KIND_STUDY
-    command_word = job_json.START_STUDY if study else job_json.START
+    check = kind == KIND_CHECK
+    command_word = {KIND_RUN: job_json.START, KIND_STUDY: job_json.START_STUDY,
+                    KIND_CHECK: job_json.START_CHECK}[kind]
     project_dir = Path(project_dir)
     names = {"project": project_dir.name, "run": run_name}
 
@@ -324,6 +349,11 @@ def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_
         return body(job_json.ERROR, "There is no background job on this system (it needs a POSIX "
                                     "process group). Nothing was started. Use `fea run` instead.")
     run_dir = run_layout.run_root(project_dir, run_name)
+    if check and not run_layout.inp_files(run_layout.results_dir(run_dir)):
+        # Refused at the door, before a lock or a job folder is made (the check keeps its own test).
+        return body(job_json.ERROR, f"Run '{run_name}' has no solver input yet: it must be solved "
+                                    f"first (`fea run {project_dir.name} {run_name}`), then checked. "
+                                    f"Nothing was started and nothing was changed.")
     if run_lock.own_identity() is None:
         return body(job_json.ERROR, "The identity of this process could not be read (`ps`), so its "
                                     "record could not be told from that of a process that has "
@@ -331,6 +361,12 @@ def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_
     try:
         hold = run_lock.take(run_dir, run_lock.WHAT_JOB_START)
     except run_lock.RunLocked as refused:
+        live = read_record(run_dir)
+        if (live is not None and (check or kind_of(live) == KIND_CHECK)
+                and job_alive(live, run_dir) != "gone"):
+            return body(job_json.LOCKED, f"{refused} The holder is the run's background job "
+                                         f"{live['job']}.", job=live["job"],
+                        started_at=live.get("started_at"))
         return body(job_json.LOCKED, str(refused))
     if not hold.created:
         return body(job_json.ERROR, f"This process already holds the lock of run '{run_name}'; a "
@@ -406,6 +442,15 @@ def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_
         _write_record(run_dir, record)
         run_lock.hand_over(hold, run_dir, process.pid, record["identity"])
         handed = True
+        if check:
+            return body(job_json.STARTED,
+                        f"The background job {job}, the determinism check of run '{run_name}', was "
+                        f"started (process {process.pid}). NO resource check was made: the check's "
+                        f"solves have no memory or time limit. The answer of the run's earlier job, "
+                        f"if any, is replaced. It goes on when this terminal or the MCP server ends. "
+                        f"Follow it with `fea run-status {project_dir.name} {run_name}`; end it with "
+                        f"`fea stop-run {project_dir.name} {run_name}`.",
+                        job=job, started_at=started_at)
         if study:
             return body(job_json.STARTED,
                         f"The background job {job}, the convergence study of run '{run_name}' "
@@ -548,6 +593,84 @@ def _study_status(record: dict, run_dir, project_dir: Path, run_name: str, body)
                 result=result)
 
 
+def _check_result_body(run_dir) -> dict | None:
+    """The ONE body the job's `fea check --json` wrote (core/check_json.read_child_body), or None
+    when the result file holds none."""
+    from core import check_json
+    try:
+        data = run_layout.job_result_file(run_dir).read_bytes()
+        loaded = json.loads(data.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(loaded, dict) or type(loaded.get("exit_code")) is not int:
+        return None
+    return check_json.read_child_body(data, loaded["exit_code"])
+
+
+def _check_status(record: dict, run_dir, run_name: str, body) -> dict:
+    """run-status for a job that is a determinism check (GM.20.2.c4). Read only."""
+    job = record["job"]
+    if record.get("stopped_at"):
+        return body(job_json.STOPPED,
+                    f"The background job {job}, the determinism check of run '{run_name}', was ended "
+                    f"by `fea stop-run` at {record['stopped_at']} before the check completed. Nothing "
+                    f"is established about repeatability. The run's own results were not touched. "
+                    f"Start the check again when needed.")
+    if job_alive(record, run_dir) != "gone":
+        seconds = None
+        if isinstance(record.get("started_epoch"), (int, float)):
+            seconds = max(0, int(time.time() - record["started_epoch"]))
+        return body(job_json.RUNNING,
+                    CHECK_RUNNING_MESSAGE.format(job=job, run=run_name,
+                                                 at=record.get("started_at"), seconds=seconds),
+                    seconds=seconds, log_tail=_job_log_tail(run_dir))
+    result = _check_result_body(run_dir)
+    if result is None:
+        return body(job_json.LOST,
+                    f"No process of the background job {job} (the determinism check of run "
+                    f"'{run_name}') is left and it left no answer of a check: it was ended from "
+                    f"outside, or the machine was restarted. Nothing is established about "
+                    f"repeatability; the run's own results were not touched. What the job wrote on "
+                    f"standard error: {run_layout.job_log_file(run_dir)}")
+    word = result["status"]
+    own = {job_json.DETERMINISTIC, job_json.NOT_COMPARED, job_json.NON_DETERMINISTIC, job_json.ERROR}
+    said = f": {result['message']}" if result.get("message") else "."
+    return body(word if word in own else job_json.ERROR,
+                f"The background job {job} has ended; its determinism check answered {word!r} "
+                f"(repeatability only, not whether the results are right){said}", result=result)
+
+
+def _remove_trial_folders(record: dict, run_dir) -> str:
+    """The trial folders a stopped check left beside the run's solver input are removed: folders
+    of the check's name only, no symbolic link followed, and only while the run's lock is the
+    stopped job's or no lock stands. Returns what stop's message adds."""
+    raw = run_layout.raw_dir(run_dir)
+    pattern = re.compile(re.escape(run_layout.DETERMINISM_TRIAL_PREFIX) + r"[0-9]+")
+    try:
+        found = sorted(entry for entry in raw.iterdir()
+                       if pattern.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink())
+    except (FileNotFoundError, NotADirectoryError):
+        return ""
+    except OSError as error:
+        return f" {TRIALS_LEFT}: {raw} could not be read ({error})."
+    if not found:
+        return ""
+    lock = run_lock.record_of(run_dir)
+    if os.path.lexists(run_layout.lock_file(run_dir)) \
+            and (lock is None or lock.get("token") != record.get("token")):
+        return (f" {TRIALS_LEFT} in {raw}: the run's lock is not this job's (another process may be "
+                f"using them): {', '.join(entry.name for entry in found)}.")
+    left = []
+    for entry in found:
+        try:
+            remove_tree(entry, allowed_root=raw)
+        except (PipelineError, OSError) as error:
+            left.append(f"{entry} ({error})")
+    if left:
+        return f" {TRIALS_LEFT}, could not be removed: {'; '.join(left)}."
+    return f" The check's {len(found)} trial folder(s) were removed."
+
+
 def _job_refusal(command: str, run_dir, job, names: dict):
     """(record, None) or (None, body of no_job / other_job) for run-status and stop-run."""
     record = read_record(run_dir)
@@ -579,6 +702,8 @@ def status(project_dir, run_name: str, job: str | None = None) -> dict:
 
     if record.get("kind") == KIND_STUDY:
         return _study_status(record, run_dir, project_dir, run_name, body)
+    if record.get("kind") == KIND_CHECK:
+        return _check_status(record, run_dir, run_name, body)
     if record.get("stopped_at"):
         return body(job_json.STOPPED,
                     f"The background job {record['job']} was ended by `fea stop-run` at "
@@ -707,6 +832,15 @@ def stop(project_dir, run_name: str, job: str | None = None) -> dict:
                        f"left: {', '.join(kept)}." if kept else "")
                     + f" The study can be started again: `fea start-study {project_dir.name} "
                       f"{run_name} --sizes {sizes}`.")
+    if record.get("kind") == KIND_CHECK:
+        # A check writes no result of the run: NO marker. The trial folders first, then the lock.
+        trials = _remove_trial_folders(record, run_dir)
+        if isinstance(record.get("token"), str):
+            run_lock.remove_by_token(run_dir, record["token"])
+        return body(job_json.STOPPED,
+                    f"The background job {record['job']}, the determinism check of run "
+                    f"'{run_name}', was ended; no process of it is left. No marker was written: the "
+                    f"run's own results are as they were.{trials}")
     marker = run_layout.solve_failed_file(run_layout.results_dir(run_dir))
     marked = ""
     try:

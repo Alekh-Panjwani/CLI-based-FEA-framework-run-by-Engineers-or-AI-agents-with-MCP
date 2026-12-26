@@ -100,7 +100,8 @@ _ENVELOPE_WORDS_STUDY = (
     "study inside the job judges them, and run_status gives its answer). ")
 _ENVELOPE_STUDY = _ENVELOPE_KEYS + _ENVELOPE_WORDS_STUDY + _ENVELOPE_REST + _ENVELOPE_TAIL
 _ENVELOPE_WORDS_STATUS = (
-    "'untrusted' (the job's run finished and its result is NOT trusted, exit_code 2), "
+    "'untrusted' (the job's run finished and its result is NOT trusted, exit_code 2; "
+    "for a determinism check job: the solves did NOT reproduce each other), "
     "'resource_stop' (a resource limit stopped the job's run, exit_code 3), 'error' or 'refused'. ")
 _ENVELOPE_STATUS = (_ENVELOPE_KEYS + _ENVELOPE_WORDS_STATUS + _ENVELOPE_REST + _READ_ONLY
                     + _ENVELOPE_TAIL)
@@ -160,6 +161,23 @@ _STUDY_JOB_STOP = (
     "every size the study had recorded before it was ended (no manifest when it had recorded "
     "none and none was on record); a size that was on record and that the study had begun to "
     "solve again is no longer a point of it and is named there under replaced_not_completed.")
+
+# The job of a run may be its determinism check (GM.20.2.c4), said for the two tools that read and
+# end a job.
+_CHECK_JOB_STATUS = (
+    " The run's job can also be its solver DETERMINISM CHECK, started at the terminal with `fea "
+    "start-check` (no tool starts one). While it runs data.message names the check and "
+    "data.log_tail holds the last lines of the job's own log. When it has ended: status 'ok' with "
+    "data.status 'deterministic' (exit_code 0: the solves reproduced each other) or 'not_compared' "
+    "(exit_code 0: one solve, NOTHING is established), status 'untrusted' with data.status "
+    "'non_deterministic' (exit_code 2), or status 'error' (the check failed). These words speak of "
+    "repeatability only, never of whether results are right. data.result is then the whole answer "
+    "of the job's `fea check --json`.")
+_CHECK_JOB_STOP = (
+    " When the run's job is a DETERMINISM CHECK (`fea start-check`), this tool ends the check: NO "
+    "marker of a run not completed is written and the results of the run are not touched; the "
+    "trial folders of the check are removed (data.message names any that are left), and the run's "
+    "lock.")
 
 # What the marks 'solved' and 'report' say since G-H.14.2.b1, said once for the two tools that give marks.
 _COMPLETED_WORD = (
@@ -468,7 +486,7 @@ DESCRIPTIONS = {
         "'running' holds while ANY process of the job lives and the job's process group is "
         "shown to be the job's. WHEN THE JOB HAS ENDED the answer "
         "is the run's own: status 'ok' with exit_code 0 and data.status 'ok' (the run finished and "
-        "its result is trusted: exit_code 0 is given for nothing else), status 'untrusted' "
+        "its result is trusted: for a run's job exit_code 0 is given for nothing else), status 'untrusted' "
         "(exit_code 2), status 'resource_stop' (exit_code 3), or status 'error' with data.status "
         "'error' (exit_code 1: the run failed, or answered another word, which "
         "data.result.status names). data.result is then the whole answer of the job's `fea run "
@@ -479,7 +497,7 @@ DESCRIPTIONS = {
         "stop_run), 'no_job' (the run has no job: none was started, or a later command that "
         "wrote into the run, such as mesh_run or a run at the terminal, removed the record of "
         "the ended job), 'other_job', 'unknown_project', 'unknown_run'; 'usage_error' (2). Time "
-        "limit: 120 s, PROVISIONAL." + _STUDY_JOB_STATUS + _RUN_WORD_JOB + _ENVELOPE_STATUS),
+        "limit: 120 s, PROVISIONAL." + _STUDY_JOB_STATUS + _CHECK_JOB_STATUS + _RUN_WORD_JOB + _ENVELOPE_STATUS),
     "stop_run": (
         "WRITES. End the background job of a run (command `fea stop-run <project> <run> [--job ID] "
         "--json`). Arguments: project, run (both exact names), job (optional: the id start_run "
@@ -504,7 +522,7 @@ DESCRIPTIONS = {
         "be read, or the processes found could not be shown to be this job's: then nothing was "
         "signalled; lock and record are left as they are; data.message says which), "
         "'unknown_project', 'unknown_run'; 'usage_error' (2). Time limit: 120 s, PROVISIONAL."
-        + _STUDY_JOB_STOP + _RUN_WORD_JOB + _ENVELOPE_JOB),
+        + _STUDY_JOB_STOP + _CHECK_JOB_STOP + _RUN_WORD_JOB + _ENVELOPE_JOB),
     "copy_run": (
         "WRITES. Copy an existing run of a project under a new run name (command `fea copy-run "
         "<project> <source run> <new run> [--keep-mesh | --new-mesh] --json`, the same code and "

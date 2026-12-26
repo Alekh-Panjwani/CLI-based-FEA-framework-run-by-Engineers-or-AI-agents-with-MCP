@@ -524,6 +524,11 @@ def frd_files(results_folder) -> list[Path]:
     return sorted((Path(results_folder) / RAW_FOLDER).glob(_RAW_FILES["frd"].format(job="*")))
 
 
+DETERMINISM_TRIAL_PREFIX = "_determinism_trial_"
+"""The folders `fea check` solves in, beside the run's solver input: this prefix and the trial's
+number (tools/check_solver_determinism.py makes them, `fea stop-run` on a check job removes them)."""
+
+
 def inp_files(results_folder) -> list[Path]:
     """Every solver input deck of a results folder."""
     return sorted((Path(results_folder) / RAW_FOLDER).glob(_RAW_FILES["inp"].format(job="*")))

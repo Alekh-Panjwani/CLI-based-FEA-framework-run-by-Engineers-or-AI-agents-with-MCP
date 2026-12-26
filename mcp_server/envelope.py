@@ -56,7 +56,8 @@ def build(status, exit_code, summary, data=None, paths=None, stdout_tail="", nex
                                     word, a mismatch of body and return code, a signal, a timeout,
                                     a launch failure, a wait that failed after the start
                      untrusted      `run` and `run-status` (the job's run): the run finished,
-                                    its result is not trusted
+                                    its result is not trusted; `run-status` of a check job: the
+                                    solves did not reproduce each other
                      resource_stop  `run`, `mesh`, `setup` and `run-status` (the job's run): a
                                     resource limit stopped the command
                      refused        the request was refused before the launch; NO process was started

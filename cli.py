@@ -17,6 +17,7 @@ menu prints as it goes, so the two are always learnable from each other:
     fea run-status <project> <run> [--job ID] [--json]
     fea stop-run <project> <run> [--job ID] [--json]
     fea start-study <project> <run> --sizes a,b[,c] [--force] [--json]
+    fea start-check <project> <run> [--threads N] [--trials N] [--json]
     fea view <project> [run]
     fea tag <project>
     fea check <project> [run] [--json]
@@ -543,12 +544,13 @@ def view_json_command(words: list[str]) -> int:
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
 
-JOB_COMMANDS = ("start-run", "run-status", "stop-run", "start-study")
+JOB_COMMANDS = ("start-run", "run-status", "stop-run", "start-study", "start-check")
 JOB_USAGE = {
     "start-run": "Usage:  fea start-run <project> <run> [--accept-resource-risk REASON] [--json]",
     "run-status": "Usage:  fea run-status <project> <run> [--job ID] [--json]",
     "stop-run": "Usage:  fea stop-run <project> <run> [--job ID] [--json]",
     "start-study": "Usage:  fea start-study <project> <run> --sizes a,b[,c] [--force] [--json]",
+    "start-check": "Usage:  fea start-check <project> <run> [--threads N] [--trials N] [--json]",
 }
 
 
@@ -574,15 +576,22 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
     status words and codes are those of start-run. run-status and stop-run read and end that job
     as they do a run's. A door this function does not know is an error (ValueError), never a stop.
 
+    `fea start-check <project> <run> [--threads N] [--trials N]` (GM.20.2.c4): the determinism
+    check as the run's background job, `fea check ... --json` with only the words given. N is a
+    whole number of 1 or more; --threads above the pipeline setting is refused, and so are --sweep
+    and --unpinned (this door makes no resource check).
+
     give_body=True (the menu's entries of a background run, GM.4.3.b1, through job_body): the
     same words, the same rules and the same body on every path; the body is RETURNED and nothing
     is printed, so the menu words its own screen and holds no rule of its own."""
-    from core import job_json, run_job
+    import re
+    from core import job_json, pipeline_config, run_job
     if door not in JOB_USAGE:
         raise ValueError(f"job_command: {door!r} is no job command ({', '.join(JOB_USAGE)})")
     as_json = "--json" in words
     words = [word for word in words if word != "--json"]
     positional, accept, job, fault, sizes, force = [], [], None, None, None, False
+    counts = {}                                 # start-check: the option -> its number
     at = 0
     while at < len(words) and fault is None:
         word, value = words[at], None
@@ -604,6 +613,18 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
             sizes = value
         elif word == "--force" and door == "start-study":
             force = True
+        elif name in ("--threads", "--trials") and door == "start-check":
+            value = text if joined else (words[at + 1] if at + 1 < len(words) else None)
+            if value is None or not re.fullmatch("[0-9]{1,9}", value) or int(value) < 1:
+                fault = f"{name} needs a whole number of 1 or more, got {value!r}."
+            elif name == "--threads" and int(value) > pipeline_config.CCX_NUM_THREADS:
+                fault = (f"--threads {value} is above the pipeline setting CCX_NUM_THREADS "
+                         f"({pipeline_config.CCX_NUM_THREADS}); a background check does not go above it.")
+            else:
+                counts[name] = str(int(value))
+        elif name in ("--sweep", "--unpinned") and door == "start-check":
+            fault = (f"fea start-check does not take {name}: use the foreground command `fea check` "
+                     f"for it (a background check makes no resource check).")
         elif word.startswith("-"):
             fault = f"fea {door} does not take the option {word!r}."
         else:
@@ -660,6 +681,12 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
             body = run_job.status(project_dir, run, job)
         elif door == "stop-run":
             body = run_job.stop(project_dir, run, job)
+        elif door == "start-check":
+            check_words = ["check", project, run]
+            for option in ("--threads", "--trials"):
+                if option in counts:
+                    check_words += [option, counts[option]]
+            body = run_job.start(project_dir, run, [*check_words, "--json"], kind=run_job.KIND_CHECK)
         else:
             raise ValueError(f"job_command: no branch for {door!r}")
     except Exception as exc:  # noqa: BLE001 - ONE body on every path; the fault is named, never guessed away
@@ -684,7 +711,7 @@ def release_job_lock(argv: list[str]) -> None:
     itself before it started a child). core.run_lock.release_unadopted holds the rule: only a
     lock that holds the job's token AND whose holder is this process. Without the token in the
     environment (every command at a terminal) nothing is read and nothing is done. The run folder
-    comes from the job's own words, `run|converge <project> <run> ...` as job_command above
+    comes from the job's own words, `run|converge|check <project> <run> ...` as job_command above
     builds them (the project by its full name, the run by its exact name); words of another form
     name no run folder and nothing is done. Never raises: how the job ended is never masked."""
     if not os.environ.get(run_lock.TOKEN_ENV):
@@ -2764,7 +2791,8 @@ def _run_line(project: str, run: str) -> str:
     if run_layout.is_old_layout(run_dir_of(project, run)):
         return f"{run:<24} {run_layout.OLD_LAYOUT_LABEL}"
     job = job_state(project, run)
-    mark = job_project_mark(job, job_study(project, run)) if job is not None else None
+    mark = (job_project_mark(job, job_study(project, run), job_is_check(project, run))
+            if job is not None else None)
     if mark is not None:
         # A background run that works, was stopped, failed or did not finish stands IN THE PLACE
         # of the marks (one status on the line; beside the marks it could contradict them).
@@ -2839,6 +2867,63 @@ def job_study(project: str, run: str) -> str | None:
         return None
 
 
+def job_is_check(project: str, run: str) -> bool:
+    """Whether the run's job is a determinism check (`fea start-check`, GM.20.2.c4), from the
+    job's record (run_job.kind_of)."""
+    from core import run_job
+    try:
+        return run_job.kind_of(run_job.read_record(run_dir_of(project, run))) == run_job.KIND_CHECK
+    except (OSError, PipelineError):
+        return False
+
+
+def check_ended_lines(job: dict) -> list[str]:
+    """job_ended_lines for a job that is a determinism check: repeatability only."""
+    from core import job_json
+    status, result = job["status"], job["result"]
+    name = "Background determinism check"
+    if status == job_json.STOPPED:
+        return [f"{name} was stopped before it completed: nothing is established about "
+                f"repeatability. The results of this run itself were not touched."]
+    if status == job_json.LOST:
+        return [f"{name} did not finish: its process ended without a result (killed, or the "
+                f"machine was restarted). Nothing is established about repeatability."]
+    if not isinstance(result, dict):
+        return [f"{name}: {job['message']}"]
+    word = result.get("status")
+    entry = next((r for r in result.get("results") or [] if isinstance(r, dict)), {})
+    threads = entry.get("threads", "?")
+    count = f"{threads} thread" + ("" if threads == 1 else "s")
+    if word == job_json.DETERMINISTIC:
+        return [f"{name}: the solve is reproducible at {count} ({entry.get('trials', '?')} solves "
+                f"compared). This is about repeatability only."]
+    if word == job_json.NON_DETERMINISTIC:
+        return [f"{name}: the solve is NOT reproducible at {count} (the solves differ)."]
+    if word == job_json.NOT_COMPARED:
+        return [f"{name}: one solve, nothing compared; nothing is established."]
+    said = [line.strip() for line in str(result.get("message") or "").splitlines() if line.strip()]
+    return [f"{name} failed: {said[0] if said else word}"]
+
+
+def check_project_mark(job: dict) -> str | None:
+    """job_project_mark for a job that is a determinism check: repeatability only."""
+    from core import job_json
+    status, result = job["status"], job["result"]
+    if status == job_json.RUNNING:
+        return f"determinism check running in the background since {job_since(job['started_at'])}"
+    if status == job_json.STOPPED:
+        return "background determinism check stopped"
+    if status == job_json.LOST:
+        return "background determinism check did not finish"
+    if not isinstance(result, dict) or result.get("status") == job_json.DETERMINISTIC:
+        return None
+    if result.get("status") == job_json.NON_DETERMINISTIC:
+        return "background determinism check: NOT reproducible"
+    if result.get("status") == job_json.NOT_COMPARED:
+        return "background determinism check: nothing compared"
+    return "background determinism check failed"
+
+
 def study_ended_lines(job: dict, sizes: str) -> list[str]:
     """job_ended_lines for a job that is a convergence study: the lines name the study and its
     sizes; none says anything about the results of the run itself."""
@@ -2870,12 +2955,15 @@ def study_ended_lines(job: dict, sizes: str) -> list[str]:
     return [head + (f": {said[0]}" if said else ".")]
 
 
-def job_ended_lines(job: dict, study: str | None = None) -> list[str]:
+def job_ended_lines(job: dict, study: str | None = None, check: bool = False) -> list[str]:
     """The line(s) the run screen shows above its entries for a job that has ENDED, from the
     answer of `fea run-status` at that moment. They stand for as long as the job's record does
     (the next solve, mesh build or report removes it: run_job.clear_ended). study: the sizes
-    text when the job is a convergence study (job_study); the lines then name the study."""
+    text when the job is a convergence study (job_study); the lines then name the study. check:
+    the job is a determinism check (job_is_check); the lines then name the check."""
     from core import job_json
+    if check:
+        return check_ended_lines(job)
     if study is not None:
         return study_ended_lines(job, study)
     status, result = job["status"], job["result"]
@@ -2903,11 +2991,14 @@ def job_ended_lines(job: dict, study: str | None = None) -> list[str]:
     return lines
 
 
-def job_project_mark(job: dict, study: str | None = None) -> str | None:
+def job_project_mark(job: dict, study: str | None = None, check: bool = False) -> str | None:
     """What stands in place of a run's marks on the project screen, or None (the ordinary marks:
     no job to show, a job that ended ok, or a state that could not be read). study: the sizes
-    text when the job is a convergence study; the mark then names the study."""
+    text when the job is a convergence study; the mark then names the study. check: the job is a
+    determinism check."""
     from core import job_json
+    if check:
+        return check_project_mark(job)
     status = job["status"]
     if study is not None:
         if status == job_json.RUNNING:
@@ -2947,13 +3038,17 @@ def print_busy_line(project: str, run: str, own: dict | None) -> bool:
     from core import run_job
     if own is not None:
         named = (project, run, own["started_at"], job_study(project, run))
+        check = job_is_check(project, run)
     else:
         other = run_job._other_live_job(PROJECTS_DIR, run_dir_of(project, run))
         if other is None:
             return False
         named = (other[0], other[1], other[2].get("started_at"), run_job.study_sizes_of(other[2]))
+        check = run_job.kind_of(other[2]) == run_job.KIND_CHECK
     doing = ("is running in the background" if named[3] is None
              else "has a convergence study running in the background")
+    if check:
+        doing = "has a determinism check running in the background"
     print(f"\n  Not started: {named[0]} / {named[1]} {doing} since {job_since(named[2])}. One "
           f"background run or study at a time: wait for it, or stop it on its run screen.\n")
     return True
@@ -2986,21 +3081,25 @@ def follow_background_run(project: str, run: str) -> None:
         if not job_running(job):
             return
         study = job_study(project, run)
-        what = "run" if study is None else "study"
-        if study is None:
+        check = job_is_check(project, run)
+        what = "check" if check else "run" if study is None else "study"
+        if check:
+            print(f"\n  {project} / {run}  -  background determinism check (job {job['job']})")
+        elif study is None:
             print(f"\n  {project} / {run}  -  background run (job {job['job']})")
         else:
             print(f"\n  {project} / {run}  -  background convergence study, sizes {study} "
                   f"(job {job['job']})")
         print(f"  Running since {job_since(job['started_at'])} ({job_elapsed(job['seconds'])}). "
               f"It keeps running when the menu is closed.")
-        if study is None:
+        if study is None and not check:
             try:
                 print(f"  Log: {run_layout.pipeline_log_file(run_dir_of(project, run), run)}")
             except PipelineError as exc:
                 print(f"  Log: {exc}")
         else:
-            # A study writes its progress into the JOB's log, not into the run's pipeline log.
+            # A study or a check writes its progress into the JOB's log, not into the run's
+            # pipeline log.
             print(f"  Log: {run_layout.job_log_file(run_dir_of(project, run))}")
         if job["log_tail"]:
             print(f"  Last lines of the log:")
@@ -3027,12 +3126,17 @@ def stop_background_run(project: str, run: str) -> bool:
     if not job_running(job):
         return False                               # ended meanwhile: the run screen says how
     study = job_study(project, run)
-    what = "run" if study is None else "study"
+    check = job_is_check(project, run)
+    what = "check" if check else "run" if study is None else "study"
     question = (f"Stop the background run of {run}? It cannot be resumed: the run "
                 f"will have no usable results until it is solved again." if study is None else
                 f"Stop the background convergence study of {run} (sizes {study})? It cannot be "
                 f"resumed: the sizes it has not finished are not recorded. The results of {run} "
                 f"itself are not touched.")
+    if check:
+        question = (f"Stop the background determinism check of {run}? It cannot be resumed: nothing "
+                    f"is established about repeatability. The results of {run} itself are not "
+                    f"touched.")
     if not prompts.ask_yes_no(question):
         print("  Not stopped.\n")
         return False
@@ -3043,7 +3147,12 @@ def stop_background_run(project: str, run: str) -> bool:
     print(f"  Stopping (up to {run_job.TERM_WAIT_S + run_job.GONE_WAIT_S:g} s) ...", flush=True)
     body = job_body("stop-run", project, run)
     if body["status"] == job_json.STOPPED:
-        if study is None:
+        if check:
+            print(f"  Stopped. The determinism check of {run} was not completed; the results of "
+                  f"{run} itself were not touched.\n")
+            if run_job.TRIALS_LEFT in body["message"]:
+                print(f"  {body['message']}\n")
+        elif study is None:
             print(f"  Stopped. {run} has no usable results; solve it again when needed.\n")
         else:
             print(f"  Stopped. The convergence study of {run} (sizes {study}) was not completed; "
@@ -3137,14 +3246,15 @@ def run_menu(project: str, run: str) -> None:
         job = job_state(project, run)
         running = job_running(job)
         study = job_study(project, run) if job is not None else None
-        doing = "run" if study is None else "study"
+        check = job is not None and job_is_check(project, run)
+        doing = "check" if check else "run" if study is None else "study"
         print(f"\n  {project} / {run}  -  mesh state: "
               f"{mesh_run_state.mesh_label(mesh_status(project, run))}"
               + (f"  -  " + ("" if study is None else f"convergence study (sizes {study}) ")
                  + f"running in the background since {job_since(job['started_at'])}"
                  if running else ""))
         if job is not None and not running:
-            for line in job_ended_lines(job, study):
+            for line in job_ended_lines(job, study, check):
                 print(f"  {line}")
         options, headings = _flatten_groups([
             ("SETUP",
@@ -5630,6 +5740,14 @@ fea - FEA pipeline
                                size recorded, 2 = a size failed, 3 = resource stop, 1 =
                                refused / error / lost / stopped); stop-run ends it.
                                Exit codes of start-study: as start-run
+  fea start-check <project> <run> [--threads N] [--trials N] [--json]
+                               start the solver determinism check of that run (fea check)
+                               as its BACKGROUND job and return at once; the run must have
+                               been solved. NO resource check is made: its solves have no
+                               memory or time limit. run-status then gives 0 = reproduced
+                               or one solve (nothing compared), 2 = not reproducible, 1 =
+                               error / lost / stopped; stop-run ends it. Exit codes of
+                               start-check: as start-run
   fea view <project> [run]     view geometry, mesh or results
                                (fea view <project> <run> --tags shows that run's tags)
   fea view <project> <run> --report --json [--fields F] [--increment N] [--scale S] [--no-undeformed]
@@ -5979,9 +6097,10 @@ def main(argv: list[str]) -> int:
         _emit_json(body)
         return code
 
-    if command in ("start-run", "run-status", "stop-run", "start-study"):
+    if command in ("start-run", "run-status", "stop-run", "start-study", "start-check"):
         # `fea start-run | run-status | stop-run <project> <run>` (GM.4.2.b): a run as a background
-        # job; `fea start-study` (GM.20.2.b2): its convergence study as that job. Answered here,
+        # job; `fea start-study` (GM.20.2.b2): its convergence study as that job; `fea start-check`
+        # (GM.20.2.c4): its determinism check. Answered here,
         # above the lines that print "Which project?": with --json ONE JSON object on every path.
         return job_command(command, rest)
 

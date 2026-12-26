@@ -198,7 +198,7 @@ class StartStatusStopTests(_Base):
         self.assertEqual(job_json.STATUS_EXIT_CODES["running"], 4)
         self.assertEqual([word for word, code in job_json.STATUS_EXIT_CODES.items() if code == 4],
                          ["running"])                             # no other status has the code
-        self.assertEqual([word for word, code in job_json.STATUS_EXIT_CODES.items() if code == 0], ["ok"])
+        self.assertEqual([word for word, code in job_json.STATUS_EXIT_CODES.items() if code == 0], ["ok", "deterministic", "not_compared"])
         # The lock passed to the job: its holder is the stand-in run itself, what = job.
         record = json.loads(self.lock.read_text(encoding="utf-8"))
         self.assertEqual((record["what"], record["pid"]), ("job", marks["pid"]))

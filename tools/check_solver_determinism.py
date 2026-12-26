@@ -138,7 +138,7 @@ def _deviation(reference: np.ndarray, field: np.ndarray) -> float:
 
 def _solve_once(inp_path: Path, threads: int, trial: int, pin_solver: bool = True) -> dict:
     """Run CalculiX once on an existing input file in an isolated directory."""
-    work_dir = inp_path.parent / f"_determinism_trial_{trial}"
+    work_dir = inp_path.parent / f"{run_layout.DETERMINISM_TRIAL_PREFIX}{trial}"
     if work_dir.exists():
         remove_tree(work_dir)
     work_dir.mkdir(parents=True)
