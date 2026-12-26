@@ -26,6 +26,9 @@ Rows of the plan (PLAN.md U1 to U5 with PLAN_AMENDMENT_A / CRITIC_PLAN C-1 to C-
   U5  StaticTwins: a static tet and hex run with a stand-in that writes a .sta row at the step time
       and a stand-in .frd: exit 0 and the file list; with no .sta row the static .sta gate still
       refuses (the static rule is unchanged).
+  C-1 HandEditedBackToStatic (round 2, CRITIC_WORK C-1): a solved modal run whose ANALYSIS is
+      then edited by hand to static or removed is refused by the one guard at every door that calls
+      it (view routes, view-picture, report, open-report, reaction, converge, check): nothing shown.
 Tet and hex: every row on both mesh records.
 
 Run with:
@@ -492,6 +495,198 @@ class StaticTwins(_Base):
                 self.assertEqual(code, 1, err)
                 self.assertIn("is missing or has no completed increments", str(exc))
                 self.assertTrue(self.marker(run).is_file())
+
+
+# --------------------------------------------------------------------------- round 2: C-1
+HAND_EDITS = {"type static": 'ANALYSIS = {"type": "static"}\n', "ANALYSIS removed": ""}
+MODAL_WORDS = ("15.915", "39.788", "95.49", "63.66")     # the fixture frequencies: never shown
+
+
+class HandEditedBackToStatic(_Base):
+    """CRITIC_WORK C-1 (round 2): a SOLVED modal run (stand-in solver, tet and hex) whose ANALYSIS
+    is then edited by hand back to static (or removed) is refused by the one guard of G5.1.2.d at
+    every door that calls it, because its results folder holds the modal result files: the view
+    routes, view-picture, the report, open-report, reaction, converge and check. No result reader,
+    lock, mesh build or solve is reached, nothing is shown, the run folder is byte-identical."""
+
+    def solved_then_edited(self, mesher: str, edit: str) -> str:
+        run = f"m_{mesher}"
+        config = run_layout.config_file(run_layout.run_root(self.project, run))
+        config.write_text(MODAL_TEXT, encoding="utf-8")
+        solver = script_copying(self.root / f"solver_{mesher}", fixture_text(mesher, "dat"),
+                                fixture_text(mesher, "frd"))
+        with self.modal_core(run, mesher, solver):
+            code, exc, out, err = self.start(run)
+        self.assertEqual((code, exc), (0, None), err)
+        self.assertTrue(run_layout.mode_table_file(self.results(run)).is_file())
+        config.write_text(MODAL_TEXT.replace('ANALYSIS = {"type": "modal", "modes": 3}\n', edit),
+                          encoding="utf-8")
+        from solving import analysis_options as ao
+        self.assertEqual(ao.run_analysis_type(run_layout.run_root(self.project, run)), "static")
+        return run
+
+    def listing(self, run: str) -> dict:
+        folder = run_layout.run_root(self.project, run)
+        return {str(p.relative_to(folder)): (p.read_bytes() if p.is_file() else None)
+                for p in sorted(folder.rglob("*"))}
+
+    @contextlib.contextmanager
+    def blocked(self, calls: list):
+        """Every step a door takes after the guard, replaced by a recorder that fails."""
+        import cli
+        import view
+        from postprocessing import frd_parser
+        from tagging import run_record
+        from tools import check_solver_determinism as tool
+        from tools import reaction_probe
+        from viewing import report_writer, vtu_export
+        from core import run_job, run_lock
+
+        def stop(name):
+            def recorder(*args, **kwargs):
+                calls.append(name)
+                raise AssertionError(f"{name} was reached after the guard")
+            return recorder
+
+        targets = [(vtu_export, "find_vtu"), (vtu_export, "frd_to_vtu"), (view, "find_frd"),
+                   (frd_parser, "parse_frd"), (report_writer, "build_report"), (report_writer, "write_report"),
+                   (run_job, "clear_ended"), (run_lock, "held"), (run_lock, "take"),
+                   (cli, "_vtu_field_choices"), (cli, "_ensure_vtu"), (cli, "_increment_choices"),
+                   (np, "load"), (run_record, "not_completed_first_line"), (run_record, "not_completed_text"),
+                   (reaction_probe, "load_config_module"), (tool, "check_solver_available"),
+                   (tool, "_solve_once"), (run_module, "run")]
+        with contextlib.ExitStack() as stack:
+            for owner, name in targets:
+                stack.enter_context(mock.patch.object(owner, name, stop(f"{owner.__name__}.{name}")))
+            for name in ("tools.mesh_menu.build_run_mesh", "tools.mesh_menu.build_run_hex_mesh",
+                         "meshing.mesh_sizing.hex_geometry", "meshing.mesh_state.current_fingerprint_for_run"):
+                stack.enter_context(mock.patch(name, stop(name)))
+            stack.enter_context(mock.patch.object(cli, "PROJECTS_DIR", self.root / "projects"))
+            yield
+
+    def door(self, run: str, call):
+        """call() with every later step blocked and stdout/stderr captured: (value or the
+        PipelineError, the text printed; self.stdout keeps stdout alone). The run folder is
+        byte-identical, nothing was reached."""
+        before, calls = self.listing(run), []
+        out, err = io.StringIO(), io.StringIO()
+        with self.blocked(calls), mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            try:
+                value = call()
+            except PipelineError as fault:
+                value = fault
+        self.assertEqual(calls, [], "a step after the guard was reached")
+        self.assertEqual(self.listing(run), before, "a file of the run folder was written")
+        self.stdout = out.getvalue()
+        return value, out.getvalue() + err.getvalue()
+
+    def assert_line(self, text, run: str, door: str) -> None:
+        flat = " ".join(str(text).split())
+        self.assertIn(f"Run {self.project.name}/{run}: its results are modal (", flat)
+        self.assertIn(str(run_layout.mode_table_file(self.results(run))), flat)
+        self.assertIn(" ".join(door.split()), flat)
+        self.assertIn("whatever the run's run_config.py says now", flat)
+        self.assertIn("Nothing was read, opened or written.", flat)
+        self.assert_nothing_shown(text)
+
+    def assert_nothing_shown(self, text) -> None:
+        for word in MODAL_WORDS:
+            self.assertNotIn(word, str(text), "a modal result value was shown")
+        self.assertNotRegex(str(text), r"(?i)increment \d+ of \d+")
+
+    def test_c1_every_door_refuses_the_modal_result(self):
+        import cli
+        import view
+        from solving import analysis_options as ao
+        from tools import check_solver_determinism as tool
+        from tools import convergence, reaction_probe
+
+        routes = ((("--results",), view.DOOR_RESULTS), (("--results", "--report-only"), view.DOOR_REPORT),
+                  (("--results", "--field", "U", "--increment", "2"), view.DOOR_RESULTS),
+                  (("--report",), view.DOOR_REPORT), (("--report", "--fields", "U", "--no-open"), view.DOOR_REPORT),
+                  (("--paraview",), view.DOOR_PARAVIEW), (("--export-vtu",), view.DOOR_EXPORT_VTU))
+        project = str(self.project)
+        for mesher in MESHERS:
+            for form, edit in HAND_EDITS.items():
+                run = self.solved_then_edited(mesher, edit)
+                with self.subTest(mesher=mesher, form=form, door="view routes"):
+                    shot = self.root / f"shot_{run}.png"
+                    for words, door in (*routes, (("--results", "--screenshot", str(shot)), view.DOOR_SCREENSHOT)):
+                        fault, text = self.door(run, lambda: view.main([project, run, *words]))
+                        self.assertIsInstance(fault, ao.NotStaticRun, (words, fault))
+                        self.assert_line(fault, run, door)
+                        self.assert_nothing_shown(text)
+                    self.assertFalse(shot.exists())
+                with self.subTest(mesher=mesher, form=form, door="report --json"):
+                    body, text = self.door(run, lambda: view.json_body([project, run, "--report"]))
+                    self.assertEqual((body["status"], body["exit_code"], body["report_path"]), ("not_static", 1, None))
+                    self.assert_line(body["message"], run, view.DOOR_REPORT)
+                with self.subTest(mesher=mesher, form=form, door="view-picture"):
+                    body, text = self.door(run, lambda: view.json_picture_body(
+                        [project, run, "--results", "--field", "U", "--picture"]))
+                    self.assertEqual((body["status"], body["exit_code"], body["picture_path"]), ("not_static", 1, None))
+                    self.assert_line(body["message"], run, view.DOOR_PICTURE)
+                with self.subTest(mesher=mesher, form=form, door="open-report"):
+                    opened = []
+                    value, text = self.door(run, lambda: cli.open_saved_report(self.project.name, run,
+                                                                               opener=opened.append))
+                    self.assertIsNone(value)
+                    self.assert_line(text, run, cli.DOOR_OPEN_REPORT)
+                    code, text = self.door(run, lambda: cli.open_report_command(self.project.name, run, []))
+                    self.assertEqual(code, 1)
+                    self.assert_line(text, run, cli.DOOR_OPEN_REPORT)
+                    self.assertEqual(opened, [])
+                with self.subTest(mesher=mesher, form=form, door="reaction"):
+                    code, text = self.door(run, lambda: reaction_probe.main([project, run, "FIXED_END", "--json"]))
+                    body = json.loads(self.stdout)
+                    self.assertEqual((code, body["status"], body["reason"]), (1, "refused", "not_static"))
+                    self.assertNotIn("force", body)
+                    self.assert_line(body["message"], run, reaction_probe.DOOR_REACTION)
+                with self.subTest(mesher=mesher, form=form, door="converge"):
+                    body, text = self.door(run, lambda: convergence._study_body(
+                        [project, run, "--sizes", "6,5", "--json"]))
+                    self.assertEqual((body["status"], body["exit_code"]), ("refused", 1))
+                    self.assert_line(body["message"], run, convergence.DOOR_CONVERGE)
+                    fault, text = self.door(run, lambda: convergence.run_convergence_study(self.project, run, [6.0, 5.0]))
+                    self.assertIsInstance(fault, convergence.StudyRefused, fault)
+                    self.assert_line(fault, run, convergence.DOOR_CONVERGE)
+                    self.assertFalse(run_layout.studies_dir(run_layout.run_root(self.project, run)).exists())
+                with self.subTest(mesher=mesher, form=form, door="check"):
+                    code, text = self.door(run, lambda: tool.main([project, run, "--trials", "2", "--json"]))
+                    body = json.loads(self.stdout)
+                    self.assertEqual((code, body["status"], body["solves_run"]), (1, "not_static", 0))
+                    self.assert_line(body["message"], run, tool.DOOR_CHECK)
+                    self.assert_nothing_shown(text)
+                    fault, text = self.door(run, lambda: tool.main([project, run, "--trials", "2"]))
+                    self.assertIsInstance(fault, ao.NotStaticRun, fault)
+                    self.assert_line(fault, run, tool.DOOR_CHECK)
+
+    def test_c1_the_guard_itself(self):
+        """The guard on the solved run: refused with the line of the result files while ANALYSIS is
+        modal, static, removed or unreadable; once the modal files are gone, the file of now is
+        read again (static passes, modal gets the line of G5.1.2.d)."""
+        from solving import analysis_options as ao
+        for mesher in MESHERS:
+            with self.subTest(mesher=mesher):
+                run = self.solved_then_edited(mesher, "")
+                folder = run_layout.run_root(self.project, run)
+                config = run_layout.config_file(folder)
+                for text in (MODAL_TEXT, STATIC_TEXT, "ANALYSIS = (\n"):
+                    config.write_text(text, encoding="utf-8")
+                    with self.assertRaises(ao.NotStaticRun) as caught:
+                        ao.refuse_unless_static(folder, "the door", "p/r")
+                    self.assertEqual(str(caught.exception), ao.modal_results_line(
+                        "p/r", run_layout.mode_table_file(self.results(run)), "the door"))
+                run_layout.mode_table_file(self.results(run)).unlink()
+                self.assertEqual(ao.modal_result_file(folder), run_layout.mode_shapes_file(self.results(run)))
+                run_layout.mode_shapes_file(self.results(run)).unlink()
+                self.assertIsNone(ao.modal_result_file(folder))
+                config.write_text(STATIC_TEXT, encoding="utf-8")
+                self.assertIsNone(ao.refuse_unless_static(folder, "the door", "p/r"))
+                config.write_text(MODAL_TEXT, encoding="utf-8")
+                with self.assertRaises(ao.NotStaticRun) as caught:
+                    ao.refuse_unless_static(folder, "the door", "p/r")
+                self.assertEqual(str(caught.exception), ao.not_static_line("p/r", "modal", "the door"))
 
 
 # --------------------------------------------------------------------------- the stored form, unit level

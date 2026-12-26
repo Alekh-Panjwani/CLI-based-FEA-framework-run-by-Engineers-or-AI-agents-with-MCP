@@ -21,6 +21,8 @@ modal_problems. Setup, the pre-solve check list and run.py all read these two fu
 G5.1.2.d: run_analysis_type(run_dir) is THE reader of a run's analysis type, and
 refuse_unless_static(run_dir, door) the guard every door that shows a static result calls before it
 reads any result file (NotStaticRun; status word "not_static" at the JSON doors).
+G5.1.2.e: the guard also refuses a run whose results folder holds the files of a modal result
+(modal_result_file), whatever its run_config.py says now.
 """
 
 from __future__ import annotations
@@ -249,8 +251,9 @@ def run_analysis_type(run_dir) -> str:
     that is not a text gives a PipelineError naming the file: never "static" in silence.
 
     This reads the run_config.py of NOW, not the type the results on disk were made with: a
-    solved modal run whose file is edited by hand back to static is read as static (G5.1.2.c and
-    G5.1.2.e carry the reader of the result file itself)."""
+    solved modal run whose file is edited by hand back to static is read as static here. The
+    guard refuse_unless_static closes that case (G5.1.2.e): it looks first at the result files
+    themselves (modal_result_file)."""
     from core import run_layout
     from core.config_loader import load_config_module
 
@@ -295,12 +298,42 @@ def not_static_line(run_label: str, word: str, door: str) -> str:
             f"\"modal\", or a door built for that type. Nothing was read, opened or written.")
 
 
+def modal_result_file(run_dir):
+    """G5.1.2.e: the first of results/mode_table.json and results/mode_shapes.npz
+    (core.run_layout.mode_table_file, mode_shapes_file) that stands in the run's results folder,
+    or None. Only looked for, never opened: a run that holds one has results that are modal."""
+    from core import run_layout
+
+    results = run_layout.results_dir(run_dir)
+    for path in (run_layout.mode_table_file(results), run_layout.mode_shapes_file(results)):
+        if path.exists() or path.is_symlink():
+            return path
+    return None
+
+
+def modal_results_line(run_label: str, path, door: str) -> str:
+    """G5.1.2.e: the ONE line of a door of a static result that refuses a run whose results are
+    modal (modal_result_file found `path`), whatever its run_config.py says now."""
+    return (f"Run {run_label}: its results are modal ({path} stands), and {door} shows the result "
+            f"of a static analysis only, whatever the run's run_config.py says now: a modal result "
+            f"is never shown as a static one, and no door of this version shows a modal result yet. "
+            f"For a static result, solve the run again with a static ANALYSIS (fea run). Nothing "
+            f"was read, opened or written.")
+
+
 def refuse_unless_static(run_dir, door: str, run_label: str | None = None) -> None:
     """G5.1.2.d: THE guard of every door that shows a static result. Called BEFORE any result file
-    is read: raises NotStaticRun (the line of not_static_line) for every type word other than
-    "static" (so a later buckling run is never shown as static or as modal), and the PipelineError
-    of run_analysis_type when the type cannot be read. `door` names the door in plain words;
+    is read. FIRST (G5.1.2.e): a run whose results folder holds results/mode_table.json or
+    results/mode_shapes.npz (modal_result_file) is refused as a modal result, whatever its
+    run_config.py says now (a solved modal run whose ANALYSIS was edited back to static, removed,
+    or made unreadable): NotStaticRun with the line of modal_results_line. Then the type word of
+    run_config.py: NotStaticRun (the line of not_static_line) for every word other than "static"
+    (so a later buckling run is never shown as static or as modal), and the PipelineError of
+    run_analysis_type when the type cannot be read. `door` names the door in plain words;
     `run_label` names the run (default: the run folder's path)."""
+    modal_file = modal_result_file(run_dir)
+    if modal_file is not None:
+        raise NotStaticRun(modal_results_line(run_label or str(run_dir), modal_file, door))
     word = run_analysis_type(run_dir)
     if word != STATIC:
         raise NotStaticRun(not_static_line(run_label or str(run_dir), word, door))
