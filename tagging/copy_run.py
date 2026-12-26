@@ -308,34 +308,37 @@ fea edit-run, MCP edit_run) and of the menu entries Change a force and Change th
 (axis) of Copy a run, on a modal run. The terminal adds "Nothing was written." on its own line."""
 
 
-def load_edit_refusal(analysis: Any) -> str | None:
-    """G5.1.2.d2: None when the raw ANALYSIS value is static (config_patch.analysis_type_refusal, the
-    raw "type" of the block, the reader the --nlgeom doors use); MODAL_NO_LOAD_REFUSAL for a modal
-    run; for any other type word the line of config_patch.analysis_type_refusal. Asked BEFORE any
-    force lookup, so a modal run never gets "No editable force loads"."""
-    type_refusal = config_patch.analysis_type_refusal(analysis)
-    if type_refusal is None:
+def load_edit_refusal(analysis_type: str) -> str | None:
+    """G5.1.2.d2: `analysis_type` is the run's type WORD as analysis_options.run_analysis_type reads
+    it from the run folder (the ONE type reader; round 2: never the raw text of ANALYSIS, which
+    reads an annotated, computed or later-line "type" as static). None for "static";
+    MODAL_NO_LOAD_REFUSAL for "modal"; for any other word the line of
+    config_patch.analysis_type_refusal for that word. Asked BEFORE any force lookup, so a modal run
+    never gets "No editable force loads"."""
+    if analysis_type == analysis_options.STATIC:
         return None
-    if analysis_options.is_modal(analysis):
+    if analysis_type == analysis_options.MODAL:
         return MODAL_NO_LOAD_REFUSAL
-    return type_refusal
+    return config_patch.analysis_type_refusal({"type": analysis_type})
 
 
 MODAL_MATERIAL_BRANCHES = ("modal_material_no_density", "modal_material_plastic")
 """The branches of analysis_options.modal_problems that refuse a material change (G5.1.2.d2 A3)."""
 
 
-def modal_material_refusal(snapshot: RunSnapshot, material_name: str) -> str | None:
+def modal_material_refusal(snapshot: RunSnapshot, material_name: str,
+                           analysis_type: str) -> str | None:
     """G5.1.2.d2 (CRITIC_PLAN A3): the ONE material check of a modal run at the copy and edit doors
     (cli._copy_run_edits and the material entry of cli._copy_run_menu), asked FIRST, before
-    validate_new_material and validate_material_analysis. None unless analysis_options.is_modal holds
-    for the snapshot's raw ANALYSIS. Calls G5.1.2.a's rule function analysis_options.modal_problems
+    validate_new_material and validate_material_analysis. None unless `analysis_type` (the run's
+    type word from analysis_options.run_analysis_type, the ONE type reader; round 2) is "modal".
+    Calls G5.1.2.a's rule function analysis_options.modal_problems
     (no second copy of the density or plasticity rule) with material_name, has_density =
     DENSITY_KEY in the loaded material, is_plastic = has_plasticity(material), the other arguments
     from the snapshot; only the branches MODAL_MATERIAL_BRANCHES refuse here. The text is their
     messages joined by one space, in the order the function returns them, nothing added. A material
     that cannot be loaded gives None here: validate_new_material, asked next, names that fault."""
-    if not analysis_options.is_modal(snapshot.analysis):
+    if analysis_type != analysis_options.MODAL:
         return None
     try:
         material = material_loader.load_material(material_name)

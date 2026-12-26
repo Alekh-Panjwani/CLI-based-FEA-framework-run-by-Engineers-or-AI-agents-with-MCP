@@ -1507,7 +1507,7 @@ def _sync_validation_without_asking(current_text: str, new_axis: int, new_value:
     return current_text
 
 
-def _copy_run_edits(options: dict, text: str,
+def _copy_run_edits(options: dict, text: str, run_dir: Path,
                     sync_validation: bool = True) -> tuple[str, list[str]]:
     """Apply the edits of `fea copy-run` to the source config text, in this fixed order: force
     values, axes, material, large deflection, validation force. The same sequencing and per-edit
@@ -1515,12 +1515,24 @@ def _copy_run_edits(options: dict, text: str,
     (_CopyRunRefused) where the menu prints a message and goes back to its list. Returns
     (new_text, "old -> new" change lines); nothing is written here. sync_validation=False (used
     by `fea edit-run`, slice 3 D3) leaves the VALIDATION block alone after a force or axis edit;
-    the default keeps `fea copy-run` exactly as it was."""
+    the default keeps `fea copy-run` exactly as it was. run_dir: the source run's folder, whose
+    analysis type the force, axis, material and validation-force edits take from
+    analysis_options.run_analysis_type (G5.1.2.d2 round 2)."""
     from core.materials import material_loader
+    from solving import analysis_options
     from tagging import config_patch, copy_run
 
     snapshot = copy_run.read_snapshot_from_text(text)
     changes: list[str] = []
+    type_word: list[str] = []
+
+    def analysis_type() -> str:
+        # G5.1.2.d2 round 2: THE type of the run, from the ONE type reader (its folder's
+        # run_config.py as the pipeline imports it), read once when an edit first needs it. A file
+        # it cannot read raises its PipelineError (status refused), never taken as static.
+        if not type_word:
+            type_word.append(analysis_options.run_analysis_type(run_dir))
+        return type_word[0]
 
     # G5.1.2.a: --nlgeom on or off never rebuilds a modal ANALYSIS; refused before any edit
     if options["nlgeom"] is not None:
@@ -1535,7 +1547,7 @@ def _copy_run_edits(options: dict, text: str,
 
     def force_target(tag: str) -> tuple[int, float]:
         # G5.1.2.d2: a modal run has no load; said before any force lookup
-        load_refusal = copy_run.load_edit_refusal(snapshot.analysis)
+        load_refusal = copy_run.load_edit_refusal(analysis_type())
         if load_refusal:
             raise _CopyRunRefused(load_refusal)
         targets = copy_run.editable_force_targets(snapshot)
@@ -1583,7 +1595,7 @@ def _copy_run_edits(options: dict, text: str,
                 f"{', '.join(material_loader.available_materials())}).")
         if choice != snapshot.material:
             # G5.1.2.d2: the modal material rule of G5.1.2.a first (no density, a plasticity curve)
-            modal_problem = copy_run.modal_material_refusal(snapshot, choice)
+            modal_problem = copy_run.modal_material_refusal(snapshot, choice, analysis_type())
             if modal_problem:
                 raise _CopyRunRefused(modal_problem)
             problem = copy_run.validate_new_material(choice, snapshot.gravity)
@@ -1636,7 +1648,7 @@ def _copy_run_edits(options: dict, text: str,
             snapshot = copy_run.read_snapshot_from_text(text)
 
     if options["validation_force"] is not None:
-        load_refusal = copy_run.load_edit_refusal(snapshot.analysis)
+        load_refusal = copy_run.load_edit_refusal(analysis_type())
         if load_refusal:
             raise _CopyRunRefused(load_refusal)
         if not (snapshot.validation and "force" in snapshot.validation):
@@ -1785,7 +1797,7 @@ def copy_run_command(project: str, args: list[str], facts: dict | None = None, n
         keep_mesh = has_mesh and options["mesh"] != "new"
 
         source_text = source_config_path.read_text(encoding="utf-8")
-        new_text, changes = _copy_run_edits(options, source_text)
+        new_text, changes = _copy_run_edits(options, source_text, source_root)
 
         snapshot = copy_run.read_snapshot_from_text(new_text)
         kept_problem = (copy_run.gravity_kept(source_text, new_text)
@@ -2016,7 +2028,7 @@ def edit_run_command(project: str, args: list[str], facts: dict | None = None) -
 
         original = config_path.read_bytes()
         source_text = original.decode("utf-8")
-        new_text, changes = _copy_run_edits(options, source_text, sync_validation=False)
+        new_text, changes = _copy_run_edits(options, source_text, run_root, sync_validation=False)
         kept_problem = (copy_run.gravity_kept(source_text, new_text)
                         or copy_run.constraints_kept(source_text, new_text))
         if kept_problem:
@@ -4278,6 +4290,16 @@ def _copy_run_menu(project: str) -> None:
     source_config_path = run_layout.config_file(run_layout.run_root(project_dir, source))
     current_text = source_config_path.read_text(encoding="utf-8")
     snapshot = copy_run.read_snapshot_from_text(current_text)
+    type_word: list[str] = []
+
+    def analysis_type() -> str:
+        # G5.1.2.d2 round 2: the source run's type from the ONE type reader, read once when an
+        # entry first needs it; a file it cannot read raises its PipelineError (printed below)
+        from solving import analysis_options
+        if not type_word:
+            type_word.append(analysis_options.run_analysis_type(
+                run_layout.run_root(project_dir, source)))
+        return type_word[0]
 
     changes: list[str] = []  # plain "old -> new" lines, in order, for the final summary
 
@@ -4332,7 +4354,10 @@ def _copy_run_menu(project: str) -> None:
             try:
                 if action in ("force", "axis", "validation_force"):
                     # G5.1.2.d2: a modal run has no load; said before any force lookup
-                    load_refusal = copy_run.load_edit_refusal(snapshot.analysis)
+                    try:
+                        load_refusal = copy_run.load_edit_refusal(analysis_type())
+                    except PipelineError as fault:
+                        load_refusal = str(fault)
                     if load_refusal:
                         print(f"\n  {load_refusal}\n")
                         continue
@@ -4398,7 +4423,11 @@ def _copy_run_menu(project: str) -> None:
                     if choice == snapshot.material:
                         continue
                     # G5.1.2.d2: the modal material rule of G5.1.2.a first (no density, a plasticity curve)
-                    modal_problem = copy_run.modal_material_refusal(snapshot, choice)
+                    try:
+                        modal_problem = copy_run.modal_material_refusal(snapshot, choice,
+                                                                        analysis_type())
+                    except PipelineError as fault:
+                        modal_problem = str(fault)
                     if modal_problem:
                         print(f"\n  {modal_problem}\n")
                         continue

@@ -25,6 +25,13 @@ A material without density exists only in a scratch library (mock.patch.object(m
     S  copy_run.summarize: "Analysis: modal, 10 modes" / "..., frequency range 0 to 500 Hz", no
        "Large deflection", no " -> "; the menu prints it, the terminal prints none.
     T  a static run: summary, refusal helpers and the density-less accept without gravity as before.
+    H  (round 2, CRITIC_WORK C-1) hand-written ANALYSIS forms on the tet and hex records: annotated
+       (`ANALYSIS: dict = {...}`), computed (`ANALYSIS = dict(type="modal", ...)`) and the type set on
+       a later line (`ANALYSIS["type"] = "modal"`): the type comes from
+       analysis_options.run_analysis_type (the ONE type reader), so --material nodens /
+       benchmark_plastic and --force / --axis / --validation-force are refused as on a plain modal
+       file, nothing written; a run_config.py that cannot be imported is refused with the reader's
+       "could not be read" line, never taken as static.
 
 Nothing is meshed or solved. Run with:
     FEA_NO_GUI=1 python -m unittest tests.test_copy_edit_modal_g512d2 -v
@@ -297,9 +304,9 @@ class MaterialTests(_Library):
 
     def test_m_a_good_material_passes_the_modal_rule(self):
         snapshot = copy_run.read_snapshot(self.config("m_tet"))
-        self.assertIsNone(copy_run.modal_material_refusal(snapshot, "le10_steel"))
+        self.assertIsNone(copy_run.modal_material_refusal(snapshot, "le10_steel", "modal"))
         # a material that cannot be loaded is left to validate_new_material, which names it
-        self.assertIsNone(copy_run.modal_material_refusal(snapshot, "unobtainium"))
+        self.assertIsNone(copy_run.modal_material_refusal(snapshot, "unobtainium", "modal"))
         self.assertIsNotNone(copy_run.validate_new_material("unobtainium"))
 
 
@@ -365,7 +372,7 @@ class ForceTests(_Fixture):
         beam.write_run_text(self.project, "b1", text)
         wanted = config_patch.analysis_type_refusal({"type": "buckle", "modes": 4})
         self.assertIn("'buckle'", wanted)
-        self.assertEqual(copy_run.load_edit_refusal({"type": "buckle"}),
+        self.assertEqual(copy_run.load_edit_refusal("buckle"),
                          config_patch.analysis_type_refusal({"type": "buckle"}))
         for option in LOAD_OPTIONS:
             with self.subTest(option=option):
@@ -403,11 +410,106 @@ class StaticTests(unittest.TestCase):
             with self.subTest(analysis=analysis):
                 snapshot = copy_run.RunSnapshot(material="ss304", loads=[FORCE], analysis=analysis,
                                                 validation=None, symmetry_plane=None, constraints=[FIXED])
-                self.assertIsNone(copy_run.load_edit_refusal(analysis))
-                self.assertIsNone(copy_run.modal_material_refusal(snapshot, "benchmark_plastic"))
+                self.assertIsNone(copy_run.load_edit_refusal("static"))
+                self.assertIsNone(copy_run.modal_material_refusal(snapshot, "benchmark_plastic", "static"))
                 lines = copy_run.summarize(snapshot)
                 self.assertFalse(any(x.startswith("Analysis:") for x in lines), lines)
                 self.assertTrue(any(x.startswith("Large deflection: ") for x in lines), lines)
+
+
+# --------------------------------------------------------------------------- H: hand-written forms
+PLAIN_LINE = 'ANALYSIS = {"type": "modal", "modes": 10}'
+FORMS = {
+    "annotated": 'ANALYSIS: dict = {"type": "modal", "modes": 10}',
+    "computed": 'ANALYSIS = dict(type="modal", modes=10)',
+    "later_line": 'ANALYSIS = {"modes": 10}\nANALYSIS["type"] = "modal"',
+}
+
+
+class HandWrittenFormTests(_Library):
+    RUNS = ("m_tet", "m_hex")
+
+    def write_form(self, run: str, form: str):
+        """The run's plain file as written by the fixture, with its ANALYSIS line in this form."""
+        plain = self.__dict__.setdefault("plain", {})
+        path = self.config(run)
+        text = plain.setdefault(run, path.read_text(encoding="utf-8"))
+        self.assertEqual(text.count(PLAIN_LINE + "\n"), 1, text)
+        path.write_text(text.replace(PLAIN_LINE + "\n", FORMS[form] + "\n"), encoding="utf-8")
+        self.assertEqual(ao.run_analysis_type(run_layout.run_root(self.project, run)), "modal")
+
+    def test_h_the_raw_text_reads_these_forms_as_static(self):
+        # the premise of C-1: the plain ast read of the snapshot does not see "modal" in any form
+        for form in FORMS:
+            with self.subTest(form=form):
+                self.write_form("m_tet", form)
+                self.assertFalse(ao.is_modal(copy_run.read_snapshot(self.config("m_tet")).analysis))
+
+    def test_h_material_and_load_options_refused_on_every_form(self):
+        for form in FORMS:
+            for run in self.RUNS:
+                self.write_form(run, form)
+                for name in ("nodens", "benchmark_plastic"):
+                    wanted = self.expected(name)
+                    for argv in (["copy-run", PROJECT, run, "new1", "--material", name],
+                                 ["edit-run", PROJECT, run, "--material", name]):
+                        with self.subTest(form=form, run=run, argv=argv):
+                            before = tree(self.project)
+                            code, out = self.fea(*argv)
+                            self.assertEqual(code, 1, out)
+                            self.assertIn(f"\n  {wanted}\n  {NOTHING}\n", out)
+                            self.assertNotIn("Changing between", out)
+                            self.assertNotIn('Add "plasticity": True', out)
+                            self.assertNotIn('Add "type": "modal"', out)
+                            body = self.body(*argv)
+                            self.assertEqual((body["status"], body["message"]), ("refused", f"{wanted} {NOTHING}"))
+                            self.assertEqual(tree(self.project), before)
+                for option in LOAD_OPTIONS:
+                    for argv in (["copy-run", PROJECT, run, "new1", *option], ["edit-run", PROJECT, run, *option]):
+                        with self.subTest(form=form, run=run, argv=argv):
+                            before = tree(self.project)
+                            code, out = self.fea(*argv)
+                            self.assertEqual(code, 1, out)
+                            self.assertIn(f"\n  {copy_run.MODAL_NO_LOAD_REFUSAL}\n  {NOTHING}\n", out)
+                            self.assertNotIn(NO_FORCE, out)
+                            self.assertEqual(tree(self.project), before)
+
+    def test_h_menu_entries_on_the_forms_the_summary_can_show(self):
+        # the computed form is left out here: the menu's summary cannot show a computed ANALYSIS
+        # (as at the parent; BUILD.md round 1)
+        index = str(material_loader.available_materials().index("nodens") + 1)
+        for form in ("annotated", "later_line"):
+            for run in self.RUNS:
+                self.write_form(run, form)
+                with self.subTest(form=form, run=run):
+                    before = tree(run_layout.runs_dir(self.project))
+                    printed = self.menu(run, "new1", MATERIAL_ENTRY, index, FORCE_ENTRY, DONE, NO)
+                    self.assertIn(f"\n  {self.expected('nodens')}\n", printed)
+                    self.assertIn(f"\n  {copy_run.MODAL_NO_LOAD_REFUSAL}\n", printed)
+                    self.assertNotIn(NO_FORCE, printed)
+                    self.assertNotIn(" -> ", printed)
+                    self.assertEqual(tree(run_layout.runs_dir(self.project)), before)
+
+    def test_h_a_file_the_reader_cannot_read_is_refused_never_static(self):
+        for run in self.RUNS:
+            path = self.config(run)
+            path.write_text(path.read_text(encoding="utf-8") + 'raise RuntimeError("hand edit")\n',
+                            encoding="utf-8")
+            for argv in (["edit-run", PROJECT, run, "--material", "nodens"],
+                         ["edit-run", PROJECT, run, "--force", "LOAD_FACE=5"],
+                         ["copy-run", PROJECT, run, "new1", "--validation-force", "5"]):
+                with self.subTest(run=run, argv=argv):
+                    before = tree(self.project)
+                    code, out = self.fea(*argv)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("The analysis type of this run could not be read:", out)
+                    self.assertNotIn(NO_FORCE, out)
+                    body = self.body(*argv)
+                    self.assertEqual(body["status"], "refused", body)
+                    self.assertIn("The analysis type of this run could not be read:", body["message"])
+                    self.assertEqual(tree(self.project), before)
+            printed = self.menu(run, "new1", FORCE_ENTRY, DONE, NO)
+            self.assertIn("\n  The analysis type of this run could not be read:", printed)
 
 
 if __name__ == "__main__":
