@@ -38,6 +38,75 @@ AXES_NOT_IN = {"YZ": "x", "XZ": "y", "XY": "z"}
 flips sign when mirroring across it, and the one held at 0 on the plane
 itself. Matches postprocessing.symmetry.PLANES."""
 
+ANALYSIS_TYPE_QUESTION = "Analysis type"
+"""G5.1.3.a: the question a NEW run is asked right after its name (static, the default, or modal)."""
+
+MODAL_ROLES = ("fixed", "symmetry", "none")
+"""G5.1.3.a: the roles a tag is offered on a modal run, in this order: the two whose entry is a
+constraint without a "value" (a support: _entity_role_from_state), and none. A modal run takes no
+load and no prescribed displacement (solving.analysis_options.modal_problems)."""
+
+MODAL_MODES_OFFERED = 10
+"""G5.1.3.a: the number of modes the guided set-up shows and Enter takes (the figure of the leaf's
+contract). It is the menu's offer only: run_config.py always holds the number, and the configuration
+itself has no default (analysis_options: 'modes' is never defaulted)."""
+
+MODAL_MATERIAL_BRANCHES = ("modal_material_no_density", "modal_material_plastic")
+"""G5.1.3.a: the branches of analysis_options.modal_problems that decide which materials the
+material question of a modal run lists (modal_materials)."""
+
+MODAL_SUPPORT_RULE = ("A modal run needs at least one face or edge that is fully fixed or held "
+                      "in one direction.")
+"""G5.1.3.a (E-4 of the Owner's Eye): printed above the tag questions of a modal set-up. "face or
+edge": a support on a tagged edge counts too (modal_problems counts every constraint without a
+value)."""
+
+MODAL_MATERIAL_NOTE = ("A modal run needs the material's elastic constants and density; materials",
+                       "without a density, or with a plasticity curve, are not listed.")
+"""G5.1.3.a (E-1): the two lines above the material list of a modal set-up."""
+
+MODAL_SYMMETRY_NOTE = ("Note: with a symmetry plane, the run finds only the modes that are",
+                       "symmetric about it. Modes that are not symmetric are left out.")
+"""G5.1.3.a (E-3): printed when "Held in one direction only" is chosen on a modal run."""
+
+MODAL_RANGE_NOTE = ("Optional: search only between two frequencies, in Hz. The run finds up to the",
+                    "number of modes above, inside this range; it may find fewer. Press Enter to",
+                    "search without a range.")
+"""G5.1.3.a (E-2): the lines above the frequency-range questions of a modal set-up."""
+
+
+def modal_material_facts(name: str) -> dict[str, Any]:
+    """G5.1.3.a: the material keyword arguments of analysis_options.modal_problems for one library
+    material, read as tagging.setup_config reads them (the density key present; a plasticity
+    curve). A material that cannot be loaded raises the PipelineError of load_material."""
+    data = material_loader.load_material(name)
+    return {"material_name": name, "has_density": material_loader.DENSITY_KEY in data,
+            "is_plastic": material_loader.has_plasticity(data)}
+
+
+def modal_materials() -> tuple[list[str], list[str]]:
+    """
+    G5.1.3.a (E-1 of the Owner's Eye): the library materials a modal run accepts, in library
+    order: those in which analysis_options.modal_problems finds no material problem
+    (MODAL_MATERIAL_BRANCHES: a density, no plasticity curve). Returns (accepted, unreadable):
+    `unreadable` holds the load_material message of each material that could not be read (not
+    listed either; the caller prints each one, so none is left out in silence).
+    """
+    accepted: list[str] = []
+    unreadable: list[str] = []
+    for name in material_loader.available_materials():
+        try:
+            facts = modal_material_facts(name)
+        except PipelineError as exc:
+            unreadable.append(str(exc))
+            continue
+        problems = analysis_options.modal_problems(
+            constraints=[], loads=[], symmetry_plane=None, gravity_present=False, validation=None,
+            **facts)
+        if not any(branch in MODAL_MATERIAL_BRANCHES for branch, _ in problems):
+            accepted.append(name)
+    return accepted, unreadable
+
 
 # --------------------------------------------------------------------------- #
 # Prompting helpers
@@ -158,10 +227,11 @@ def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) ->
 
 
 def ask_number(question: str, default: float | None = None,
-               allow_negative: bool = True) -> float:
-    """Ask for a number, with an optional default."""
-    return prompts.ask_number(question, default, allow_negative, reader=_reader,
-                              geometry=_chain_geometry)
+               allow_negative: bool = True, integer: bool = False) -> float:
+    """Ask for a number, with an optional default. integer=True (G5.1.3.a) returns an int and
+    refuses anything that is not a whole number (prompts.ask_number)."""
+    return prompts.ask_number(question, default, allow_negative, integer=integer,
+                              reader=_reader, geometry=_chain_geometry)
 
 
 def ask_text(question: str, default: str = "") -> str:
@@ -249,7 +319,8 @@ def _flush_setup_log(run_dir: Path | None, lines: list[str]) -> None:
 def _entity_steps(name: str, entry: dict[str, Any],
                   existing: dict[str, Any] | None = None,
                   verbose: bool = False,
-                  log_lines: list[str] | None = None) -> list:
+                  log_lines: list[str] | None = None,
+                  modal: bool = False) -> list:
     """
     The questions that describe what one tagged entity is for, as chain steps
     (see core.prompts.run_chain): the role, then - only for the role chosen -
@@ -257,6 +328,10 @@ def _entity_steps(name: str, entry: dict[str, Any],
     the shared state under "<tag>:<field>", so stepping back shows the earlier
     answer as the default. Nothing is written to disk by any step; offset
     notes are buffered in log_lines.
+
+    modal=True (G5.1.3.a, a new modal run): the role question offers MODAL_ROLES only (fixed,
+    held in one direction, nothing; Enter = nothing, number 3); any other answer is refused by
+    ask_choice and the question is asked again.
     """
     members = fingerprint.as_members(entry)
     is_face = entry["dim"] == fingerprint.DIM_FACE
@@ -292,6 +367,10 @@ def _entity_steps(name: str, entry: dict[str, Any],
         default_index = len(options)
         options.append(("displacement",
                         "Prescribed displacement - moved a set distance in one direction"))
+        if modal:
+            # G5.1.3.a: the supports and "Nothing" only, in the static order; Enter = "Nothing" (3).
+            options = [option for option in options if option[0] in MODAL_ROLES]
+            default_index = len(options)
 
         role_keys = [k for k, _ in options]
         previous = state.get(key("role"), existing_role)
@@ -306,6 +385,11 @@ def _entity_steps(name: str, entry: dict[str, Any],
         default = state.get(key("sym_axis"))
         if default is None:
             default = str(existing["dof"][0]) if existing_role == "symmetry" else "1"
+        if modal:
+            # G5.1.3.a (E-3): one direction held on a modal run keeps the symmetric modes only.
+            print()
+            for line in MODAL_SYMMETRY_NOTE:
+                print(f"      {line}")
         state[key("sym_axis")] = ask_axis(
             "Held in which direction?",
             [("1", "x"), ("2", "y"), ("3", "z")],
@@ -1180,9 +1264,35 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     print("=" * 66)
 
     if not edit:
-        # The run name comes first, then where its tags come from (the recon found the tags were
-        # loaded before the name was known).
+        # The run name comes first, then the analysis type (G5.1.3.a; Enter = static), then where
+        # its tags come from (the recon found the tags were loaded before the name was known).
         previous = run_record.previous_run(project_dir, warn=print)
+
+        def chosen_name() -> str:
+            return run_name if run_name is not None else state["run_name"]
+
+        def keeps_own_tags(name: str) -> bool:
+            folder = run_layout.run_root(project_dir, name)
+            return folder.is_dir() and not run_record.is_leftover_run_folder(folder)
+
+        def say_new_tags() -> None:
+            print()
+            print("      This project has no earlier run to take tags from, so this run")
+            print("      starts with new tags: you pick them in Gmsh next.")
+
+        def pick_new_tags(name: str) -> None:
+            """The run folder made for new tags (removed again by the wrapper if the setup does
+            not finish), then the Gmsh pick into it."""
+            problem = check_directory_name(name)
+            if problem is not None:
+                raise PipelineError(f"Invalid run name {name!r}: {problem}.")
+            run_record.remove_leftover_run_folder(project_dir, name)
+            folder = run_layout.run_root(project_dir, name)
+            folder.mkdir(parents=True)
+            created.append(folder)
+            from tagging import interactive
+            interactive.tag_interactively(project_dir, folder)
+            state["picked_for"] = name
 
         def run_name_step(_state: dict):
             if run_name is not None:
@@ -1201,16 +1311,42 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 existing=existing_run_names,
             )
 
+        def pick_without_terminal_step(_state: dict):
+            """G5.1.3.a: a run whose tags will be new because the project has no earlier run, and
+            no terminal on standard input: the pick is started HERE, before the type question, so
+            the click tool's own refusal ("needs a terminal", or its other refusals) ends the set-up
+            before any other question is asked. Never a question itself (stepping back passes over
+            it); at a terminal the pick comes after the prelude, as before."""
+            from tagging import interactive
+            name = chosen_name()
+            if (previous is not None or keeps_own_tags(name) or state.get("picked_for") == name
+                    or interactive._stdin_is_terminal()):
+                return prompts.SKIP
+            say_new_tags()
+            pick_new_tags(name)
+            return prompts.SKIP
+
+        def analysis_type_step(_state: dict):
+            """G5.1.3.a: static (the default; every later question as before) or modal."""
+            options = [
+                (analysis_options.STATIC,
+                 "static  -  supports and loads: displacements and stresses (the standard analysis)"),
+                (analysis_options.MODAL,
+                 "modal  -  natural frequencies and mode shapes of the supported part (no loads)"),
+            ]
+            default = 2 if state.get("analysis_type") == analysis_options.MODAL else 1
+            state["analysis_type"] = ask_choice(ANALYSIS_TYPE_QUESTION, options, default=default)
+
         def tags_step(_state: dict):
-            chosen_name = run_name if run_name is not None else state["run_name"]
-            chosen_dir = run_layout.run_root(project_dir, chosen_name)
-            if chosen_dir.is_dir() and not run_record.is_leftover_run_folder(chosen_dir):
+            name = chosen_name()
+            if keeps_own_tags(name):
                 state["tags"] = "own"       # an existing run keeps its own tags
                 return prompts.SKIP
+            if state.get("picked_for") == name:
+                state["tags"] = "new"       # picked already (pick_without_terminal_step)
+                return prompts.SKIP
             if previous is None:
-                print()
-                print("      This project has no earlier run to take tags from, so this run")
-                print("      starts with new tags: you pick them in Gmsh next.")
+                say_new_tags()
                 state["tags"] = "new"
                 return prompts.SKIP
             options = [
@@ -1222,7 +1358,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             state["tags"] = ask_choice("Where do this run's tags come from?", options,
                                        default=default)
 
-        prompts.run_chain([run_name_step, tags_step], state)
+        prompts.run_chain([run_name_step, pick_without_terminal_step, analysis_type_step,
+                           tags_step], state)
         if run_name is None:
             run_name = state["run_name"]
         tags_choice = state["tags"]
@@ -1233,16 +1370,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             tags_run_dir = run_layout.run_root(project_dir, previous)
             tags_source = previous
         else:
-            problem = check_directory_name(run_name)
-            if problem is not None:
-                raise PipelineError(f"Invalid run name {run_name!r}: {problem}.")
-            run_record.remove_leftover_run_folder(project_dir, run_name)
-            new_run_dir.mkdir(parents=True)
-            created.append(new_run_dir)
-            from tagging import interactive
-            interactive.tag_interactively(project_dir, new_run_dir)
+            if state.get("picked_for") != run_name:
+                pick_new_tags(run_name)
             tags_run_dir = new_run_dir
             tags_source = run_record.TAGS_NEW
+    modal = state.get("analysis_type") == analysis_options.MODAL
 
     manifest = fingerprint.load_manifest(run_layout.require_manifest(tags_run_dir))
     entries = manifest["tags"]
@@ -1251,6 +1383,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print("  defaults - press Enter to keep them, or type a new value.")
     else:
         print(f"  {len(entries)} tagged entities. For each one, say what it does.")
+        if modal:
+            print(f"  {MODAL_SUPPORT_RULE}")      # G5.1.3.a (E-4): the rule before the questions
         print("  Press Enter to take the default shown in brackets.")
 
     # A visual reference alongside the text questions below, showing every
@@ -1632,6 +1766,113 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             updated.pop("strain", None)
         state["analysis"] = updated or None
 
+    # ------------------------------------------------------------------- modal
+    # G5.1.3.a: the questions of a NEW modal run after its role questions: the support check
+    # (silent when a support was given), the material, the number of modes, the optional frequency
+    # range. No gravity, symmetry plane, large deflection or strain question is asked, and the menu
+    # adds no rule: every refusal is one of solving.analysis_options (analysis_problems,
+    # modal_problems), the rules `fea setup --config` applies.
+    entity_steps: list = []      # the role questions of every tag (filled where the chain is built)
+
+    def modal_support_step(_state: dict):
+        """A modal run with no support (E-4 of the Owner's Eye): the words of the rule
+        modal_without_support are printed and the role of every tag is asked again in place, until
+        one is a support (/b at the first of them steps back to the last role question, /q
+        cancels). Any other problem of modal_problems here is a fault of the questions: refused,
+        nothing written."""
+        while True:
+            constraints, loads = collect()
+            problems = analysis_options.modal_problems(
+                constraints=constraints, loads=loads, symmetry_plane=None, gravity_present=False,
+                validation=None)
+            if not problems:
+                return prompts.SKIP
+            if any(branch != "modal_without_support" for branch, _ in problems):
+                raise PipelineError(" ".join(message for _, message in problems)
+                                    + " Nothing was written.")
+            print()
+            for _, message in problems:
+                print(f"      {message}")
+            print(f"      {MODAL_SUPPORT_RULE}")
+            print("      Say again what each tagged entity does.")
+            try:
+                prompts.run_chain(list(entity_steps), state)
+            except prompts.BackAtStart:
+                raise prompts.GoBack() from None
+
+    modal_choices: list[str] = []
+
+    def modal_material_step(_state: dict):
+        """E-1 of the Owner's Eye: the material list of a modal run holds only the materials a
+        modal run accepts (modal_materials: analysis_options.modal_problems decides), the first the
+        default, under two lines that say so. None in the library: refused, nothing written."""
+        if not modal_choices:
+            accepted, unreadable = modal_materials()
+            for message in unreadable:
+                print(f"      Not listed: {message}")
+            if not accepted:
+                raise PipelineError(
+                    "No material of the library can be used for a modal run: each one has no "
+                    "density or has a plasticity curve. Add \"density\" (tonne/mm^3, e.g. 7.85e-9 "
+                    "for steel) to an elastic material file. Nothing was written.")
+            modal_choices.extend(accepted)
+        previous = state.get("material")
+        default = modal_choices.index(previous) + 1 if previous in modal_choices else 1
+        print()
+        for line in MODAL_MATERIAL_NOTE:
+            print(f"      {line}")
+        state["material"] = ask_choice(
+            "Which material?", [(m, m) for m in modal_choices], default=default,
+        )
+
+    def _refused_in_place(block: dict) -> bool:
+        """Print every problem analysis_problems finds in `block` (True when there is one)."""
+        problems = analysis_options.analysis_problems(block)
+        for _, message in problems:
+            print(f"      {message}")
+        return bool(problems)
+
+    def modes_step(_state: dict):
+        """A whole number (an int is stored); Enter takes the number shown."""
+        default = state.get("modes", MODAL_MODES_OFFERED)
+        print()
+        print("      A modal analysis finds the natural frequencies of the supported part and its")
+        print("      mode shapes, the lowest first.")
+        while True:
+            modes = ask_number("Number of modes to find", default=default, integer=True)
+            block = {"type": analysis_options.MODAL, "modes": modes}
+            if not _refused_in_place(block):
+                break
+        state["modes"] = modes
+        state["analysis"] = block
+
+    def frequency_range_step(_state: dict):
+        """Optional. Enter at the first answer: no range (the key is left out). Else the low and
+        the high end in Hz, read as float(); the block is kept only when analysis_problems finds no
+        problem in it, else every problem is printed and the range is asked again (/b at the high
+        end asks the low end again)."""
+        modes = state["modes"]
+        print()
+        for line in MODAL_RANGE_NOTE:        # E-2 of the Owner's Eye
+            print(f"      {line}")
+        while True:
+            low_text = ask_text("Lowest frequency in Hz (Enter = no range)")
+            block: dict[str, Any] = {"type": analysis_options.MODAL, "modes": modes}
+            if low_text:
+                try:
+                    low = float(low_text)
+                except ValueError:
+                    print("      That is not a number.")
+                    continue
+                try:
+                    high = ask_number("Highest frequency in Hz")
+                except prompts.GoBack:
+                    continue
+                block["frequency_range"] = [low, float(high)]
+            if not _refused_in_place(block):
+                break
+        state["analysis"] = block
+
     # ---------------------------------------------------------------- summary
     def summary_step(_state: dict):
         constraints, loads = collect()
@@ -1669,6 +1910,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             print(f"  {'large deflection':<20} yes")
         if analysis and analysis.get("strain"):
             print(f"  {'strain output':<20} yes" + (" (kept from the run)" if carried_strain else ""))
+        if analysis and analysis.get("type") == analysis_options.MODAL:
+            span = analysis.get("frequency_range")
+            print(f"  {'analysis':<20} modal, {analysis['modes']} modes")
+            print(f"  {'frequency range':<20} "
+                  + (f"{span[0]:g} to {span[1]:g} Hz" if span is not None else "none"))
         print(f"  {'writing to':<20} {config_path}")
         print("=" * 66)
 
@@ -1735,11 +1981,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def confirm_step(_state: dict):
         options = [("yes", "Yes"), ("no", "No, cancel")]
-        if not edit:
+        if not edit and not modal:
             # The trigger of the known-answer step (C2a). It is a THIRD option on this existing
             # question, so an old answer sequence (1, 2, Enter, "yes", "no", "n", ...) is read
             # exactly as before and no input line is added. The label must not start with "y" or
             # "n": the question also accepts a typed label prefix, and "yes" must stay unambiguous.
+            # Not on a modal run (G5.1.3.a): its one known-answer case comes with G5.1.3.c.
             options.append(("known_answer",
                             "Add a known-answer check (VALIDATION case) first, then write"))
         confirm = ask_choice("Write this configuration?", options, default=1)
@@ -2135,11 +2382,21 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     steps: list = []
     for name, entry in sorted(entries.items()):
         tag_defaults = _existing_defaults_for_tag(existing_config, name) if existing_config else None
-        steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines)
-    steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
-              check_roles_step, material_step, gravity_material_step,
-              symmetry_step, nlgeom_step, strain_step, summary_step, overwrite_step, confirm_step,
-              known_answer_step, known_answer_confirm_step]
+        steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines, modal=modal)
+    entity_steps.extend(steps)      # asked again by modal_support_step when no tag is a support
+    if modal:
+        # G5.1.3.a: supports, material, modes, range, then the summary and the confirmation.
+        steps += [modal_support_step, modal_material_step, modes_step, frequency_range_step,
+                  summary_step, overwrite_step, confirm_step,
+                  known_answer_step, known_answer_confirm_step]
+    else:
+        steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
+                  check_roles_step, material_step, gravity_material_step,
+                  symmetry_step, nlgeom_step, strain_step, summary_step, overwrite_step, confirm_step,
+                  known_answer_step, known_answer_confirm_step]
+    # Set on every path (G5.1.3.a): the static path's nlgeom_step and strain_step set it as before;
+    # the modal path's modes and range steps set the modal block.
+    state["analysis"] = None
     prompts.run_chain(steps, state)
 
     constraints, loads = collect()
@@ -2149,6 +2406,18 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     run_name = current_run_name()
     run_dir = run_layout.run_root(project_dir, run_name)
     config_path = run_layout.config_file(run_dir)
+
+    if modal:
+        # G5.1.3.a: the modal configuration about to be written, judged once more by the rules of
+        # `fea setup --config` (no load, gravity, prescribed displacement or symmetry plane ever
+        # reaches run_config.py of a modal run); a fault of the questions above stops here, loudly.
+        problems = [message for _, message in analysis_options.analysis_problems(analysis)]
+        problems += [message for _, message in analysis_options.modal_problems(
+            constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
+            gravity_present=current_gravity() is not None, validation=None,
+            **modal_material_facts(material))]
+        if problems:
+            raise PipelineError(" ".join(problems) + " Nothing was written.")
 
     if not run_dir.exists() or run_record.is_leftover_run_folder(run_dir):
         problem = check_directory_name(run_name)

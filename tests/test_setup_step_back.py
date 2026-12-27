@@ -25,13 +25,13 @@ from tests._scripted import typed
 from tests import _project_builder as builder
 from tests.test_edit_run_validation import BASE_CONFIG, VALIDATION_TEXT
 
-# A new run is asked its name first, then where its tags come from (Enter =
-# replicate the previous run's tags). Then FIXED_END role, then LOAD_FACE: role,
+# A new run is asked its name first, then the analysis type (Enter = static, G5.1.3.a), then where
+# its tags come from (Enter = replicate the previous run's tags). Then FIXED_END role, then LOAD_FACE: role,
 # axis, force, through, offset axis, offset distance; then the gravity question (1 = no);
 # then material (ss304 is number 6), symmetry, large deflection, "Write this configuration?".
 # This run has an OFFSET force, so the strain question (D2) is not asked: see
 # tests/test_strain_question.py for the runs that are asked it.
-PRELUDE = ["my_run", ""]
+PRELUDE = ["my_run", "", ""]
 STRAIGHT = PRELUDE + ["1", "3", "2", "-300", "2", "1", "5", "1", "6", "1", "1", "1"]
 
 # The same final answers, reached with detours: a wrong answer corrected by
@@ -110,8 +110,8 @@ class NewSetupStepBackTests(SetupFixture):
         with typed(*STEPPED) as (scripted, _):
             setup_run.setup_run(project)
         # The prompt after the first "/b" is FIXED_END's role question again,
-        # with its earlier answer (1, "Fully fixed") as the default. Two prompts
-        # (the run name and where the tags come from) come before it.
+        # with its earlier answer (1, "Fully fixed") as the default. The prompts of
+        # PRELUDE (the run name, the analysis type, where the tags come from) come before it.
         first = len(PRELUDE)
         self.assertEqual(scripted.prompts[first], "  > [5] ")   # first time: no earlier answer
         self.assertEqual(scripted.prompts[first + 2], "  > [1] ")
@@ -146,7 +146,7 @@ class NewSetupStepBackTests(SetupFixture):
 
     def test_the_offset_note_is_logged_once_the_run_is_written(self):
         project = self.make_project()
-        answers = ["big", ""] + ["1", "3", "2", "-300", "2", "1", "5000", "1", "6", "1", "1", "1"]
+        answers = ["big", "", ""] + ["1", "3", "2", "-300", "2", "1", "5000", "1", "6", "1", "1", "1"]
         with typed(*answers):
             setup_run.setup_run(project)
         self.assertIn("NOTE:", run_layout.setup_log_file(run_layout.run_root(project, "big")).read_text())
@@ -160,7 +160,7 @@ class NewSetupStepBackTests(SetupFixture):
     def test_a_role_changed_by_stepping_back_leaks_no_stale_answer(self):
         project = self.make_project()
         # LOAD_FACE: force with an offset, then step back and make it fixed.
-        answers = ["x", ""] + ["1", "3", "2", "-300", "2", "1", "5",
+        answers = ["x", "", ""] + ["1", "3", "2", "-300", "2", "1", "5",
                    "/b", "/b", "/b", "/b", "/b", "/b",      # back to LOAD_FACE role
                    "1",                                       # fixed instead
                    "1", "6", "1", "1", "1"]

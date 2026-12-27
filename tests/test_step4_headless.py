@@ -482,7 +482,7 @@ class LeftoverRuleTests(_Tmp):
 
     def new_run(self, project, name):
         with mock.patch("viewing.gmsh_viewer.view_geometry", lambda *a, **k: None), \
-                typed(name, "", *ROLES) as (_, out):
+                typed(name, "", "", *ROLES) as (_, out):
             setup_run.setup_run(project)
         return out.getvalue()
 
@@ -533,7 +533,7 @@ class LeftoverRuleTests(_Tmp):
         project = self.project()
         run_layout.setup_dir(run_layout.run_root(project, "first")).mkdir(parents=True)
         before = tree(project)
-        for answers in (("first", "/q"), ("first", "", "/q"), ("first",)):
+        for answers in (("first", "/q"), ("first", "", "", "/q"), ("first",)):
             with mock.patch("viewing.gmsh_viewer.view_geometry", lambda *a, **k: None), \
                     typed(*answers), self.assertRaises(Exception):
                 setup_run.setup_run(project)
@@ -559,7 +559,7 @@ class LeftoverRuleTests(_Tmp):
 
         with mock.patch.object(interactive, "tag_interactively", stand_in), \
                 mock.patch("viewing.gmsh_viewer.view_geometry", lambda *a, **k: None), \
-                typed("third", "2", *ROLES) as (_, out):
+                typed("third", "", "2", *ROLES) as (_, out):
             setup_run.setup_run(project)
         self.assertEqual(seen, [[]])                        # the old tagging folder is gone
         self.assertIn("Removed the leftover folder runs/third", out.getvalue())

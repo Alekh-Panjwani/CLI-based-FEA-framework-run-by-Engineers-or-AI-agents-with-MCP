@@ -126,7 +126,7 @@ class NewRunFlowTests(unittest.TestCase):
         return path, out.getvalue()
 
     def test_enter_replicates_the_previous_run_byte_for_byte(self):
-        path, text = self.setup("second", "", *ROLES)
+        path, text = self.setup("second", "", "", *ROLES)
         run_dir = path.parent
         self.assertIn("Replicate the tags of prev", text)
         self.assertEqual(_bytes(run_dir), _bytes(run_layout.run_root(self.project, "prev")))
@@ -134,13 +134,13 @@ class NewRunFlowTests(unittest.TestCase):
         self.assertEqual((record["kind"], record["tags_source"]), ("normal", "prev"))
 
     def test_replicating_keeps_the_mesh_fingerprint_input_identical(self):
-        path, _ = self.setup("second", "", *ROLES)
+        path, _ = self.setup("second", "", "", *ROLES)
         manifest_a = run_layout.manifest_file(run_layout.run_root(self.project, "prev"))
         manifest_b = run_layout.manifest_file(path.parent)
         self.assertEqual(mesh_state._hash_file(manifest_a), mesh_state._hash_file(manifest_b))
 
     def test_the_run_record_is_not_an_input_of_the_mesh(self):
-        path, _ = self.setup("second", "", *ROLES)
+        path, _ = self.setup("second", "", "", *ROLES)
         step = next((self.project / "geometry").glob("*.step"))
         args = dict(step_path=step, element_size=5.0, curvature_elements=12,
                     required_tags={"FIXED_END", "LOAD_FACE"})
@@ -154,7 +154,7 @@ class NewRunFlowTests(unittest.TestCase):
     def test_new_tags_start_blank_and_the_new_run_becomes_the_default(self):
         seen = []
         with mock.patch.object(interactive, "tag_interactively", _pick_stand_in(seen)):
-            path, text = self.setup("third", "2", *ROLES)
+            path, text = self.setup("third", "", "2", *ROLES)
         run_dir = path.parent
         self.assertEqual(seen, [False])                     # the pick started with no manifest
         self.assertTrue(run_layout.manifest_exists(run_dir))
@@ -162,7 +162,7 @@ class NewRunFlowTests(unittest.TestCase):
         self.assertEqual(run_record.previous_run(self.project), "third")
 
         # The next run replicates the run made with new tags, not "prev".
-        path4, text4 = self.setup("fourth", "", *ROLES)
+        path4, text4 = self.setup("fourth", "", "", *ROLES)
         self.assertIn("Replicate the tags of third", text4)
         self.assertEqual(run_record.read_record(path4.parent)["tags_source"], "third")
         self.assertEqual(_bytes(path4.parent), _bytes(run_dir))
@@ -171,7 +171,7 @@ class NewRunFlowTests(unittest.TestCase):
         bare = builder.make_project(Path(self._tmp.name), "empty")
         seen = []
         with mock.patch.object(interactive, "tag_interactively", _pick_stand_in(seen)), \
-                typed("first", *ROLES) as (scripted, out):
+                typed("first", "", *ROLES) as (scripted, out):
             # no tags question: the answers after the name are the role questions
             path = setup_run.setup_run(bare)
         self.assertIn("starts with new tags", out.getvalue())
@@ -179,7 +179,7 @@ class NewRunFlowTests(unittest.TestCase):
         self.assertEqual(run_record.read_record(path.parent)["tags_source"], run_record.TAGS_NEW)
 
     def test_stepping_back_from_the_tag_question_asks_the_name_again(self):
-        path, _ = self.setup("first_try", "/b", "second", "", *ROLES)
+        path, _ = self.setup("first_try", "/b", "second", "", "", *ROLES)
         self.assertEqual(path.parent.name, "second")
         self.assertFalse(run_layout.run_root(self.project, "first_try").exists())
 
@@ -193,7 +193,7 @@ class NewRunFlowTests(unittest.TestCase):
     def test_cancel_after_the_pick_removes_the_half_made_run(self):
         before = sorted(os.listdir(run_layout.runs_dir(self.project)))
         seen = []
-        for answers in (["third", "2", "/q"], ["third", "2", "1"], ["third", "2"]):
+        for answers in (["third", "", "2", "/q"], ["third", "", "2", "1"], ["third", "", "2"]):
             with mock.patch.object(interactive, "tag_interactively", _pick_stand_in(seen)):
                 with self.assertRaises(Exception):
                     self.setup(*answers)

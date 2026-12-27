@@ -74,7 +74,7 @@ class WarningTests(_Base):
     def test_the_new_run_flow_shows_it_once_before_the_tag_question(self):
         project = self.project_with_bad_record("{nope")
         with mock.patch("viewing.gmsh_viewer.view_geometry", lambda *a, **k: None), \
-                typed("second", "", *ROLES) as (_, out):
+                typed("second", "", "", *ROLES) as (_, out):
             setup_run.setup_run(project)
         text = out.getvalue()
         self.assertEqual(text.count(WARNING), 1)
