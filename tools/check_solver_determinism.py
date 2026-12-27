@@ -58,6 +58,11 @@ Fields of the object (the status word is the single verdict; narrative is only i
                                            one line of solving.analysis_options.refuse_unless_static;
                                            exit 1 (G5.1.2.d1). A type that cannot be read is
                                            "error".
+                       "load_history"      the run's run_config.py holds a load history (HISTORY or
+                                           CURVES): refused at the same place as not_static, before
+                                           the lock, the solver input and any solve; "message" is
+                                           the one line of solving.analysis_options.history_line;
+                                           exit 1 (G8.2.2.c)
                        (the wrapper `fea check` adds, with its own JSON and the same exit code as its
                        human text: "unknown_project", "usage_error", "no_solved_run", "ambiguous_run": exit 1)
     exit_code          the process exit code (same number as the shell sees)
@@ -316,6 +321,8 @@ def _main_json(argv: list[str]) -> int:
                 status, message, code = "locked", str(exc), 1
             except analysis_options.NotStaticRun as exc:
                 status, message, code = check_json.NOT_STATIC, str(exc), 1
+            except analysis_options.HistoryRun as exc:      # G8.2.2.c
+                status, message, code = check_json.LOAD_HISTORY, str(exc), 1
             except PipelineError as exc:
                 status, message, code = "error", str(exc), 1
             except Exception as exc:  # the one JSON object must exist on every path

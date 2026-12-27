@@ -784,7 +784,9 @@ class HumanGoldenTests(unittest.TestCase):
     the leaves before it (the entries start-run, run-status, stop-run and others) and the case was red.
     Set a sixth time in G-H.14.1.b1, from a real call of the door: the entry `fea converge` of USAGE
     had got `[--json]` in GM.20.2.b and the case was red. Set a seventh time in GM.20.2.b2, as text:
-    the entry `fea start-study` joined USAGE (stdout and stdout_sha256)."""
+    the entry `fea start-study` joined USAGE (stdout and stdout_sha256). Set an eighth time in
+    G8.2.2.c, as text: the status lists of `fea view ... --report --json` and `fea view-picture`
+    gained load_history (stdout and stdout_sha256)."""
 
     maxDiff = None
 

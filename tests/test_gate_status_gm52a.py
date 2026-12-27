@@ -113,10 +113,12 @@ TABLE_T = {
                     "name_taken": 7, "usage_error": 9, "bad_name": 10, "copy_failed": 11},
     T_SETUP: {"written": 0, "refused": 1, "resource_stop": 3, "error": 1, "usage_error": 2},
     T_VIEW: {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_project": 1, "unknown_run": 1, "error": 1,
-             "usage_error": 2, "locked": 1, "not_static": 1},      # G5.1.2.d: not_static
+             "usage_error": 2, "locked": 1, "not_static": 1,      # G5.1.2.d: not_static
+             "load_history": 1},                                  # G8.2.2.c: load_history
     T_PICTURE: {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_field": 1, "no_picture_route": 1,
                 "locked": 1, "unknown_project": 1, "unknown_run": 1, "usage_error": 2, "error": 1,
-                "not_static": 1},                                   # G5.1.2.d
+                "not_static": 1,                                    # G5.1.2.d
+                "load_history": 1},                                 # G8.2.2.c
     T_STUDY: {"ok": 0, "size_failed": 2, "resource_stop": 3, "refused": 1, "error": 1, "usage_error": 2,
               "unknown_project": 1, "unknown_run": 1, "ambiguous_run": 1, "locked": 1},
     T_JOB_START: {"started": 0, "locked": 1, "busy": 1, "study_child": 1, "error": 1, "unknown_project": 1, "unknown_run": 1,
@@ -467,7 +469,7 @@ class _Rows(unittest.TestCase):
         """The 7 tables and the 37 pairs."""
         tables = self.tables(root)
         self.assertEqual(tables, TABLE_T)
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (22, 166))     # 164 before G5.1.2.d (not_static twice)
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (22, 168))     # 166 before G8.2.2.c (load_history twice); 164 before G5.1.2.d (not_static twice)
 
     def assert_green(self, root=ROOT, document=None) -> None:
         """The 7 tables, the 37 pairs and no problem."""
@@ -535,9 +537,9 @@ class OnTheTree(_Rows):
         self.assertEqual([len(TABLE_T[key]) for key in (T_RUN, T_MESH, T_PICK, T_RESOLVE, T_PRESOLVE, T_STATUS,
                                                         T_MATERIALS)], [9, 9, 4, 6, 4, 4, 4])
         codes = [code for table in TABLE_T.values() for code in table.values()]
-        self.assertEqual(len(codes), 166)       # 164 before G5.1.2.d (not_static: 2 pairs); 153 before GM.20.2.c4 (start-check: 8 pairs; run-status: 3); 143 before GM.20.2.c1 (the picture table: 10 pairs); 131 before GM.3.2.b1 (mesh: target_undecided); 122 before GM.20.2.b (the study table: 9 pairs);       # 106 before GM.20.2.b1 (edit-run 8, untag 8); 89 before GM.20.2.a (copy-run 5, the two renames 6 each);       # 61 before GM.4.2.b (the three job tables: 28 pairs; study_child in round 2)
-        self.assertEqual([codes.count(code) for code in range(5)], [26, 100, 24, 7, 3])     # G5.1.2.d: 98 before (not_static: 1 twice); GM.20.2.c4; GM.20.2.c1: 153 pairs (the picture table: 1, 8, 1); [22, 84, 21, 7, 3] before. GM.20.2.b2: 143 pairs, 132 before (study: locked; run-status: size_failed, refused; start-study: 8 pairs)
-        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 52)     # 51 before G5.1.2.d (not_static); 48 before GM.20.2.c4; 46 before GM.20.2.c1 (unknown_field, no_picture_route)
+        self.assertEqual(len(codes), 168)       # 166 before G8.2.2.c (load_history: 2 pairs); 164 before G5.1.2.d (not_static: 2 pairs); 153 before GM.20.2.c4 (start-check: 8 pairs; run-status: 3); 143 before GM.20.2.c1 (the picture table: 10 pairs); 131 before GM.3.2.b1 (mesh: target_undecided); 122 before GM.20.2.b (the study table: 9 pairs);       # 106 before GM.20.2.b1 (edit-run 8, untag 8); 89 before GM.20.2.a (copy-run 5, the two renames 6 each);       # 61 before GM.4.2.b (the three job tables: 28 pairs; study_child in round 2)
+        self.assertEqual([codes.count(code) for code in range(5)], [26, 102, 24, 7, 3])     # G8.2.2.c: 100 before (load_history: 1 twice); G5.1.2.d: 98 before (not_static: 1 twice); GM.20.2.c4; GM.20.2.c1: 153 pairs (the picture table: 1, 8, 1); [22, 84, 21, 7, 3] before. GM.20.2.b2: 143 pairs, 132 before (study: locked; run-status: size_failed, refused; start-study: 8 pairs)
+        self.assertEqual(len({word for table in TABLE_T.values() for word in table}), 53)     # 52 before G8.2.2.c (load_history); 51 before G5.1.2.d (not_static); 48 before GM.20.2.c4; 46 before GM.20.2.c1 (unknown_field, no_picture_route)
         self.assertEqual(TABLE_T[T_STATUS], TABLE_T[T_PICK])
         self.assertEqual(set(TIES) | set(REASONED), set(TABLE_T))
         self.assertEqual(len(set(TIES.values())), 21)     # 20 before GM.20.2.c (start-check);19 before GM.20.2.c1 (view-picture); 18 before GM.20.2.b3 (start-study)
@@ -551,7 +553,7 @@ class OnTheTree(_Rows):
         self.assertEqual(sorted(set(TABLE_T) - set(tables)), [], "tables of Table T the reader does not give")
         for identifier in TABLE_T:
             self.assertEqual(tables[identifier], TABLE_T[identifier], identifier)
-        self.assertEqual(sum(len(table) for table in tables.values()), 166)     # 164 before G5.1.2.d; 153 before GM.20.2.c4; 143 before GM.20.2.c1; 122 before GM.20.2.b; 132 before GM.20.2.b2
+        self.assertEqual(sum(len(table) for table in tables.values()), 168)     # 166 before G8.2.2.c; 164 before G5.1.2.d; 153 before GM.20.2.c4; 143 before GM.20.2.c1; 122 before GM.20.2.b; 132 before GM.20.2.b2
         self.assertEqual(len({identifier.rsplit(":", 1)[0] for identifier in tables}), 10)     # 9 before GM.20.2.c1 (core/picture_json.py); 8 before GM.20.2.b (core/study_json.py)
 
     def test_e2(self):
@@ -589,7 +591,7 @@ class OnTheTree(_Rows):
             for code in held.values():
                 self.assertIs(type(code), int, name)
             pairs += len(held)
-        self.assertEqual(pairs, 156)        # 154 before G5.1.2.d (view, view-picture: not_static); 146 before GM.20.2.c (start-check: 8 pairs);143 before GM.20.2.c4; 133 before GM.20.2.c1 (view-picture: 10 pairs); 125 before GM.20.2.b3 (start-study: 8 pairs); 122 before GM.3.2.b1 (mesh: target_undecided); 123 before GM.20.2.b2 (run-status: size_failed, refused)
+        self.assertEqual(pairs, 158)        # 156 before G8.2.2.c (view, view-picture: load_history); 154 before G5.1.2.d (view, view-picture: not_static); 146 before GM.20.2.c (start-check: 8 pairs);143 before GM.20.2.c4; 133 before GM.20.2.c1 (view-picture: 10 pairs); 125 before GM.20.2.b3 (start-study: 8 pairs); 122 before GM.3.2.b1 (mesh: target_undecided); 123 before GM.20.2.b2 (run-status: size_failed, refused)
         self.assertEqual(sum(len(commands[name]["statuses"]) for name in NO_TABLE), 11)
         self.assertEqual(self.problems(ROOT, document), [])
 
@@ -1027,7 +1029,7 @@ class Green(_Rows):
         document[SECTION]["tables"][T_NEW] = {"reason": "x"}
         tables = self.tables(root)
         self.assertEqual(tables, {**TABLE_T, T_NEW: NEW_TABLE})
-        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (23, 168))     # (23, 166) before G5.1.2.d
+        self.assertEqual((len(tables), sum(len(table) for table in tables.values())), (23, 170))     # (23, 168) before G8.2.2.c; (23, 166) before G5.1.2.d
         self.assertEqual(self.problems(root, document), [])
 
     def test_g10(self):

@@ -23,6 +23,11 @@ REASON CODES of a refusal (the "reason" field):
                     Refused before any result file or the rest of run_config.py is read; the
                     message is the one line of solving.analysis_options.refuse_unless_static
                     (G5.1.2.d1). A type that cannot be read is no_config with the reader's text.
+  load_history      the run's run_config.py holds a load history (HISTORY or CURVES): the probe sums
+                    the reaction of one final state and does not read a load history in this version.
+                    Refused at the same place as not_static, before the marker, parsed_results.npz
+                    and the rest of run_config.py are read; the message is the one line of
+                    solving.analysis_options.history_line (G8.2.2.c)
   no_results        the run has no parsed results yet (solve it first)
   results_incomplete  the results file lacks node ids, coordinates or nodal forces
   no_config         run_config.py is missing or cannot be read
@@ -214,6 +219,8 @@ def probe(project_dir: Path, run: str, tag: str, about: list[float] | None = Non
         analysis_options.refuse_unless_static(run_dir, DOOR_REACTION, run_id)
     except analysis_options.NotStaticRun as refusal:
         return _refused("not_static", str(refusal), **base)
+    except analysis_options.HistoryRun as refusal:      # G8.2.2.c
+        return _refused("load_history", str(refusal), **base)
     except PipelineError as fault:
         return _refused("no_config", str(fault), **base)
 

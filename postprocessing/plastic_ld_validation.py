@@ -894,6 +894,12 @@ def _read_sibling(label, run_name, config, project_dir, element_size, preconditi
     if not run_name:
         precondition(f"C0.{label}_named", False, f"the VALIDATION block names no {label} run")
         return out
+    if isinstance(config, dict) and config.get("history"):
+        # G8.2.2.c: the sibling has a load history (the pre-solve check
+        # VALIDATION_CONTROL_RUN_HAS_HISTORY refuses it before the solve; this is the defence):
+        # the one line, nothing of that run read
+        precondition(f"C0.{label}_history", False, str(config["history"]))
+        return out
     if not isinstance(config, dict):
         precondition(f"C0.{label}_config", False,
                      f"the {label} run '{run_name}' has no readable run_config.py (missing file)")
@@ -1077,17 +1083,25 @@ def refuse_bad_configuration(spec: dict[str, Any], constraints: list[dict[str, A
             f"({spec.get('target')!r}).")
 
 
-def _sibling_config(project_dir: Path, run_name: Any, target: str) -> dict[str, Any] | None:
+def _sibling_config(project_dir: Path, run_name: Any, target: str,
+                    key: str = "control_run") -> dict[str, Any] | None:
     """The twin's or the control's own configuration facts, read from THAT run's run_config.py;
-    None when the file is missing or unreadable (the validator then answers INCONCLUSIVE)."""
+    None when the file is missing or unreadable (the validator then answers INCONCLUSIVE).
+    G8.2.2.c: {"history": <the one line>} when that run has a load history
+    (solving.analysis_options.sibling_history_line): the validator answers INCONCLUSIVE with that
+    line and reads nothing of the run. `key`: the VALIDATION key that names the run ("twin_run" or
+    "control_run"), named in that line."""
     from core.config_loader import load_config_module
-    from solving.analysis_options import parse_analysis
+    from solving.analysis_options import parse_analysis, sibling_history_line
 
     if not run_name:
         return None
     path = run_layout.config_file(run_layout.run_root(project_dir, str(run_name)))
     if not path.is_file():
         return None
+    history = sibling_history_line(project_dir, CASE, key, str(run_name))
+    if history is not None:
+        return {"history": history}
     try:
         module = load_config_module(path, "ld_sibling_run_config")
         options = parse_analysis(getattr(module, "ANALYSIS", None))
@@ -1113,6 +1127,6 @@ def complete_spec(spec: dict[str, Any], constraints: list[dict[str, Any]], loads
     out.update(nlgeom=bool(nlgeom), plasticity=bool(plasticity), force_n=_force_y(loads, target),
                clamp_dofs=sorted(dofs))
     if str(spec.get("role", "")).lower() == "plastic_nlgeom":
-        out["twin_config"] = _sibling_config(project_dir, spec.get("twin_run"), target)
-        out["control_config"] = _sibling_config(project_dir, spec.get("control_run"), target)
+        out["twin_config"] = _sibling_config(project_dir, spec.get("twin_run"), target, "twin_run")
+        out["control_config"] = _sibling_config(project_dir, spec.get("control_run"), target, "control_run")
     return out

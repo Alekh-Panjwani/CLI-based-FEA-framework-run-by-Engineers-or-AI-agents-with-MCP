@@ -719,6 +719,16 @@ def _history_tag_names(run_dir: Path, history_spec) -> list | None:
         return None
 
 
+def _validation_sibling_history(project_dir: Path, validation_spec) -> list:
+    """G8.2.2.c: one line for each run of the project that VALIDATION names for its validator to read
+    (control_run, twin_run) and that has a load history (solving.analysis_options
+    .validation_sibling_history, which reads that run's run_config.py as `fea run` reads CURVES and
+    HISTORY), handed to the pre-solve checks (VALIDATION_CONTROL_RUN_HAS_HISTORY); [] for every other
+    run, which reads nothing more than before. tools/presolve_check.py reads the same."""
+    from solving import analysis_options
+    return analysis_options.validation_sibling_history(project_dir, validation_spec)
+
+
 def is_rigid_body(eigenvalue: float, imaginary: float) -> bool:
     """The rigid-body rule of G5.1.2.f (RIGID_BODY_EIGENVALUE): eigenvalue < 1.0 (rad/s)^2 or an
     imaginary part that is not 0."""
@@ -1390,7 +1400,8 @@ def _run_core(
         tag_dims=_modal_case_tag_dims(run_dir, validation_spec),
         tag_geometry=_buckling_case_tags(run_dir, validation_spec),
         curves_spec=curves_spec, history_spec=history_spec,
-        tag_names=_history_tag_names(run_dir, history_spec))
+        tag_names=_history_tag_names(run_dir, history_spec),
+        sibling_history=_validation_sibling_history(project_dir, validation_spec))
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
     if analysis_options.type not in ("static", "modal", "buckling"):

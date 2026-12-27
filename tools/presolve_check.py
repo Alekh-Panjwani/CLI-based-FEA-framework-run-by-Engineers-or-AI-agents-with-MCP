@@ -19,6 +19,9 @@ check_presolve (the HISTORY_* ids); when HISTORY names a response place it reads
 tags from the manifest, as run.py does (a manifest that cannot be read hands none: the place is then
 refused as unchecked, HISTORY_RESPONSE_UNCHECKED). A passing run with a load history is still not
 solved by `fea run` in this version (solving.history_options.NOT_BUILT_TEXT).
+G8.2.2.c: when VALIDATION names a run for its validator to read (control_run, twin_run), it reads that
+run's CURVES and HISTORY as run.py does (solving.analysis_options.validation_sibling_history) and hands
+the lines to check_presolve (VALIDATION_CONTROL_RUN_HAS_HISTORY). Every other run reads nothing more.
 
 This is NOT `fea check` (that is the solver determinism check and is unchanged).
 
@@ -115,7 +118,8 @@ def check_run(project_dir: Path, run: str) -> dict[str, Any]:
             material_name=material_name, analysis_spec=analysis_spec,
             tag_geometry=_buckling_case_tags(run_dir, validation_spec),
             curves_spec=curves_spec, history_spec=history_spec,
-            tag_names=_history_tag_names(run_dir, history_spec))
+            tag_names=_history_tag_names(run_dir, history_spec),
+            sibling_history=_validation_sibling_history(project_dir, validation_spec))
     except Exception:  # noqa: BLE001  (never a failed check: stop loudly with the trace)
         return _result(project_dir, run, INTERNAL_ERROR, [], traceback.format_exc())
 
@@ -159,6 +163,13 @@ def _history_tag_names(run_dir: Path, history_spec: Any) -> list | None:
         return list(fingerprint.load_manifest(run_layout.manifest_file(run_dir))["tags"])
     except PipelineError:
         return None
+
+
+def _validation_sibling_history(project_dir: Path, validation_spec: Any) -> list:
+    """G8.2.2.c: the lines of solving.analysis_options.validation_sibling_history (a run VALIDATION
+    names for its validator that has a load history), as run.py reads them; [] for every other run."""
+    from solving import analysis_options
+    return analysis_options.validation_sibling_history(project_dir, validation_spec)
 
 
 def format_text(result: dict[str, Any]) -> str:

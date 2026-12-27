@@ -47,6 +47,15 @@ and the recheck of an edited buckling run (tagging.copy_run.buckling_edit_refusa
 refuses a validation block on a buckling run unless its case is that one. The rule reads the faces of
 the run's tags as DATA handed in by its caller (the entries of a tag manifest: centroid, normal, area
 of every member), never by importing the tagging package.
+
+G8.2.2.c: a run with a LOAD HISTORY (its run_config.py holds HISTORY or CURVES:
+solving.history_options.has_history, read as `fea run` reads it, run_has_history) is refused by
+every door that reads ONE final state of a run, with the one line history_line (HistoryRun; status
+word "load_history" at the JSON doors of view, view-picture and check). refuse_unless_static makes
+that test after its two result-file tests and before the type word; a door whose own "no results"
+or "no input" test stands before that guard asks run_has_history first (refuse_history_run). The
+cross-run readers of the validation cases ask validation_sibling_history (pre-solve check
+VALIDATION_CONTROL_RUN_HAS_HISTORY) and sibling_history_line.
 """
 
 from __future__ import annotations
@@ -503,7 +512,11 @@ def refuse_unless_static(run_dir, door: str, run_label: str | None = None) -> No
     of run_config.py: NotStaticRun (the line of not_static_line) for every word other than "static"
     (so a buckling run is never shown as static or as modal), and the PipelineError of
     run_analysis_type when the type cannot be read. `door` names the door in plain words;
-    `run_label` names the run (default: the run folder's path)."""
+    `run_label` names the run (default: the run folder's path).
+    G8.2.2.c: THIRD, after the two result-file tests and before the type word: a run with a load
+    history (history_refusal) is refused with HistoryRun and the line of history_line. A
+    run_config.py that cannot be read gives no history verdict there, so the type reader's error
+    stands as before."""
     modal_file = modal_result_file(run_dir)
     if modal_file is not None:
         raise NotStaticRun(modal_results_line(run_label or str(run_dir), modal_file, door),
@@ -512,6 +525,9 @@ def refuse_unless_static(run_dir, door: str, run_label: str | None = None) -> No
     if buckling_file is not None:
         raise NotStaticRun(buckling_results_line(run_label or str(run_dir), buckling_file, door),
                            type_word=BUCKLING, run_dir=run_dir)
+    history = history_refusal(run_dir, door, run_label)
+    if history is not None:
+        raise HistoryRun(history, run_dir=run_dir)
     word = run_analysis_type(run_dir)
     if word != STATIC:
         raise NotStaticRun(not_static_line(run_label or str(run_dir), word, door), type_word=word,
@@ -547,6 +563,113 @@ def is_buckling_run(run_dir) -> bool:
         return run_analysis_type(run_dir) == BUCKLING
     except PipelineError:
         return False
+
+
+# --------------------------------------------------------------------------- #
+# G8.2.2.c: a run with a load history at the doors that read ONE final state
+# --------------------------------------------------------------------------- #
+
+class HistoryRun(PipelineError):
+    """G8.2.2.c: a door that reads ONE final state of a run was asked for a run with a load history
+    (run_has_history). Its text is the one line of history_line. NOT a NotStaticRun: the run's type
+    is static, and a door that maps NotStaticRun to a word maps this class to its own (status word
+    "load_history" at the JSON doors of view, view-picture and check; reason "load_history" of the
+    reaction probe; "refused" of the convergence study). `run_dir`: the run folder refused."""
+
+    def __init__(self, line: str, *, run_dir=None):
+        super().__init__(line)
+        self.run_dir = run_dir
+
+
+def run_has_history(run_dir) -> bool:
+    """G8.2.2.c: True when the run's run_config.py holds HISTORY or CURVES, read as `fea run` reads
+    them (K-6 of G8.2.2.b): the file imported by core.config_loader.load_config_module (the one
+    importer), CURVES and HISTORY by getattr, solving.history_options.has_history (so an annotated
+    `CURVES: dict = {...}` counts). False when the run holds neither, and also when the file is
+    missing or cannot be imported or executed: no history verdict is given then, and the door goes
+    on as it is built (the type reader names the file's fault at its own place)."""
+    from core import run_layout
+    from core.config_loader import load_config_module
+    from solving import history_options
+
+    try:
+        module = load_config_module(run_layout.config_file(run_dir), "_run_config_load_history")
+    except Exception:  # noqa: BLE001 - no verdict on a file that cannot be read; never a guess
+        return False
+    return history_options.has_history(getattr(module, "CURVES", None), getattr(module, "HISTORY", None))
+
+
+def history_line(run_label: str, door: str) -> str:
+    """G8.2.2.c: the ONE line of a door that reads one final state, on a run with a load history.
+    It names the run and the door, says the door does not read a load history in this version and
+    that nothing was changed; it gives no advice to run or solve the run (`fea run` refuses a load
+    history in this version) and calls the run neither "not static" nor any other type."""
+    return (f"{run_label} has a load history: {door} reads one final state and does not read a "
+            f"load history in this version. Nothing was changed.")
+
+
+def history_refusal(run_dir, door: str, run_label: str | None = None) -> str | None:
+    """G8.2.2.c: THE check of the doors of one final state: the line of history_line when the run
+    has a load history (run_has_history), else None. `run_label` names the run (default: the run
+    folder's path)."""
+    if not run_has_history(run_dir):
+        return None
+    return history_line(run_label or str(run_dir), door)
+
+
+def refuse_history_run(run_dir, door: str, run_label: str | None = None) -> None:
+    """G8.2.2.c: for a door whose own "no results" / "no input" test stands BEFORE
+    refuse_unless_static: a run with a load history goes through refuse_unless_static there, so its
+    two result-file tests keep their place and the run is then refused with HistoryRun. Nothing for
+    a run without a load history (the door keeps its own order)."""
+    if run_has_history(run_dir):
+        refuse_unless_static(run_dir, door, run_label)
+
+
+VALIDATION_SIBLINGS = {"cantilever_plastic_increment": {"plastic": ("control_run",)},
+                       "cantilever_plastic_large_deflection": {"plastic_nlgeom": ("twin_run", "control_run")}}
+"""G8.2.2.c: the validation cases that read another run of the project (case -> role -> the VALIDATION
+keys that name it), as their validators read them: postprocessing.validation (control_run of the role
+plastic) and postprocessing.plastic_ld_validation (twin_run and control_run of the role plastic_nlgeom).
+Case and role compared in lower case."""
+
+_SIBLING_WORDS = {"control_run": "control run", "twin_run": "linear twin run"}
+
+
+def sibling_door(case: str, key: str) -> str:
+    """G8.2.2.c: the door words of a validation case that reads the run its VALIDATION `key` names."""
+    return (f"the validation case '{case}', which names it as its {_SIBLING_WORDS.get(key, key)} "
+            f"(VALIDATION \"{key}\"),")
+
+
+def sibling_history_line(project_dir, case: str, key: str, run_name: Any) -> str | None:
+    """G8.2.2.c: the line of history_line for the run `run_name` of the project that a validation
+    case reads (its VALIDATION `key`), when that run has a load history; else None (also with no
+    project folder or no run name: the validator then answers as it is built)."""
+    from pathlib import Path
+    from core import run_layout
+
+    if project_dir is None or not isinstance(run_name, str) or not run_name.strip():
+        return None
+    return history_refusal(run_layout.run_root(Path(project_dir), run_name), sibling_door(case, key),
+                           f"{Path(project_dir).name}/{run_name}")
+
+
+def validation_sibling_history(project_dir, validation_spec: Any) -> list[str]:
+    """G8.2.2.c: one line (sibling_history_line) for each run of the project that the run's
+    VALIDATION names for its validator to read (VALIDATION_SIBLINGS) and that has a load history, in
+    the order of VALIDATION_SIBLINGS; [] for every other VALIDATION. What run.py and `fea
+    presolve-check` hand the pre-solve checks (VALIDATION_CONTROL_RUN_HAS_HISTORY)."""
+    if not isinstance(validation_spec, dict):
+        return []
+    case = str(validation_spec.get("case", "")).lower()
+    role = str(validation_spec.get("role", "")).lower()
+    lines = []
+    for key in VALIDATION_SIBLINGS.get(case, {}).get(role, ()):
+        line = sibling_history_line(project_dir, case, key, validation_spec.get(key))
+        if line is not None:
+            lines.append(line)
+    return lines
 
 
 def _names(entries: Any, key: str = "target") -> str:

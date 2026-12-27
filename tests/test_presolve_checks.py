@@ -215,6 +215,8 @@ PROVOKE = {
                                  validation_spec=LD),
     "VALIDATION_CASE_NEEDS_ANALYSIS": dict(validation_spec={"case": "cantilever_large_deflection"}),
     "VALIDATION_BLOCK_INVALID": dict(validation_spec={"case": "nafems_le10", "point": [0, 0, 0], "reference": 0}),
+    # G8.2.2.c: a run the VALIDATION names for its validator has a load history (the line handed in)
+    "VALIDATION_CONTROL_RUN_HAS_HISTORY": dict(sibling_history=["p/c has a load history: x reads one final state."]),
     # G8.2.2.b: the load history (solving.history_options.history_problems, one id per branch)
     "HISTORY_CURVES_NOT_DICT": hist(curves_spec=[1]),
     "HISTORY_NOT_DICT": hist(history_spec=[1]),
@@ -283,6 +285,8 @@ PINNED_IDS = (
     "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD",
     "NLGEOM_UNSUPPORTED_FEATURES", "PLASTICITY_UNSUPPORTED_FEATURES", "LD_VALIDATION_CONFIG",
     "VALIDATION_CASE_NEEDS_ANALYSIS", "VALIDATION_BLOCK_INVALID",
+    # G8.2.2.c (a deliberate change of contract: a validation run whose control or twin has a load history)
+    "VALIDATION_CONTROL_RUN_HAS_HISTORY",
     # G8.2.2.b (a deliberate change of contract: the ids of the load history, last)
     "HISTORY_CURVES_NOT_DICT", "HISTORY_NOT_DICT", "HISTORY_UNKNOWN_KEY", "HISTORY_KEY_MISSING",
     "HISTORY_CURVE_NAME_INVALID", "HISTORY_CSV_NOT_STORED", "HISTORY_CURVE_REFUSED",

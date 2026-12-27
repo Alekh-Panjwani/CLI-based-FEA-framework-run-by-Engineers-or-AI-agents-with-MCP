@@ -218,10 +218,12 @@ class PresolveCheckTests(unittest.TestCase):
 
     def test_it_is_the_last_id(self):
         # CHANGED ON PURPOSE (G8.2.2.b): the last id before the load-history ids (owner G822B), which
-        # stand after it, last.
+        # stand after it, last. CHANGED ON PURPOSE (G8.2.2.c, PLAN A7): VALIDATION_CONTROL_RUN_HAS_HISTORY
+        # stands between it and the load-history ids.
         ids = [i for i, owner in pc.CHECKS if owner != pc.G822B]
-        self.assertEqual(ids[-1], NEW_ID)
-        self.assertEqual(ids[-2], "VALIDATION_CASE_NEEDS_ANALYSIS")
+        self.assertEqual(ids[-1], "VALIDATION_CONTROL_RUN_HAS_HISTORY")
+        self.assertEqual(ids[-2], NEW_ID)
+        self.assertEqual(ids[-3], "VALIDATION_CASE_NEEDS_ANALYSIS")
         self.assertEqual(ids, list(pc.ALL_CHECK_IDS[:len(ids)]))
 
     def test_other_cases_are_not_checked(self):

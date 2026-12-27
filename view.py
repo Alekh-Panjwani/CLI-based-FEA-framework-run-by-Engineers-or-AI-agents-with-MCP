@@ -95,6 +95,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from core import json_stdout, picture_json, run_layout, run_lock, view_json  # noqa: E402
 from core.logging_setup import PipelineError, setup_logging  # noqa: E402
 from solving.analysis_options import NotStaticRun  # noqa: E402  (G5.1.2.d: status not_static)
+from solving.analysis_options import HistoryRun  # noqa: E402  (G8.2.2.c: status load_history)
 
 
 # The faults whose PLACE in the code decides the status word of the --json body (json_body). Each is
@@ -398,6 +399,11 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
     if run_dir is not None and analysis_options.is_buckling_run(run_dir):
         analysis_options.refuse_unless_static(run_dir, _results_door(args, picture_door),
                                               f"{project_dir.name}/{args.run_name}")
+    # G8.2.2.c: a run with a load history likewise (unsolved, or after a refused `fea run`): the
+    # guard's line BEFORE the results folder is looked for, never "Run the analysis first".
+    if run_dir is not None:
+        analysis_options.refuse_history_run(run_dir, _results_door(args, picture_door),
+                                            f"{project_dir.name}/{args.run_name}")
 
     if not results_dir.is_dir():
         raise NoResults(f"No results directory at {results_dir}. Run the analysis first.")
@@ -842,6 +848,8 @@ def json_body(argv: list[str]) -> dict:
     except NotStaticRun as fault:
         status, message = view_json.NOT_STATIC, str(fault)
         static_or_modal = _static_or_modal(fault)
+    except HistoryRun as fault:      # G8.2.2.c: every key stands, increment null
+        status, message = view_json.LOAD_HISTORY, str(fault)
     except PipelineError as fault:
         status, message = view_json.ERROR, str(fault)
     names = {"project": outcome.get("project"), "run": outcome.get("run")}
@@ -897,6 +905,8 @@ def json_picture_body(argv: list[str]) -> dict:
     except NotStaticRun as fault:
         status, message = picture_json.NOT_STATIC, str(fault)
         static_or_modal = _static_or_modal(fault)
+    except HistoryRun as fault:      # G8.2.2.c: every key stands, peak and increment null
+        status, message = picture_json.LOAD_HISTORY, str(fault)
     except PipelineError as fault:
         status, message = picture_json.ERROR, str(fault)
     except Exception as fault:  # noqa: BLE001 - one body on every ending, with also_written

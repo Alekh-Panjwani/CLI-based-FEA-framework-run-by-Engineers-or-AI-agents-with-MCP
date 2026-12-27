@@ -1349,11 +1349,17 @@ def _load_control_run_results(
         is not given or the file does not exist or fails to load, or the marker of a
         run not completed stands in the control run (run_layout.solve_failed_file: no
         solve of it has completed since its last start, so a file left there is not
-        its result).
+        its result), or (G8.2.2.c) the control run has a load history
+        (solving.analysis_options.run_has_history: its saved file holds one final state
+        with no time, so it is never read as the control).
     """
     if project_dir is None or not control_run_name:
         return None
-    control_results = run_layout.results_dir(run_layout.run_root(project_dir, control_run_name))
+    from solving import analysis_options
+    control_dir = run_layout.run_root(project_dir, control_run_name)
+    if analysis_options.run_has_history(control_dir):
+        return None
+    control_results = run_layout.results_dir(control_dir)
     if run_layout.solve_failed_file(control_results).is_file():
         return None
     npz_path = run_layout.parsed_results_file(control_results)
@@ -1783,6 +1789,20 @@ def validate_cantilever_plastic_increment(
         raise PipelineError(
             "Validation case 'cantilever_plastic_increment' with role='plastic' "
             "needs analytical_spec['control_run'] naming the control run folder."
+        )
+    # G8.2.2.c: a control run with a load history (the pre-solve check
+    # VALIDATION_CONTROL_RUN_HAS_HISTORY refuses it before the solve; this is the
+    # defence): INCONCLUSIVE with the same one line, nothing of the control read.
+    from solving import analysis_options
+    history = analysis_options.sibling_history_line(
+        project_dir, "cantilever_plastic_increment", "control_run", control_run_name)
+    if history is not None:
+        return CantileverPlasticIncrementResult(
+            case="cantilever_plastic_increment", role=role,
+            state="inconclusive", passed=False, tolerance=float("nan"),
+            reason=history,
+            station=x1, slab_half_width=slab_half_width,
+            mesh_element_size=this_element_size, slab_width_matches_mesh=slab_matches_mesh,
         )
     control_parsed = _load_control_run_results(project_dir, control_run_name)
     if control_parsed is None:

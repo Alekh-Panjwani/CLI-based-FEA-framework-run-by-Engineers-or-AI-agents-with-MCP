@@ -669,6 +669,14 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
                 run_words += ["--accept-resource-risk", reason]
             body = run_job.start(project_dir, run, [*run_words, "--json"])
         elif door == "start-study":
+            # G8.2.2.c: a run with a load history is refused AT ONCE (status error, exit 1, the one
+            # line of the study's guard), before any job record exists: a study meshes and solves
+            # one final state per size and does not read a load history in this version.
+            from solving import analysis_options
+            if analysis_options.run_has_history(run_layout.run_root(project_dir, run)):
+                from tools.convergence import DOOR_CONVERGE
+                analysis_options.refuse_unless_static(run_layout.run_root(project_dir, run),
+                                                      DOOR_CONVERGE, f"{project}/{run}")
             # The job is `fea converge <project> <run> --sizes=<text> [--force] --json`: the sizes
             # text as typed, joined to its option in ONE word (a text that begins with "-" would
             # be read as an option in the two-word form); every check of it is the study's own.
@@ -686,8 +694,11 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
             # error, exit 1) BEFORE run_job.start looks for the solver input, whose refusal would
             # say "solve it first (`fea run ...`)", advice that never leads to a check of a buckling
             # run (the check refuses every run that is not static).
+            # G8.2.2.c: a run with a load history likewise (the line of history_line), before the
+            # marker and solver-input refusals of run_job.start ("solve it first").
             from solving import analysis_options
-            if analysis_options.is_buckling_run(run_layout.run_root(project_dir, run)):
+            if (analysis_options.is_buckling_run(run_layout.run_root(project_dir, run))
+                    or analysis_options.run_has_history(run_layout.run_root(project_dir, run))):
                 from tools.check_solver_determinism import DOOR_CHECK
                 analysis_options.refuse_unless_static(run_layout.run_root(project_dir, run), DOOR_CHECK,
                                                       f"{project}/{run}")
@@ -846,15 +857,40 @@ def run_marks(project: str, run: str) -> list[str]:
 
 def show_run_summary(project: str, run: str) -> bool:
     """Print the run's run_summary.txt. False (with a message) when there is none.
-    Non-interactive: the menu entry "Run Summary" calls exactly this."""
+    Non-interactive: the menu entry "Run Summary" calls exactly this.
+    G8.2.2.c: on a run with a load history, a run_summary.txt with no marker of a run not completed
+    beside it is refused with the one line (history_summary_refusal); False."""
     path = run_layout.summary_file(run_dir_of(project, run))
     if not path.is_file():
         print(f"\n  {project}/{run} {NO_SUMMARY_TEXT}\n")
+        return False
+    refusal = history_summary_refusal(project, run)
+    if refusal is not None:
+        print(f"\n  {refusal}\n")
         return False
     print()
     print(path.read_text(encoding="utf-8").rstrip())
     print(f"\n  File: {path}\n")
     return True
+
+
+DOOR_SUMMARY = "the run summary (Run Summary, fea summary)"
+"""G8.2.2.c: the door's words in the one line of a run with a load history (history_summary_refusal)."""
+
+
+def history_summary_refusal(project: str, run: str) -> str | None:
+    """G8.2.2.c: the one line of solving.analysis_options.history_line when the run has a load
+    history and its run_summary.txt stands WITHOUT the marker of a run not completed
+    (run_layout.solve_failed_file) beside it: such a file would be the summary of one final state.
+    None otherwise: with the marker the file is the record of a start that was refused or stopped
+    (the start of a load history ends at its refusal, G8.2.2.b K-6) and is shown as it is; a run
+    without a load history is shown as before. Called only when run_summary.txt stands, so a run
+    with no file keeps its no_summary answer."""
+    from solving import analysis_options
+    run_dir = run_dir_of(project, run)
+    if run_layout.solve_failed_file(run_layout.results_dir(run_dir)).exists():
+        return None
+    return analysis_options.history_refusal(run_dir, DOOR_SUMMARY, f"{project}/{run}")
 
 
 def _emit_json(body: dict) -> None:
@@ -1291,7 +1327,9 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
         status  "ok" (0, summary shown) | "no_summary" (1) | "unknown_run" (1) | "ambiguous_run" (1:
                 run not named and the project has 0 or several runs; "runs" lists them) |
                 "usage_error" (2: extra arguments) | "unknown_project" (1; given by the caller
-                of this function, see main) | "error" (1: file not readable as UTF-8)
+                of this function, see main) | "error" (1: file not readable as UTF-8; or, G8.2.2.c,
+                a run with a load history whose run_summary.txt stands with no marker of a run
+                not completed beside it: message = the one line of history_summary_refusal)
         summary_path   the run_summary.txt path (null when the run is not known)
         summary_text   the file's content, VERBATIM (exact bytes decoded as UTF-8, nothing stripped);
                        null unless status is ok
@@ -1332,6 +1370,11 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
     if not path.is_file():
         return _json_refusal("summary", "no_summary", 1,
                              f"{project}/{run} {NO_SUMMARY_TEXT}", **fields)
+    # G8.2.2.c: a run with a load history whose run_summary.txt is not the record of a refused or
+    # stopped start: status error (exit 1) with the one line; the file is not read
+    refusal = history_summary_refusal(project, run)
+    if refusal is not None:
+        return _json_refusal("summary", "error", 1, refusal, **fields)
     try:
         text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
@@ -1396,7 +1439,9 @@ def refused_not_static(project: str, run: str, door: str) -> bool:
     static result: its run_config.py asks for another analysis type (the line of
     solving.analysis_options.refuse_unless_static), or the type cannot be read (the error naming
     the file). False for a static run; nothing is read but run_config.py and nothing is written.
-    False also when the run has no run_config.py at all (no run): the door then says that itself."""
+    False also when the run has no run_config.py at all (no run): the door then says that itself.
+    G8.2.2.c: True also for a run with a load history (the guard's HistoryRun: the one line of
+    solving.analysis_options.history_line), so every menu and terminal door that asks this says it."""
     from solving import analysis_options
     if not run_layout.config_file(run_dir_of(project, run)).is_file():
         return False
@@ -4442,8 +4487,13 @@ def _copy_run_menu(project: str) -> None:
     the stray-file problem viewing/vtu_export.py's jobname-aware find_vtu()
     already has to work around) or re-answering the whole guided setup
     just to change one number.
+
+    G8.2.2.c: on a source run with a load history the source, name and mesh questions are asked as
+    always; at "What would you like to change?" picking force, axis, material or large deflection
+    prints history_options.EDIT_REFUSAL before that edit's own question and offers the same list
+    again (nothing written); "Done" copies the run byte for byte.
     """
-    from solving import analysis_options
+    from solving import analysis_options, history_options
     from tagging import config_patch, copy_run
     from tagging.setup_run import ask_text
 
@@ -4478,6 +4528,15 @@ def _copy_run_menu(project: str) -> None:
             type_word.append(analysis_options.run_analysis_type(
                 run_layout.run_root(project_dir, source)))
         return type_word[0]
+
+    history_read: list[bool] = []
+
+    def has_load_history() -> bool:
+        # G8.2.2.c (PLAN A3): the source run's load history, read once when an edit entry first
+        # needs it, as `fea run` reads it (solving.analysis_options.run_has_history)
+        if not history_read:
+            history_read.append(analysis_options.run_has_history(run_layout.run_root(project_dir, source)))
+        return history_read[0]
 
     changes: list[str] = []  # plain "old -> new" lines, in order, for the final summary
 
@@ -4528,6 +4587,13 @@ def _copy_run_menu(project: str) -> None:
                                          default_index=len(actions))
             if action == "done":
                 break
+            if action in ("force", "axis", "material", "nlgeom") and has_load_history():
+                # G8.2.2.c (PLAN A3): the source run has a load history; these questions would
+                # rewrite entries whose curves they cannot show. Refused before the edit's own
+                # question; the same list is offered again and nothing is written ("Done" copies the
+                # run byte for byte).
+                print(f"\n  {history_options.EDIT_REFUSAL}\n")
+                continue
             saved_text, saved_changes = current_text, list(changes)
             try:
                 if action in ("force", "axis", "validation_force"):
@@ -6049,8 +6115,8 @@ fea - FEA pipeline
   fea view <project> <run> --report --json [--fields F] [--increment N] [--scale S] [--no-undeformed]
                                write the HTML report of a solved run and print ONE JSON
                                object on stdout (status ok 0; no_results, solve_failed,
-                               unknown_project, unknown_run, not_static, error 1;
-                               usage_error 2);
+                               unknown_project, unknown_run, not_static, load_history,
+                               error 1; usage_error 2);
                                no web browser is opened; --json stands only with --report
   fea view-picture <project> <run> --field F --json [--increment N] [--scale S] [--no-undeformed]
                                write ONE picture of ONE result field of a solved run
@@ -6058,8 +6124,9 @@ fea - FEA pipeline
                                results/pictures/F.png (F_incN.png with --increment N),
                                and print ONE JSON object on stdout (status ok 0;
                                no_results, solve_failed, unknown_field, no_picture_route,
-                               locked, unknown_project, unknown_run, not_static, error 1;
-                               usage_error 2). It takes no file word; for a person:
+                               locked, unknown_project, unknown_run, not_static,
+                               load_history, error 1; usage_error 2). It takes no file
+                               word; for a person:
                                fea view <project> <run> --results --field F --screenshot FILE
   fea tag <project> --run R    click faces and edges in Gmsh to tag run R (a terminal)
   fea tag <project> --list     list the faces and edges (the coordinate table route);

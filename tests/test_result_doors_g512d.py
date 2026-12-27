@@ -281,7 +281,7 @@ class StatusWordTests(unittest.TestCase):
         its fixture and is OWED while the machine bars it)."""
         status_codes = {"ok": 0, "no_results": 1, "solve_failed": 1, "unknown_field": 1, "no_picture_route": 1,
                         "locked": 1, "unknown_project": 1, "unknown_run": 1, "usage_error": 2, "error": 1,
-                        "not_static": 1}
+                        "not_static": 1, "load_history": 1}      # G8.2.2.c: load_history (PLAN A1)
         self.assertEqual(picture_json.EXIT_CODES, status_codes)
         for word, code in view_json.EXIT_CODES.items():
             self.assertEqual(picture_json.EXIT_CODES[word], code, word)

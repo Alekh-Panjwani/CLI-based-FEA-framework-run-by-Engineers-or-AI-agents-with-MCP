@@ -63,6 +63,13 @@ held against tag_names, the names of the run's tags (run.py and `fea presolve-ch
 when HISTORY names a response); with none it is refused as unchecked (HISTORY_RESPONSE_UNCHECKED). A
 run that passes is still not solved: run.py ends it with history_options.NOT_BUILT_TEXT (not a check).
 
+G8.2.2.c (a validation case that reads a run with a load history): check 14b, right after
+VALIDATION_BLOCK_INVALID and before the load-history ids, VALIDATION_CONTROL_RUN_HAS_HISTORY (owner as
+the other VALIDATION_* ids), one entry per line of sibling_history: the lines of
+analysis_options.validation_sibling_history, which run.py and `fea presolve-check` read from the
+run_config.py of each run the VALIDATION names for its validator (control_run, twin_run) and hand in.
+No file is read here; None or [] gives nothing.
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
@@ -312,6 +319,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("LD_VALIDATION_CONFIG", EARLIER),
     ("VALIDATION_CASE_NEEDS_ANALYSIS", EARLIER),
     ("VALIDATION_BLOCK_INVALID", EARLIER),
+    ("VALIDATION_CONTROL_RUN_HAS_HISTORY", EARLIER),
     *((i, G822B) for i in _HISTORY_IDS.values()),
 )
 """Every check id the list can return, with its owner feature, in run order. PRESOLVE_INTERNAL_ERROR
@@ -392,7 +400,8 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
               validation_spec: Any, material_name: Any, analysis_spec: Any, on_gravity=None,
               tag_dims: dict[str, int] | None = None,
               tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
-              history_spec: Any = None, tag_names: Any = None) -> tuple[list[FailedCheck], PresolveParsed]:
+              history_spec: Any = None, tag_names: Any = None,
+              sibling_history: Any = None) -> tuple[list[FailedCheck], PresolveParsed]:
     c = _Collector()
     parsed = PresolveParsed()
     # G5.1.2.a: read from the RAW value, so the modal rules hold also when the block fails to parse
@@ -602,6 +611,13 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
             c.add("VALIDATION_BLOCK_INVALID", message)
     c.guard(_block)
 
+    # 14b. G8.2.2.c: a run the VALIDATION names for its validator to read (control_run, twin_run) has a
+    # load history: its one final state is never read as the control. One entry per line handed in.
+    def _sibling_history():
+        for line in sibling_history or ():
+            c.add("VALIDATION_CONTROL_RUN_HAS_HISTORY", line)
+    c.guard(_sibling_history)
+
     # 15. G8.2.2.b: the load history (CURVES, HISTORY and the "curve" of every entry and of GRAVITY),
     # every problem of history_options.history_problems, each under its own id. It gives nothing for a
     # run without these names. Inside the guard, so a value it cannot read can never replace a first
@@ -622,7 +638,8 @@ def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                    material_name: Any = None, analysis_spec: Any = None,
                    tag_dims: dict[str, int] | None = None,
                    tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
-                   history_spec: Any = None, tag_names: Any = None) -> list[FailedCheck]:
+                   history_spec: Any = None, tag_names: Any = None,
+                   sibling_history: Any = None) -> list[FailedCheck]:
     """Every failed pre-solve check, as FailedCheck(id, message, owner_feature), in run order.
     Empty list = all pass. The arguments are the raw values of run_config.py (CONSTRAINTS, LOADS,
     SYMMETRY_PLANE, GRAVITY, VALIDATION, MATERIAL, ANALYSIS); nothing is meshed or solved. tag_dims
@@ -631,12 +648,13 @@ def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
     BUCKLING_CASE_* face tests read; None: a run naming the buckling case is refused
     (BUCKLING_CASE_GEOMETRY). curves_spec, history_spec (G8.2.2.b): the raw CURVES and HISTORY;
     tag_names: the names of the run's tags, read for a HISTORY response place only (None: such a
-    place is refused as unchecked)."""
+    place is refused as unchecked). sibling_history (G8.2.2.c): the lines of
+    analysis_options.validation_sibling_history (None or []: nothing to refuse)."""
     return _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                      gravity_spec=gravity_spec, validation_spec=validation_spec,
                      material_name=material_name, analysis_spec=analysis_spec, tag_dims=tag_dims,
                      tag_geometry=tag_geometry, curves_spec=curves_spec, history_spec=history_spec,
-                     tag_names=tag_names)[0]
+                     tag_names=tag_names, sibling_history=sibling_history)[0]
 
 
 def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
@@ -644,17 +662,19 @@ def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None
                      material_name: Any = None, analysis_spec: Any = None,
                      on_gravity=None, tag_dims: dict[str, int] | None = None,
                      tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
-                     history_spec: Any = None, tag_names: Any = None) -> PresolveParsed:
+                     history_spec: Any = None, tag_names: Any = None,
+                     sibling_history: Any = None) -> PresolveParsed:
     """check_presolve, then raise PresolveRefusal for the first failed check; else return the parsed
     gravity, material and ANALYSIS options. on_gravity(gravity) is called with the parsed GRAVITY (when
     one parsed) BEFORE any raise (it is called inside _evaluate right after the parse), because the
     legacy code recorded it in the run summary before its later refusals and before any later crash.
-    tag_dims, tag_geometry, curves_spec, history_spec, tag_names: as check_presolve."""
+    tag_dims, tag_geometry, curves_spec, history_spec, tag_names, sibling_history: as check_presolve."""
     failed, parsed = _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                                gravity_spec=gravity_spec, validation_spec=validation_spec,
                                material_name=material_name, analysis_spec=analysis_spec,
                                on_gravity=on_gravity, tag_dims=tag_dims, tag_geometry=tag_geometry,
-                               curves_spec=curves_spec, history_spec=history_spec, tag_names=tag_names)
+                               curves_spec=curves_spec, history_spec=history_spec, tag_names=tag_names,
+                               sibling_history=sibling_history)
     if failed:
         raise PresolveRefusal(failed)
     return parsed
