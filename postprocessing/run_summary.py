@@ -12,6 +12,7 @@ written. Nothing here computes a result; it only restates what the run produced.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +45,76 @@ here, so the word of a run is never worked out from an exit number (exit 2 is al
 
 NO_SOLVE_SENTENCE = "No solve ran to its end in this run."
 """The whole SOLVER block of a summary when the run holds no solver log (G-H.14.2.b2)."""
+
+# --------------------------------------------------------------------------- the modal table (G5.1.2.f)
+MODAL_SHARE_LINES = (
+    "Share = effective mass of the mode / total effective mass of the direction (the .dat's TOTAL",
+    "EFFECTIVE MASS); Total = the running total of the shares, in the order of the table. The total",
+    "effective mass leaves out the mass on held degrees of freedom, so a running total does not reach 1.",
+    "No pass or fail is given on the running total.")
+"""The lines under the mode table of a modal run (SCOUT G5.1.1.a:27, :31): what a share is divided by."""
+
+RIGID_ROW_MARK = "rigid-body mode"
+"""The mark at the end of a row of a rigid-body mode (run.is_rigid_body): never shown as an elastic mode."""
+
+
+def _number_or_null(value) -> float | None:
+    """A share or running total as stored: a number, or null. Anything else is refused (TypeError)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"a share or running total must be a number or null, not {value!r}")
+    return float(value)
+
+
+def modes_of_table(table_path) -> dict:
+    """The ONE reader of a stored results/mode_table.json (G5.1.2.f, CRITIC_PLAN C-5): the object
+    `modes` of `fea run --json` and of `fea summary --json`, and what the summary's mode table shows.
+    Nothing is computed here: the shares, running totals, rigid-body marks and notes are the run's
+    (run.mode_table); X, Y and Z are the first three of its six columns.
+        {mode_table_path, asked, range_hz (null or [low, high]), found, notes [{id, text}],
+         rows [{mode, frequency_hz, share [X, Y, Z], running_total [X, Y, Z], rigid_body}]}
+    A file that cannot be read or lacks a key raises (OSError, ValueError, KeyError, TypeError,
+    IndexError); the callers say so, never a guess."""
+    path = Path(table_path)
+    table = json.loads(path.read_text(encoding="utf-8"))
+    rows = []
+    for entry in table["modes"]:
+        if type(entry["rigid_body"]) is not bool:
+            raise TypeError(f"rigid_body of mode {entry['mode']!r} is not true or false")
+        rows.append({"mode": int(entry["mode"]), "frequency_hz": float(entry["frequency_hz"]),
+                     "share": [_number_or_null(entry["share_of_total"][d]) for d in range(3)],
+                     "running_total": [_number_or_null(entry["running_total"][d]) for d in range(3)],
+                     "rigid_body": entry["rigid_body"]})
+    span = table["range_hz"]
+    return {"mode_table_path": str(path),
+            "asked": int(table["asked"]),
+            "range_hz": None if span is None else [float(span[0]), float(span[1])],
+            "found": len(rows),
+            "notes": [{"id": str(note["id"]), "text": str(note["text"])} for note in table["notes"]],
+            "rows": rows}
+
+
+def modal_table_lines(modes: dict) -> list[str]:
+    """The mode table of a modal run as text (run_summary.txt and the screen of `fea run`): one row per
+    mode (number, frequency in Hz, share and running total in X, Y and Z, rounded for display only;
+    `-` where the total is 0; a rigid-body mode marked RIGID_ROW_MARK), MODAL_SHARE_LINES, then one
+    `Note        :` line per note of the run."""
+    def cell(value) -> str:
+        return f"{'-':>8}" if value is None else f"{value:8.3f}"
+
+    lines = [f"{'Mode':>4}  {'Frequency (Hz)':>14}  {'Share X':>8}{'Share Y':>9}{'Share Z':>9}  "
+             f"{'Total X':>8}{'Total Y':>9}{'Total Z':>9}"]
+    for row in modes["rows"]:
+        text = (f"{row['mode']:>4}  {row['frequency_hz']:>14.6g}  "
+                f"{cell(row['share'][0])} {cell(row['share'][1])} {cell(row['share'][2])}  "
+                f"{cell(row['running_total'][0])} {cell(row['running_total'][1])} {cell(row['running_total'][2])}")
+        if row["rigid_body"]:
+            text += f"  {RIGID_ROW_MARK}"
+        lines.append(text)
+    lines += list(MODAL_SHARE_LINES)
+    lines += [f"Note        : {note['text']}" for note in modes["notes"]]
+    return lines
 
 
 def _solver_facts(results_dir: Path) -> dict[str, str]:
@@ -182,11 +253,14 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     res = rec.get("results")
     modal = rec.get("modal_result")
     if modal:
-        # G5.1.2.e: a modal run names how many modes were found and where the mode table is; the
-        # frequency table itself is leaf G5.1.2.f's.
-        out += _lines_for("RESULT", [
+        # G5.1.2.e: a modal run names how many modes were found and where the mode table is;
+        # G5.1.2.f: then the table itself (modal_table_lines) with the notes of the run.
+        rows = [
             f"Modes found : {modal['modes']} ({modal['first_hz']:.6g} to {modal['last_hz']:.6g} Hz)",
-            f"Mode table  : {modal['mode_table']}"])
+            f"Mode table  : {modal['mode_table']}"]
+        if modal.get("table") is not None:
+            rows += ["", *modal_table_lines(modal["table"])]
+        out += _lines_for("RESULT", rows)
     elif res:
         rows = [f"Peak displacement          : {res['peak_displacement']:.6g} mm at node {res['peak_displacement_node']}",
                 f"Peak von Mises (whole model): {res['peak_mises']:.6g} MPa at node {res['peak_mises_node']}"]

@@ -64,6 +64,7 @@ BASE_KEYS = {"command", "status", "exit_code", "read_only", "project", "run", "r
 EXIT_OF = {"ok": 0, "untrusted": 2, "resource_stop": 3, "error": 1, "unknown_run": 1,
            "usage_error": 2, "unknown_project": 1, "ambiguous_run": 1, "locked": 1}
 EXTRA_KEYS = {"untrusted": {"untrusted_reasons"}, "resource_stop": {"stop_reason"}}
+MODAL_KEYS = {"modes"}      # G5.1.2.f: only on an ok or untrusted body of a modal run whose mode table was saved
 PHRASE_WORD = {"COMPLETED - result trusted": "ok", "COMPLETED - RESULT NOT TRUSTED": "untrusted",
                "RESOURCE STOP - run NOT completed": "resource_stop", "ERROR - run NOT completed": "error",
                # G5.1.2.e: a completed modal run; no new status word
@@ -186,7 +187,8 @@ class BodyFunctionTests(unittest.TestCase):
 
     def test_the_docstring_of_the_body_function_is_the_schema(self):
         """The schema stands in the docstring of the FUNCTION that builds the body: the flag, the 9
-        status words (each with its exit code) and the 14 key names, each as an entry of its table."""
+        status words (each with its exit code) and the 15 key names (14 before G5.1.2.f: modes), each
+        as an entry of its table."""
         doc = run_json.build_body.__doc__
         self.assertIn("--json", doc)
         self.assertIn("NOT read-only", doc)
@@ -194,8 +196,8 @@ class BodyFunctionTests(unittest.TestCase):
         for word, code in EXIT_OF.items():
             with self.subTest(word):
                 self.assertEqual(len(re.findall(rf"^ +{word} +\({code}\) ", doc, re.MULTILINE)), 1)
-        keys = [*sorted(BASE_KEYS), "untrusted_reasons", "stop_reason", "check_id", "child_exit_code"]
-        self.assertEqual(len(keys), 14)
+        keys = [*sorted(BASE_KEYS), "untrusted_reasons", "stop_reason", "check_id", "child_exit_code", "modes"]
+        self.assertEqual(len(keys), 15)
         for key in keys:
             with self.subTest(key):
                 self.assertEqual(len(re.findall(rf"^ +{key}  +[^\s(]", doc, re.MULTILINE)), 1)
@@ -217,6 +219,9 @@ class BodyFunctionTests(unittest.TestCase):
                 check_schema(self, body, code)
         check_schema(self, run_json.build_body("error", 1, "why", check_id="X"), 1, extra={"check_id"})
         check_schema(self, run_json.build_body("error", 1, "why", child_exit_code=-9), 1, extra={"child_exit_code"})
+        check_schema(self, run_json.build_body("ok", 0, "", modes={"rows": []}), 0, extra=MODAL_KEYS)
+        check_schema(self, run_json.build_body("untrusted", 2, "why", untrusted_reasons=["r"], modes={"rows": []}),
+                     2, extra=MODAL_KEYS)
 
     def test_a_body_that_contradicts_itself_is_refused(self):
         refused = [
@@ -235,6 +240,9 @@ class BodyFunctionTests(unittest.TestCase):
             dict(status="unknown_run", exit_code=1, message="m", check_id="X"),
             dict(status="ok", exit_code=0, message="", child_exit_code=0),
             dict(status="error", exit_code=1, message="m", child_exit_code="9"),
+            dict(status="error", exit_code=1, message="m", modes={"rows": []}),       # G5.1.2.f: ok/untrusted only
+            dict(status="resource_stop", exit_code=3, message="m", stop_reason="x", modes={"rows": []}),
+            dict(status="ok", exit_code=0, message="", modes=[]),                     # an object, not a list
         ]
         for kwargs in refused:
             with self.subTest(kwargs):

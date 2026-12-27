@@ -32,7 +32,8 @@ STATUS_WORDS = tuple(EXIT_CODES)
 def build_body(status: str, exit_code: int, message: str, *, project: str | None = None,
                run: str | None = None, run_folder: str | None = None, summary_path: str | None = None,
                untrusted_reasons: list | None = None, stop_reason: str | None = None,
-               check_id: str | None = None, child_exit_code: int | None = None) -> dict:
+               check_id: str | None = None, child_exit_code: int | None = None,
+               modes: dict | None = None) -> dict:
     """The body of `fea run <project> [run] --json` for one outcome. This docstring is the schema.
 
     `fea run <project> [run] --json` (also `python run.py <project_dir> <run> --json`) writes ONE
@@ -90,9 +91,20 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                             return code (negative = ended by that signal, on POSIX only; Windows
                             reports a killed process with a positive code). Such a body says nothing
                             about the run.
+        modes               with ok or untrusted, only from a modal run whose mode table was saved
+                            (G5.1.2.f): the analyst's table of results/mode_table.json, as numbers, the
+                            same object `fea summary <project> <run> --json` gives (one reader,
+                            postprocessing.run_summary.modes_of_table): {mode_table_path, asked,
+                            range_hz (null or [low, high] in Hz), found, notes ([{id, text}]; ids
+                            fewer_modes_than_asked, range_may_hold_more, rigid_body_modes), rows ([{mode,
+                            frequency_hz, share [X, Y, Z], running_total [X, Y, Z], rigid_body}])}. share =
+                            effective mass / total effective mass of the direction (that total leaves
+                            out the mass on held degrees of freedom, so a running total need not reach
+                            1); null where that total is 0. A run with a rigid-body mode is untrusted
+                            (exit 2) with that one reason. Absent from every other body.
 
-    No result numbers are in the body (they stay in the run folder). The text form (dumps) is strict
-    JSON, ASCII only.
+    No result numbers are in the body except `modes` of a modal run (they stay in the run folder).
+    The text form (dumps) is strict JSON, ASCII only.
 
     No body is written (stdout is then NOT one JSON object) when
         - the command is interrupted (Ctrl-C): cli.py prints an empty line on stdout, exit code 130;
@@ -139,6 +151,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         raise ValueError(f"check_id and child_exit_code belong to status error only (status {status!r})")
     if child_exit_code is not None and type(child_exit_code) is not int:
         raise ValueError(f"child_exit_code must be a whole number, not {child_exit_code!r}")
+    if modes is not None and (status not in (OK, UNTRUSTED) or not isinstance(modes, dict)):
+        raise ValueError(f"modes is an object and belongs to status ok or untrusted only (status {status!r})")
 
     body = {"command": COMMAND, "status": status, "exit_code": exit_code, "read_only": False,
             "project": project, "run": run, "run_folder": run_folder, "summary_path": summary_path}
@@ -150,6 +164,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         body["check_id"] = str(check_id)
     if child_exit_code is not None:
         body["child_exit_code"] = child_exit_code
+    if modes is not None:
+        body["modes"] = modes
     body["message"] = message
     body["error"] = None if status == OK else message
     return body

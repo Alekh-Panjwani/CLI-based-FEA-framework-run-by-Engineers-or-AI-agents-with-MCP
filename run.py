@@ -553,6 +553,97 @@ FREQUENCY_STEP_NOT_COMPLETED = (
     "without error. Nothing of this run is shown as a result. See {log}.")
 """G5.1.2.e, the completion rule of a frequency step (plan R-2 with CRITIC_PLAN C-1): the failure line."""
 
+# --------------------------------------------------------------------------- what a modal run tells (G5.1.2.f)
+RIGID_BODY_EIGENVALUE = 1.0
+"""(rad/s)^2. A mode is a rigid-body mode when its eigenvalue is below this value or its imaginary part
+is not 0 (G5.1.2.f, CRITIC_PLAN C-2). 1.0 (rad/s)^2 (frequency 1/(2 pi) = 0.159 Hz) is the shift of
+CalculiX's eigensolver (SCOUT G5.1.1.a:20); CalculiX prints a negative eigenvalue with frequency 0 and
+its size in the imaginary column (SCOUT :24), so every eigenvalue <= 0 is inside the rule.
+PROVISIONAL until leaf G5.1.2.h (3) measures real rigid-body modes."""
+
+RIGID_BODY_LINE = "some modes are rigid-body modes: a support is missing in some direction"
+"""The note and the one untrusted reason of a modal run with a rigid-body mode (exit 2, untrusted)."""
+
+RANGE_WARNING_TEXT = "not all frequencies in the requested interval might be found"
+"""The words of CalculiX's warning that the requested range may hold more modes, looked for in the
+solver log (CalculiX's stdout) ignoring case and reading each run of white space as one blank. From the
+CalculiX development source arpack.c:1258-1260 as SCOUT G5.1.1.a:19 read it; PROVISIONAL, not read in
+CalculiX 2.23 (leaf G5.1.2.h (2) records the real warning)."""
+
+NOTE_FEWER = "fewer_modes_than_asked"
+NOTE_RANGE = "range_may_hold_more"
+NOTE_RIGID = "rigid_body_modes"
+MODAL_NOTE_IDS = (NOTE_FEWER, NOTE_RANGE, NOTE_RIGID)
+"""The ids of the notes of a modal run, in the order they are listed (mode_table.json `notes`)."""
+
+
+def is_rigid_body(eigenvalue: float, imaginary: float) -> bool:
+    """The rigid-body rule of G5.1.2.f (RIGID_BODY_EIGENVALUE): eigenvalue < 1.0 (rad/s)^2 or an
+    imaginary part that is not 0."""
+    return float(eigenvalue) < RIGID_BODY_EIGENVALUE or float(imaginary) != 0.0
+
+
+def mass_shares(effective_mass: list, total_mass: list) -> tuple[list, list]:
+    """The share of each mode in each of the six columns, effective_mass[i][d] / total_mass[d] (the
+    .dat's TOTAL EFFECTIVE MASS block; never the TOTAL row of the listed modes), and the running total
+    = the sum of the shares of modes 0..i in the order of the table, rigid-body rows included. A
+    column whose total_mass is 0 gives None for both (never NaN). Returns (shares, running totals),
+    one list of six per mode."""
+    shares, running = [], []
+    sums = [0.0] * len(total_mass)
+    for row in effective_mass:
+        share_row, running_row = [], []
+        for d, total in enumerate(total_mass):
+            if float(total) == 0.0:
+                share_row.append(None)
+                running_row.append(None)
+                continue
+            share = float(row[d]) / float(total)
+            sums[d] += share
+            share_row.append(share)
+            running_row.append(sums[d])
+        shares.append(share_row)
+        running.append(running_row)
+    return shares, running
+
+
+def _range_warned(solver_text: str) -> bool:
+    """Whether the solver's output holds RANGE_WARNING_TEXT (case and white space as its docstring)."""
+    return RANGE_WARNING_TEXT in " ".join(solver_text.lower().split())
+
+
+def modal_notes(asked: int, range_hz, frequencies: list, rigid: list, solver_text: str) -> list:
+    """The notes of a modal run, each only when the files show it ([{id, text}], order MODAL_NOTE_IDS):
+    fewer modes found than asked; the range may hold more modes (CalculiX's warning in its output, or,
+    CRITIC_PLAN N-5, a range was asked, every mode asked was found and the highest lies below the
+    range's upper value); some modes are rigid-body modes (RIGID_BODY_LINE)."""
+    notes = []
+    found = len(frequencies)
+    if found < asked:
+        notes.append({"id": NOTE_FEWER, "text": f"fewer modes were found than asked: {found} of {asked}"})
+    if _range_warned(solver_text):
+        notes.append({"id": NOTE_RANGE, "text": (
+            f"the solver warned that the requested range may hold more modes than were found "
+            f"(its output: \"{RANGE_WARNING_TEXT}\"); ask for more modes")})
+    elif range_hz is not None and found and found >= asked and max(frequencies) < float(range_hz[1]):
+        notes.append({"id": NOTE_RANGE, "text": (
+            f"all {asked} modes asked were found below the upper value of the range ({float(range_hz[1]):g} "
+            f"Hz), so the range may hold more modes; ask for more modes")})
+    if any(rigid):
+        notes.append({"id": NOTE_RIGID, "text": RIGID_BODY_LINE})
+    return notes
+
+
+def _solver_output_text(solver_log: Path) -> str:
+    """The solver log of the frequency step (CalculiX's stdout and stderr), for the range warning. A log
+    that cannot be read is a PipelineError: the note could not be decided (never a quiet absence)."""
+    try:
+        return solver_log.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise PipelineError(f"The solver log {solver_log} could not be read ({type(exc).__name__}: {exc}), "
+                            f"so it is not known whether CalculiX warned that the requested range may "
+                            f"hold more modes. The modal result is not shown.") from exc
+
 
 def _dat_error_lines(dat_path: Path) -> list[str]:
     """The lines of the .dat file that hold `*ERROR` in any case ([] when the file is absent: the
@@ -587,28 +678,42 @@ def modal_completion(results_dir: Path, jobname: str, frd_path: Path, solver_log
         raise PipelineError(FREQUENCY_STEP_NOT_COMPLETED.format(why=why, log=solver_log, **where)) from None
 
 
-def mode_table(result) -> dict:
-    """mode_table.json of a ModalResult (CRITIC_PLAN C-3): values as read_modal_result gives them, in
-    the order of the .dat file. Nothing is computed here: share_of_total of a mode is null (the .dat
-    holds no share of one mode; leaf G5.1.2.f works them out), and the FRACTION OF TOTALS row of the
-    .dat, one row for the whole table, stands as fraction_of_totals (null when the .dat has none)."""
+def mode_table(result, asked: int, range_hz=None, solver_text: str = "") -> dict:
+    """mode_table.json of a ModalResult (G5.1.2.e CRITIC_PLAN C-3; G5.1.2.f CRITIC_PLAN C-1, C-2, C-5):
+    values as read_modal_result gives them, in the order of the .dat file. Worked out here (G5.1.2.f):
+    each mode's share_of_total [6] and running_total [6] (mass_shares: divided by total_mass, null for a
+    column whose total_mass is 0) and rigid_body (is_rigid_body); at table level asked (the modes the
+    run asked for), range_hz (null or [low, high]) and notes (modal_notes; solver_text is the solver
+    log). The FRACTION OF TOTALS row of the .dat, one row for the whole table, stands as
+    fraction_of_totals (null when the .dat has none)."""
     table = result.table
 
     def row(values) -> list:
         return [float(v) for v in values]
 
+    effective = [row(values) for values in table.effective_mass]
+    total = row(table.total_mass)
+    shares, running = mass_shares(effective, total)
+    rigid = [is_rigid_body(table.eigenvalue[i], table.imaginary[i]) for i in range(len(table.modes))]
+    frequencies = [float(f) for f in table.frequency]
+    span = None if range_hz is None else [float(range_hz[0]), float(range_hz[1])]
     return {
         "modes": [{"mode": int(mode),
                    "eigenvalue": float(table.eigenvalue[i]),
                    "frequency_hz": float(table.frequency[i]),
                    "imaginary": float(table.imaginary[i]),
                    "participation": row(table.participation[i]),
-                   "effective_mass": row(table.effective_mass[i]),
-                   "share_of_total": None}
+                   "effective_mass": effective[i],
+                   "share_of_total": shares[i],
+                   "running_total": running[i],
+                   "rigid_body": rigid[i]}
                   for i, mode in enumerate(table.modes)],
         "effective_mass_total": row(table.effective_mass_total),
-        "total_mass": row(table.total_mass),
+        "total_mass": total,
         "fraction_of_totals": None if table.fraction is None else row(table.fraction),
+        "asked": int(asked),
+        "range_hz": span,
+        "notes": modal_notes(asked, span, frequencies, rigid, solver_text),
         "columns": list(MODAL_TABLE_COLUMNS),
         "units": dict(MODAL_TABLE_UNITS),
     }
@@ -636,14 +741,16 @@ def mode_shapes(result) -> dict:
             "displacement": displacement}
 
 
-def save_modal_result(result, results_dir: Path) -> tuple[Path, Path]:
+def save_modal_result(result, results_dir: Path, asked: int, range_hz=None,
+                      solver_text: str = "") -> tuple[Path, Path]:
     """Write mode_table.json and mode_shapes.npz (paths from core/run_layout.py) and read both back:
     the JSON must load equal to the table written and the .npz (read with allow_pickle=False) must
     hold the same arrays, names, dtypes and values. Any difference is a PipelineError, raised before
-    the marker of a run not completed is removed. Returns (table path, shapes path)."""
+    the marker of a run not completed is removed. asked, range_hz, solver_text: as mode_table.
+    Returns (table path, shapes path)."""
     import numpy as np
 
-    table = mode_table(result)
+    table = mode_table(result, asked, range_hz, solver_text)
     arrays = mode_shapes(result)
     table_path = run_layout.mode_table_file(results_dir)
     shapes_path = run_layout.mode_shapes_file(results_dir)
@@ -725,15 +832,26 @@ def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Pat
             raise
 
     log.stage("--- Modal result: completion check, mode table, mode shapes ---")
+    from postprocessing import run_summary
     try:
         result = modal_completion(results_dir, jobname, frd_path, solver_log, where)
-        table_path, shapes_path = save_modal_result(result, results_dir)
+        table_path, shapes_path = save_modal_result(result, results_dir, analysis_options.modes,
+                                                    analysis_options.frequency_range,
+                                                    _solver_output_text(solver_log))
+        # G5.1.2.f: the ONE reader of the stored table (also `fea summary --json`) gives what the
+        # summary and the --json body show; read here, before the marker goes.
+        try:
+            modes = run_summary.modes_of_table(table_path)
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            raise PipelineError(f"The mode table {table_path} was written but could not be read as a "
+                                f"mode table ({type(exc).__name__}: {exc}): it is not shown as a "
+                                f"result.") from exc
     except PipelineError as exc:
         solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
         raise
     frequency = [float(f) for f in result.frequency]
     facts = {"modes": len(result.modes), "first_hz": frequency[0], "last_hz": frequency[-1],
-             "mode_table": str(table_path), "mode_shapes": str(shapes_path)}
+             "mode_table": str(table_path), "mode_shapes": str(shapes_path), "table": modes}
     return table_path, shapes_path, facts
 
 
@@ -972,13 +1090,26 @@ def _run_core(
         solve_failed_marker.unlink(missing_ok=True)
         rec["modal_result"] = facts
         log.stage("Run complete (modal). Outputs in %s", results_dir)
+        from postprocessing.run_summary import modal_table_lines
         print()
         print(f"  Modal run complete: {facts['modes']} mode{'s' if facts['modes'] != 1 else ''} found, "
               f"{facts['first_hz']:.6g} to {facts['last_hz']:.6g} Hz.")
         print(f"  Mode table : {table_path}")
         print(f"  Mode shapes: {shapes_path}")
+        print()
+        for line in modal_table_lines(facts["table"]):
+            print(f"  {line}")
+        print()
         print("  No check of a modal result is built yet in this version.")
         print()
+        # G5.1.2.f (CRITIC_PLAN C-3): a rigid-body mode makes the run untrusted, exit 2, with ONE reason,
+        # this line (never the static default of _run_locked). The mode table, the shapes, the report
+        # note and the summary's table are written as for exit 0.
+        if any(row["rigid_body"] for row in facts["table"]["rows"]):
+            rec["untrusted"] = [RIGID_BODY_LINE]
+            print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {RIGID_BODY_LINE}.")
+            print()
+            return 2
         return 0
 
     # ---------------------------------------------------------------- solving
@@ -1529,11 +1660,15 @@ def _outcome_body(record: dict, at: dict, code: int, exc: BaseException | None) 
     else:
         word = run_json.RESOURCE_STOP if isinstance(exc, ResourceStop) else run_json.ERROR
     if exc is None:
+        # G5.1.2.f: a modal run whose mode table was saved carries `modes` (the one reader
+        # postprocessing.run_summary.modes_of_table, called by run._run_modal); every other body none.
+        modal = record.get("modal_result") or {}
+        modes = {"modes": modal["table"]} if modal.get("table") is not None else {}
         if word == run_json.OK:
-            return run_json.build_body(word, code, "", **facts)
+            return run_json.build_body(word, code, "", **modes, **facts)
         reasons = [str(reason) for reason in record.get("untrusted") or []]
         return run_json.build_body(word, code, f"{phrase}: {'; '.join(reasons)}",
-                                   untrusted_reasons=reasons, **facts)
+                                   untrusted_reasons=reasons, **modes, **facts)
     if word == run_json.RESOURCE_STOP:
         return run_json.build_body(word, code, str(exc) or type(exc).__name__,
                                    stop_reason=exc.reason, **facts)

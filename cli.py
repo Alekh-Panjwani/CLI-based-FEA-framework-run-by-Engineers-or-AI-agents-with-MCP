@@ -1286,6 +1286,11 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
         summary_path   the run_summary.txt path (null when the run is not known)
         summary_text   the file's content, VERBATIM (exact bytes decoded as UTF-8, nothing stripped);
                        null unless status is ok
+        modes          only with ok, only for a modal run (G5.1.2.f): the object `modes` of the
+                       `fea run --json` body, read from the run's results/mode_table.json by
+                       postprocessing.run_summary.modes_of_table; null when the summary names a modal
+                       analysis and no mode table is there. A mode table that cannot be read: status
+                       "error" (1). Absent for every other run.
     """
     if extra:
         return _json_refusal("summary", "usage_error", 2, f"Usage:  fea summary <project> [run] [--json]",
@@ -1312,9 +1317,29 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
         text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
         return _json_refusal("summary", "error", 1, f"{path} could not be read: {error}", **fields)
+    # G5.1.2.f (CRITIC_PLAN C-5): a modal run's table as data, read from ONE stored file
+    # (results/mode_table.json) by the one reader the run's own --json body uses; never run_config.py
+    # or the solver log. The key stands only for a modal run: the table file is there, or the summary
+    # names a modal analysis (then null: no table was saved). Every other body is unchanged.
+    modal = {}
+    table = run_layout.mode_table_file(run_layout.results_dir(run_dir_of(project, run)))
+    if table.is_file():
+        from postprocessing import run_summary
+        try:
+            modal["modes"] = run_summary.modes_of_table(table)
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+            return _json_refusal("summary", "error", 1, f"{table} could not be read as a mode table: "
+                                 f"{type(error).__name__}: {error}", **fields)
+    elif SUMMARY_MODAL_LINE in text:
+        modal["modes"] = None
     _emit_json({"command": "summary", "status": "ok", "exit_code": 0, **fields,
-                "summary_text": text, "read_only": True, "message": ""})
+                "summary_text": text, "read_only": True, **modal, "message": ""})
     return 0
+
+
+SUMMARY_MODAL_LINE = "\nAnalysis type : modal ("
+"""How run_summary.txt names a modal run (postprocessing.run_summary.build_text with run._modal_label):
+`fea summary --json` gives `modes` null for such a run when no mode table was saved (G5.1.2.f)."""
 
 
 DOOR_OPEN_REPORT = "the saved report (Open a saved report, fea open-report)"

@@ -13,7 +13,8 @@ The harness (modal_core) runs the REAL run.run / run._run_core / solving.solve_r
     path a call of any of them fails the test.
 
 Rows of the plan (PLAN.md U1 to U5 with PLAN_AMENDMENT_A / CRITIC_PLAN C-1 to C-5):
-  U1  ModalCompletes: exit 0; the mode table holds the fixture's values as the reader of G5.1.2.c
+  U1  ModalCompletes: exit 0 (HEX: exit 2, untrusted, since G5.1.2.f: its mode 1 is a rigid-body mode;
+      EXIT_OF, also in U3 and C-1); the mode table holds the fixture's values as the reader of G5.1.2.c
       gives them; the mode shapes read back equal (allow_pickle=False); the summary lines of C-4; the
       --json body ok / 0; build_model is handed LISTS (G5.1.2.b CRITIC_WORK C-1); solve() is called
       with frequency_step=True and the resource check's limits.
@@ -65,6 +66,11 @@ STATIC_TEXT = ('MATERIAL = "ss304"\n'
                'CONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3]}]\n'
                'LOADS = [{"target": "LOAD_FACE", "type": "force", "vector": [0, -500, 0]}]\n')
 STATUS_LINE = "Status      : COMPLETED - modal result (no check of a modal result is built yet)"
+# G5.1.2.f (CRITIC_PLAN C-6): mode 1 of the HEX fixture is a rigid-body mode (eigenvalue -1e-6, imaginary
+# 1e-3), so the HEX run ends exit 2, untrusted; the TET run exit 0, ok.
+EXIT_OF = {"tet": 0, "hex": 2}
+STATUS_OF = {"tet": STATUS_LINE, "hex": "Status      : COMPLETED - RESULT NOT TRUSTED"}
+WORD_OF = {"tet": "ok", "hex": "untrusted"}
 # What the summary's RESULT block says, from the fixture text (frequencies as %.6g of the printed values)
 MODES_LINE = {"tet": "Modes found : 3 (15.9155 to 95.493 Hz)",
               "hex": "Modes found : 2 (0 to 63.662 Hz)"}
@@ -269,27 +275,29 @@ class ModalCompletes(_Base):
                                         fixture_text(mesher, "frd"))
                 with self.modal_core(run, mesher, solver) as seen:
                     code, exc, out, err = self.start(run)
-                self.assertEqual((code, exc), (0, None), err)
+                self.assertEqual((code, exc), (EXIT_OF[mesher], None), err)
                 self.assertEqual(seen["calls"], [])
                 # the reference: the reader of G5.1.2.c on the fixture files themselves
                 ref = modal_results.read_modal_result(FIXTURES / f"{mesher}_modal.dat",
                                                       FIXTURES / f"{mesher}_modal.frd")
                 res = self.results(run)
                 table = json.loads(run_layout.mode_table_file(res).read_text(encoding="utf-8"))
-                self.assertEqual(sorted(table), ["columns", "effective_mass_total", "fraction_of_totals",
-                                                 "modes", "total_mass", "units"])
+                self.assertEqual(sorted(table), ["asked", "columns", "effective_mass_total", "fraction_of_totals",
+                                                 "modes", "notes", "range_hz", "total_mass", "units"])
                 self.assertEqual(table["columns"], ["X", "Y", "Z", "RX", "RY", "RZ"])
                 self.assertIn("PROVISIONAL", table["units"]["note"])
                 self.assertEqual([m["mode"] for m in table["modes"]], list(ref.table.modes))
                 for i, entry in enumerate(table["modes"]):
                     self.assertEqual(sorted(entry), ["effective_mass", "eigenvalue", "frequency_hz", "imaginary",
-                                                     "mode", "participation", "share_of_total"])
+                                                     "mode", "participation", "rigid_body", "running_total",
+                                                     "share_of_total"])
                     self.assertEqual(entry["eigenvalue"], float(ref.table.eigenvalue[i]))
                     self.assertEqual(entry["frequency_hz"], float(ref.table.frequency[i]))
                     self.assertEqual(entry["imaginary"], float(ref.table.imaginary[i]))
                     self.assertEqual(entry["participation"], [float(v) for v in ref.table.participation[i]])
                     self.assertEqual(entry["effective_mass"], [float(v) for v in ref.table.effective_mass[i]])
-                    self.assertIsNone(entry["share_of_total"])
+                    # G5.1.2.f: the share of each mode (tests/test_modal_table_g512f.py holds its values)
+                    self.assertEqual(len(entry["share_of_total"]), 6)
                 self.assertEqual(table["effective_mass_total"], [float(v) for v in ref.table.effective_mass_total])
                 self.assertEqual(table["total_mass"], [float(v) for v in ref.table.total_mass])
                 # values typed from the fixture text (not from the reader)
@@ -315,8 +323,8 @@ class ModalCompletes(_Base):
                 # the marker is gone; the summary (CRITIC_PLAN C-4)
                 self.assertFalse(self.marker(run).exists())
                 text = self.summary(run)
-                self.assertIn(STATUS_LINE, text)
-                self.assertIn("Exit code   : 0", text)
+                self.assertIn(STATUS_OF[mesher], text)
+                self.assertIn(f"Exit code   : {EXIT_OF[mesher]}", text)
                 self.assertIn(MODES_LINE[mesher], text)
                 self.assertIn(f"Mode table  : {run_layout.mode_table_file(res)}", text)
                 self.assertIn("EQUILIBRIUM\n" + "-" * 70 + "\nnot applicable: modal run", text)
@@ -344,7 +352,10 @@ class ModalCompletes(_Base):
                 with self.modal_core(run, mesher, solver), contextlib.redirect_stdout(io.StringIO()), \
                         contextlib.redirect_stderr(io.StringIO()):
                     body = run_module.json_body([str(self.project), run, "--json"])
-                self.assertEqual((body["status"], body["exit_code"], body["message"]), ("ok", 0, ""), body)
+                if mesher == "tet":
+                    self.assertEqual((body["status"], body["exit_code"], body["message"]), ("ok", 0, ""), body)
+                else:
+                    self.assertEqual((body["status"], body["exit_code"]), ("untrusted", 2), body)
                 self.assertIn(run_module.MODAL_REPORT_NOTE, self.summary(run))
                 self.assertEqual(run_summary.STATUS_WORD[run_summary.STATUS_MODAL], "ok")
 
@@ -438,7 +449,7 @@ class NoStaticCheck(_Base):
                                         fixture_text(mesher, "frd"))
                 with self.modal_core(run, mesher, solver) as seen:
                     code, exc, out, err = self.start(run)
-                self.assertEqual(code, 0, err)
+                self.assertEqual(code, EXIT_OF[mesher], err)
                 self.assertEqual(seen["calls"], [])
                 said = (out + err).lower()
                 for word in STATIC_WORDS:
@@ -517,7 +528,7 @@ class HandEditedBackToStatic(_Base):
                                 fixture_text(mesher, "frd"))
         with self.modal_core(run, mesher, solver):
             code, exc, out, err = self.start(run)
-        self.assertEqual((code, exc), (0, None), err)
+        self.assertEqual((code, exc), (EXIT_OF[mesher], None), err)
         self.assertTrue(run_layout.mode_table_file(self.results(run)).is_file())
         config.write_text(MODAL_TEXT.replace('ANALYSIS = {"type": "modal", "modes": 3}\n', edit),
                           encoding="utf-8")
