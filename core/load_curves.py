@@ -47,7 +47,11 @@ k = 1 .. n - 1, D itself for k = n, and every corner and peak c of every curve w
 Sorted, a candidate within MERGE_REL_TOL * D of the one before it joins its group, and 0 starts
 the first group. A group is ONE time: dropped when it holds 0 (0 is never an output time), else D
 when it holds D, else its largest corner or peak, else its even time. The result increases
-strictly and ends with D.
+strictly and ends with D. A group that holds two corners or peaks of ONE curve is refused
+(corners_merge, naming the curve and the two times): a curve's own corners lie more than the
+tolerance apart, so only a chain through the candidates between them (corners and peaks of other
+curves, even times) can join them, and one output time would lose the curve's change between
+them. For this a curve's corner AT 0 is a member of the group of 0.
 
 SAMPLED TABLE of one curve of a history: sample(curve, [0.0] + output_times(...)), that is (0, f(0))
 and then (t, f(t)) at EVERY output time of the history. It never repeats a time, so a jump at a
@@ -129,12 +133,45 @@ class LoadCurveError(PipelineError):
 # Numbers
 # ---------------------------------------------------------------------------------------------
 
+_SHOWN_CHARS = 60
+
+
 def _shown(value) -> str:
+    """The value as a short text for a message, at most _SHOWN_CHARS characters. A text, a list,
+    a tuple or an object is cut BEFORE it is written out, so a large input is never copied whole."""
+    text = _written_upto(value, _SHOWN_CHARS + 1)
+    return text if len(text) <= _SHOWN_CHARS else text[:_SHOWN_CHARS - 3] + "..."
+
+
+def _written_upto(value, room: int) -> str:
+    """repr(value) when it is shorter than `room` characters; else a text of at least `room`
+    characters whose first `room` are those of repr(value) (a cut text may show other quote marks;
+    a list or dict that holds itself is written out again, not as `[...]`). A str, bytes, list,
+    tuple or dict (exactly these types) is read only as far as that needs."""
+    room = max(room, 0)
+    kind = type(value)
+    if kind is str or kind is bytes:
+        return repr(value[:room])
+    if kind is list or kind is tuple or kind is dict:
+        opening, closing = {list: "[]", tuple: "()", dict: "{}"}[kind]
+        text = opening
+        for index, item in enumerate(value.items() if kind is dict else value):
+            if len(text) >= room:
+                return text
+            if index:
+                text += ", "
+            if kind is dict:
+                text += _written_upto(item[0], room - len(text)) + ": "
+                text += _written_upto(item[1], room - len(text))
+            else:
+                text += _written_upto(item, room - len(text))
+        if kind is tuple and len(value) == 1:
+            text += ","
+        return text + closing
     try:
-        text = repr(value)
+        return repr(value)
     except ValueError:  # an int longer than Python's limit for printing
-        return f"a {type(value).__name__} too long to show"
-    return text if len(text) <= 60 else text[:57] + "..."
+        return f"a {kind.__name__} too long to show"
 
 
 def _upper_first(text: str) -> str:
@@ -236,7 +273,11 @@ class Curve:
         arithmetic), and refused (corners_merge) when two corners or peaks in [0, duration] lie
         within MERGE_REL_TOL x duration of each other: the merge would make them one output time.
         """
-        d = _history_duration(duration)
+        return [time for time in self._checked_corners(_history_duration(duration)) if time > 0]
+
+    def _checked_corners(self, d: float) -> list:
+        """The corners and peaks c <= d, sorted (0 included when it is one), refused as
+        corners_and_peaks says."""
         count = self._count_in(d)
         if count > MAX_CANDIDATE_TIMES:
             raise LoadCurveError(
@@ -252,7 +293,7 @@ class Curve:
                     f"Two corners of the {self.shape} load curve, at times {earlier!r} and {later!r}, lie within "
                     f"{tolerance!r} of each other ({MERGE_REL_TOL!r} of the duration {d!r}), so they would merge into "
                     f"one output time and the change of the curve between them would be lost.")
-        return [time for time in times if time > 0]
+        return times
 
     # A shape with a fixed set of corners lists them, sorted, in _corners.
     def _count_in(self, d: float) -> int:
@@ -540,7 +581,7 @@ def curve_from_spec(spec) -> Curve:
             f"({type(shape).__name__}).")
     if shape not in _PARAMETERS:
         raise LoadCurveError(
-            "unknown_shape", f"The load-curve shape {shape!r} is not known; the shapes are: {', '.join(SHAPES)}.")
+            "unknown_shape", f"The load-curve shape {_shown(shape)} is not known; the shapes are: {', '.join(SHAPES)}.")
     given = {key: value for key, value in spec.items() if key != "shape"}
     names = _PARAMETERS[shape]
     unknown = [key for key in given if key not in names]
@@ -646,16 +687,30 @@ def read_csv_points(path) -> list:
 # Output times and sampling
 # ---------------------------------------------------------------------------------------------
 
-def _kept(group: list, duration: float):
-    """The one time a merge group stands for, or None when the group holds 0."""
-    if any(kind == 0 for _, kind in group):
+def _kept(group: list, curves, duration: float, tolerance: float):
+    """The one time a merge group of (time, kind, curve number) stands for, or None when the group
+    holds 0; refused (corners_merge) when it holds two corners or peaks of one curve."""
+    first = {}
+    for time, kind, number in group:
+        if kind != _CORNER:
+            continue
+        if number in first:
+            raise LoadCurveError(
+                "corners_merge",
+                f"Curve {number} of the history, the {curves[number - 1].shape} load curve, has corners or peaks at "
+                f"times {first[number]!r} and {time!r} that the merge joins into one output time through the times "
+                f"between them (corners or peaks of other curves, or even output times, each within {tolerance!r} of "
+                f"the one before: {MERGE_REL_TOL!r} of the duration {duration!r}), so the change of the curve between "
+                f"them would be lost.")
+        first[number] = time
+    if any(kind == 0 for _, kind, _ in group):
         return None
-    if any(time == duration for time, _ in group):
+    if any(time == duration for time, _, _ in group):
         return duration
-    corners = [time for time, kind in group if kind == _CORNER]
+    corners = [time for time, kind, _ in group if kind == _CORNER]
     if corners:
         return max(corners)
-    return max(time for time, _ in group)
+    return max(time for time, _, _ in group)
 
 
 def output_times(duration, count, curves) -> list:
@@ -664,7 +719,8 @@ def output_times(duration, count, curves) -> list:
 
     Refused (too_many_output_times) at once when `count` is above MAX_OUTPUT_TIMES, before any list
     when `count` plus the corners and peaks inside the duration (counted by arithmetic) is above
-    MAX_CANDIDATE_TIMES, and after the merge when more than MAX_OUTPUT_TIMES times are left.
+    MAX_CANDIDATE_TIMES, and after the merge when more than MAX_OUTPUT_TIMES times are left;
+    refused (corners_merge) when one merge group holds two corners or peaks of one curve.
     """
     d = _history_duration(duration)
     n = _output_count(count)
@@ -687,21 +743,24 @@ def output_times(duration, count, curves) -> list:
             f"The history asks for {n} output times and its curves have at least {extra} corners and peaks inside the "
             f"duration {d!r}: more than the {MAX_CANDIDATE_TIMES} candidate times the merge examines, where at most "
             f"{MAX_OUTPUT_TIMES} output times are allowed.")
-    candidates = [(d * k / n, _EVEN) for k in range(1, n)]
-    candidates.append((d, _EVEN))  # the last output time is D itself, not D * n / n
-    for curve in curves:
-        candidates.extend((time, _CORNER) for time in curve.corners_and_peaks(d))
+    # A candidate is (time, kind, curve number); the curve number of an even time is 0.
+    candidates = [(d * k / n, _EVEN, 0) for k in range(1, n)]
+    candidates.append((d, _EVEN, 0))  # the last output time is D itself, not D * n / n
+    for number, curve in enumerate(curves, 1):
+        # A corner AT 0 is a candidate too: it joins the group of 0 (dropped as before), so a chain
+        # from 0 to a later corner of the same curve is seen.
+        candidates.extend((time, _CORNER, number) for time in curve._checked_corners(d))
     candidates.sort()
     tolerance = MERGE_REL_TOL * d
     kept = []
-    group = [(0.0, 0)]
+    group = [(0.0, 0, 0)]
     for item in candidates:
         if item[0] - group[-1][0] <= tolerance:
             group.append(item)
         else:
-            kept.append(_kept(group, d))
+            kept.append(_kept(group, curves, d, tolerance))
             group = [item]
-    kept.append(_kept(group, d))
+    kept.append(_kept(group, curves, d, tolerance))
     times = [time for time in kept if time is not None]
     if len(times) > MAX_OUTPUT_TIMES:
         raise LoadCurveError(

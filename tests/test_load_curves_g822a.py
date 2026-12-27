@@ -8,6 +8,10 @@ The caps and the merge tolerance are PROVISIONAL and pinned here by literal: 2 t
 per table, at most 200 output times after the merge, a work cap of 2,000 candidates, and a merge
 tolerance of 1e-9 x the duration.
 
+Round 2 (the leaf's CRITIC_WORK.md): C-1, a merge group that holds two corners or peaks of ONE
+curve, chained through other candidates between them, is refused (corners_merge); N-3, a large
+wrong-typed input is cut before it is written into a refusal.
+
 Run with:
     python -m unittest tests.test_load_curves_g822a -v
 """
@@ -16,6 +20,7 @@ import ast
 import math
 import tempfile
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -87,6 +92,17 @@ O6 = {"shape": "rectangular", "start": 0.2, "duration": 0.4, "value": 3}
 O6_END = 0.6000000000000001      # 0.2 + 0.4 as computed in doubles
 O6_TIMES = [0.2, 0.4, O6_END, 1.0]
 O6_TABLE = [(0.0, 0.0), (0.2, 3.0), (0.4, 3.0), (O6_END, 0.0), (1.0, 0.0)]
+
+# ---- round 2, C-1: corners of ONE curve that a chain joins into one merge group (D = 1, n = 1,
+# tolerance 1e-9). Each curve's own corners lie more than 1e-9 apart; the curves between them do not.
+C1_PULSE = {"shape": "rectangular", "start": 0.3, "duration": 2.2e-9, "value": 3}   # the Critic's example
+C1_MID = 0.3 + 2.2e-9 / 2        # its peak, start + duration / 2: 1.1e-9 after the start
+C1_END = 0.3 + 2.2e-9
+C1_STEPS = [{"shape": "step", "at": 0.3 + 0.55e-9}, {"shape": "step", "at": 0.3 + 1.65e-9}]
+C1_RAMP = {"shape": "ramp", "start": 0.5, "end": 0.5 + 1.5e-9}                       # the simpler chain
+C1_RAMP_STEP = {"shape": "step", "at": 0.5 + 0.75e-9}
+C1_ZERO_PULSE = {"shape": "triangular", "duration": 2.4e-9}     # corners 0, 1.2e-9 (its peak), 2.4e-9
+C1_ZERO_STEP = {"shape": "step", "at": 6e-10}                   # chains the peak to 0
 
 BRANCHES = {"not_increasing", "negative_time", "not_finite", "too_few", "too_many", "csv_unreadable", "csv_columns",
             "unknown_shape", "unknown_parameter", "too_many_output_times", "missing_parameter", "out_of_range",
@@ -350,6 +366,15 @@ class P4Refusals(_Base):
             ("R10 a pulse of 5e-10 in D = 1", "corners_merge",
              lambda: output_times(1, 1, [curve_from_spec({"shape": "rectangular", "duration": 5e-10})]),
              ("rectangular", "2.5e-10", "5e-10")),
+            ("R10 round 2, C-1: the pulse chained through two steps", "corners_merge",
+             lambda: output_times(1, 1, [curve_from_spec(spec) for spec in [C1_PULSE] + C1_STEPS]),
+             ("Curve 1", "rectangular", f"{0.3!r} and {C1_MID!r}", "one output time")),
+            ("R10 round 2: a ramp chained through one step", "corners_merge",
+             lambda: output_times(1, 1, [curve_from_spec(C1_RAMP_STEP), curve_from_spec(C1_RAMP)]),
+             ("Curve 2", "ramp", f"{0.5!r} and {0.5 + 1.5e-9!r}")),
+            ("R10 round 2: a peak chained into the group of 0", "corners_merge",
+             lambda: output_times(1, 1, [curve_from_spec(C1_ZERO_PULSE), curve_from_spec(C1_ZERO_STEP)]),
+             ("Curve 1", "triangular", f"{0.0!r} and {1.2e-9!r}")),
             ("R11 a factor typed true", "wrong_type",
              lambda: curve_from_spec({"shape": "table", "points": [[0, True], [1, 1]]}),
              ("factor of point 1", "True", "bool")),
@@ -533,6 +558,72 @@ class A5PublicNames(_Base):
         self.assertEqual(load_curves.SHAPES,
                          ("table", "ramp", "step", "sine", "half_sine", "rectangular", "triangular"))
         self.assertTrue(issubclass(LoadCurveError, PipelineError))
+
+
+class Round2ChainedMerge(_Base):
+    """C-1: each curve the three "round 2" rows of P4 refuse keeps its corners as output times of
+    their own when the curves between them are left out, so the refusal comes from the chain alone;
+    curves of one corner each still merge as in round 1."""
+
+    def test_the_pulse_alone_keeps_its_factor_3(self):
+        pulse = curve_from_spec(C1_PULSE)
+        times = output_times(1, 1, [pulse])
+        self.assertEqual(times, [0.3, C1_MID, C1_END, 1.0])
+        self.assertEqual(sample(pulse, [0.0] + times),
+                         [(0.0, 0.0), (0.3, 3.0), (C1_MID, 3.0), (C1_END, 0.0), (1.0, 0.0)])
+        self.assert_output_list(times, 1.0, 1, [pulse])
+
+    def test_the_ramp_alone_and_the_step_alone(self):
+        self.assertEqual(output_times(1, 1, [curve_from_spec(C1_RAMP)]), [0.5, 0.5 + 1.5e-9, 1.0])
+        self.assertEqual(output_times(1, 1, [curve_from_spec(C1_RAMP_STEP)]), [0.5 + 0.75e-9, 1.0])
+
+    def test_the_pulse_from_0_alone(self):
+        self.assertEqual(output_times(1, 1, [curve_from_spec(C1_ZERO_PULSE)]), [1.2e-9, 2.4e-9, 1.0])
+
+    def test_three_steps_of_one_corner_each_still_merge(self):
+        """Three steps 0.55e-9 apart make ONE output time, the last step's, where all three are on:
+        the refusal holds only for two corners of one curve."""
+        steps = [curve_from_spec({"shape": "step", "at": 0.3 + k * 0.55e-9}) for k in range(3)]
+        times = output_times(1, 1, steps)
+        self.assertEqual(times, [0.3 + 2 * 0.55e-9, 1.0])
+        self.assertEqual([step.factor(times[0]) for step in steps], [1.0, 1.0, 1.0])
+
+
+class N3ShownCutFirst(_Base):
+    """N-3: a large wrong-typed input is cut BEFORE it is written into a refusal, never copied
+    whole. The inputs are made before the trace starts; the bound of 1,000,000 bytes is a test
+    threshold for inputs of about 10 MB (a whole copy is about 10 MB)."""
+
+    def test_n3_large_inputs_are_not_copied(self):
+        text = "x" * 10_000_000
+        numbers = list(range(1_000_000))
+        rows = (
+            ("points typed as a text of 10 MB", lambda: curve_from_spec({"shape": "table", "points": text}),
+             "'" + "x" * 56 + "..."),
+            ("a point of a million numbers", lambda: curve_from_spec({"shape": "table", "points": [[0, 0], numbers]}),
+             repr(numbers[:30])[:57] + "..."),
+            ("a shape of 10 MB", lambda: curve_from_spec({"shape": text}), "'" + "x" * 56 + "..."),
+        )
+        for name, call, shown in rows:
+            with self.subTest(row=name):
+                tracemalloc.start()
+                try:
+                    with self.assertRaises(LoadCurveError) as caught:
+                        call()
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertLess(peak, 1_000_000)
+                message = str(caught.exception)
+                self.assertIn(shown, message)
+                self.assertLess(len(message), 300)
+
+    def test_n3_short_values_are_shown_whole(self):
+        self.refused("wrong_type", lambda: curve_from_spec({"shape": "table", "points": [(0.5,), [1, 1]]}),
+                     "but it is (0.5,).")
+        self.refused("wrong_type", lambda: curve_from_spec({"shape": "table", "points": {"0": 0, "a": [1, None]}}),
+                     "{'0': 0, 'a': [1, None]} (dict)")
+        self.refused("wrong_type", lambda: curve_from_spec({"shape": "step", "at": b"1"}), "b'1' (bytes)")
 
 
 if __name__ == "__main__":
