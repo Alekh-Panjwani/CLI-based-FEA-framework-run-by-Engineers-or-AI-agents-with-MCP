@@ -948,7 +948,15 @@ def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Pat
 
 # --------------------------------------------------------------------------- the buckling run (G5.2.2.f)
 BUCKLING_LABEL = "Linear buckling"
-"""The `Analysis type` line of a buckling run's summary (plan G5.2.2.f, amendment A1)."""
+"""The `Analysis type` line of a buckling run's summary (plan G5.2.2.f, amendment A1); since G5.2.2.g
+(amendment A1) followed by the number of factors asked: buckling_label."""
+
+
+def buckling_label(asked: int) -> str:
+    """G5.2.2.g (PLAN_AMENDMENT_A A1): the `Analysis type` of a buckling run, with the number of
+    factors the run asks for (ANALYSIS "modes"): "Linear buckling, 3 factors asked"."""
+    return f"{BUCKLING_LABEL}, {int(asked)} factor{'s' if int(asked) != 1 else ''} asked"
+
 
 BUCKLING_REPORT_NOTE = ("HTML report: not written for a buckling run (the report shows a static result "
                         "only; the screens of a buckling result are not built yet).")
@@ -1110,6 +1118,20 @@ def save_buckling_result(result, results_dir: Path, asked: int, loads: list) -> 
     return table_path, shapes_path, static_path
 
 
+def buckling_block_of_saved(table_path: Path) -> dict:
+    """G5.2.2.g (F6): the block of the ONE builder (postprocessing.run_summary.buckling_block) on the
+    factor table as it was written and read back, so that the summary, the screen and the --json body
+    show what the file holds. A table the builder cannot show (F4: a load type that is neither force
+    nor pressure, a value or a product that is not finite, ...) is a PipelineError with the builder's
+    one line: the caller keeps the marker of a run not completed and removes the three files."""
+    from postprocessing import run_summary
+    try:
+        return run_summary.buckling_block_of_file(table_path)
+    except run_summary.BucklingTableError as exc:
+        raise PipelineError(f"{exc}. The files of the buckling result were removed; it is not shown as a "
+                            f"result.") from exc
+
+
 def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: Path, mesh_path: Path,
                   required_tags: set, constraints: list, loads: list, material: dict, entity_centroids: dict,
                   manifest: dict, analysis_options, gravity, preflight, verbose: bool, quiet: bool, rec: dict,
@@ -1123,7 +1145,9 @@ def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: 
     (save_buckling_result). No static or modal check runs, prints or writes a file. Every PipelineError
     of the solve, the rule or the save writes its text into the marker of a run not completed (it
     stays), leaves none of the three files, and is raised: exit 1. A ResourceStop passes as in a static
-    run. Returns the facts of the summary; the caller removes the marker."""
+    run. G5.2.2.g: the block of the factor table (buckling_block_of_saved) is built inside the same
+    rule, so a table it cannot show ends the run the same way. Returns the facts of the summary (the
+    block under "block"); the caller removes the marker."""
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage (buckling: one buckle step) ---")
@@ -1166,6 +1190,7 @@ def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: 
         result = buckling_completion(results_dir, jobname, frd_path, solver_log, where)
         table_path, shapes_path, static_path = save_buckling_result(result, results_dir,
                                                                     analysis_options.modes, loads)
+        block = buckling_block_of_saved(table_path)
     except PipelineError as exc:
         _remove_buckling_files(results_dir)        # none is left (plan D6), whatever rule failed
         solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
@@ -1173,7 +1198,7 @@ def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: 
     return {"asked": int(analysis_options.modes), "found": len(result.table.numbers),
             "factors_table": str(table_path), "buckled_shapes": str(shapes_path),
             "buckling_static": str(static_path),
-            "table_in_run": table_path.relative_to(run_dir).as_posix()}
+            "table_in_run": table_path.relative_to(run_dir).as_posix(), "block": block}
 
 
 def type_not_built_line(project: str, run_name: str, word: str) -> str:
@@ -1307,7 +1332,7 @@ def _run_core(
             rec["validation"] = f"not reached (modal case {_modal_case_of(validation_spec)})"
     if buckling:
         from postprocessing.run_summary import BUCKLING_NOT_APPLICABLE
-        rec["analysis"] = BUCKLING_LABEL
+        rec["analysis"] = buckling_label(analysis_options.modes)
         rec.update(equilibrium=BUCKLING_NOT_APPLICABLE, validation=BUCKLING_NOT_APPLICABLE)
     rec["material"] = f"{material_name} ({material.get('display_name', material_name)})"
 
@@ -1484,10 +1509,19 @@ def _run_core(
         solve_failed_marker.unlink(missing_ok=True)
         rec["buckling_result"] = facts
         log.stage("Run complete (buckling). Outputs in %s", results_dir)
-        from postprocessing.run_summary import buckling_result_line
+        from postprocessing.run_summary import NO_POSITIVE_TEXT, buckling_block_lines
         print()
-        print(f"  {buckling_result_line(facts['found'], facts['asked'], facts['table_in_run'])}")
+        for line in buckling_block_lines(facts["block"]):
+            print(f"  {line}")
         print()
+        # G5.2.2.g (F5 b): with no positive factor no critical load of the loads as applied is known:
+        # untrusted, exit 2, with that one reason (never the static default of run()). The three files,
+        # the table and the summary are kept as for exit 0, and the marker is gone as for exit 0.
+        if facts["block"]["first_positive"] is None:
+            rec["untrusted"] = [NO_POSITIVE_TEXT]
+            print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {NO_POSITIVE_TEXT}.")
+            print()
+            return 2
         return 0
 
     # ---------------------------------------------------------------- solving
@@ -2042,6 +2076,11 @@ def _outcome_body(record: dict, at: dict, code: int, exc: BaseException | None) 
         # postprocessing.run_summary.modes_of_table, called by run._run_modal); every other body none.
         modal = record.get("modal_result") or {}
         modes = {"modes": modal["table"]} if modal.get("table") is not None else {}
+        # G5.2.2.g: a buckling run whose factor table was saved carries `buckling` (the one builder
+        # postprocessing.run_summary.buckling_block, called by run._run_buckling); every other body none.
+        buckled = record.get("buckling_result") or {}
+        if buckled.get("block") is not None:
+            modes["buckling"] = buckled["block"]
         if word == run_json.OK:
             return run_json.build_body(word, code, "", **modes, **facts)
         reasons = [str(reason) for reason in record.get("untrusted") or []]

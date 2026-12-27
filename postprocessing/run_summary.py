@@ -13,6 +13,7 @@ written. Nothing here computes a result; it only restates what the run produced.
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime
 from pathlib import Path
@@ -33,8 +34,11 @@ MODAL_NOT_APPLICABLE = "not applicable: modal run"
 
 STATUS_BUCKLING = "COMPLETED - buckling factors not checked yet"
 """G5.2.2.f: a buckling run whose buckling step completed and whose factor table, buckled shapes and
-static answer were saved and read back. No check judges a buckling result in this version (G5.2.2.g),
-so the phrase never says "trusted". PROVISIONAL wording until that check exists."""
+static answer were saved and read back. No check judges a buckling result in this version, so the
+phrase never says "trusted". G5.2.2.g (F5 a) keeps it for a run with a first positive factor (the
+table, the critical loads and the notes stand in the RESULT block); a run with NO positive factor ends
+STATUS_UNTRUSTED instead (exit 2, NO_POSITIVE_TEXT its one reason). PROVISIONAL wording until a check
+of a buckling result exists."""
 
 BUCKLING_NOT_APPLICABLE = "not applicable: buckling run"
 """The EQUILIBRIUM and VALIDATION lines of a buckling run (run.py sets them; no static check runs)."""
@@ -55,8 +59,232 @@ here, so the word of a run is never worked out from an exit number (exit 2 is al
 def buckling_result_line(found: int, asked: int, table_path: str) -> str:
     """G5.2.2.f: the ONE line of a buckling result, in the RESULT block of run_summary.txt and on the
     screen of `fea run`: how many factors were found of how many asked and where the table is (its path
-    inside the run folder). No range, no first and no lowest factor in this version (G5.2.2.g)."""
+    inside the run folder). Since G5.2.2.g the first line of buckling_block_lines (the table, the first
+    positive factor and the notes follow it)."""
     return f"Buckling factors: {found} found of {asked} asked ({table_path})"
+
+
+# --------------------------------------------------------------------------- the buckling block (G5.2.2.g)
+EQUAL_FIRST_REL = 0.01
+"""F3 of plan G5.2.2.g: the two smallest positive factors f1 <= f2 are an EQUAL FIRST PAIR when
+(f2 - f1) <= EQUAL_FIRST_REL x f1. 0.01 is the default accuracy of CalculiX's *BUCKLE step (SCOUT
+G5.2.1.a:17): the convergence tolerance of its eigen-iteration, not a measure of physical equality.
+PROVISIONAL: the gap between the near-equal factors of a real square section is measured in G5.2.2.k."""
+
+NOTE_UPPER_BOUND = "upper_bound"
+NOTE_LOWEST_NOT_PROVEN = "lowest_not_proven"
+NOTE_SCALED_TOGETHER = "loads_scaled_together"
+NOTE_AT_OR_BELOW_ONE = "at_or_below_one"
+NOTE_REVERSED = "reversed_load"
+NOTE_NO_POSITIVE = "no_positive"
+NOTE_FEWER = "fewer_found"
+NOTE_EQUAL_FIRST = "equal_first"
+NOTE_PRESSURE = "pressure_fixed_direction"
+BUCKLING_NOTE_IDS = (NOTE_UPPER_BOUND, NOTE_LOWEST_NOT_PROVEN, NOTE_SCALED_TOGETHER, NOTE_AT_OR_BELOW_ONE,
+                     NOTE_REVERSED, NOTE_NO_POSITIVE, NOTE_FEWER, NOTE_EQUAL_FIRST, NOTE_PRESSURE)
+"""The ids of the notes of a buckling block, in the order they are listed. The first three stand on
+every block; each other one only when the stored table shows it (a note present = its flag set)."""
+
+UPPER_BOUND_TEXT = ("a linear buckling factor is an upper bound: imperfections, and material that stops "
+                    "behaving elastically, make a real part buckle at a lower load")
+LOWEST_NOT_PROVEN_TEXT = ("it is not proven that the lowest buckling factor of the part is among the factors "
+                          "found: the solver can miss a factor, so a lower one may exist")
+SCALED_TOGETHER_TEXT = ("every factor multiplies all applied loads together: the critical loads of one row "
+                        "are reached at the same time, never one load alone")
+NO_POSITIVE_TEXT = ("no positive buckling factor was found, so no critical load of the loads as applied is "
+                    "known: ask for more factors, or check the direction of the loads")
+"""The note no_positive and the ONE untrusted reason of a buckling run with no positive factor (F5 b)."""
+PRESSURE_TEXT = ("a pressure keeps its direction in this analysis: it does not turn with the surface as "
+                 "the part buckles")
+
+
+class BucklingTableError(ValueError):
+    """A stored buckling factor table that the block builder cannot show (plan G5.2.2.g F4, amendment
+    A4): its message is ONE line that names what is wrong. run.py turns it into a PipelineError inside
+    the marker of a run not completed (exit 1); `fea summary --json` answers status error (1)."""
+
+
+def _one_line(text: str) -> str:
+    """The text on one line: each line end becomes one blank (nothing else is changed)."""
+    return " ".join(str(text).splitlines())
+
+
+def buckling_table_in_run() -> str:
+    """The path of the factor table inside a run folder, POSIX form ("results/buckling_factors.json"),
+    from core/run_layout.py: the `table_path` of every block."""
+    return run_layout.buckling_factors_file(run_layout.results_dir(".")).as_posix()
+
+
+def _whole(value, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise BucklingTableError(f"{what} is not a whole number ({value!r})")
+    return value
+
+
+def _applied_load(entry, index: int) -> dict:
+    """One load of applied_loads as the solver-input builder reads it (solving/pygccx_builder.py:
+    type = str(entry.get("type", "force")).lower(); float() of the magnitude or of each value of the
+    vector): a force is the resultant |F| in N, a pressure its magnitude as written, sign kept, in MPa."""
+    where = f"applied load {index}"
+    if not isinstance(entry, dict):
+        raise BucklingTableError(f"{where} is not an object ({entry!r})")
+    kind = str(entry.get("type", "force")).lower()
+    if "target" not in entry:
+        raise BucklingTableError(f"{where} has no target")
+    if kind == "force":
+        vector = [float(v) for v in entry["vector"]]
+        if len(vector) != 3:
+            raise BucklingTableError(f"the vector of {where} does not hold three numbers ({entry['vector']!r})")
+        value, unit = math.hypot(*vector), "N"
+    elif kind == "pressure":
+        value, unit = float(entry["magnitude"]), "MPa"
+    else:
+        raise BucklingTableError(f"the type of {where} is {kind!r}, neither 'force' nor 'pressure': no "
+                                 f"applied value can be given for it")
+    if not math.isfinite(value):
+        raise BucklingTableError(f"the value of {where} is not a finite number ({value!r})")
+    return {"target": str(entry["target"]), "type": kind, "value": value, "unit": unit}
+
+
+def _notes(asked: int, found: int, rows: list, positive: list, loads: list) -> list:
+    """The notes of a block in the order of BUCKLING_NOTE_IDS (F2 as amendment A2, F3, F5)."""
+    def text_of(number, factor) -> str:
+        return f"no. {number} ({factor:.7g})"
+
+    notes = [{"id": NOTE_UPPER_BOUND, "text": UPPER_BOUND_TEXT},
+             {"id": NOTE_LOWEST_NOT_PROVEN, "text": LOWEST_NOT_PROVEN_TEXT},
+             {"id": NOTE_SCALED_TOGETHER, "text": SCALED_TOGETHER_TEXT}]
+    if positive and positive[0]["factor"] <= 1.0:
+        first = positive[0]
+        notes.append({"id": NOTE_AT_OR_BELOW_ONE, "text": (
+            f"the first positive factor, {text_of(first['number'], first['factor'])}, is at or below 1: the "
+            f"part is predicted to buckle at or below the applied loads")})
+    negative = [row for row in rows if row["factor"] < 0.0]
+    if negative:
+        named = ", ".join(text_of(row["number"], row["factor"]) for row in negative)
+        notes.append({"id": NOTE_REVERSED, "text": (
+            f"negative factor{'s' if len(negative) != 1 else ''} {named}: buckling under the loads reversed in "
+            f"direction; a negative factor is never the first positive factor, and its critical loads are "
+            f"loads of the reversed direction")})
+    if not positive:
+        notes.append({"id": NOTE_NO_POSITIVE, "text": NO_POSITIVE_TEXT})
+    if found < asked:
+        notes.append({"id": NOTE_FEWER, "text": f"fewer factors were found than asked: {found} of {asked}"})
+    if len(positive) >= 2 and positive[1]["factor"] - positive[0]["factor"] <= EQUAL_FIRST_REL * positive[0]["factor"]:
+        one, two = positive[0], positive[1]
+        notes.append({"id": NOTE_EQUAL_FIRST, "text": (
+            f"the two lowest positive factors, {text_of(one['number'], one['factor'])} and "
+            f"{text_of(two['number'], two['factor'])}, are equal within {EQUAL_FIRST_REL * 100:g} %: the "
+            f"buckled shape may lie in any direction between their two shapes")})
+    if any(load["type"] == "pressure" for load in loads):
+        notes.append({"id": NOTE_PRESSURE, "text": PRESSURE_TEXT})
+    return notes
+
+
+def buckling_block(table: dict) -> dict:
+    """The ONE builder of what a buckling run tells the analyst (plan G5.2.2.g F1 to F6): it takes the
+    content of results/buckling_factors.json and returns the object `buckling` of `fea run --json` and
+    of `fea summary --json`, which run_summary.txt and the screen of `fea run` show as text
+    (buckling_block_lines). No door computes a product of its own.
+        {factors_asked, factors_found, table_path ("results/buckling_factors.json"),
+         applied_loads [{target, type "force"|"pressure", value, unit "N"|"MPa"}] in the order of LOADS,
+         factors [{number, factor, critical_loads [one per applied load, same order]}] in FILE order,
+             sign kept, never sorted,
+         first_positive {number, factor, critical_loads} or null,
+         notes [{id, text}] (ids BUCKLING_NOTE_IDS)}
+    critical load = factor x the applied value of the load (every load scaled together). FIRST
+    POSITIVE = the smallest factor > 0 (never the first in file order); on equal values the lower
+    number. A note at_or_below_one when that factor is <= 1.0; equal_first by EQUAL_FIRST_REL.
+    Anything it cannot show (a key missing, a count that does not match its rows, a factor that is not
+    a finite number, a load type that is neither force nor pressure, a value or product that is not
+    finite) raises BucklingTableError with ONE line; never a guess."""
+    try:
+        if not isinstance(table, dict):
+            raise BucklingTableError(f"the table is not an object ({type(table).__name__})")
+        asked = _whole(table["factors_asked"], "factors_asked")
+        found = _whole(table["factors_found"], "factors_found")
+        entries = table["factors"]
+        if not isinstance(entries, list):
+            raise BucklingTableError(f"factors is not a list ({type(entries).__name__})")
+        if found != len(entries):
+            raise BucklingTableError(f"factors_found is {found} but the table holds {len(entries)} factors")
+        loads_in = table["applied_loads"]
+        if not isinstance(loads_in, list):
+            raise BucklingTableError(f"applied_loads is not a list ({type(loads_in).__name__})")
+        loads = [_applied_load(entry, index) for index, entry in enumerate(loads_in, start=1)]
+        rows = []
+        for index, entry in enumerate(entries, start=1):
+            if not isinstance(entry, dict):
+                raise BucklingTableError(f"factor entry {index} is not an object ({entry!r})")
+            number = _whole(entry["number"], f"the number of factor entry {index}")
+            factor = entry["factor"]
+            if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not math.isfinite(factor):
+                raise BucklingTableError(f"factor no. {number} is not a finite number ({factor!r})")
+            factor = float(factor)
+            critical = [factor * load["value"] for load in loads]
+            for load_index, value in enumerate(critical, start=1):
+                if not math.isfinite(value):
+                    raise BucklingTableError(f"the critical load of factor no. {number} on applied load "
+                                             f"{load_index} is not a finite number ({value!r})")
+            rows.append({"number": number, "factor": factor, "critical_loads": critical})
+        order = sorted(range(len(rows)), key=lambda i: (rows[i]["factor"], rows[i]["number"], i))
+        positive = [rows[i] for i in order if rows[i]["factor"] > 0.0]
+        first = positive[0] if positive else None
+        return {"factors_asked": asked,
+                "factors_found": found,
+                "table_path": buckling_table_in_run(),
+                "applied_loads": loads,
+                "factors": rows,
+                "first_positive": None if first is None else {
+                    "number": first["number"], "factor": first["factor"],
+                    "critical_loads": list(first["critical_loads"])},
+                "notes": _notes(asked, found, rows, positive, loads)}
+    except BucklingTableError as exc:
+        raise BucklingTableError(_one_line(f"The buckling factor table cannot be shown: {exc}")) from None
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, ArithmeticError) as exc:
+        what = f"the key {exc} is missing" if isinstance(exc, KeyError) else f"{type(exc).__name__}: {exc}"
+        raise BucklingTableError(_one_line(f"The buckling factor table cannot be shown: {what}")) from exc
+
+
+def buckling_block_of_file(table_path) -> dict:
+    """buckling_block of a stored results/buckling_factors.json; a file that cannot be read as JSON
+    raises BucklingTableError too. The message names the file, on ONE line."""
+    path = Path(table_path)
+    try:
+        table = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise BucklingTableError(_one_line(f"{path} could not be read as a buckling factor table "
+                                           f"({type(exc).__name__}: {exc})")) from exc
+    try:
+        return buckling_block(table)
+    except BucklingTableError as exc:
+        raise BucklingTableError(_one_line(f"{path}: {exc}")) from None
+
+
+def buckling_block_lines(block: dict) -> list[str]:
+    """The block of a buckling run as text (the RESULT block of run_summary.txt and the screen of
+    `fea run`): the line of buckling_result_line, the applied loads, the table (No., factor .7g, one
+    critical-load column per load .6g with its unit; rows in file order), the first positive factor,
+    then one `Note        :` line per note. Display rounding only: the numbers are the block's."""
+    loads = block["applied_loads"]
+    lines = [buckling_result_line(block["factors_found"], block["factors_asked"], block["table_path"])]
+    lines += [f"Applied load {index}: {load['target']}, {load['type']}, {load['value']:.6g} {load['unit']}"
+              for index, load in enumerate(loads, start=1)]
+    heads = [f"Critical load {index} ({load['unit']})" for index, load in enumerate(loads, start=1)]
+    widths = [max(len(head), 14) for head in heads]
+    lines.append(f"{'No.':>4}  {'Factor':>14}" + "".join(f"  {head:>{width}}" for head, width in zip(heads, widths)))
+    for row in block["factors"]:
+        lines.append(f"{row['number']:>4}  {row['factor']:>14.7g}"
+                     + "".join(f"  {value:>{width}.6g}" for value, width in zip(row["critical_loads"], widths)))
+    first = block["first_positive"]
+    if first is None:
+        lines.append("First positive factor: none")
+    else:
+        said = ", ".join(f"{value:.6g} {load['unit']}" for value, load in zip(first["critical_loads"], loads))
+        lines.append(f"First positive factor: no. {first['number']}, {first['factor']:.7g} "
+                     f"(critical loads: {said})")
+    lines += [f"Note        : {note['text']}" for note in block["notes"]]
+    return lines
 
 
 NO_SOLVE_SENTENCE = "No solve ran to its end in this run."
@@ -272,9 +500,10 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     buckling = rec.get("buckling_result")
     if buckling:
         # G5.2.2.f: a buckling run says how many factors were found of how many asked and where the
-        # table is; nothing more until a check of a buckling result exists (G5.2.2.g).
-        out += _lines_for("RESULT", [buckling_result_line(buckling["found"], buckling["asked"],
-                                                          buckling["table_in_run"])])
+        # table is; G5.2.2.g: then the block of the ONE builder (buckling_block, called by run.py on the
+        # table read back): the applied loads, the factor table with its critical loads, the first
+        # positive factor and the notes.
+        out += _lines_for("RESULT", buckling_block_lines(buckling["block"]))
     elif modal:
         # G5.1.2.e: a modal run names how many modes were found and where the mode table is;
         # G5.1.2.f: then the table itself (modal_table_lines) with the notes of the run.

@@ -374,10 +374,20 @@ def run_analysis_type(run_dir) -> str:
     return word
 
 
+BUCKLING_TABLE_WHERE = (
+    "is shown in its run summary (fea summary) and under the key 'buckling' of fea summary --json "
+    "and fea run --json; no door of this version shows its buckled shapes yet")
+"""G5.2.2.g: where the factor table of a solved buckling run is shown (the block of
+postprocessing.run_summary.buckling_block in run_summary.txt, and the key `buckling` of the
+--json bodies of `fea summary` and `fea run`); the part of the two buckling refusal lines below
+that says so."""
+
+
 def not_static_line(run_label: str, word: str, door: str) -> str:
     """G5.1.2.d: the ONE line of a result door that refuses a run whose analysis type `word` is not
     "static". It names the run, its type word and the door, and what to use instead. G5.2.2.e: a
-    buckling run gets a line of its own (a known type, so never "does not know")."""
+    buckling run gets a line of its own (a known type, so never "does not know"); G5.2.2.g: it
+    names where the factor table of a solved buckling run is shown (BUCKLING_TABLE_WHERE)."""
     if word == MODAL:
         return (f"Run {run_label} is a modal analysis (ANALYSIS \"type\": \"modal\"), and {door} "
                 f"shows the result of a static analysis only: a modal run has no static result to "
@@ -387,8 +397,8 @@ def not_static_line(run_label: str, word: str, door: str) -> str:
         # G5.2.2.e (CRITIC_PLAN C-3): the ONE buckling line of every door of a static result
         return (f"Run {run_label} has the analysis type 'buckling' (a buckling analysis), and "
                 f"{door} shows the result of a static analysis only: a buckling run has no static "
-                f"result to show, and no door of this version shows its buckling factors or "
-                f"buckled shapes yet. Nothing was read, opened or written.")
+                f"result to show. The buckling factor table of a solved buckling run "
+                f"{BUCKLING_TABLE_WHERE}. Nothing was read, opened or written.")
     return (f"Run {run_label} has the analysis type {word!r} (ANALYSIS \"type\" in its "
             f"run_config.py), which {door} does not know: it shows the result of a static "
             f"analysis only, and a run of another type is never shown as one. Use \"static\" or "
@@ -435,12 +445,13 @@ def buckling_result_file(run_dir):
 
 def buckling_results_line(run_label: str, path, door: str) -> str:
     """G5.2.2.f: the ONE line of a door of a static result that refuses a run whose results are a
-    buckling result (buckling_result_file found `path`), whatever its run_config.py says now."""
+    buckling result (buckling_result_file found `path`), whatever its run_config.py says now.
+    G5.2.2.g: it names where the factor table is shown (BUCKLING_TABLE_WHERE)."""
     return (f"Run {run_label}: its results are a buckling result ({path} stands), and {door} shows the "
             f"result of a static analysis only, whatever the run's run_config.py says now: a buckling "
-            f"result is never shown as a static one, and no door of this version shows its buckling "
-            f"factors or buckled shapes yet. For a static result, solve the run again with a static "
-            f"ANALYSIS (fea run). Nothing was read, opened or written.")
+            f"result is never shown as a static one. Its buckling factor table {BUCKLING_TABLE_WHERE}. "
+            f"For a static result, solve the run again with a static ANALYSIS (fea run). Nothing was "
+            f"read, opened or written.")
 
 
 def refuse_unless_static(run_dir, door: str, run_label: str | None = None) -> None:

@@ -109,11 +109,13 @@ F = {}      # the fixture of this module
 
 
 def buckling_line(run: str, door: str) -> str:
-    """CRITIC_PLAN C-3: the exact line, written out here (not built by the function under test)."""
+    """CRITIC_PLAN C-3: the exact line, written out here (not built by the function under test).
+    G5.2.2.g: it names where the factor table of a solved buckling run is shown."""
     return (f"Run {PROJECT}/{run} has the analysis type 'buckling' (a buckling analysis), and {door} "
-            f"shows the result of a static analysis only: a buckling run has no static result to show, "
-            f"and no door of this version shows its buckling factors or buckled shapes yet. Nothing was "
-            f"read, opened or written.")
+            f"shows the result of a static analysis only: a buckling run has no static result to show. "
+            f"The buckling factor table of a solved buckling run is shown in its run summary (fea "
+            f"summary) and under the key 'buckling' of fea summary --json and fea run --json; no door "
+            f"of this version shows its buckled shapes yet. Nothing was read, opened or written.")
 
 
 def flat(text) -> str:

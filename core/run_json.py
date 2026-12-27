@@ -33,7 +33,7 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                run: str | None = None, run_folder: str | None = None, summary_path: str | None = None,
                untrusted_reasons: list | None = None, stop_reason: str | None = None,
                check_id: str | None = None, child_exit_code: int | None = None,
-               modes: dict | None = None) -> dict:
+               modes: dict | None = None, buckling: dict | None = None) -> dict:
     """The body of `fea run <project> [run] --json` for one outcome. This docstring is the schema.
 
     `fea run <project> [run] --json` (also `python run.py <project_dir> <run> --json`) writes ONE
@@ -104,8 +104,27 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                             by the modes not computed. No pass or fail is given on the running total.);
                             null where that total is 0. A run with a rigid-body mode is untrusted
                             (exit 2) with that one reason. Absent from every other body.
+        buckling            with ok or untrusted, only from a buckling run whose factor table was
+                            saved (G5.2.2.g): what results/buckling_factors.json tells the analyst, as
+                            numbers, the same object `fea summary <project> <run> --json` gives (one
+                            builder, postprocessing.run_summary.buckling_block): {factors_asked,
+                            factors_found, table_path ("results/buckling_factors.json"),
+                            applied_loads ([{target, type "force" or "pressure", value, unit "N" or
+                            "MPa"}] in the order of LOADS; a force is the resultant of its vector, a
+                            pressure its magnitude as written, sign kept), factors ([{number, factor,
+                            critical_loads}] in the order of the file, sign kept, never sorted;
+                            critical_loads = the factor x the value of each applied load, in the order
+                            of applied_loads: every load is scaled together), first_positive (the row
+                            of the smallest factor above 0, on equal values the lower number; null when
+                            no factor is positive), notes ([{id, text}]; on every block the ids
+                            upper_bound, lowest_not_proven, loads_scaled_together; when the table
+                            shows it at_or_below_one, reversed_load, no_positive, fewer_found,
+                            equal_first, pressure_fixed_direction)}. A buckling run with no positive
+                            factor is untrusted (exit 2) with the one reason of the note no_positive.
+                            Never together with modes. Absent from every other body.
 
-    No result numbers are in the body except `modes` of a modal run (they stay in the run folder).
+    No result numbers are in the body except `modes` of a modal run and `buckling` of a buckling run
+    (the others stay in the run folder).
     The text form (dumps) is strict JSON, ASCII only.
 
     No body is written (stdout is then NOT one JSON object) when
@@ -155,6 +174,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         raise ValueError(f"child_exit_code must be a whole number, not {child_exit_code!r}")
     if modes is not None and (status not in (OK, UNTRUSTED) or not isinstance(modes, dict)):
         raise ValueError(f"modes is an object and belongs to status ok or untrusted only (status {status!r})")
+    if buckling is not None and (status not in (OK, UNTRUSTED) or not isinstance(buckling, dict)):
+        raise ValueError(f"buckling is an object and belongs to status ok or untrusted only (status {status!r})")
+    if modes is not None and buckling is not None:
+        raise ValueError("modes (a modal run) and buckling (a buckling run) never stand in one body")
 
     body = {"command": COMMAND, "status": status, "exit_code": exit_code, "read_only": False,
             "project": project, "run": run, "run_folder": run_folder, "summary_path": summary_path}
@@ -168,6 +191,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         body["child_exit_code"] = child_exit_code
     if modes is not None:
         body["modes"] = modes
+    if buckling is not None:
+        body["buckling"] = buckling
     body["message"] = message
     body["error"] = None if status == OK else message
     return body

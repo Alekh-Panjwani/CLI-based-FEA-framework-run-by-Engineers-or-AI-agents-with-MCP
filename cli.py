@@ -1302,6 +1302,14 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
                        completed (run_layout.solve_failed_file) stands, whatever table is on disk
                        (G5.1.2.f round 2, CRITIC_WORK C-2). A mode table that cannot be read: status
                        "error" (1). Absent for every other run.
+        buckling       only with ok, only for a buckling run (G5.2.2.g): the object `buckling` of the
+                       `fea run --json` body, built from the run's results/buckling_factors.json by
+                       postprocessing.run_summary.buckling_block_of_file (the one builder; nothing is
+                       worked out again here); null when the summary names a buckling analysis and no
+                       factor table is there, and null while the marker of a run not completed stands,
+                       whatever table is on disk. A factor table the builder cannot show: status
+                       "error" (1), message = the builder's one line (PLAN_AMENDMENT_A A4). Absent
+                       for every other run.
     """
     if extra:
         return _json_refusal("summary", "usage_error", 2, f"Usage:  fea summary <project> [run] [--json]",
@@ -1349,6 +1357,22 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
                                  f"{type(error).__name__}: {error}", **fields)
     elif SUMMARY_MODAL_LINE in text:
         modal["modes"] = None
+    # G5.2.2.g: a buckling run's factor table as data, from ONE stored file
+    # (results/buckling_factors.json) through the one builder the run's own --json body uses. The key
+    # stands only for a buckling run (the table file is there, or the summary names a buckling analysis)
+    # and is null while the marker stands or when no table was saved. Every other body is unchanged.
+    factors = run_layout.buckling_factors_file(results)
+    if run_layout.solve_failed_file(results).exists():
+        if factors.is_file() or SUMMARY_BUCKLING_LINE in text:
+            modal["buckling"] = None
+    elif factors.is_file():
+        from postprocessing import run_summary
+        try:
+            modal["buckling"] = run_summary.buckling_block_of_file(factors)
+        except run_summary.BucklingTableError as error:
+            return _json_refusal("summary", "error", 1, str(error), **fields)
+    elif SUMMARY_BUCKLING_LINE in text:
+        modal["buckling"] = None
     _emit_json({"command": "summary", "status": "ok", "exit_code": 0, **fields,
                 "summary_text": text, "read_only": True, **modal, "message": ""})
     return 0
@@ -1357,6 +1381,11 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
 SUMMARY_MODAL_LINE = "\nAnalysis type : modal ("
 """How run_summary.txt names a modal run (postprocessing.run_summary.build_text with run._modal_label):
 `fea summary --json` gives `modes` null for such a run when no mode table was saved (G5.1.2.f)."""
+
+SUMMARY_BUCKLING_LINE = "\nAnalysis type : Linear buckling"
+"""How run_summary.txt names a buckling run (postprocessing.run_summary.build_text with run.buckling_label,
+which begins with run.BUCKLING_LABEL): `fea summary --json` gives `buckling` null for such a run when no
+factor table was saved, or while the marker of a run not completed stands (G5.2.2.g)."""
 
 
 DOOR_OPEN_REPORT = "the saved report (Open a saved report, fea open-report)"

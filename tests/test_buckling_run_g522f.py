@@ -72,6 +72,13 @@ STATIC_EDIT = 'ANALYSIS = {"type": "static"}\n'
 FACTORS = {"tet": [(1, -2.5), (2, 0.8), (3, 12.5)], "hex": [(1, 24.0), (2, 24.0), (3, 0.6)]}
 STATUS_LINE = "Status      : COMPLETED - buckling factors not checked yet"
 RESULT_LINE = "Buckling factors: 3 found of 3 asked (results/buckling_factors.json)"
+# G5.2.2.g (PLAN.md "Pins that move"): the RESULT block is no longer one line. Typed: factor x 1000 N
+# (the resultant of LOADS_TEXT), file order; the first positive factor = the smallest factor > 0.
+APPLIED_LINE = "Applied load 1: LOAD_FACE, force, 1000 N"
+CRITICAL = {"tet": [-2500.0, 800.0, 12500.0], "hex": [24000.0, 24000.0, 600.0]}
+FIRST_LINE = {"tet": "First positive factor: no. 2, 0.8 (critical loads: 800 N)",
+              "hex": "First positive factor: no. 3, 0.6 (critical loads: 600 N)"}
+NOTE_COUNT = {"tet": 5, "hex": 4}      # the three always + at_or_below_one (+ reversed_load on tet)
 THREE_FILES = ("buckling_factors.json", "buckled_shapes.npz", "buckling_static.npz")
 BUCKLING_ENDED_LINE = "Background run finished: COMPLETED - buckling factors not checked yet."
 STATIC_ENDED_LINE = "Background run finished: every check passed."
@@ -193,16 +200,24 @@ class BucklingCompletes(_Buckling):
                 text = self.summary(run)
                 self.assertIn(STATUS_LINE, text)
                 self.assertIn("Exit code   : 0", text)
-                self.assertIn("Analysis type : Linear buckling", text)
-                self.assertIn("RESULT\n" + "-" * 70 + "\n" + RESULT_LINE + "\n\nEQUILIBRIUM", text)
+                self.assertIn("Analysis type : Linear buckling, 3 factors asked\n", text)
+                block = text.split("RESULT\n" + "-" * 70 + "\n", 1)[1].split("\n\nEQUILIBRIUM", 1)[0].splitlines()
+                self.assertEqual(block[:2], [RESULT_LINE, APPLIED_LINE])
+                self.assertEqual(block[2].split(), ["No.", "Factor", "Critical", "load", "1", "(N)"])
+                self.assertEqual([[int(r.split()[0]), float(r.split()[1]), float(r.split()[2])] for r in block[3:6]],
+                                 [[n, f, c] for (n, f), c in zip(FACTORS[mesher], CRITICAL[mesher])])
+                self.assertEqual(block[6], FIRST_LINE[mesher])
+                self.assertEqual(len(block), 7 + NOTE_COUNT[mesher])
+                self.assertTrue(all(line.startswith("Note        : ") for line in block[7:]), block)
                 self.assertIn("EQUILIBRIUM\n" + "-" * 70 + "\nnot applicable: buckling run", text)
                 self.assertIn("VALIDATION\n" + "-" * 70 + "\nnot applicable: buckling run", text)
                 for word in ("trusted", "no result was produced", "Modes found", "modal"):
                     self.assertNotIn(word, text)
-                # the screen: the one line, nothing static, no first or lowest factor
+                # the screen: the block (G5.2.2.g), nothing static
                 self.assertIn(RESULT_LINE, out)
+                self.assertIn(f"  {FIRST_LINE[mesher]}\n", out)
                 said = (out + err).lower()
-                for word in g512e.STATIC_WORDS + ("lowest", "first", "mode table"):
+                for word in g512e.STATIC_WORDS + ("mode table",):
                     self.assertNotIn(word, said)
                 # the deck from LISTS as a buckling run; the solve without the .sta gate, with the limits
                 self.assertEqual(len(seen["build"]), 1)
@@ -230,6 +245,9 @@ class BucklingCompletes(_Buckling):
                 self.assertEqual(seen["calls"], [])
                 self.assertEqual((body["status"], body["exit_code"], body["message"]), ("ok", 0, ""), body)
                 self.assertNotIn("modes", body)
+                # G5.2.2.g: the block of the one builder, as numbers (tests/test_buckling_block_g522g.py)
+                self.assertEqual([(row["number"], row["factor"]) for row in body["buckling"]["factors"]],
+                                 FACTORS[mesher])
                 text = self.summary(run)
                 self.assertIn(run_module.BUCKLING_REPORT_NOTE, text)
                 self.assertIn(STATUS_LINE, text)
