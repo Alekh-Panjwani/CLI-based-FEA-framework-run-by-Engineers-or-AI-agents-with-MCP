@@ -390,6 +390,14 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
 
     # ------------------------------------------------------------- results
     from viewing import vtu_export
+    from solving import analysis_options
+
+    # G5.2.2.e round 2 (R2-2): a buckling run (never solved in this version, so it has no results
+    # folder) gets the guard's buckling line BEFORE the results folder is looked for; static, modal
+    # and other words keep the order below unchanged.
+    if run_dir is not None and analysis_options.is_buckling_run(run_dir):
+        analysis_options.refuse_unless_static(run_dir, _results_door(args, picture_door),
+                                              f"{project_dir.name}/{args.run_name}")
 
     if not results_dir.is_dir():
         raise NoResults(f"No results directory at {results_dir}. Run the analysis first.")
@@ -398,7 +406,6 @@ def _main(argv: list[str] | None, outcome: dict | None, held) -> int:
     # the report and its legacy alias, ParaView, the VTU export, a run word with no route word)
     # passes this ONE guard, before the lock, the marker, any conversion and any result file read
     # or removed. A run whose ANALYSIS is not static is refused here (NotStaticRun).
-    from solving import analysis_options
     analysis_options.refuse_unless_static(run_dir, _results_door(args, picture_door),
                                           f"{project_dir.name}/{args.run_name}")
 

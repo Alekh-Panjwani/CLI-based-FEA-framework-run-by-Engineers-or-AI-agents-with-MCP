@@ -74,6 +74,9 @@ B1 = {"material": "ss304", "constraints": [FIXED], "loads": [AXIAL],
 RUNS = {"b_tet": "tet", "b_hex": "hex"}
 SIZING_RUNS = {"z_tet": "tet", "z_hex": "hex"}
 EDIT_RUNS = {"b0_tet": "tet", "b0_hex": "hex"}
+# Round 2 (R2-2): the state a buckling run is in this version: a mesh record, NO results/, no
+# report/, no solver input (.inp): every door of manual row 78 gives the buckling line first.
+BARE_RUNS = {"n_tet": "tet", "n_hex": "hex"}
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SIZE = {"tet": 5.0, "hex": 20.0 / 3.0}
 GRID = [(y, z) for y in (0.0, 10.0, 20.0) for z in (0.0, 10.0, 20.0)]
@@ -153,11 +156,11 @@ def setUpModule():
     projects = workspace / "projects"
     project = beam.make_project(projects, PROJECT, previous_run="base")
     with contextlib.redirect_stdout(io.StringIO()):
-        for run in (*RUNS, *SIZING_RUNS):
+        for run in (*RUNS, *SIZING_RUNS, *BARE_RUNS):
             setup_config.write_run_from_config(project, run, B1, physical_defaults=False, notes=[])
     for run, mesher in RUNS.items():
         _traps(project, run, mesher)
-    for run, mesher in SIZING_RUNS.items():
+    for run, mesher in {**SIZING_RUNS, **BARE_RUNS}.items():
         mesh_run_state.save_state(run_layout.run_root(project, run), mesher, SIZE[mesher], {"nodes": len(GRID)})
     text = run_layout.config_file(run_layout.run_root(project, "b_tet")).read_text(encoding="utf-8")
     beam.write_run_text(project, "b_unk", text.replace('"type": "buckling"', '"type": "buckle"'))
@@ -335,6 +338,140 @@ class DoorTests(_Lines):
         self.assertEqual(str(fault), ao.not_static_line(f"{PROJECT}/b_unk", "buckle", view.DOOR_RESULTS))
         self.assertIn("does not know", str(fault))
         self.assertNotIn("a buckling analysis", str(fault))
+
+
+# --------------------------------------------------------------------------- round 2: R2-2, R2-3
+class BareRunDoorTests(_Lines):
+    """R2-2: on a buckling run with NO results/, no report/ and no solver input (n_tet, n_hex), every
+    door of manual row 78 gives the ONE buckling line, BEFORE any check of the results folder, the
+    result files or the solver input (never "No results directory ... Run the analysis first" nor
+    "has no solver input yet ... `fea run` ...": `fea run` stops a buckling run)."""
+
+    door = DoorTests.door
+
+    def bare(self, run: str) -> None:
+        folder = run_dir(run)
+        self.assertFalse(run_layout.results_dir(folder).exists())
+        self.assertFalse(run_layout.report_file(folder, run).exists())
+        self.assertEqual(list(folder.rglob("*.inp")), [])
+
+    def test_r2_every_view_route(self):
+        """Red at 0d3b722 (NoResults: "No results directory ... Run the analysis first.")."""
+        for run in BARE_RUNS:
+            self.bare(run)
+            for words, door in HUMAN_ROUTES:
+                with self.subTest(run=run, words=words):
+                    shot = str(F["tmp"] / f"shot_{run}.png")
+                    argv = [str(F["project"]), run, *[shot if w == "SHOT" else w for w in words]]
+                    fault, out = self.door(run, lambda: view.main(argv))
+                    self.assertIsInstance(fault, ao.NotStaticRun, fault)
+                    self.assertEqual(str(fault), buckling_line(run, door))
+                    self.assertFalse(Path(shot).exists())
+                    self.assert_clean(out)
+            self.bare(run)
+
+    def test_r2_the_json_bodies_keep_every_key(self):
+        """Red at 0d3b722 (status no_results). R2-3: the key "increment" stays (null)."""
+        for run in BARE_RUNS:
+            with self.subTest(run=run, door="report"):
+                body, _ = self.door(run, lambda: view.json_body([str(F["project"]), run, "--report"]))
+                self.assertEqual((body["status"], body["exit_code"], body["report_path"]), ("not_static", 1, None))
+                self.assertEqual(body["message"], buckling_line(run, view.DOOR_REPORT))
+                self.assertIn("increment", body)
+                self.assertIsNone(body["increment"])
+            with self.subTest(run=run, door="picture"):
+                body, _ = self.door(run, lambda: view.json_picture_body(
+                    [str(F["project"]), run, "--results", "--field", "U", "--picture"]))
+                self.assertEqual((body["status"], body["exit_code"], body["picture_path"]), ("not_static", 1, None))
+                self.assertEqual(body["message"], buckling_line(run, view.DOOR_PICTURE))
+            self.bare(run)
+
+    def test_r2_open_report(self):
+        """Green at 0d3b722 already (the guard stands before the report file is looked for)."""
+        for run in BARE_RUNS:
+            with self.subTest(run=run):
+                code, out = self.door(run, lambda: cli.open_report_command(PROJECT, run, []))
+                self.assertEqual(code, 1)
+                self.assertIn(buckling_line(run, cli.DOOR_OPEN_REPORT), flat(out))
+                self.assertNotIn("has no saved report", out)
+
+    def test_r2_reaction(self):
+        """Green at 0d3b722 already (the guard stands before the marker and the .npz)."""
+        for run in BARE_RUNS:
+            with self.subTest(run=run):
+                code, out = self.door(run, lambda: reaction_probe.main(
+                    [str(F["project"]), run, "FIXED_END", "--json"]))
+                body = json.loads(out)
+                self.assertEqual((code, body["status"], body["reason"]), (1, "refused", "not_static"))
+                self.assertEqual(body["message"], buckling_line(run, reaction_probe.DOOR_REACTION))
+
+    def test_r2_converge_and_the_study_job_words(self):
+        """Green at 0d3b722 already (the guard stands before the mesh record and studies/)."""
+        for run in BARE_RUNS:
+            with self.subTest(run=run):
+                fault, _ = self.door(run, lambda: convergence.run_convergence_study(F["project"], run, [6.0, 5.0]))
+                self.assertIsInstance(fault, convergence.StudyRefused, fault)
+                self.assertEqual(str(fault), buckling_line(run, convergence.DOOR_CONVERGE))
+                body, _ = self.door(run, lambda: convergence._study_body(
+                    [str(F["project"]), run, "--sizes=6,5", "--json"]))
+                self.assertEqual((body["status"], body["exit_code"]), ("refused", 1))
+                self.assertEqual(body["message"], buckling_line(run, convergence.DOOR_CONVERGE))
+
+    def test_r2_start_study_hands_the_study_to_its_job(self):
+        """Green at 0d3b722 already: the door checks no result file and no solver input; its job is
+        `fea converge ... --json` (the row above), whose refusal run-status gives."""
+        from core import job_json, run_job
+        for run in BARE_RUNS:
+            with self.subTest(run=run):
+                seen = []
+
+                def start(project_dir, name, words, **kwargs):
+                    seen.append((name, words, kwargs.get("kind")))
+                    return job_json.build_body(job_json.START_STUDY, job_json.STARTED, "recorded")
+
+                with mock.patch.object(run_job, "start", start):
+                    self.door(run, lambda: cli.job_command("start-study", [PROJECT, run, "--sizes", "6,5"],
+                                                           give_body=True))
+                self.assertEqual(seen, [(run, ["converge", PROJECT, run, "--sizes=6,5", "--json"],
+                                         run_job.KIND_STUDY)])
+
+    def test_r2_check(self):
+        """Green at 0d3b722 already (the guard stands before the lock and the solver input)."""
+        for run in BARE_RUNS:
+            with self.subTest(run=run):
+                code, out = self.door(run, lambda: check_tool.main(
+                    [str(F["project"]), run, "--trials", "2", "--json"]))
+                body = json.loads(out)
+                self.assertEqual((code, body["status"], body["solves_run"]), (1, "not_static", 0))
+                self.assertEqual(body["message"], buckling_line(run, check_tool.DOOR_CHECK))
+
+    def test_r2_start_check(self):
+        """Red at 0d3b722 ("has no solver input yet: it must be solved first (`fea run ...`)")."""
+        for run in BARE_RUNS:
+            with self.subTest(run=run):
+                body, _ = self.door(run, lambda: cli.job_command("start-check", [PROJECT, run], give_body=True))
+                self.assertEqual((body["status"], body["exit_code"], body["job"]), ("error", 1, None))
+                self.assertEqual(body["message"], buckling_line(run, check_tool.DOOR_CHECK))
+                self.assertFalse(run_layout.job_record_file(run_dir(run)).exists())
+
+    def test_r2_mcp_render_report_render_picture_start_determinism_check(self):
+        """The tools through the REAL cli.py as a child process. render_report and render_picture red
+        at 0d3b722 (no_results), start_determinism_check red there (no solver input)."""
+        env = {"FEA_WORKSPACE": str(F["workspace"]), "FEA_NO_GUI": "1"}
+        for run in BARE_RUNS:
+            for tool, extra, status, door in (
+                    ("render_report", {}, "not_static", view.DOOR_REPORT),
+                    ("render_picture", {"field": "U"}, "not_static", view.DOOR_PICTURE),
+                    ("start_determinism_check", {}, "error", check_tool.DOOR_CHECK)):
+                with self.subTest(run=run, tool=tool):
+                    before = listing(run_dir(run))
+                    with mock.patch.dict(os.environ, env):
+                        answer = tools.call(tool, {"project": PROJECT, "run": run, **extra})
+                    self.assertEqual((answer["status"], answer["data"]["status"]), ("error", status), answer)
+                    self.assertEqual(answer["data"]["message"], buckling_line(run, door))
+                    if tool == "render_report":
+                        self.assertIn("increment", answer["data"])
+                    self.assertEqual(listing(run_dir(run)), before)
 
 
 # --------------------------------------------------------------------------- E4 the run screen

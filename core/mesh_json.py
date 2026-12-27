@@ -112,9 +112,11 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
       back; null on every other status. Lengths are measured from the geometry and not rounded (a
       20 mm side can read 20.0000002).
         mesher           "tet" or "hex"
-        kind             "linear", "nonlinear" or "modal", the run's analysis kind (it sets the node
-                         target and the node ceiling; a modal run takes the linear ones, PROVISIONAL
-                         for it)
+        kind             "linear", "nonlinear", "modal" or "buckling", the run's analysis kind (it
+                         sets the node target and the node ceiling; a modal run takes the linear
+                         ones, PROVISIONAL for it; a buckling run (G5.2.2.e) the linear ceiling and
+                         its own target TARGET_NODES_BUCKLING, equal to the linear one, PROVISIONAL
+                         until G5.2.2.k)
         size             element size, mm. tet: the size the mesh was built with. hex: the element
                          size asked for (--size) or found by the sizing loop; the hex mesh is built
                          from `divisions`, and mesh_state.json stores the mean edge length of the

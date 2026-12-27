@@ -421,6 +421,20 @@ def refuse_unless_static(run_dir, door: str, run_label: str | None = None) -> No
         raise NotStaticRun(not_static_line(run_label or str(run_dir), word, door))
 
 
+def is_buckling_run(run_dir) -> bool:
+    """G5.2.2.e round 2 (R2-2): True when the run's type word, read by THE one reader
+    run_analysis_type, is "buckling". A door whose own checks of the results folder, the result
+    files or the solver input stand BEFORE its guard asks this first and, on True, calls
+    refuse_unless_static there: a buckling run is never solved in this version, so it never meets
+    "Run the analysis first" or "solve it first (fea run)" (advice `fea run` refuses). False for
+    every other word and when the type cannot be read: the door then keeps its own order, and the
+    guard names the reader's error at its usual place (static, modal and other words unchanged)."""
+    try:
+        return run_analysis_type(run_dir) == BUCKLING
+    except PipelineError:
+        return False
+
+
 def _names(entries: Any, key: str = "target") -> str:
     """'A', 'B' for the readable targets of a list of entries; '' when none can be read."""
     names = []
