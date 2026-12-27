@@ -366,24 +366,45 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     on ..." comment added or removed). A modal block for a run whose ANALYSIS is not modal is
     refused (MODAL_BLOCK_ON_STATIC_RUN); on a modal run None, nlgeom, strain or plasticity is still
     refused with analysis_type_refusal.
+
+    G5.2.3.a2: the same exception for a buckling run (the guided edit of a buckling run): a
+    buckling block over the buckling ANALYSIS of a buckling run is replaced in place by
+    setup_run.buckling_block_lines(analysis), judged first by analysis_problems, with the same span
+    and docstring check and no trailer; a buckling block over any other ANALYSIS (static, absent,
+    modal or another type word) is refused (BUCKLING_BLOCK_ON_OTHER_RUN); any other block over a
+    buckling run is still refused with analysis_type_refusal (the refusals of copy-run and edit-run
+    --nlgeom are unchanged).
     """
     from solving import analysis_options
+    from tagging import setup_run
 
     tree = ast.parse(source)
     node = _find_assignment(tree, "ANALYSIS")
     wants_modal = analysis_options.is_modal(analysis)
+    wants_buckling = analysis_options.is_buckling(analysis)
     if node is not None:
+        readable = True
         try:
             existing = ast.literal_eval(node.value)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
             existing = None
+            readable = False
         if wants_modal and analysis_options.is_modal(existing):
-            return _replace_modal_block(source, tree, node, analysis)
-        refusal = analysis_type_refusal(existing)
-        if refusal is not None:
-            return PatchResult(False, reason=refusal)
+            return _replace_eigen_block(source, tree, node, analysis, setup_run.modal_block_lines)
+        if wants_buckling and analysis_options.is_buckling(existing):
+            return _replace_eigen_block(source, tree, node, analysis,
+                                        setup_run.buckling_block_lines)
+        if wants_buckling and not readable:
+            # never "is not buckling" for a block that cannot be read as a literal at all
+            return PatchResult(False, reason="ANALYSIS is not a plain dict literal - edit it by hand.")
+        if not wants_buckling:
+            refusal = analysis_type_refusal(existing)
+            if refusal is not None:
+                return PatchResult(False, reason=refusal)
     if wants_modal:
         return PatchResult(False, reason=MODAL_BLOCK_ON_STATIC_RUN)
+    if wants_buckling:
+        return PatchResult(False, reason=BUCKLING_BLOCK_ON_OTHER_RUN)
     # This patcher only knows large-deflection blocks. A plasticity setting is
     # never edited or silently dropped here: it is tied to the material, so
     # changing it is done by setting up a new run.
@@ -443,7 +464,6 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
         new_source = _remove_analysis_trailer_comment(new_source)
         return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
 
-    from tagging import setup_run
     new_block = setup_run.analysis_block_lines(analysis)
     new_source = _splice(source, block_start, block_end, new_block)
     new_source = _ensure_analysis_trailer_comment(new_source, analysis)
@@ -456,14 +476,23 @@ MODAL_BLOCK_ON_STATIC_RUN = (
     "written.")
 """G5.1.3.c: patch_analysis never turns a run that is not modal into a modal one."""
 
+BUCKLING_BLOCK_ON_OTHER_RUN = (
+    "A buckling ANALYSIS is written here only over the buckling ANALYSIS of a buckling run, and "
+    "this run's ANALYSIS is not buckling. Write a new run with the buckling analysis type instead. "
+    "Nothing was written.")
+"""G5.2.3.a2: patch_analysis never turns a run that is not a buckling run into one (the words of
+MODAL_BLOCK_ON_STATIC_RUN)."""
 
-def _replace_modal_block(source: str, tree: ast.Module, node: ast.Assign,
-                         analysis: dict) -> PatchResult:
+
+def _replace_eigen_block(source: str, tree: ast.Module, node: ast.Assign,
+                         analysis: dict, block_lines) -> PatchResult:
     """G5.1.3.c: the modal ANALYSIS assignment and its following docstring (the same span and
     docstring check as patch_analysis) replaced by setup_run.modal_block_lines(analysis); the block
-    is judged first by analysis_options.analysis_problems (every problem refused, nothing written)."""
+    is judged first by analysis_options.analysis_problems (every problem refused, nothing written).
+    G5.2.3.a2: one function for both eigen types (named _replace_modal_block before): `block_lines`
+    is setup_run.modal_block_lines for a modal block over a modal one, setup_run.buckling_block_lines
+    for a buckling block over a buckling one. No trailer is added or removed."""
     from solving import analysis_options
-    from tagging import setup_run
 
     problems = analysis_options.analysis_problems(analysis)
     if problems:
@@ -479,7 +508,7 @@ def _replace_modal_block(source: str, tree: ast.Module, node: ast.Assign,
         return PatchResult(
             False, reason="ANALYSIS is not a plain dict literal - edit it by hand.",
         )
-    new_source = _splice(source, node.lineno, doc_end, setup_run.modal_block_lines(analysis))
+    new_source = _splice(source, node.lineno, doc_end, block_lines(analysis))
     return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
 
 
@@ -500,7 +529,8 @@ def analysis_type_refusal(analysis: Any) -> str | None:
     --nlgeom` (cli._copy_run_edits), the menu action "Large deflection?" of Copy a run
     (cli._copy_run_menu) and the guided "Edit this run's values" (tagging.setup_run._setup_run;
     since G5.1.3.c it edits a modal run, so there only a type word other than "static" or "modal"
-    is refused with this line)."""
+    is refused with this line; since G5.2.3.a2 it edits a buckling run too, so there only a type
+    word other than "static", "modal" or "buckling" is refused with this line)."""
     if not isinstance(analysis, dict) or "type" not in analysis:
         return None
     kind = analysis["type"]
@@ -832,8 +862,11 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
 
     # G5.1.3.c: a modal block is kept as well (the guided edit of a modal run); patch_analysis
     # writes it only over the modal ANALYSIS of a modal run, and the check below compares it.
+    # G5.2.3.a2: a buckling block likewise (is_buckling beside is_modal; the guided edit of a
+    # buckling run), written only over the buckling ANALYSIS of a buckling run.
     from solving import analysis_options
     new_analysis = (analysis if analysis and (analysis_options.is_modal(analysis)
+                                              or analysis_options.is_buckling(analysis)
                                               or analysis.get("nlgeom") or analysis.get("plasticity")
                                               or analysis.get("strain")) else None)
     old_analysis = getattr(old, "ANALYSIS", None)

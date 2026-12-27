@@ -151,6 +151,43 @@ BUCKLING_NOT_FINITE = "That is not a finite number."
 """G5.2.3.a (R-2 a): the in-place refusals of the force size and the pressure on a buckling run
 (buckling_problems counts a force or a pressure only when it is finite and not 0)."""
 
+# ------------------------------------------------------------- buckling edit (G5.2.3.a2)
+EDIT_WOULD_LOSE = ("Edit values would lose part of it, so nothing was changed. Edit run_config.py "
+                   "by hand. Nothing was written.")
+"""The end of the guided edit's refusal of a run that holds something its questions cannot keep
+(a static run's prescribed displacement they cannot express; G5.2.3.a2: the shapes of a buckling
+run they would rewrite). The run itself may be valid: only the edit is refused."""
+
+BUCKLING_EDIT_FIX_FIRST = "Edit run_config.py by hand, then edit again. Nothing was written."
+"""G5.2.3.a2 (E3): the end of the refusal of a buckling run that breaks a rule no question of the
+guided edit can change (BUCKLING_EDIT_FIXED_BRANCHES, BUCKLING_CASE_FIXED_BRANCHES)."""
+
+BUCKLING_EDIT_FIXED_BRANCHES = ("buckling_with_prescribed_displacement", "buckling_with_gravity",
+                                "buckling_with_symmetry_plane", "buckling_with_validation",
+                                "buckling_with_offset_force")
+"""G5.2.3.a2 (E3; the Owner's Eye E-3): the branches of analysis_options.buckling_problems that no
+question of the guided edit can change (no displacement, gravity, symmetry-plane, validation or
+offset question is asked on a buckling run). An edited buckling run that meets one is refused
+before the first question, in the rule's own words, nothing written."""
+
+BUCKLING_CASE_FACTOR_BRANCHES = ("buckling_case_few_factors", "buckling_case_many_factors")
+"""G5.2.3.a2 (A2): the branches of analysis_options.buckling_case_problems checked in place at the
+factor-count question of an edit whose VALIDATION names the case; every other branch but
+BUCKLING_CASE_FIXED_BRANCHES is checked right after the last role question."""
+
+BUCKLING_CASE_FIXED_BRANCHES = ("buckling_case_on_static_run", "buckling_case_keys")
+"""G5.2.3.a2: the branches of buckling_case_problems no question can change (a key beside "case"
+in the block; the first cannot occur on a buckling run): refused before the first question."""
+
+BUCKLING_CASE_LINE = (
+    f"This run carries the known-answer check {analysis_options.BUCKLING_CASE}: one end face",
+    f"fully fixed, one force of {analysis_options.BUCKLING_CASE_FORCE_N:g} N pressing the other "
+    f"end face along the beam,",
+    f"{analysis_options.BUCKLING_CASE_MIN_FACTORS} to {analysis_options.BUCKLING_CASE_MAX_FACTORS} "
+    f"factors.")
+"""G5.2.3.a2 (the Owner's Eye E-6): printed under the rule lines of the edit of a buckling run whose
+VALIDATION names the case (the words of the case's entry in setup_config.available_cases_text)."""
+
 
 def buckling_materials() -> tuple[list[str], list[str]]:
     """
@@ -187,18 +224,100 @@ def _buckling_role_problems(constraints: list[dict], loads: list[dict]) -> list[
 
 def buckling_write_problems(analysis: Any, constraints: list[dict], loads: list[dict],
                             symmetry_plane: str | None, gravity_present: bool,
-                            material: str) -> list[str]:
+                            material: str, *, validation: Any = None,
+                            geometry: dict[str, Any] | None = None) -> list[str]:
     """G5.2.3.a (R-2 c, R-6): the guard of a buckling configuration about to be written (the modal
     guard's pattern): every problem of analysis_options.analysis_problems and of buckling_problems
-    (with the material's plasticity fact; validation None, as a new buckling run carries none), as
-    messages; [] when it may be written. A load or a support missing here (never reached through the
-    questions) is refused in buckling_problems' own words."""
+    (with the material's plasticity fact), as messages; [] when it may be written. A load or a
+    support missing here (never reached through the questions) is refused in buckling_problems' own
+    words. `validation`: None on a new buckling run (it carries none, R-6); G5.2.3.a2: on an edit the
+    run's own VALIDATION, kept as it stands, judged by buckling_problems and, when it names the case,
+    by buckling_case_problems on `geometry` (the tags of the run's manifest): the second guard of
+    the case's rule, which the edit applies in place first (A2)."""
     problems = [message for _, message in analysis_options.analysis_problems(analysis)]
     problems += [message for _, message in analysis_options.buckling_problems(
         constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
-        gravity_present=gravity_present, validation=None, material_name=material,
+        gravity_present=gravity_present, validation=validation, material_name=material,
         is_plastic=material_loader.has_plasticity(material_loader.load_material(material)))]
+    problems += [message for _, message in analysis_options.buckling_case_problems(
+        validation, analysis_spec=analysis, constraints=constraints, loads=loads, geometry=geometry)]
     return problems
+
+
+def _buckling_edit_problem(config: Any, validation: Any) -> str | None:
+    """
+    G5.2.3.a2 (E3; the Owner's Eye E-3): None when the guided questions of a buckling run can keep
+    every value of an edited buckling run (`config`, its loaded run_config module; `validation`, the
+    raw value of its VALIDATION or None), else the sentences that say what they cannot keep. Checked
+    before the first question, so nothing is answered in vain and nothing is rewritten in silence:
+      * the rules no question can change: the branches BUCKLING_EDIT_FIXED_BRANCHES of
+        analysis_options.buckling_problems (an offset force, the words of G5.2.2.b2, among them) and,
+        on a run naming the case, BUCKLING_CASE_FIXED_BRANCHES of buckling_case_problems, in their
+        own words, ended by BUCKLING_EDIT_FIX_FIRST;
+      * what the questions would write otherwise (they give each tag one role, a support all three
+        directions or one, a force one direction through the centroid): a tag with more than one
+        entry (each named: "LOAD_FACE carries 2 loads (a pressure and a force)"), a support held in
+        two directions, a force with a part along more than one axis or with an "offset" entry, a
+        load whose type is not exactly "force" or "pressure"; ended by EDIT_WOULD_LOSE, the static
+        edit's words (the run may be valid; only the edit would lose part of it; EYE.md E-10).
+    """
+    constraints = getattr(config, "CONSTRAINTS", None)
+    loads = getattr(config, "LOADS", None)
+    constraints = constraints if isinstance(constraints, list) else []
+    loads = loads if isinstance(loads, list) else []
+    found = analysis_options.buckling_problems(
+        constraints=constraints, loads=loads,
+        symmetry_plane=getattr(config, "SYMMETRY_PLANE", None),
+        gravity_present=getattr(config, "GRAVITY", None) is not None, validation=validation)
+    messages = [message for branch, message in found if branch in BUCKLING_EDIT_FIXED_BRANCHES]
+    messages += [message for branch, message in analysis_options.buckling_case_problems(
+        validation, analysis_spec=getattr(config, "ANALYSIS", None), constraints=constraints,
+        loads=loads, geometry=None) if branch in BUCKLING_CASE_FIXED_BRANCHES]
+    if messages:
+        return " ".join(messages + [BUCKLING_EDIT_FIX_FIRST])
+    per_tag: dict[str, list[str]] = {}
+    for entry in constraints:
+        tag = str(entry.get("target") if isinstance(entry, dict) else entry).upper()
+        per_tag.setdefault(tag, []).append("a support")
+    for entry in loads:
+        tag = str(entry.get("target") if isinstance(entry, dict) else entry).upper()
+        kind = entry.get("type") if isinstance(entry, dict) else None
+        per_tag.setdefault(tag, []).append(f"a {kind}" if kind in ("force", "pressure") else "a load")
+    shapes: list[str] = []
+    for tag, kinds in per_tag.items():
+        if len(kinds) < 2:
+            continue
+        named = ", ".join(kinds[:-1]) + " and " + kinds[-1]
+        if all(kind == "a support" for kind in kinds):
+            carried = f"{len(kinds)} supports"
+        elif "a support" in kinds:
+            carried = named
+        else:
+            carried = f"{len(kinds)} loads ({named})"
+        shapes.append(f"{tag} carries {carried}, and the questions give each tag one role.")
+    for entry in constraints:
+        dof = entry.get("dof") if isinstance(entry, dict) else None
+        if isinstance(dof, list) and len(dof) != 1 and dof != [1, 2, 3]:
+            shapes.append(f"the support on {entry.get('target')} holds dof {dof}, and the questions "
+                          f"hold a tag in all three directions or in one.")
+    for entry in loads:
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("type")
+        if kind not in ("force", "pressure"):
+            shapes.append(f"the load on {entry.get('target')} has the type {kind!r}, and the "
+                          f"questions write \"force\" or \"pressure\".")
+            continue
+        if kind != "force":
+            continue
+        vector = entry.get("vector")
+        if isinstance(vector, list) and sum(1 for v in vector if v) > 1:
+            shapes.append(f"the force on {entry.get('target')} has the vector {vector}, with a part "
+                          f"along more than one axis, and the questions give a force one direction.")
+        if "offset" in entry:
+            shapes.append(f"the force on {entry.get('target')} carries an \"offset\" entry, and the "
+                          f"questions write a force through the centroid without one.")
+    return " ".join(shapes + [EDIT_WOULD_LOSE]) if shapes else None
 
 
 def modal_material_facts(name: str) -> dict[str, Any]:
@@ -473,6 +592,9 @@ def _entity_steps(name: str, entry: dict[str, Any],
     pressure have no default (only an earlier answer, after stepping back), and the size and the
     pressure refuse 0 and a number that is not finite in place (R-2 a, R-4); the force acts
     through the centroid: "through" is set to "1" without asking (A3, R-3).
+    G5.2.3.a2 (the guided edit of a buckling run, the SAME steps): with `existing` (the tag's role
+    in the edited run) the run's own direction, size and pressure are the defaults, as on a static
+    edit; the refusals in place stay.
     """
     if modal and buckling:
         raise PipelineError("Internal error: a run is modal or buckling, never both. "
@@ -591,11 +713,15 @@ def _entity_steps(name: str, entry: dict[str, Any],
         if not role_is(state, "force"):
             return prompts.SKIP
         default = state.get(key("axis"))
-        if default is None and not buckling:
+        if default is None:
             has_axis = (existing_role == "force"
                         and existing.get("axis_index") is not None)
-            default = str(existing["axis_index"] + 1) if has_axis else "2"
-        # G5.2.3.a (A3, R-4): no default on a buckling run (only an earlier answer, stepping back)
+            if has_axis:
+                default = str(existing["axis_index"] + 1)
+            elif not buckling:
+                default = "2"
+        # G5.2.3.a (A3, R-4): no default on a NEW buckling run (only an earlier answer, stepping
+        # back); G5.2.3.a2: on an edit the run's own direction
         state[key("axis")] = ask_axis(
             "Which direction does the force act along?",
             [("1", "x"), ("2", "y"), ("3", "z")],
@@ -621,7 +747,10 @@ def _entity_steps(name: str, entry: dict[str, Any],
             return prompts.SKIP
         default = state.get(key("magnitude"))
         if buckling:
-            # G5.2.3.a (A3, R-4): no default (only an earlier answer); 0 and nan/inf refused
+            # G5.2.3.a (A3, R-4): no default (only an earlier answer); 0 and nan/inf refused.
+            # G5.2.3.a2: on an edit the run's own size is the default.
+            if default is None and existing_role == "force":
+                default = existing["magnitude"]
             state[key("magnitude")] = _buckling_load_number(
                 "Total force in newtons (negative acts the other way)", default)
             return
@@ -702,7 +831,10 @@ def _entity_steps(name: str, entry: dict[str, Any],
         print("      Pressure is positive INTO the face, so a positive value")
         print("      pushes on the surface rather than pulling.")
         if buckling:
-            # G5.2.3.a (R-4, N-1): no default (only an earlier answer); 0 and nan/inf refused
+            # G5.2.3.a (R-4, N-1): no default (only an earlier answer); 0 and nan/inf refused.
+            # G5.2.3.a2: on an edit the run's own pressure is the default.
+            if default is None and existing_role == "pressure":
+                default = existing["magnitude"]
             state[key("pressure")] = _buckling_load_number("Pressure in MPa", default)
             return
         state[key("pressure")] = ask_number("Pressure in MPa", default=default)
@@ -879,6 +1011,8 @@ def _build_change_summary(
     G5.1.3.c: old_analysis / new_analysis (the raw ANALYSIS values; keywords, None by default):
     when both are modal, a line for the number of modes and one for the frequency range, each only
     when it changed (the range compared as floats).
+    G5.2.3.a2: when both are buckling, "  buckling factors      5 -> 8" when the count changed
+    (never "modes": G5.2.3.a PLAN_AMENDMENT_A A8).
     """
     lines = []
 
@@ -926,6 +1060,10 @@ def _build_change_summary(
         if _range_floats(old_analysis) != _range_floats(new_analysis):
             lines.append(f"  {'frequency range':<22}{_range_text(old_analysis)} -> "
                          f"{_range_text(new_analysis)}")
+    if analysis_options.is_buckling(old_analysis) and analysis_options.is_buckling(new_analysis):
+        if old_analysis.get("modes") != new_analysis.get("modes"):
+            lines.append(f"  {'buckling factors':<22}{old_analysis.get('modes')} -> "
+                         f"{new_analysis.get('modes')}")
 
     return lines
 
@@ -1447,6 +1585,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     existing_config = None
     existing_modal = None     # G5.1.3.c: the parsed ANALYSIS of a modal run being edited
+    existing_buckling = None  # G5.2.3.a2: the parsed ANALYSIS of a buckling run being edited
     carried = None
     tags_run_dir = None       # the run folder whose manifest is read for the tag questions
     tags_choice = None        # "replicate", "new", "own" (an existing run) or None (edit)
@@ -1470,27 +1609,31 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         # cannot express; that is refused BEFORE any question, never silently rewritten.
         problem = _valued_edit_problem(getattr(existing_config, "CONSTRAINTS", None))
         if problem:
-            raise PipelineError(
-                f"Run '{run_name}': {problem} Edit values would lose part of it, so nothing "
-                f"was changed. Edit run_config.py by hand. Nothing was written."
-            )
+            raise PipelineError(f"Run '{run_name}': {problem} {EDIT_WOULD_LOSE}")
         # G5.1.3.c: a modal run is edited with the questions of a new modal run (its supports,
         # material, modes and range, each with the run's current answer as the default); its block
         # is read once, here, and a block the rules refuse stops the edit before any question.
+        # G5.2.3.a2: a buckling run likewise, with the questions of a new buckling run (G5.2.3.a).
         # Any other type word but "static" is still refused here, before the first question, with
         # the line of config_patch.analysis_type_refusal (G5.1.2.a).
         from tagging import config_patch
         existing_raw_analysis = getattr(existing_config, "ANALYSIS", None)
-        if analysis_options.is_modal(existing_raw_analysis):
+        if (analysis_options.is_modal(existing_raw_analysis)
+                or analysis_options.is_buckling(existing_raw_analysis)):
             try:
-                existing_modal = analysis_options.parse_analysis(existing_raw_analysis)
+                parsed = analysis_options.parse_analysis(existing_raw_analysis)
             except PipelineError as exc:
                 raise PipelineError(
                     f"ANALYSIS in {existing_path} is not valid ({exc}) - fix it by hand before "
                     f"editing this run. Nothing was written."
                 ) from exc
-            state["analysis_type"] = analysis_options.MODAL
-            state["frequency_range"] = existing_modal.frequency_range
+            if analysis_options.is_modal(existing_raw_analysis):
+                existing_modal = parsed
+                state["analysis_type"] = analysis_options.MODAL
+                state["frequency_range"] = existing_modal.frequency_range
+            else:
+                existing_buckling = parsed
+                state["analysis_type"] = analysis_options.BUCKLING
         else:
             type_refusal = config_patch.analysis_type_refusal(existing_raw_analysis)
             if type_refusal:
@@ -1505,6 +1648,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         # Read BEFORE any question is asked: an unsafe block stops the edit
         # here, with the file untouched, rather than after a full session.
         carried = _extract_validation(existing_path)
+        if existing_buckling is not None:
+            # G5.2.3.a2 (E3): what the questions of a buckling run cannot keep or change (an offset
+            # force, gravity, a symmetry plane, a prescribed displacement, a validation block the
+            # rule refuses, ...) stops the edit here, in one line, nothing written; the line ends
+            # as _buckling_edit_problem says (EDIT_WOULD_LOSE or BUCKLING_EDIT_FIX_FIRST).
+            problem = _buckling_edit_problem(existing_config,
+                                             carried[1] if carried is not None else None)
+            if problem:
+                raise PipelineError(f"Run '{run_name}': {problem}")
 
     print()
     print("=" * 66)
@@ -1628,9 +1780,13 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             tags_run_dir = new_run_dir
             tags_source = run_record.TAGS_NEW
     modal = state.get("analysis_type") == analysis_options.MODAL
-    # G5.2.3.a: a NEW buckling run (an edit of a buckling run is refused above, before any question,
-    # with the line of config_patch.analysis_type_refusal, until G5.2.3.a2: R-7)
+    # G5.2.3.a: a NEW buckling run; G5.2.3.a2: or the edit of a buckling run (the same steps, the
+    # run's own answers as the defaults)
     buckling = state.get("analysis_type") == analysis_options.BUCKLING
+    # G5.2.3.a2 (A2): an edited buckling run whose VALIDATION names buckling_euler_column gets the
+    # case's rule in place (after the roles, at the factor count), as the modal edit does its case
+    buckling_case = (buckling and carried is not None
+                     and analysis_options.names_buckling_case(carried[1]))
 
     manifest = fingerprint.load_manifest(run_layout.require_manifest(tags_run_dir))
     entries = manifest["tags"]
@@ -1639,6 +1795,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print("  defaults - press Enter to keep them, or type a new value.")
         if modal:
             print(f"  {MODAL_SUPPORT_RULE}")      # G5.1.3.c: the rule of the new modal run
+        if buckling:
+            for line in BUCKLING_RULE:            # G5.2.3.a2: the two lines of the new buckling run
+                print(f"  {line}")
+            if buckling_case:
+                for line in BUCKLING_CASE_LINE:   # G5.2.3.a2 (the Owner's Eye E-6)
+                    print(f"  {line}")
     else:
         print(f"  {len(entries)} tagged entities. For each one, say what it does.")
         if modal:
@@ -2190,26 +2352,53 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     # No gravity, symmetry plane, large deflection, plasticity, strain or known-answer question. The
     # menu adds no rule: every refusal is one of solving.analysis_options (analysis_problems,
     # buckling_problems), the rules `fea setup --config` applies.
+    # G5.2.3.a2: the guided EDIT of a buckling run asks the same steps (no copy), each with the run's
+    # current answer as the default; on a run whose VALIDATION names buckling_euler_column, the rule
+    # of analysis_options.buckling_case_problems is applied in place as well (A2), on the run's tags.
+    def _buckling_case_now(block: dict, wanted) -> list[tuple[str, str]]:
+        """G5.2.3.a2 (A2): the problems of buckling_case_problems whose branch `wanted` accepts, for
+        the VALIDATION an edited buckling run carries, on the tags of its manifest ([] on a new run,
+        or when the run's VALIDATION does not name the case)."""
+        if not buckling_case:
+            return []
+        constraints, loads = collect()
+        return [problem for problem in analysis_options.buckling_case_problems(
+                    carried[1], analysis_spec=block, constraints=constraints, loads=loads,
+                    geometry=entries)
+                if wanted(problem[0])]
+
     def buckling_roles_step(_state: dict):
         """R-2 (b): right after the last role question, buckling_problems (no symmetry plane, no
         gravity, no validation). With no load and/or no support, A4's line(s) name what is missing
         and the role of every tag is asked again in place (/b at the first of them steps back to the
         last role question, /q cancels); the summary is not reached until both are there. Any other
-        branch here is a fault of the questions: refused, nothing written."""
+        branch here is a fault of the questions: refused, nothing written.
+        G5.2.3.a2 (A2): on an edited run whose VALIDATION names the case, once a support and a load
+        are there, every branch of the case's rule but the factor count (BUCKLING_CASE_FACTOR_
+        BRANCHES, asked at its own question) and the fixed ones (refused before the first question)
+        is checked as well: its words are printed and the roles are asked again in the same way."""
+        case_block = {"type": analysis_options.BUCKLING,
+                      "modes": (existing_buckling.modes if existing_buckling is not None
+                                else BUCKLING_FACTORS_OFFERED)}
         while True:
             constraints, loads = collect()
             problems = _buckling_role_problems(constraints, loads)
-            if not problems:
-                return prompts.SKIP
             branches = [branch for branch, _ in problems]
             if any(branch not in BUCKLING_REASK_BRANCHES for branch in branches):
                 raise PipelineError(" ".join(message for _, message in problems)
                                     + " Nothing was written.")
+            case = [] if problems else _buckling_case_now(
+                case_block, lambda branch: branch not in (BUCKLING_CASE_FACTOR_BRANCHES
+                                                          + BUCKLING_CASE_FIXED_BRANCHES))
+            if not problems and not case:
+                return prompts.SKIP
             print()
             if "buckling_without_load" in branches:
                 print(f"      {BUCKLING_NO_LOAD_LINE}")
             if "buckling_without_support" in branches:
                 print(f"      {BUCKLING_NO_SUPPORT_LINE}")
+            for _, message in case:
+                print(f"      {message}")
             print("      Say again what each tagged entity does.")
             try:
                 prompts.run_chain(list(entity_steps), state)
@@ -2222,7 +2411,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         """R-5, A7: the materials a buckling run accepts (buckling_materials: buckling_problems
         decides), under A7's lines. The default is the earlier answer (stepping back); with none
         there is NO default (K-d, as on a new modal run). None in the library: refused, nothing
-        written."""
+        written. G5.2.3.a2: on an edit the run's own material is the default; a material of the run
+        the list leaves out gets the words of the rule for it printed above the list, and no
+        default (the Owner's Eye E-4, as the modal edit does)."""
         if not buckling_choices:
             accepted, unreadable = buckling_materials()
             for message in unreadable:
@@ -2234,8 +2425,22 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                     "to the library. Nothing was written.")
             buckling_choices.extend(accepted)
         previous = state.get("material")
-        default = buckling_choices.index(previous) + 1 if previous in buckling_choices else None
         print()
+        if previous is None and existing_config is not None:
+            previous = getattr(existing_config, "MATERIAL", None)
+            if previous not in buckling_choices:
+                try:
+                    is_plastic = material_loader.has_plasticity(
+                        material_loader.load_material(str(previous)))
+                    reasons = [message for branch, message in analysis_options.buckling_problems(
+                        constraints=[], loads=[], symmetry_plane=None, gravity_present=False,
+                        validation=None, material_name=str(previous), is_plastic=is_plastic)
+                        if branch in BUCKLING_MATERIAL_BRANCHES]
+                except PipelineError as exc:
+                    reasons = [str(exc)]
+                for message in reasons:
+                    print(f"      {message}")
+        default = buckling_choices.index(previous) + 1 if previous in buckling_choices else None
         for line in BUCKLING_MATERIAL_NOTE:
             print(f"      {line}")
         state["material"] = ask_choice(
@@ -2244,16 +2449,24 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def buckling_factors_step(_state: dict):
         """K-e, A6: a whole number (an int is stored); Enter takes the number shown: the earlier
-        answer, else BUCKLING_FACTORS_OFFERED. Stored only when analysis_problems finds no problem
-        in the block, else every problem is printed and it is asked again."""
-        default = state.get("factors", BUCKLING_FACTORS_OFFERED)
+        answer, else (G5.2.3.a2) the edited run's own count, else BUCKLING_FACTORS_OFFERED. Stored
+        only when analysis_problems finds no problem in the block, else every problem is printed
+        and it is asked again. G5.2.3.a2 (A2): on an edited run whose VALIDATION names the case, a
+        count the case refuses (BUCKLING_CASE_FACTOR_BRANCHES, 4 to 8) likewise."""
+        default = state.get("factors", existing_buckling.modes if existing_buckling is not None
+                            else BUCKLING_FACTORS_OFFERED)
         print()
         for line in BUCKLING_FACTORS_NOTE:
             print(f"      {line}")
         while True:
             factors = ask_number(BUCKLING_FACTORS_QUESTION, default=default, integer=True)
             block = {"type": analysis_options.BUCKLING, "modes": factors}
-            if not _refused_in_place(block):
+            if _refused_in_place(block):
+                continue
+            case = _buckling_case_now(block, lambda branch: branch in BUCKLING_CASE_FACTOR_BRANCHES)
+            for _, message in case:
+                print(f"      {message}")
+            if not case:
                 break
         state["factors"] = factors
         state["analysis"] = block
@@ -2847,8 +3060,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         # rules of `fea setup --config` (analysis_problems, buckling_problems with the material's
         # plasticity fact; no validation on a new buckling run: R-6); a fault of the questions above
         # (a configuration with no load or no support among them) stops here, loudly.
+        # G5.2.3.a2: on an edit with the VALIDATION it keeps, and the case's rule on the run's tags
+        # (the second guard of A2; E4).
         problems = buckling_write_problems(
-            analysis, constraints, loads, symmetry_plane, current_gravity() is not None, material)
+            analysis, constraints, loads, symmetry_plane, current_gravity() is not None, material,
+            validation=carried[1] if carried is not None else None, geometry=entries)
         if problems:
             raise PipelineError(" ".join(problems) + " Nothing was written.")
 

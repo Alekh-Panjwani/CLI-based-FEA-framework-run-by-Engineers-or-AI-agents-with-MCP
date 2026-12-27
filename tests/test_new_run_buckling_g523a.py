@@ -22,7 +22,10 @@ route the existing menu tests use, tests._scripted.typed):
     carries a tet and a hex mesh record; both projects are named "proj" (the project-name line
     set aside is shown to be the only difference between two project names);
   * static and modal set-ups ask and write what they did at the parent commit (their own tests,
-    and the pins below); `Edit this run's values` on a buckling run keeps today's refusal (R-7).
+    and the pins below). G5.2.3.a2 (the moved pin of its E5): the test of R-7 (the edit of a
+    buckling run refused before its first question) is replaced by a test of G5.2.3.a2's row (1):
+    the edit changes the factor count and a load size and the run stays buckling (the edit's own
+    tests: tests/test_edit_buckling_g523a2.py).
 
 Run with:
     python -m unittest tests.test_new_run_buckling_g523a -v
@@ -660,24 +663,28 @@ class ParentBehaviourTests(_Fixture):
                          .split("Where do this run's", 1)[1])
 
 
-# --------------------------------------------------------------------------- R-7: the edit
-class EditRefusalTests(_Fixture):
-    def test_editing_a_buckling_run_keeps_todays_refusal_before_the_first_question(self):
+# --------------------------------------------------------------------------- the edit (G5.2.3.a2)
+class EditTests(_Fixture):
+    """G5.2.3.a2 E5, the moved pin: R-7's refusal is gone; this is row (1) of G5.2.3.a2."""
+
+    def test_editing_a_buckling_run_changes_the_factor_count_and_a_load_size(self):
         project = self.project()
         config = _json_config(ParityTests.FIXED_JSON, ParityTests.FORCE_JSON, 5)
         with contextlib.redirect_stdout(io.StringIO()):
             path = setup_config.write_run_from_config(project, "buck", config)
-        before_bytes = path.read_bytes()
-        before_tree = self.tree(project)
-        with typed() as (scripted, out), self.assertRaises(PipelineError) as raised:
+        # roles: Enter, Enter, direction Enter, size -1500; material Enter; factors 8; overwrite
+        # yes; write Enter
+        with typed("", "", "", "-1500", "", "8", "2", "") as (scripted, out):
             setup_run.setup_run(project, "buck", edit=True)
-        self.assertEqual(str(raised.exception),
-                         config_patch.analysis_type_refusal({"type": "buckling", "modes": 5}))
-        self.assertIn("'buckling'", str(raised.exception))
-        self.assertEqual(scripted.prompts, [])           # not one question was asked
-        self.assertEqual(out.getvalue(), "")
-        self.assertEqual(path.read_bytes(), before_bytes)
-        self.assertEqual(self.tree(project), before_tree)
+        self.assertEqual(scripted.remaining, [])
+        module = _load(path)
+        parsed = analysis_options.parse_analysis(module.ANALYSIS)
+        self.assertEqual((parsed.type, parsed.modes), (analysis_options.BUCKLING, 8))
+        self.assertEqual(module.LOADS, [{"target": "LOAD_FACE", "type": "force",
+                                         "vector": [-1500.0, 0.0, 0.0]}])
+        self.assertIn("  buckling factors      5 -> 8\n", out.getvalue())
+        self.assertNotIn(config_patch.analysis_type_refusal({"type": "buckling", "modes": 5}),
+                         out.getvalue())
 
 
 # --------------------------------------------------------------------------- A9 and helpers
