@@ -145,6 +145,8 @@ PROVOKE = {
     "BUCKLING_WITH_SYMMETRY_PLANE": dict(symmetry_plane="XZ", analysis_spec=BUCK),
     "BUCKLING_WITHOUT_SUPPORT": dict(constraints=[], analysis_spec=BUCK),
     "BUCKLING_WITH_VALIDATION": dict(validation_spec={"case": "cantilever_end_load"}, analysis_spec=BUCK),
+    # G5.2.2.b2: a force with an offset that is not zero on a buckling run
+    "BUCKLING_WITH_OFFSET_FORCE": dict(loads=[dict(FORCE, offset=[0.0, 0.0, 10.0])], analysis_spec=BUCK),
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC": dict(material_name="benchmark_plastic"),
     "ANALYSIS_PLASTIC_MATERIAL_ELASTIC": dict(analysis_spec={"plasticity": True}),
     "GRAVITY_MATERIAL_DENSITY": dict(loads=[], gravity_spec=GRAV),          # density removed by a patch below
@@ -191,6 +193,8 @@ PINNED_IDS = (
     # G5.2.2.a (a deliberate change of contract: the ids of a buckling run)
     "BUCKLING_MATERIAL_PLASTIC", "BUCKLING_WITHOUT_LOAD", "BUCKLING_WITH_PRESCRIBED_DISPLACEMENT",
     "BUCKLING_WITH_GRAVITY", "BUCKLING_WITH_SYMMETRY_PLANE", "BUCKLING_WITHOUT_SUPPORT", "BUCKLING_WITH_VALIDATION",
+    # G5.2.2.b2 (a deliberate change of contract: the id of an offset force on a buckling run)
+    "BUCKLING_WITH_OFFSET_FORCE",
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
     "GRAVITY_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",

@@ -37,6 +37,9 @@ ONE helper for both eigen types (_plastic_material_problem). Its solver input is
 solving.pygccx_builder (G5.2.2.c) and `fea run` solves it (G5.2.2.f, run._run_buckling).
 G5.2.2.f: the guard refuse_unless_static also refuses a run whose results folder holds the files of a
 buckling result (buckling_result_file), whatever its run_config.py says now.
+G5.2.2.b2: buckling_problems also refuses a force with an offset that is not zero (an eccentric force):
+a linear buckling step scales the moment of the offset with the load but does not give the strength
+lost by an eccentric column. Refused, not validated (branch buckling_with_offset_force).
 """
 
 from __future__ import annotations
@@ -615,6 +618,37 @@ def _has_force_or_pressure(loads: Any) -> bool:
     return isinstance(loads, list) and any(_counts(entry) for entry in loads)
 
 
+def _offset_forces(loads: Any) -> list[dict[str, Any]]:
+    """G5.2.2.b2: the entries of a LOADS value that are forces with an offset that is not zero.
+    A force is judged as the solver-input builder reads it (solving.pygccx_builder.build_model: a
+    "type" left out, or a text that reads "force" in any case: "force", "Force", "FORCE"; CRITIC_PLAN
+    C-1 of the leaf). The offset counts only when it is well formed as the set-up's shape check takes
+    it (a list or tuple of three finite numbers, true and false being no number) and one of the three
+    is not 0. Never raises, for any value of loads, of an entry or of an offset (PLAN_AMENDMENT_A A1):
+    a malformed offset ("x", 5, [1, 2], [None, 0, 0], NaN) is not judged here and is left to the
+    shape check of the set-up (tagging.setup_config._check_loads), as before this leaf."""
+    def _finite(value: Any) -> bool:
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, int):
+            return True
+        return isinstance(value, float) and math.isfinite(value)
+
+    def _is_offset_force(entry: Any) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        kind = entry.get("type", "force")
+        if not (isinstance(kind, str) and kind.lower() == "force"):
+            return False
+        offset = entry.get("offset")
+        return (isinstance(offset, (list, tuple)) and len(offset) == 3
+                and all(_finite(v) for v in offset) and any(v != 0 for v in offset))
+
+    if not isinstance(loads, (list, tuple)):
+        return []
+    return [entry for entry in loads if _is_offset_force(entry)]
+
+
 def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_present: bool,
                       validation: Any, material_name: Any = None,
                       is_plastic: bool | None = None) -> list[tuple[str, str]]:
@@ -627,7 +661,10 @@ def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, grav
     Branches: buckling_material_plastic (the rule of a modal run, one helper);
     buckling_without_load (no force and no pressure: gravity and a constraint "value" do not count);
     buckling_with_prescribed_displacement; buckling_with_gravity; buckling_with_symmetry_plane;
-    buckling_without_support; buckling_with_validation (any validation block, whatever it holds).
+    buckling_without_support; buckling_with_validation (any validation block, whatever it holds);
+    G5.2.2.b2: buckling_with_offset_force (a force with an offset that is not zero, _offset_forces;
+    ONE problem that names every such force; beside a pressure the rule of an eccentric force with a
+    pressure, ECCENTRIC_FORCE_WITH_PRESSURE_LOAD, is given as well).
     """
     found: list[tuple[str, str]] = []
     name = material_name if isinstance(material_name, str) else "?"
@@ -681,6 +718,21 @@ def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, grav
             f"{named} checks a static or a modal result; no validation case of this version checks "
             f"a buckling analysis, so the run is refused. Remove the validation block for a "
             f"buckling run."))
+    eccentric = _offset_forces(loads)
+    if eccentric:
+        targets = _names(list(eccentric))
+        several = len(eccentric) > 1
+        subject = (f"The force{'s' if several else ''} on {targets} {'have' if several else 'has'}"
+                   if targets else ("Forces of this run have" if several else "A force of this run has"))
+        found.append((
+            "buckling_with_offset_force",
+            f"{subject} an offset (an eccentric force, whose moment "
+            f"bends the part), and an offset force cannot be part of a buckling run: a linear "
+            f"buckling step scales the moment of the offset with the load but does not give the "
+            f"strength lost by an eccentric column, so the buckling factors would seem to allow for "
+            f"the eccentricity when they do not, and the run is refused. Remove the offset for the "
+            f"buckling run (the force then acts at the centroid of the loaded face); to read the "
+            f"moment the offset adds, run a linear static analysis with the offset force."))
     return found
 
 

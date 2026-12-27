@@ -45,6 +45,10 @@ BUCKLING_WITH_VALIDATION), 9 (a plastic material: BUCKLING_MATERIAL_PLASTIC), 12
 BUCKLING_WITH_VALIDATION); check 11 keeps only its rule of an eccentric force beside a pressure (gravity,
 a prescribed displacement, nlgeom and plasticity are refused by the buckling ids in buckling words).
 
+G5.2.2.b2 (an offset force on a buckling run): one more branch of buckling_problems, the last, with the id
+BUCKLING_WITH_OFFSET_FORCE and its own owner feature. An offset force beside a pressure on a buckling run
+gives both BUCKLING_WITH_OFFSET_FORCE (8b') and ECCENTRIC_FORCE_WITH_PRESSURE_LOAD (11), in that order.
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
@@ -109,6 +113,7 @@ EARLIER = "earlier (pre-O3 refusal)"
 G512A = "G5.1.2.a modal analysis"
 G512G = "G5.1.2.g modal validation case"
 G522A = "G5.2.2.a buckling analysis"
+G522B2 = "G5.2.2.b2 buckling offset force"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -200,8 +205,12 @@ _BUCKLING_IDS = {
     "buckling_with_symmetry_plane": "BUCKLING_WITH_SYMMETRY_PLANE",
     "buckling_without_support": "BUCKLING_WITHOUT_SUPPORT",
     "buckling_with_validation": "BUCKLING_WITH_VALIDATION",
+    # G5.2.2.b2: a force with an offset that is not zero (owner G522B2)
+    "buckling_with_offset_force": "BUCKLING_WITH_OFFSET_FORCE",
 }
 """G5.2.2.a: one id per branch of analysis_options.buckling_problems (a buckling run)."""
+_G522B2_BUCKLING_IDS = {"BUCKLING_WITH_OFFSET_FORCE"}
+"""The buckling id G5.2.2.b2 added (its owner feature)."""
 _MATERIAL_ANALYSIS_IDS = {
     "plastic_material_elastic_analysis": "MATERIAL_PLASTIC_ANALYSIS_ELASTIC",
     "plasticity_without_curve": "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
@@ -229,7 +238,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
       for i in _ANALYSIS_IDS.values()),
     *((i, G512A) for i in _MODAL_IDS.values()),
     *((i, G512G) for i in _MODAL_CASE_IDS.values()),
-    *((i, G522A) for i in _BUCKLING_IDS.values()),
+    *((i, G522B2 if i in _G522B2_BUCKLING_IDS else G522A) for i in _BUCKLING_IDS.values()),
     *((i, EARLIER) for i in _MATERIAL_ANALYSIS_IDS.values()),
     ("GRAVITY_MATERIAL_DENSITY", L1),
     ("DISPLACEMENT_COMBINATION", L2),
