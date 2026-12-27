@@ -377,8 +377,9 @@ def run_kind(project_dir: Path, run_name: str) -> str:
     options = parse_analysis(analysis)
     if options.type == BUCKLING:
         # G5.2.2.a: PROVISIONAL until G5.2.2.k measures a buckling solve: meshed with the density of a
-        # linear run. Only the MESH sizing maps it here; core.resource_policy.analysis_kind still
-        # refuses "buckling", so the resource check before a solve stops a buckling run.
+        # linear run. Only the MESH sizing maps it here; core.resource_policy.analysis_kind gives the
+        # kind "buckling" (G5.2.2.c) to the resource check before a solve only (the linear numbers and
+        # the memory term per buckling factor), so `fea mesh` keeps the kind word "linear".
         return policy.KIND_LINEAR
     return policy.analysis_kind(options)
 

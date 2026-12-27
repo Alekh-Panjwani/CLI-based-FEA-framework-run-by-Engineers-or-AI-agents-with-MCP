@@ -120,7 +120,12 @@ MODAL_BYTES_PER_NODE_PER_MODE = 144
 """PROVISIONAL (no measured basis; G5.1.2.i measures a modal solve). The term a modal run adds
 to the memory estimate, per node and per requested mode: 3 degrees of freedom x 8 bytes x
 (5 x modes Lanczos vectors, the solver's ncv = 5 x modes, + the modes kept) = 144 bytes. The
-mass matrix and ARPACK's work array of ncv squared are NOT counted."""
+mass matrix and ARPACK's work array of ncv squared are NOT counted.
+A buckling run (G5.2.2.c) takes the same 144 bytes per node per buckling factor: CalculiX *BUCKLE
+uses 4 x factors Lanczos vectors plus the factors (SCOUT G5.2.1.a line 17, buckles.f read in the
+development source, not 2.23), + the factors kept; the geometric stiffness matrix and the
+factorisation of the static solve that the step makes first are NOT counted. PROVISIONAL until
+G5.2.2.k."""
 
 SIZING_C = 2.08
 """PROVISIONAL. Calibration constant of the mesh-sizing procedure,
@@ -145,7 +150,13 @@ KIND_MODAL = "modal"
 """G5.1.2.b: the kind of a modal run (ANALYSIS "type": "modal"). It takes the LINEAR node ceiling
 and time limit, and the node target TARGET_NODES_MODAL (G5.1.2.d3; equal to the linear one): all
 PROVISIONAL for a modal run until G5.1.2.i."""
-KINDS = (KIND_LINEAR, KIND_NONLINEAR, KIND_MODAL)
+KIND_BUCKLING = "buckling"
+"""G5.2.2.c: the kind of a buckling run (ANALYSIS "type": "buckling") in the resource check before a
+solve. It takes the LINEAR node ceiling (NODE_CEILING_LINEAR), node target (TARGET_NODES_LINEAR) and
+time limit (TIME_LIMIT_LINEAR_S), and the memory term of MODAL_BYTES_PER_NODE_PER_MODE per buckling
+factor: all PROVISIONAL for a buckling run until G5.2.2.k. The mesh sizing still reads a buckling run
+as linear (meshing.mesh_sizing.run_kind), so `fea mesh` never reports this word."""
+KINDS = (KIND_LINEAR, KIND_NONLINEAR, KIND_MODAL, KIND_BUCKLING)
 """Every analysis kind the resource policy knows. Any other word is refused, never sized as
 linear in silence."""
 
@@ -238,9 +249,9 @@ class ResourceStop(PipelineError):
 # --------------------------------------------------------------------------- #
 
 def analysis_kind(analysis_options) -> str:
-    """'modal' when the parsed settings' type is "modal"; for type "static" (or no type, or no
-    settings) 'nonlinear' when large deflection or plasticity is on, else 'linear', exactly as
-    before G5.1.2.b.
+    """'modal' when the parsed settings' type is "modal"; 'buckling' when it is "buckling"
+    (G5.2.2.c); for type "static" (or no type, or no settings) 'nonlinear' when large deflection or
+    plasticity is on, else 'linear', exactly as before G5.1.2.b.
 
     Args:
         analysis_options: a solving.analysis_options.AnalysisOptions (or None).
@@ -249,15 +260,17 @@ def analysis_kind(analysis_options) -> str:
         PipelineError: for any other type word (one line that names it): a kind this policy does
             not know is never sized as a linear run in silence.
     """
-    from solving.analysis_options import MODAL, STATIC
+    from solving.analysis_options import BUCKLING, MODAL, STATIC
 
     type_word = getattr(analysis_options, "type", STATIC) if analysis_options is not None else STATIC
     if type_word == MODAL:
         return KIND_MODAL
+    if type_word == BUCKLING:
+        return KIND_BUCKLING
     if type_word != STATIC:
         raise PipelineError(
             f"The analysis type {type_word!r} has no resource limits in this version (known: "
-            f"\"{STATIC}\" and \"{MODAL}\"), so the run is not sized or solved.")
+            f"\"{STATIC}\", \"{MODAL}\" and \"{BUCKLING}\"), so the run is not sized or solved.")
     if analysis_options is not None and (
         getattr(analysis_options, "nlgeom", False)
         or getattr(analysis_options, "plasticity", False)
@@ -276,14 +289,16 @@ def _known_kind(kind: str) -> str:
 
 
 def node_ceiling(kind: str) -> int:
-    """The node ceiling of `kind`; a modal run takes the linear one (PROVISIONAL for it)."""
+    """The node ceiling of `kind`; a modal and a buckling run take the linear one (PROVISIONAL for
+    them)."""
     return NODE_CEILING_NONLINEAR if _known_kind(kind) == KIND_NONLINEAR else NODE_CEILING_LINEAR
 
 
 def target_nodes(kind: str) -> int:
     """The default node target of `kind`: TARGET_NODES_LINEAR, TARGET_NODES_NONLINEAR or, for a
     modal run, TARGET_NODES_MODAL (equal to the linear one, PROVISIONAL until G5.1.2.i). Any other
-    word: PipelineError (_known_kind)."""
+    word: PipelineError (_known_kind). A buckling run takes TARGET_NODES_LINEAR (PROVISIONAL for it
+    until G5.2.2.k; G5.2.2.c)."""
     kind = _known_kind(kind)
     if kind == KIND_NONLINEAR:
         return TARGET_NODES_NONLINEAR
@@ -293,7 +308,8 @@ def target_nodes(kind: str) -> int:
 
 
 def time_limit_seconds(kind: str) -> int:
-    """The per-solve time limit of `kind`; a modal run takes the linear one (PROVISIONAL for it)."""
+    """The per-solve time limit of `kind`; a modal and a buckling run take the linear one
+    (PROVISIONAL for them)."""
     return TIME_LIMIT_NONLINEAR_S if _known_kind(kind) == KIND_NONLINEAR else TIME_LIMIT_LINEAR_S
 
 
@@ -369,10 +385,12 @@ def solver_budget_bytes(ram_bytes: int | None = None, step: str = STEP_RUN) -> i
 
 def memory_estimate_bytes(nodes: int, mesher: str, modes: int = 0) -> int:
     """Estimated solver memory: 0.25 GiB plus 30 KiB per node (tet) or 50 KiB (hex), plus, for a
-    modal run, nodes x modes x MODAL_BYTES_PER_NODE_PER_MODE (144 bytes). The modal term is
-    PROVISIONAL (no measured basis; G5.1.2.i): the mass matrix and ARPACK's work array of ncv
-    squared are not counted. modes=0 (the default, every caller but a modal solve's preflight)
-    gives exactly the estimate of before G5.1.2.b."""
+    modal run, nodes x modes x MODAL_BYTES_PER_NODE_PER_MODE (144 bytes), and for a buckling run
+    (G5.2.2.c) the same with `modes` = the number of buckling factors. The term is PROVISIONAL (no
+    measured basis; G5.1.2.i, G5.2.2.k): the mass matrix, the geometric stiffness matrix, the
+    static solve of a buckling step and ARPACK's work array of ncv squared are not counted. modes=0
+    (the default, every caller but the preflight of a modal or a buckling solve) gives exactly the
+    estimate of before G5.1.2.b."""
     per_node = KIB_PER_NODE_HEX if mesher == "hex" else KIB_PER_NODE_TET
     return (MEMORY_BASE_BYTES + int(nodes) * per_node * KIB
             + int(nodes) * int(modes) * MODAL_BYTES_PER_NODE_PER_MODE)
@@ -426,7 +444,8 @@ class Preflight:
     overrides: tuple = ()
     """Human-readable lines for each limit the user knowingly accepted."""
     modes: int = 0
-    """G5.1.2.b: the mode count of a modal run, whose memory term the estimate holds; 0 otherwise."""
+    """G5.1.2.b: the mode count of a modal run (G5.2.2.c: the number of buckling factors of a
+    buckling run), whose memory term the estimate holds; 0 otherwise."""
 
     def summary(self) -> str:
         text = (
@@ -440,6 +459,11 @@ class Preflight:
             term = self.nodes * self.modes * MODAL_BYTES_PER_NODE_PER_MODE
             text += (f"\n  Modal run: the ceiling, the time limit and the term of {self.modes} "
                      f"modes ({term / GIB:.2f} GiB) are PROVISIONAL (not measured for a modal run).")
+        elif self.kind == KIND_BUCKLING:
+            term = self.nodes * self.modes * MODAL_BYTES_PER_NODE_PER_MODE
+            text += (f"\n  Buckling run: the ceiling, the time limit and the term of {self.modes} "
+                     f"buckling factors ({term / GIB:.2f} GiB) are PROVISIONAL (not measured for a "
+                     f"buckling run).")
         return text
 
 
@@ -468,15 +492,17 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
             --size. False: the pipeline chose the size from the node target, so (b) names a lower
             --target-nodes. None: the old text (hex names --size, tet the generic phrase).
         mesher: 'tet' or 'hex'.
-        kind: KIND_LINEAR, KIND_NONLINEAR or KIND_MODAL (any other word: PipelineError).
+        kind: KIND_LINEAR, KIND_NONLINEAR, KIND_MODAL or KIND_BUCKLING (any other word:
+            PipelineError).
         ram_bytes: installed RAM (read from the machine when None).
         what: the subject of the message ("The mesh", "A size of 2 mm" ...).
         accepted: reasons (subset of OVERRIDABLE_REASONS) the user knowingly
             accepted for this one run. Only those checks are skipped, and each
             skip is recorded in Preflight.overrides. The RAM minimum is checked
             first and can never be accepted.
-        modes: the mode count of a modal run (G5.1.2.b); only preflight_for_run passes it, so
-            `fea mesh` and every other caller check a modal mesh without the modal memory term.
+        modes: the mode count of a modal run (G5.1.2.b) or the number of buckling factors of a
+            buckling run (G5.2.2.c); only preflight_for_run passes it, so `fea mesh` and every
+            other caller check such a mesh without that memory term.
 
     Raises:
         ResourceStop: above the registered RAM minimum check, the ceiling, or the
@@ -563,7 +589,7 @@ def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = N
                       run_name: str | None = None) -> Preflight:
     """The preflight run.py calls before solving: count the BUILT mesh's nodes and
     apply check_nodes with the run's mesher type and analysis kind (and, for a modal run, its
-    mode count, G5.1.2.b)."""
+    mode count, G5.1.2.b; for a buckling run, its number of buckling factors, G5.2.2.c)."""
     from meshing import mesh_run_state
 
     run_dir = Path(run_dir)
@@ -571,7 +597,8 @@ def preflight_for_run(run_dir: Path, analysis_options, ram_bytes: int | None = N
     mesher = state["mesher_type"] if state else "tet"
     nodes = count_mesh_nodes(run_layout.mesh_file(run_dir))
     kind = analysis_kind(analysis_options)
-    modes = (getattr(analysis_options, "modes", None) or 0) if kind == KIND_MODAL else 0
+    modes = ((getattr(analysis_options, "modes", None) or 0)
+             if kind in (KIND_MODAL, KIND_BUCKLING) else 0)
     return check_nodes(nodes, mesher, kind, ram_bytes,
                        accepted=accepted, project_dir=project_dir, run_name=run_name,
                        offer_override=True, modes=modes)

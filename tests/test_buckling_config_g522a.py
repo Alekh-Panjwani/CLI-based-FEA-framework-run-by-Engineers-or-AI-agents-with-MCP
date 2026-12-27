@@ -12,11 +12,12 @@ What is held here (PLAN.md of the leaf with its amendment A; the configurations 
     U11 accepted): refused at set-up with nothing written, and listed under their own id by
     `fea presolve-check` for a hand-written run_config.py; the case F (four faults, all named);
   * the plasticity-curve rule is ONE helper for both eigen types (the modal text is unchanged);
-  * the solver-input builder refuses a buckling configuration that is valid under every rule before any
-    keyword, and a static control reaches the first keyword (C-1 of CRITIC_PLAN.md);
+  * the solver-input builder takes a buckling configuration that is valid under every rule up to its
+    first keyword (G5.2.2.c builds the deck: tests/test_buckling_deck_g522c.py), as the static control
+    does (C-1 of CRITIC_PLAN.md, inverted by G5.2.2.c);
   * `fea run` on an accepted buckling run ends with one line, exit 1, before any mesh or solver work;
-  * the mesh sizing reads a buckling run as linear (PROVISIONAL) while the resource policy still refuses
-    the word (C-2); two doors of a static result refuse a buckling run.
+  * the mesh sizing reads a buckling run as linear (PROVISIONAL) while the resource check before a solve
+    gives it the kind "buckling" (C-2; G5.2.2.c); two doors of a static result refuse a buckling run.
 
 The project fixture is tests/_project_builder.make_project: a STEP file is read for the tags; nothing is
 meshed or solved. run.py is started as a process only on a run whose refusal comes before the mesh test.
@@ -391,27 +392,25 @@ class RefusedTests(_Project):
 
 # --------------------------------------------------------------------------- builder, run, sizing, doors
 class BuilderRefusalTests(unittest.TestCase):
-    """C-1: a buckling configuration VALID under every rule, handed straight to the solver-input builder,
-    is refused before any keyword (the StubModel raises AssertionError on its first keyword); the same
-    call with a static configuration reaches the first keyword (the control)."""
+    """C-1, inverted by G5.2.2.c: a buckling configuration VALID under every rule, handed straight to the
+    solver-input builder, reaches the first keyword (the StubModel raises AssertionError on it), never
+    "no solver input"; the same call with a static configuration reaches the first keyword (the control)."""
 
     def build(self, analysis):
         return pygccx_builder.build_model(
             StubModel(), plain_material(), [FIXED], [AXIAL],
             face_centroids={"LOAD_FACE": [400.0, 10.0, 10.0]}, analysis=analysis)
 
-    def test_a_valid_buckling_configuration_is_refused_before_any_keyword(self):
+    def test_a_valid_buckling_configuration_reaches_the_first_keyword(self):
         options = ao.parse_analysis({"type": "buckling", "modes": 3})
         self.assertEqual(ao.buckling_problems(constraints=[FIXED], loads=[AXIAL], symmetry_plane=None,
                                               gravity_present=False, validation=None, is_plastic=False), [])
-        with self.assertRaises(PipelineError) as ctx:
+        with self.assertRaises(AssertionError) as ctx:
             self.build(options)
         text = str(ctx.exception)
-        self.assertNotIsInstance(ctx.exception, AssertionError)
-        self.assertIn("no solver input", text)
-        self.assertIn("'buckling'", text)
-        for words in ("is not a known analysis type", "needs", "must be"):
-            self.assertNotIn(words, text)
+        self.assertNotIsInstance(ctx.exception, PipelineError)
+        self.assertIn("the guard should have raised before this", text)
+        self.assertNotIn("no solver input", text)
 
     def test_the_static_control_reaches_the_first_keyword(self):
         with self.assertRaises(AssertionError) as ctx:
@@ -442,7 +441,8 @@ class RunStopsTests(_Project):
 
 
 class SizingTests(unittest.TestCase):
-    """C-2: only the mesh sizing reads buckling as linear (PROVISIONAL); the resource policy still refuses it."""
+    """C-2: only the mesh sizing reads buckling as linear (PROVISIONAL); the resource check before a solve
+    gives it the kind "buckling" (G5.2.2.c)."""
 
     def test_run_kind_of_a_buckling_run_is_linear(self):
         from meshing import mesh_sizing
@@ -453,11 +453,9 @@ class SizingTests(unittest.TestCase):
             config.write_text(run_config_text(B1), encoding="utf-8")
             self.assertEqual(mesh_sizing.run_kind(project, "b1"), "linear")
 
-    def test_analysis_kind_still_refuses_buckling_in_one_line(self):
-        with self.assertRaises(PipelineError) as ctx:
-            policy.analysis_kind(ao.parse_analysis({"type": "buckling", "modes": 3}))
-        self.assertIn("'buckling'", str(ctx.exception))
-        self.assertEqual(len(str(ctx.exception).splitlines()), 1)
+    def test_analysis_kind_gives_buckling(self):
+        self.assertEqual(policy.analysis_kind(ao.parse_analysis({"type": "buckling", "modes": 3})),
+                         "buckling")
 
 
 class DoorTests(_Project):

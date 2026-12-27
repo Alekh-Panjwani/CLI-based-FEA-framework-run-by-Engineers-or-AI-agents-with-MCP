@@ -236,8 +236,9 @@ class RefusalTests(unittest.TestCase):
                 (AnalysisOptions(type="modal"), "needs 'modes'"),
                 (AnalysisOptions(type="modal", modes=0), "ANALYSIS 'modes' must be a whole number"),
                 (AnalysisOptions(type="modal", modes=10, max_increments=50), "'max_increments'"),
-                # G5.2.2.a: a type other than static and modal is refused by the builder's whitelist
-                # (DECK_NOT_BUILT_TEXT) before any rule; "Buckling" stands for an unknown word
+                # G5.2.2.a: a type other than static, modal and (G5.2.2.c) buckling is refused by the
+                # builder's whitelist (DECK_NOT_BUILT_TEXT) before any rule; "Buckling" stands for an
+                # unknown word
                 (AnalysisOptions(type="Buckling"), "'Buckling' (ANALYSIS \"type\") has no solver input")):
             self.assertIn(words, self.refused(LE10, options))
 
@@ -276,9 +277,11 @@ class ResourceKindTests(unittest.TestCase):
         self.assertEqual(policy.analysis_kind(parse_analysis({"type": "static"})), "linear")
         self.assertEqual(policy.analysis_kind(parse_analysis({"nlgeom": True})), "nonlinear")
         self.assertEqual(policy.analysis_kind(None), "linear")
+        # G5.2.2.c: "buckling" is a kind of its own; the one-line refusal is kept for an unknown word
+        self.assertEqual(policy.analysis_kind(AnalysisOptions(type="buckling", modes=3)), "buckling")
         with self.assertRaises(PipelineError) as ctx:
-            policy.analysis_kind(AnalysisOptions(type="buckling"))
-        self.assertIn("'buckling'", str(ctx.exception))
+            policy.analysis_kind(AnalysisOptions(type="thermal"))
+        self.assertIn("'thermal'", str(ctx.exception))
         self.assertEqual(len(str(ctx.exception).splitlines()), 1)
 
     def test_modal_takes_the_linear_values(self):
@@ -287,12 +290,13 @@ class ResourceKindTests(unittest.TestCase):
         self.assertEqual(policy.time_limit_seconds("modal"), 300)
 
     def test_an_unknown_kind_is_refused(self):
+        # G5.2.2.c: "thermal" in place of "buckling", which joined KINDS
         for function in (policy.node_ceiling, policy.target_nodes, policy.time_limit_seconds):
             with self.assertRaises(PipelineError) as ctx:
-                function("buckling")
-            self.assertIn("'buckling'", str(ctx.exception))
+                function("thermal")
+            self.assertIn("'thermal'", str(ctx.exception))
         with self.assertRaises(PipelineError):
-            policy.check_nodes(10, "tet", "buckling", 64 * GIB)
+            policy.check_nodes(10, "tet", "thermal", 64 * GIB)
 
     def test_mesh_sizing_reads_modal_from_run_config(self):
         from meshing import mesh_sizing

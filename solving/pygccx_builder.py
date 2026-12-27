@@ -46,11 +46,13 @@ from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from meshing.physical_groups import BODY_GROUP_NAME
 from solving.analysis_options import (
+    BUCKLING,
     DEFAULT_MAX_INCREMENTS,
     MODAL,
     STATIC,
     AnalysisOptions,
     analysis_problems,
+    buckling_problems,
     check_material_matches_analysis,
     modal_problems,
     refuse_unsupported,
@@ -68,11 +70,14 @@ run would carry STORAGE=YES (CalculiX then stores the eigenmodes and the mass an
 matrices in jobname.eig for a following modal dynamic step). Nothing in this version sets it."""
 
 DECK_NOT_BUILT_TEXT = ("The analysis type {word!r} (ANALYSIS \"type\") has no solver input in this "
-                       "version (a buckling deck comes with G5.2.2.c), so nothing was written; it is "
-                       "never written as a static or a modal step.")
-"""G5.2.2.a: the refusal of build_model for every analysis type other than static and modal, made
-before any rule and before the first keyword: a valid "buckling" must never fall through to a static
-step. Formatted with word=the type word."""
+                       "version, so nothing was written; it is never written as a static, a modal or a "
+                       "buckling step.")
+"""G5.2.2.a: the refusal of build_model for every analysis type other than static, modal and (since
+G5.2.2.c) buckling, made before any rule and before the first keyword: a type word with no deck of its
+own must never fall through to another step. Formatted with word=the type word."""
+
+BUCKLING_HEADING = "FEA_pipeline_linear_buckling"
+"""G5.2.2.c: the *HEADING of the solver input of a buckling run."""
 
 
 def _settings_block(options: AnalysisOptions) -> dict[str, Any]:
@@ -97,8 +102,11 @@ def _refuse_non_static(options: AnalysisOptions, material: dict[str, Any],
                        gravity: GravityOptions | None) -> None:
     """G5.1.2.b: a run whose type is not static is judged, before anything is added to the model,
     by G5.1.2.a's rules: the block (analysis_problems) and, for a modal run, the ONE rule function
-    of a modal run against its loads, gravity, constraints and material (modal_problems). All
-    problems are raised in ONE PipelineError, in the words of those functions."""
+    of a modal run against its loads, gravity, constraints and material (modal_problems); for a
+    buckling run (G5.2.2.c) the ONE rule function of G5.2.2.a (buckling_problems: no load, a
+    prescribed displacement, gravity, no support, a plastic material). All problems are raised in
+    ONE PipelineError, in the words of those functions: the builder writes no refusal words of its
+    own here."""
     problems = [message for _, message in analysis_problems(_settings_block(options))]
     if options.type == MODAL:
         problems += [message for _, message in modal_problems(
@@ -106,6 +114,12 @@ def _refuse_non_static(options: AnalysisOptions, material: dict[str, Any],
             gravity_present=gravity is not None, validation=None,
             material_name=material.get("name"),
             has_density=material_loader.DENSITY_KEY in material,
+            is_plastic=material_loader.has_plasticity(material))]
+    elif options.type == BUCKLING:
+        problems += [message for _, message in buckling_problems(
+            constraints=constraints, loads=loads, symmetry_plane=None,
+            gravity_present=gravity is not None, validation=None,
+            material_name=material.get("name"),
             is_plastic=material_loader.has_plasticity(material))]
     if problems:
         raise PipelineError(" ".join(problems))
@@ -304,6 +318,16 @@ def build_model(
     with a plasticity curve, or nlgeom, plasticity or strain on, is refused BEFORE the first
     keyword is added to the model (G5.1.2.a's rules and words). The static deck is unchanged.
 
+    A BUCKLING run (analysis.type "buckling", G5.2.2.c) gets one plain *STEP (no NLGEOM parameter)
+    with *BUCKLE carrying only the number of buckling factors (`modes`; the accuracy, the Lanczos
+    vectors, the iteration limit and the equation solver are left to CalculiX's defaults), the
+    loads written by the same load loop as a static run (so *SURFACE, *COUPLING/*DISTRIBUTING,
+    *CLOAD and *DLOAD are those of the static deck), the supports as model-level *BOUNDARY without
+    values and *NODE FILE U only: no *STATIC, no *DENSITY, no *EL FILE. A buckling run with no
+    force or pressure, a prescribed displacement, gravity, no support, a plastic material, or
+    nlgeom, plasticity or strain on, is refused BEFORE the first keyword (G5.2.2.a's rules and
+    words, analysis_options.buckling_problems).
+
     Returns:
         Metadata about what was applied, for logging and post-processing.
     """
@@ -311,15 +335,16 @@ def build_model(
     metadata: dict[str, Any] = {"constraints": [], "loads": [], "pilot_nodes": {}}
 
     options = analysis if analysis is not None else AnalysisOptions()
-    if options.type not in (STATIC, MODAL):
+    if options.type not in (STATIC, MODAL, BUCKLING):
         # G5.2.2.a: a WHITELIST, before any rule and before the first model.add_model_keywords: a
-        # type with no deck of its own (buckling until G5.2.2.c) is never built as another step.
+        # type with no deck of its own is never built as another step (buckling has one: G5.2.2.c).
         raise PipelineError(DECK_NOT_BUILT_TEXT.format(word=options.type))
     if options.type != STATIC:
         # G5.1.2.b: refused here, before the first model.add_model_keywords (defence in depth:
         # set-up and the pre-solve checks refuse the same first).
         _refuse_non_static(options, material, constraints, loads, gravity)
     modal = options.type == MODAL
+    buckling = options.type == BUCKLING
 
     # Plasticity: the pairing of material and ANALYSIS is re-checked here, not
     # only in run.py, because this is a second entry point. A material with a
@@ -350,6 +375,7 @@ def build_model(
 
     model.add_model_keywords(
         mk.Heading("FEA_pipeline_modal_frequency" if modal
+                   else BUCKLING_HEADING if buckling
                    else "FEA_pipeline_plastic_static" if plastic
                    else "FEA_pipeline_linear_static")
     )
@@ -514,6 +540,12 @@ def build_model(
             min_time_inc=cfg.NL_MIN_INCREMENT,
             max_time_inc=cfg.NL_MAX_INCREMENT,
         )]
+    elif buckling:
+        # G5.2.2.c: one plain *STEP (nlgeom=None writes no NLGEOM parameter, as the modal step) with
+        # the installed pygccx's *BUCKLE first, carrying the number of buckling factors only; the
+        # loads below follow it inside the same step, written exactly as a static run writes them.
+        step = sk.Step(nlgeom=None)
+        step_keywords = [sk.Buckle(no_buckling_factors=options.modes)]
     else:
         step = sk.Step(nlgeom=False)  # linear static: geometric nonlinearity off
         step_keywords = [sk.Static()]
@@ -671,10 +703,33 @@ def build_model(
 
     # The driven displacements (L2.2), after the step's other keywords, before the output requests
     # (the order of the MEASURED solved run: *STATIC, *BOUNDARY, *NODE FILE, *EL FILE).
+    if buckling and driven_boundary is not None:
+        # G5.2.2.c (defence): buckling_problems refuses a prescribed displacement first; should one
+        # ever reach this point, no displacement value is written into a buckling step.
+        raise PipelineError(
+            "A prescribed displacement reached the solver input of a buckling run: a buckling step "
+            "scales loads, not displacements, so nothing was written.")
     if driven_boundary is not None:
         step_keywords.append(driven_boundary)
 
     # ------------------------------------------------------------ result output
+    if buckling:
+        # G5.2.2.c: the buckling mode shapes (U) only; element output (stress, PEEQ, strain) is not
+        # asked for in a buckling step in this version (the stress of the applied load: G5.2.2.i).
+        if plastic or options.strain:
+            raise PipelineError(
+                "Element output (plasticity or strain) reached the solver input of a buckling run; "
+                "a buckling step in this version asks for the mode shapes only, so nothing was "
+                "written.")
+        step_keywords.append(sk.NodeFile([enums.ENodeFileResults.U]))
+        step.add_step_keywords(*step_keywords)
+        log.info(
+            "Model assembled: linear buckling (buckle step), %d buckling factors, loads scaled "
+            "together, nlgeom not written, unit system %s",
+            options.modes, cfg.UNIT_SYSTEM,
+        )
+        return metadata
+
     element_results = [enums.EElFileResults.S]
     if plastic:
         # Equivalent plastic strain. CalculiX aliases a request for PE to PEEQ
