@@ -31,7 +31,10 @@ THE NAMING RULE (BENCHMARK.md of G5.1.2.g, N1 to N7, as the annex PLAN_CASES.md 
 
 THE VERDICT, in this order
   V1 INCONCLUSIVE: fewer than 10 modes; any mode UNNAMED; a group of wrong size; group B1, B2 or A1
-     missing. Also (hard rule 13, a verdict that cannot be established): a gated share that the mode
+     missing; a gap in the orders of a family (G5.1.2.g CRITIC_WORK C-1: each order from 1 up to the
+     highest named order of a family must hold a group, else a mode below the highest one listed was
+     not returned; names only, never a position or a frequency). Also (hard rule 13, a verdict that
+     cannot be established): a gated share that the mode
      table holds as null, mode shapes whose modes differ from the table's, node ids the mesh does not
      hold, no held node, a long axis that cannot be told (two equal bounding-box extents).
   V2 FAIL: any gated row outside its gate: F1 each mode of bending pair 1 within 1.0 %, F2 each mode
@@ -513,6 +516,14 @@ def judge(coordinates, x_held: float, table: dict, displacement) -> ModalCantile
     for key, label in (((BENDING, 1), "bending pair 1"), ((BENDING, 2), "bending pair 2"), ((AXIAL, 1), "axial 1")):
         if key not in groups:
             reasons.append(f"{label} is missing (no mode was named {key[0]} {key[1]})")
+    # A gap in the orders of a family (CRITIC_WORK C-1): every order from 1 up to the highest named
+    # order must hold a group, else the solver did not return a mode lying below the highest one listed.
+    for family in sorted({f for f, _ in groups}):
+        highest = max(order for f, order in groups if f == family)
+        for order in range(1, highest):
+            if (family, order) not in groups:
+                reasons.append(f"{family} {order} is missing below {family} {highest}: a mode below the "
+                               f"highest listed was not returned")
 
     # The rows, where the group stands as N7 asks (also on an INCONCLUSIVE verdict, for information).
     ref = reference_values()

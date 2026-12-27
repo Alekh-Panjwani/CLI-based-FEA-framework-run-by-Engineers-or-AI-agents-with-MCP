@@ -8,6 +8,8 @@ Rows (PLAN.md W1 to W3 with PLAN_AMENDMENT_A J1 to J6):
       (4,000 uniform random points, seed 20261227, + 8 corners): R, R-rot, R-swap PASS; X-rho+, X-rho-,
       X-share FAIL; U-mix, U-noise (seed 1), U-half and the 10-mode set with B1z replaced by T2
       (CRITIC_PLAN N-4) INCONCLUSIVE, never PASS; the state word asserted, never the exit code alone.
+      Round 2 (CRITIC_WORK C-1): R with T1 replaced by T2 (a gap in the orders of the torsion family)
+      INCONCLUSIVE, never PASS, as data and on the run path (exit 2, untrusted, the state word).
   W2  the modes are named from the shape (R-swap: the torsion mode before the third bending pair is
       still named torsion 1), each row carries value, reference and deviation, as text and as data;
       the references are those of the case's own constants (typed from BENCHMARK.md lines 19 to 24).
@@ -151,12 +153,13 @@ def sets(p):
     out["U-noise"] = mode_set(p, R, {"A1": np.random.default_rng(1).standard_normal(p.shape)})
     out["U-half"] = mode_set(p, [R[0]] + R[2:])
     out["N-4 T2"] = mode_set(p, [R[0], ("T2", "T", 2, 5541.3, (0, 0, 0))] + R[2:])
+    out["C-1 T1->T2"] = mode_set(p, R[:6] + [("T2", "T", 2, 5541.3, (0, 0, 0))] + R[7:])
     return out
 
 
 EXPECTED = {"R": mv.PASS, "R-rot": mv.PASS, "R-swap": mv.PASS, "X-rho+": mv.FAIL, "X-rho-": mv.FAIL,
             "X-share": mv.FAIL, "U-mix": mv.INCONCLUSIVE, "U-noise": mv.INCONCLUSIVE,
-            "U-half": mv.INCONCLUSIVE, "N-4 T2": mv.INCONCLUSIVE}
+            "U-half": mv.INCONCLUSIVE, "N-4 T2": mv.INCONCLUSIVE, "C-1 T1->T2": mv.INCONCLUSIVE}
 
 
 # --------------------------------------------------------------------------- W1, W2: the pure case
@@ -238,6 +241,22 @@ class Sets(unittest.TestCase):
                 self.assertEqual([r for r in t2.reasons if "modes were found" in r], [])
                 self.assertTrue(any(r.startswith("bending 1: 1 mode") for r in t2.reasons), t2.reasons)
                 self.assertIn("torsion 2", [n.label for n in t2.names])
+
+    def test_c1_a_gap_in_the_orders_of_a_family_is_inconclusive(self):
+        """CRITIC_WORK C-1: torsion 2 named with no torsion 1 means a mode below the highest one listed
+        was not returned: INCONCLUSIVE with its reason, never PASS; the gated rows alone are all inside."""
+        for node_set in NODE_SETS:
+            with self.subTest(node_set=node_set):
+                gap = self.judge(node_set, "C-1 T1->T2")
+                self.assertEqual(gap.state, mv.INCONCLUSIVE, gap.report())
+                self.assertFalse(gap.passed)
+                self.assertIn("torsion 2", [n.label for n in gap.names])
+                self.assertNotIn("torsion 1", [n.label for n in gap.names])
+                self.assertEqual(gap.reasons, ["torsion 1 is missing below torsion 2: a mode below the "
+                                               "highest listed was not returned"])
+                self.assertTrue(all(r.within for r in gap.rows if r.gates))
+                self.assertEqual(gap.as_data()["state"], "inconclusive")
+                self.assertEqual(self.judge(node_set, "R").state, mv.PASS)
 
     def test_w2_rows_as_text_and_as_data(self):
         result = self.judge("hex", "R")
@@ -459,7 +478,7 @@ class RunPath(_Base):
         from tests import _project_builder as beam
         from solving import pygccx_builder
 
-        run = f"v_{node_set}_{name.replace('+', 'p').replace('-', '_').replace(' ', '_')}"
+        run = f"v_{node_set}_{name.replace('+', 'p').replace('-', '_').replace(' ', '_').replace('>', '')}"
         beam.write_run_text(self.project, run, VALIDATED_TEXT)
         p = NODE_SETS[node_set]
         ids = np.arange(1, len(p) + 1, dtype=np.int64)
@@ -505,7 +524,7 @@ class RunPath(_Base):
                 self.assertIn("Overall status     : PASS",
                               run_layout.validation_file(self.results(run)).read_text(encoding="utf-8"))
                 self.assertIn("Overall status     : PASS", out)
-            for name, word in (("X-rho+", "fail"), ("U-half", "inconclusive")):
+            for name, word in (("X-rho+", "fail"), ("U-half", "inconclusive"), ("C-1 T1->T2", "inconclusive")):
                 with self.subTest(node_set=node_set, set=name):
                     run, code, exc, out, err = self.run_set(node_set, name)
                     self.assertEqual((code, exc), (2, None), err)
