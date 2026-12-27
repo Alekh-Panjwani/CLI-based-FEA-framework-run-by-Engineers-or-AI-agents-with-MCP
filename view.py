@@ -798,14 +798,28 @@ def _scale_for_report(cli_scale: str | None, saved: dict | None,
     return "default", "default"
 
 
+def _static_or_modal(fault: NotStaticRun) -> bool:
+    """G5.2.1.b2: False when the run that `fault` refused has a type word (read by the one reader,
+    solving.analysis_options.refused_type_word) that is neither "static" nor "modal": a buckling
+    run, or a word no door knows. Its not_static body then leaves out the key increment, which only
+    a static result fills. True for "static" and "modal", and when the type cannot be read (never
+    guessed): that body keeps every key, as before."""
+    from solving import analysis_options
+
+    word = analysis_options.refused_type_word(fault)
+    return word is None or word in (analysis_options.STATIC, analysis_options.MODAL)
+
+
 def json_body(argv: list[str]) -> dict:
     """The body of `python view.py <project folder> <run> --report ... --json` (schema:
     core/view_json.build_body); argv = the arguments WITHOUT the word --json. main() does the
     work; the status word comes from the class of the fault, which the place that met it chose,
     never from a message text. A PipelineError of no named class is status "error". A fault that
-    is no PipelineError is not caught here (the process entry answers it as "error")."""
+    is no PipelineError is not caught here (the process entry answers it as "error"). A not_static
+    body of a run whose type is neither static nor modal has no key increment (_static_or_modal)."""
     outcome: dict = {}
     status = view_json.OK
+    static_or_modal = True
     try:
         main(argv, outcome=outcome)
         message = f"Report written: {outcome.get('report_path')}"
@@ -827,11 +841,12 @@ def json_body(argv: list[str]) -> dict:
         status, message = view_json.LOCKED, str(fault)
     except NotStaticRun as fault:
         status, message = view_json.NOT_STATIC, str(fault)
+        static_or_modal = _static_or_modal(fault)
     except PipelineError as fault:
         status, message = view_json.ERROR, str(fault)
     names = {"project": outcome.get("project"), "run": outcome.get("run")}
     if status != view_json.OK:
-        return view_json.build_body(status, message, **names)
+        return view_json.build_body(status, message, **names, static_or_modal=static_or_modal)
     return view_json.build_body(
         status, message, **names, report_path=outcome["report_path"],
         report_data_path=outcome["report_data_path"], images=outcome["images"],
@@ -848,9 +863,11 @@ def json_picture_body(argv: list[str]) -> dict:
     does the work as the picture door; the status word comes from the class of the fault, which
     the place that met it chose, never from a message text. EVERY fault ends as a body here (a
     fault nobody foresaw as "error", its traceback on stderr), so that a file a conversion added
-    before the fault stands under also_written on every ending."""
+    before the fault stands under also_written on every ending. A not_static body of a run whose
+    type is neither static nor modal has no key increment (_static_or_modal)."""
     outcome: dict = {"door": PICTURE_DOOR, "also_written": []}
     status = picture_json.OK
+    static_or_modal = True
     try:
         main(argv, outcome=outcome)
         message = f"Picture written: {outcome.get('picture_path')}"
@@ -879,6 +896,7 @@ def json_picture_body(argv: list[str]) -> dict:
         status, message = picture_json.LOCKED, str(fault)
     except NotStaticRun as fault:
         status, message = picture_json.NOT_STATIC, str(fault)
+        static_or_modal = _static_or_modal(fault)
     except PipelineError as fault:
         status, message = picture_json.ERROR, str(fault)
     except Exception as fault:  # noqa: BLE001 - one body on every ending, with also_written
@@ -899,7 +917,7 @@ def json_picture_body(argv: list[str]) -> dict:
                        f"could not be built: {fault}.")
     if status != picture_json.OK and not message.strip():
         message = f"The picture door ended with status {status} and no text."
-    return picture_json.build_body(status, message, **names)
+    return picture_json.build_body(status, message, **names, static_or_modal=static_or_modal)
 
 
 if __name__ == "__main__":

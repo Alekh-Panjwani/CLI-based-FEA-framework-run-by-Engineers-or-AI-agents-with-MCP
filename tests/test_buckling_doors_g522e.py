@@ -27,6 +27,11 @@ project per test, with a hand-made mesh record (mesher tet / hex).
     E14    the node target TARGET_NODES_BUCKLING (PROVISIONAL), the tet loop, the hex target, the
            detail line and the node-limit line (C-4).
     F2     b_unk keeps the generic line.
+    G5.2.1.b2 (RULING.md of that leaf): the --json bodies of view --report and view-picture (and so
+           the MCP data of render_report and render_picture) leave out the key "increment" with
+           status not_static on a run whose type word is neither static nor modal (b_tet, b_hex,
+           b_unk, n_tet, n_hex); a modal run keeps it (null), and so does a run whose type cannot
+           be read; on modal result files the run's type word decides (IncrementKeyTests).
 
 Run with (no window is opened):
     FEA_NO_GUI=1 python -m unittest tests.test_buckling_doors_g522e -v
@@ -52,7 +57,7 @@ import cli
 import run as run_module
 import view
 from core import resource_policy as policy
-from core import run_layout
+from core import picture_json, run_layout, view_json
 from core.logging_setup import PipelineError
 from core.materials import material_loader
 from meshing import mesh_run_state, mesh_sizing
@@ -88,6 +93,9 @@ NEVER = ("Hz", "frequency", "natural", "is a modal", "S_Mises", "von Mises", "Tr
          "UNEXPECTED ERROR", "does not know")
 NOTHING = "Nothing was written."
 GIB = 1024 ** 3
+# G5.2.1.b2: the keys of a not_static body of a run whose type is neither static nor modal
+REPORT_KEYS_NO_INCREMENT = [key for key in view_json.KEYS if key != "increment"]
+PICTURE_KEYS_NO_INCREMENT = [key for key in picture_json.KEYS if key != "increment"]
 BEAM = {"axial_length": 400.0, "side_a_length": 20.0, "side_b_length": 20.0,
         "side_a_tag": 1, "side_b_tag": 2}
 MEASURE = mesh_sizing.PartMeasure(volume=400.0 * 20.0 * 20.0, area=2 * 400 * 20 * 2 + 2 * 20 * 20,
@@ -272,11 +280,13 @@ class DoorTests(_Lines):
                 body, _ = self.door(run, lambda: view.json_body([str(F["project"]), run, "--report"]))
                 self.assertEqual((body["status"], body["exit_code"], body["report_path"]), ("not_static", 1, None))
                 self.assertEqual(body["message"], buckling_line(run, view.DOOR_REPORT))
+                self.assertEqual(list(body), REPORT_KEYS_NO_INCREMENT)          # G5.2.1.b2
             with self.subTest(run=run, door="picture"):
                 body, _ = self.door(run, lambda: view.json_picture_body(
                     [str(F["project"]), run, "--results", "--field", "U", "--picture"]))
                 self.assertEqual((body["status"], body["exit_code"], body["picture_path"]), ("not_static", 1, None))
                 self.assertEqual(body["message"], buckling_line(run, view.DOOR_PICTURE))
+                self.assertEqual(list(body), PICTURE_KEYS_NO_INCREMENT)         # G5.2.1.b2
 
     def test_e4_open_report(self):
         opened = []
@@ -339,6 +349,18 @@ class DoorTests(_Lines):
         self.assertIn("does not know", str(fault))
         self.assertNotIn("a buckling analysis", str(fault))
 
+    def test_f2_the_json_bodies_of_an_unknown_word_have_no_increment(self):
+        """G5.2.1.b2: b_unk ("buckle") is neither static nor modal: no key increment (red at
+        8efad65, where both bodies held "increment": null)."""
+        body, _ = self.door("b_unk", lambda: view.json_body([str(F["project"]), "b_unk", "--report"]))
+        self.assertEqual((body["status"], body["exit_code"]), ("not_static", 1))
+        self.assertEqual(body["message"], ao.not_static_line(f"{PROJECT}/b_unk", "buckle", view.DOOR_REPORT))
+        self.assertEqual(list(body), REPORT_KEYS_NO_INCREMENT)
+        body, _ = self.door("b_unk", lambda: view.json_picture_body(
+            [str(F["project"]), "b_unk", "--results", "--field", "U", "--picture"]))
+        self.assertEqual((body["status"], body["exit_code"]), ("not_static", 1))
+        self.assertEqual(list(body), PICTURE_KEYS_NO_INCREMENT)
+
 
 # --------------------------------------------------------------------------- round 2: R2-2, R2-3
 class BareRunDoorTests(_Lines):
@@ -370,20 +392,23 @@ class BareRunDoorTests(_Lines):
                     self.assert_clean(out)
             self.bare(run)
 
-    def test_r2_the_json_bodies_keep_every_key(self):
-        """Red at 0d3b722 (status no_results). R2-3: the key "increment" stays (null)."""
+    def test_r2_the_json_bodies_have_no_increment(self):
+        """Red at 0d3b722 (status no_results). G5.2.1.b2 (it replaces R2-3, which kept the key
+        null): the key "increment" is left out of both bodies (red at 8efad65)."""
         for run in BARE_RUNS:
             with self.subTest(run=run, door="report"):
                 body, _ = self.door(run, lambda: view.json_body([str(F["project"]), run, "--report"]))
                 self.assertEqual((body["status"], body["exit_code"], body["report_path"]), ("not_static", 1, None))
                 self.assertEqual(body["message"], buckling_line(run, view.DOOR_REPORT))
-                self.assertIn("increment", body)
-                self.assertIsNone(body["increment"])
+                self.assertNotIn("increment", body)
+                self.assertEqual(list(body), REPORT_KEYS_NO_INCREMENT)
             with self.subTest(run=run, door="picture"):
                 body, _ = self.door(run, lambda: view.json_picture_body(
                     [str(F["project"]), run, "--results", "--field", "U", "--picture"]))
                 self.assertEqual((body["status"], body["exit_code"], body["picture_path"]), ("not_static", 1, None))
                 self.assertEqual(body["message"], buckling_line(run, view.DOOR_PICTURE))
+                self.assertNotIn("increment", body)
+                self.assertEqual(list(body), PICTURE_KEYS_NO_INCREMENT)
             self.bare(run)
 
     def test_r2_open_report(self):
@@ -469,9 +494,92 @@ class BareRunDoorTests(_Lines):
                         answer = tools.call(tool, {"project": PROJECT, "run": run, **extra})
                     self.assertEqual((answer["status"], answer["data"]["status"]), ("error", status), answer)
                     self.assertEqual(answer["data"]["message"], buckling_line(run, door))
-                    if tool == "render_report":
-                        self.assertIn("increment", answer["data"])
+                    if tool in ("render_report", "render_picture"):
+                        self.assertNotIn("increment", answer["data"])           # G5.2.1.b2
                     self.assertEqual(listing(run_dir(run)), before)
+
+
+# --------------------------------------------------------------------------- G5.2.1.b2 the key increment
+class IncrementKeyTests(unittest.TestCase):
+    """G5.2.1.b2: which not_static body leaves out the key increment. A project of its own (the
+    module's project is not touched): runs written as hand-made run_config.py texts, each with its
+    (empty) results folder; nothing meshed or solved, no result file but a stand-in mode table."""
+
+    HEAD = ('MATERIAL = "ss304"\nCONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3]}]\n'
+            'LOADS = [{"target": "LOAD_FACE", "type": "force", "vector": [-1000, 0, 0]}]\n')
+    ANALYSES = {"m_modal": 'ANALYSIS = {"type": "modal", "modes": 10}\n',
+                "t_buck": 'ANALYSIS = {"type": "buckling", "modes": 3}\n',
+                "t_static": 'ANALYSIS = {"type": "static"}\n',
+                "t_unread": 'ANALYSIS = {"type": 3}\n'}
+    MODAL_FILES = ("t_buck", "t_static", "t_unread")      # each holds results/mode_table.json
+
+    @classmethod
+    def setUpClass(cls):
+        holder = tempfile.TemporaryDirectory(prefix="g521b2_")
+        cls.addClassCleanup(holder.cleanup)
+        cls.project = beam.make_project(Path(os.path.realpath(holder.name)) / "projects", PROJECT,
+                                        previous_run="base")
+        for run, analysis in cls.ANALYSES.items():
+            folder = beam.write_run_text(cls.project, run, cls.HEAD + analysis)
+            if run in cls.MODAL_FILES:
+                run_layout.mode_table_file(run_layout.results_dir(folder)).write_text("{}\n", encoding="utf-8")
+
+    def bodies(self, run: str) -> tuple:
+        """(report body, picture body) of the run, the human text caught."""
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            report = view.json_body([str(self.project), run, "--report"])
+            picture = view.json_picture_body([str(self.project), run, "--results", "--field", "U", "--picture"])
+        return report, picture
+
+    def test_build_body_leaves_out_the_key_only_on_not_static(self):
+        report = view_json.build_body("not_static", "why", static_or_modal=False)
+        picture = picture_json.build_body("not_static", "why", static_or_modal=False)
+        self.assertEqual((list(report), len(report)), (REPORT_KEYS_NO_INCREMENT, 10))
+        self.assertEqual((list(picture), len(picture)), (PICTURE_KEYS_NO_INCREMENT, 15))
+        self.assertEqual(list(view_json.build_body("not_static", "why")), list(view_json.KEYS))
+        self.assertEqual(list(picture_json.build_body("not_static", "why")), list(picture_json.KEYS))
+        for module in (view_json, picture_json):
+            for word in module.EXIT_CODES:
+                if word == "not_static":
+                    continue
+                with self.subTest(module=module.COMMAND, status=word), self.assertRaises(ValueError):
+                    module.build_body(word, "why", static_or_modal=False)
+            with self.subTest(module=module.COMMAND, value="not a bool"), self.assertRaises(ValueError):
+                module.build_body("not_static", "why", static_or_modal=0)
+
+    def test_a_modal_run_keeps_increment_null(self):
+        report, picture = self.bodies("m_modal")
+        self.assertEqual((report["status"], picture["status"]), ("not_static", "not_static"))
+        self.assertIn("is a modal analysis", report["message"])
+        self.assertEqual(list(report), list(view_json.KEYS))
+        self.assertEqual(list(picture), list(picture_json.KEYS))
+        self.assertIsNone(report["increment"])
+        self.assertIsNone(picture["increment"])
+
+    def test_on_modal_result_files_the_type_word_decides(self):
+        """The guard refuses on results/mode_table.json before it reads the type; the body asks
+        the type afterwards: buckling -> no key; static -> the key (null); a type that cannot be
+        read -> the key (null), never guessed."""
+        for run, keys in (("t_buck", (REPORT_KEYS_NO_INCREMENT, PICTURE_KEYS_NO_INCREMENT)),
+                          ("t_static", (list(view_json.KEYS), list(picture_json.KEYS))),
+                          ("t_unread", (list(view_json.KEYS), list(picture_json.KEYS)))):
+            with self.subTest(run=run):
+                report, picture = self.bodies(run)
+                self.assertEqual((report["status"], picture["status"]), ("not_static", "not_static"))
+                self.assertIn("its results are modal", report["message"])
+                self.assertEqual((list(report), list(picture)), keys)
+
+    def test_refused_type_word(self):
+        self.assertEqual(ao.refused_type_word(ao.NotStaticRun("x", type_word="buckle")), "buckle")
+        self.assertIsNone(ao.refused_type_word(ao.NotStaticRun("x")))
+        folder = run_layout.run_root(self.project, "t_buck")
+        with self.assertRaises(ao.NotStaticRun) as caught:
+            ao.refuse_unless_static(folder, "the door")
+        self.assertEqual((caught.exception.type_word, caught.exception.run_dir), (None, folder))
+        self.assertEqual(ao.refused_type_word(caught.exception), "buckling")
+        with self.assertRaises(ao.NotStaticRun) as caught:
+            ao.refuse_unless_static(run_layout.run_root(self.project, "m_modal"), "the door")
+        self.assertEqual(caught.exception.type_word, "modal")
 
 
 # --------------------------------------------------------------------------- E4 the run screen

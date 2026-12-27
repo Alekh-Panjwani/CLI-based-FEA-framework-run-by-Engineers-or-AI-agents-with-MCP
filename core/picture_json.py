@@ -42,9 +42,12 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
                peak: float | None = None, peak_unit: str | None = None,
                scale: float | None = None, scale_mode: str | None = None,
                increment: int | None = None, show_undeformed: bool | None = None,
-               used_saved_view: bool | None = None, also_written: list | None = None) -> dict:
+               used_saved_view: bool | None = None, also_written: list | None = None,
+               static_or_modal: bool = True) -> dict:
     """One body of `fea view-picture <project> <run> --field F --json`: the same
-    sixteen keys in every status.
+    sixteen keys in every status. With status not_static on a run whose type is neither static
+    nor modal (a buckling run, or a type word no door knows) the key increment is left out:
+    fifteen keys (G5.2.1.b2).
 
         command           "view-picture"
         status            "ok"                the picture was written (exit code 0)
@@ -96,7 +99,9 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
         scale             the factor the deformation is drawn with (a number); null unless "ok"
         scale_mode        the rule that gave the factor, as the picture's own text names it; null
                           unless status is "ok"
-        increment         the increment number shown (a whole number); null unless status is "ok"
+        increment         the increment number shown (a whole number); null unless status is
+                          "ok"; absent with status "not_static" on a run whose type is neither
+                          static nor modal (static_or_modal False)
         show_undeformed   whether the undeformed outline is drawn; null unless status is "ok"
         used_saved_view   whether the view saved by the results window for this field gave the
                           scale and the outline switch (true only when no --scale was given and a
@@ -106,12 +111,19 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
                           status ([] when nothing was added), so a refusal that came after a
                           conversion names the files too
         message           one text: what was done, or why nothing was
+    static_or_modal: not a key. True (the default) keeps every key. False is set by the caller,
+    with status "not_static" only, when it read the run's type word and that word is neither
+    "static" nor "modal"; the body then has no key increment.
     A pair of status and a set value that does not fit the rules above is a ValueError: no body is
     built from it."""
     if status not in EXIT_CODES:
         raise ValueError(f"unknown status word {status!r}")
     if type(message) is not str or not message.strip():
         raise ValueError("the message of a body is a text that says something")
+    if type(static_or_modal) is not bool:
+        raise ValueError(f"static_or_modal is true or false, not {static_or_modal!r}")
+    if not static_or_modal and status != NOT_STATIC:
+        raise ValueError(f"status {status!r} keeps the key increment: only not_static leaves it out")
     delivered = (picture_path, peak, peak_unit, scale, scale_mode, increment, show_undeformed,
                  used_saved_view)
     if status == OK:
@@ -129,7 +141,7 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
     for name, value in (("show_undeformed", show_undeformed), ("used_saved_view", used_saved_view)):
         if value is not None and type(value) is not bool:
             raise ValueError(f"{name} is true or false, not {value!r}")
-    return {"command": COMMAND, "status": status, "exit_code": EXIT_CODES[status],
+    body = {"command": COMMAND, "status": status, "exit_code": EXIT_CODES[status],
             "project": project, "run": run, "field": field,
             "picture_path": None if picture_path is None else str(picture_path),
             "peak": None if peak is None else float(peak), "peak_unit": peak_unit,
@@ -138,6 +150,9 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
             "used_saved_view": used_saved_view,
             "also_written": [str(path) for path in (also_written or [])],
             "message": " ".join(message.split())}
+    if not static_or_modal:
+        del body["increment"]
+    return body
 
 
 def dumps(body: dict) -> str:

@@ -313,7 +313,17 @@ def read_back_settings(options: AnalysisOptions) -> tuple:
 class NotStaticRun(PipelineError):
     """G5.1.2.d: a door that shows the result of a STATIC analysis was asked for a run whose
     run_config.py asks for another analysis type (refuse_unless_static). Its text is the one line of
-    not_static_line. At a JSON door it is the status word "not_static" (exit code 1)."""
+    not_static_line. At a JSON door it is the status word "not_static" (exit code 1).
+
+    G5.2.1.b2: `type_word` is the type word of the run's run_config.py that the guard read and
+    refused (never "static"), or None when the guard refused on modal result files before it read
+    the type; `run_dir` is the run folder the guard was asked about. refused_type_word gives the
+    word in both cases."""
+
+    def __init__(self, line: str, *, type_word: str | None = None, run_dir=None):
+        super().__init__(line)
+        self.type_word = type_word
+        self.run_dir = run_dir
 
 
 def run_analysis_type(run_dir) -> str:
@@ -415,10 +425,28 @@ def refuse_unless_static(run_dir, door: str, run_label: str | None = None) -> No
     `run_label` names the run (default: the run folder's path)."""
     modal_file = modal_result_file(run_dir)
     if modal_file is not None:
-        raise NotStaticRun(modal_results_line(run_label or str(run_dir), modal_file, door))
+        raise NotStaticRun(modal_results_line(run_label or str(run_dir), modal_file, door),
+                           run_dir=run_dir)
     word = run_analysis_type(run_dir)
     if word != STATIC:
-        raise NotStaticRun(not_static_line(run_label or str(run_dir), word, door))
+        raise NotStaticRun(not_static_line(run_label or str(run_dir), word, door), type_word=word,
+                           run_dir=run_dir)
+
+
+def refused_type_word(fault: NotStaticRun) -> str | None:
+    """G5.2.1.b2: the type word of the run that `fault` (a refusal of refuse_unless_static)
+    refused: the word the guard read; when the guard refused on modal result files before it read
+    the type, the word run_analysis_type reads now from the run folder. None when that word cannot
+    be read (the reader's PipelineError) or no run folder was handed over: never guessed. Only the
+    JSON doors of view.py ask it, after the refusal, to shape their not_static body."""
+    if fault.type_word is not None:
+        return fault.type_word
+    if fault.run_dir is None:
+        return None
+    try:
+        return run_analysis_type(fault.run_dir)
+    except PipelineError:
+        return None
 
 
 def is_buckling_run(run_dir) -> bool:

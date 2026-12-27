@@ -33,8 +33,10 @@ KEYS = ("command", "status", "exit_code", "project", "run", "report_path", "repo
 def build_body(status: str, message: str, *, project: str | None = None, run: str | None = None,
                report_path: str | None = None, report_data_path: str | None = None,
                images: list | None = None, fields: list | None = None,
-               increment: int | None = None) -> dict:
+               increment: int | None = None, static_or_modal: bool = True) -> dict:
     """One body of `fea view <project> <run> --report --json`: the same eleven keys in every status.
+    With status not_static on a run whose type is neither static nor modal (a buckling run, or a
+    type word no door knows) the key increment is left out: ten keys (G5.2.1.b2).
 
         command           "view"
         status            "ok"               the report was written (exit code 0)
@@ -71,14 +73,23 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
         images            the PNG files rendered for this report, absolute paths, in the order of
                           `fields`; [] unless status is "ok"
         fields            the field keys rendered; [] unless status is "ok"
-        increment         the increment number rendered (a whole number); null unless status is "ok"
+        increment         the increment number rendered (a whole number); null unless status is
+                          "ok"; absent with status "not_static" on a run whose type is neither
+                          static nor modal (static_or_modal False)
         message           one text: what was done, or why nothing was
+    static_or_modal: not a key. True (the default) keeps every key. False is set by the caller,
+    with status "not_static" only, when it read the run's type word and that word is neither
+    "static" nor "modal"; the body then has no key increment.
     A pair of status and a set value that does not fit the rules above is a ValueError: no body is
     built from it."""
     if status not in EXIT_CODES:
         raise ValueError(f"unknown status word {status!r}")
     if type(message) is not str or not message.strip():
         raise ValueError("the message of a body is a text that says something")
+    if type(static_or_modal) is not bool:
+        raise ValueError(f"static_or_modal is true or false, not {static_or_modal!r}")
+    if not static_or_modal and status != NOT_STATIC:
+        raise ValueError(f"status {status!r} keeps the key increment: only not_static leaves it out")
     delivered = (report_path, report_data_path, increment)
     if status == OK:
         if any(value is None for value in delivered) or not fields or images is None:
@@ -88,12 +99,15 @@ def build_body(status: str, message: str, *, project: str | None = None, run: st
         raise ValueError(f"status {status!r} carries no report path, image, field or increment")
     if increment is not None and type(increment) is not int:
         raise ValueError(f"the increment is a whole number, not {increment!r}")
-    return {"command": COMMAND, "status": status, "exit_code": EXIT_CODES[status],
+    body = {"command": COMMAND, "status": status, "exit_code": EXIT_CODES[status],
             "project": project, "run": run, "report_path": report_path,
             "report_data_path": report_data_path,
             "images": [str(path) for path in (images or [])],
             "fields": [str(key) for key in (fields or [])],
             "increment": increment, "message": " ".join(message.split())}
+    if not static_or_modal:
+        del body["increment"]
+    return body
 
 
 def dumps(body: dict) -> str:
