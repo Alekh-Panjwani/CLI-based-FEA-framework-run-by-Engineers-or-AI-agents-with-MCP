@@ -117,6 +117,16 @@ PROVOKE = {
     "MODAL_WITH_SYMMETRY_PLANE": dict(loads=[], symmetry_plane="XZ", analysis_spec=MODAL),
     "MODAL_WITHOUT_SUPPORT": dict(constraints=[], loads=[], analysis_spec=MODAL),
     "MODAL_WITH_VALIDATION": dict(loads=[], validation_spec={"case": "cantilever_end_load"}, analysis_spec=MODAL),
+    # G5.1.2.g: the modal validation case (analysis_options.modal_case_problems, one id per branch)
+    "MODAL_CASE_ON_STATIC_RUN": dict(validation_spec={"case": "modal_cantilever"}),
+    "MODAL_CASE_MODES": dict(loads=[], validation_spec={"case": "modal_cantilever"},
+                             analysis_spec={"type": "modal", "modes": 9}),
+    "MODAL_CASE_RANGE": dict(loads=[], validation_spec={"case": "modal_cantilever"},
+                             analysis_spec={**MODAL, "frequency_range": [0, 5000]}),
+    "MODAL_CASE_SUPPORT": dict(constraints=[{"target": "FIXED_END", "dof": [1, 2]}], loads=[],
+                               validation_spec={"case": "modal_cantilever"}, analysis_spec=MODAL),
+    "MODAL_CASE_KEYS": dict(loads=[], validation_spec={"case": "modal_cantilever", "density": 7.8e-9},
+                            analysis_spec=MODAL),
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC": dict(material_name="benchmark_plastic"),
     "ANALYSIS_PLASTIC_MATERIAL_ELASTIC": dict(analysis_spec={"plasticity": True}),
     "GRAVITY_MATERIAL_DENSITY": dict(loads=[], gravity_spec=GRAV),          # density removed by a patch below
@@ -154,6 +164,8 @@ PINNED_IDS = (
     "MODAL_MATERIAL_NO_DENSITY", "MODAL_MATERIAL_PLASTIC", "MODAL_WITH_LOADS", "MODAL_WITH_GRAVITY",
     "MODAL_WITH_PRESCRIBED_DISPLACEMENT", "MODAL_WITH_SYMMETRY_PLANE", "MODAL_WITHOUT_SUPPORT",
     "MODAL_WITH_VALIDATION",
+    # G5.1.2.g (a deliberate change of contract: the ids of the modal validation case)
+    "MODAL_CASE_ON_STATIC_RUN", "MODAL_CASE_MODES", "MODAL_CASE_RANGE", "MODAL_CASE_SUPPORT", "MODAL_CASE_KEYS",
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
     "GRAVITY_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",

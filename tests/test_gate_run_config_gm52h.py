@@ -18,7 +18,7 @@ bare and assert the SurfaceError, its kind, its file, its table and its line. Ev
 reaches key_table and check_run_config through ONE helper each, which turns a SurfaceError (and
 any other exception) into a failed assertion that carries the error's text: a red row then
 asserts exactly the expected problems, each by its beginning and by the words it names in single
-quotes; a G row asserts the 73 names, then the empty problem list.
+quotes; a G row asserts the 74 names, then the empty problem list.
 
 The literals below (Table K, Table S, the twin pair, the 14 ids) are written out by hand: they
 are never computed from the manifest or from the reader.
@@ -57,9 +57,10 @@ DISPLACEMENT = "solving/displacement_options.py"
 BLOCK = "solving/validation_block_options.py"
 FILES = (SETUP, ANALYSIS, GRAVITY, DISPLACEMENT, BLOCK)
 
-# Table K: the 14 key tables, each a pair (file, NAME), and their names (73 names; 70 before
-# G5.1.2.a added "type", "modes" and "frequency_range" to the ANALYSIS table). A flat table
-# is a tuple of names, a keyed one {case: tuple of names}.
+# Table K: the 14 key tables, each a pair (file, NAME), and their names (74 names; 73 before
+# G5.1.2.g added the case "modal_cantilever"; 70 before G5.1.2.a added "type", "modes" and
+# "frequency_range" to the ANALYSIS table). A flat table is a tuple of names, a keyed one
+# {case: tuple of names}.
 TABLE_K = {
     (SETUP, "REQUIRED_KEYS"): ("material", "constraints", "loads"),
     (SETUP, "OPTIONAL_KEYS"): ("analysis", "symmetry_plane", "validation", "tags", "gravity"),
@@ -68,7 +69,7 @@ TABLE_K = {
         "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
         "bar_bilinear_plastic", "cantilever_plastic_increment", "bar_plastic_finite_strain",
         "cantilever_plastic_large_deflection", "hanging_bar_self_weight", "cantilever_self_weight",
-        "bar_prescribed_displacement"),
+        "bar_prescribed_displacement", "modal_cantilever"),
     (SETUP, "CONSTRAINT_KEYS"): ("target", "dof", "value"),
     (SETUP, "FORCE_KEYS"): ("target", "type", "vector", "offset"),
     (SETUP, "PRESSURE_KEYS"): ("target", "type", "magnitude"),
@@ -141,7 +142,7 @@ P = 'PRESSURE_KEYS = {"target", "type", "magnitude"}'                       # ta
 S = 'SYMMETRY_PLANES = ("XY", "YZ", "XZ")'
 FORCE = 'FORCE_KEYS = {"target", "type", "vector", "offset"}'
 OPTIONAL = 'OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity")'
-LAST_CASE = '    "bar_prescribed_displacement",'
+LAST_CASE = '    "modal_cantilever",'
 ANALYSIS_KEYS = ('ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain", "type", "modes", '
                  '"frequency_range"}')   # solving/analysis_options.py
 GRAVITY_KEYS = 'ALLOWED_KEYS = {"direction", "g"}'                          # solving/gravity_options.py
@@ -342,11 +343,11 @@ class _Rows(unittest.TestCase):
         self.assertEqual(len(problems), len(expected), problems)
 
     def assert_green(self, root=None, document=None) -> None:
-        """No SurfaceError of the reader, the 14 tables and their 73 names, then no problem.
+        """No SurfaceError of the reader, the 14 tables and their 74 names, then no problem.
         `root` None: the tree itself."""
         names = self.head() if root is None else self.names(root)
         self.assertEqual(names, NAMES_K)
-        self.assertEqual((len(names), sum(count(value) for value in names.values())), (14, 73))
+        self.assertEqual((len(names), sum(count(value) for value in names.values())), (14, 74))
         self.assertEqual(self.problems(ROOT if root is None else root, document), [])
 
     def with_setup(self, document: dict, tool) -> dict:
@@ -372,8 +373,8 @@ class OnTheTree(_Rows):
                               capture_output=True, timeout=LIMIT)
 
     def test_e1(self):
-        """On the tree the reader gives exactly Table K: 14 tables, 73 names, each list sorted."""
-        self.assertEqual((len(TABLE_K), sum(count(value) for value in TABLE_K.values())), (14, 73))
+        """On the tree the reader gives exactly Table K: 14 tables, 74 names, each list sorted."""
+        self.assertEqual((len(TABLE_K), sum(count(value) for value in TABLE_K.values())), (14, 74))
         for (file, name), expected in TABLE_K.items():
             with self.subTest(file=file, table=name):
                 given = self.table(ROOT, file, name)
@@ -465,7 +466,7 @@ class OnTheTree(_Rows):
                 for names in (held.values() if isinstance(held, dict) else [held]):
                     self.assertEqual(len(names), len(set(names)))
                 held_names += count(held)
-        self.assertEqual(held_names, 62)
+        self.assertEqual(held_names, 63)     # 62 before G5.1.2.g ("modal_cantilever")
 
     def test_e4(self):
         """The reader's names of the twins are the same set: target, dof, value."""
@@ -488,7 +489,7 @@ class OnTheTree(_Rows):
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
             "names = sum(len(value) if isinstance(value, list) else sum(len(item) for item in value.values())\n"
             "            for value in values)\n"
-            "wrong = len(values) != 14 or names != 73 or problems\n"
+            "wrong = len(values) != 14 or names != 74 or problems\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )
         done = self.child(code)
@@ -555,9 +556,9 @@ class Failures(_Rows):
 
     def test_f3(self):
         """A validation case added to the code: red, the table of the cases, the case."""
-        text = self.swap(self.text(SETUP), LAST_CASE + "\n", '    "bar_prescribed_displacement", "foo_case",\n')
+        text = self.swap(self.text(SETUP), LAST_CASE + "\n", '    "modal_cantilever", "foo_case",\n')
         root = self.copy({SETUP: text})
-        self.assertEqual(len(self.table(root, SETUP, "VALIDATION_CASES")), 12)
+        self.assertEqual(len(self.table(root, SETUP, "VALIDATION_CASES")), 13)
         self.assert_red(self.problems(root), [(CASES_ID, ("validation", "foo_case"))])
 
     def test_f4(self):
@@ -942,7 +943,7 @@ class Refusals(_Rows):
 
 class StaysGreen(_Rows):
     def green(self, file: str, text: str) -> None:
-        """The copy with this text of `file`: the 73 names and no problem."""
+        """The copy with this text of `file`: the 74 names and no problem."""
         self.assertNotEqual(text, self.text(file))
         self.assert_green(self.copy({file: text}))
 

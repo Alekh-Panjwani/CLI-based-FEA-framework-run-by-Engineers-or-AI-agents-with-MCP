@@ -232,13 +232,18 @@ class SetupConfigRefusesTests(unittest.TestCase):
 
     def test_every_validator_in_run_py_is_in_the_validation_cases(self):
         """The other direction: a case run.py can validate that setup_config would REFUSE is a case
-        nobody can configure (found while adding cantilever_plastic_large_deflection)."""
+        nobody can configure (found while adding cantilever_plastic_large_deflection). G5.1.2.g
+        (CRITIC_PLAN C-1): run.py holds two tables, the static `validators` and MODAL_VALIDATORS (the
+        cases of a modal run); VALIDATION_CASES is their union."""
         import re
         source = (REPO / "run.py").read_text(encoding="utf-8")
         block = source.split("validators = {", 1)[1].split("\n        }", 1)[0]
+        modal_block = source.split("MODAL_VALIDATORS = {", 1)[1].split("\n}", 1)[0]
         in_run_py = set(re.findall(r'"([a-z0-9_]+)":', block))
+        in_modal = set(re.findall(r'"([a-z0-9_]+)":', modal_block))
         self.assertTrue(in_run_py)
-        self.assertEqual(in_run_py, set(setup_config.VALIDATION_CASES))
+        self.assertEqual(in_modal, {"modal_cantilever"})
+        self.assertEqual(in_run_py | in_modal, set(setup_config.VALIDATION_CASES))
 
 
 class SetupCommandLineTests(unittest.TestCase):

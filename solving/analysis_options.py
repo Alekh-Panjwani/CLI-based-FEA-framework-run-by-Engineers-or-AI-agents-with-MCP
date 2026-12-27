@@ -23,6 +23,10 @@ refuse_unless_static(run_dir, door) the guard every door that shows a static res
 reads any result file (NotStaticRun; status word "not_static" at the JSON doors).
 G5.1.2.e: the guard also refuses a run whose results folder holds the files of a modal result
 (modal_result_file), whatever its run_config.py says now.
+G5.1.2.g: the ONE modal validation case, MODAL_CASE ("modal_cantilever"), and its set-up rule
+modal_case_problems (one branch per refusal), used by setup (tagging.setup_config.validate_config) and
+the pre-solve check list (solving.presolve_checks); modal_problems refuses a validation block on a modal
+run unless its case is that one.
 """
 
 from __future__ import annotations
@@ -45,6 +49,11 @@ ANALYSIS_TYPES = (STATIC, MODAL)
 MODES_LIMIT = 200
 """PROVISIONAL (no measured basis): the largest mode count a modal run may ask for. It stops a
 typing slip; it is not a memory guard (G5.1.2.a PLAN D-a)."""
+
+MODAL_CASE = "modal_cantilever"
+"""G5.1.2.g: the one validation case that checks a modal run (postprocessing.modal_validation)."""
+MODAL_CASE_MIN_MODES = 10
+"""G5.1.2.g: the modes the case needs at least (the first axial mode of its beam is the 8th)."""
 
 
 @dataclass(frozen=True)
@@ -359,6 +368,8 @@ def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity
     'modes' or 'frequency_range' is refused. An input a frequency step would ignore is refused, never
     dropped in silence. `has_density` and `is_plastic` are facts of the loaded material, None when the
     material could not be loaded (then the two material rules are not evaluated).
+    G5.1.2.g: a validation block whose case, lower-cased, is MODAL_CASE is not refused here (its own
+    rules stand in modal_case_problems); every other case, and a block with no readable case, is.
     """
     found: list[tuple[str, str]] = []
     name = material_name if isinstance(material_name, str) else "?"
@@ -413,13 +424,89 @@ def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity
             "A modal analysis needs at least one support (a constraint without a \"value\"). A "
             "free part has rigid-body modes at zero frequency, and rigid-body modes are not "
             "validated in this version, so a free part is refused."))
-    if validation is not None:
+    if validation is not None and not _names_modal_case(validation):
         case = validation.get("case") if isinstance(validation, dict) else None
         named = f"Validation case {case!r}" if case is not None else "The validation block"
         found.append((
             "modal_with_validation",
-            f"{named} checks a static result; no validation case of this version checks a modal "
-            f"analysis, so the run is refused. Remove the validation block for a modal run."))
+            f"{named} checks a static result; the one validation case of this version that checks "
+            f"a modal analysis is '{MODAL_CASE}', so the run is refused. Remove the validation "
+            f"block, or use {{\"case\": \"{MODAL_CASE}\"}}, for a modal run."))
+    return found
+
+
+def _names_modal_case(validation: Any) -> bool:
+    """Whether a raw VALIDATION value names MODAL_CASE (its "case", lower-cased; a text only)."""
+    return (isinstance(validation, dict) and isinstance(validation.get("case"), str)
+            and validation["case"].lower() == MODAL_CASE)
+
+
+def modal_case_problems(validation: Any, *, analysis_spec: Any, constraints: Any,
+                        tag_dims: dict[str, int] | None = None) -> list[tuple[str, str]]:
+    """
+    G5.1.2.g: THE set-up rule of the modal validation case MODAL_CASE, as (branch, message), every one
+    that applies; [] when `validation` (the raw VALIDATION value) does not name the case. Used by
+    tagging.setup_config.validate_config and solving.presolve_checks (one id per branch there); no
+    second copy. Branches, in this order:
+      modal_case_on_static_run  the case on a run whose raw ANALYSIS is not modal (is_modal);
+      modal_case_modes          'modes' (a valid whole number) below MODAL_CASE_MIN_MODES;
+      modal_case_range          a 'frequency_range' is given (the case needs the lowest modes, and a
+                                range can leave some out: CRITIC_PLAN N-5 of G5.1.2.g);
+      modal_case_support        not exactly one constraint entry, or that entry is not a face tag
+                                held in dof 1, 2 and 3 without a "value" (the face test is made where
+                                the caller knows the tag dimensions, `tag_dims` NAME -> 2 face, 1 edge;
+                                with tag_dims None it is not made);
+      modal_case_keys           a key other than "case" in the block.
+    A 'modes' that is itself invalid is left to the ANALYSIS rules.
+    """
+    if not _names_modal_case(validation):
+        return []
+    found: list[tuple[str, str]] = []
+    if not is_modal(analysis_spec):
+        found.append((
+            "modal_case_on_static_run",
+            f"Validation case '{MODAL_CASE}' checks a modal analysis (natural frequencies named by "
+            f"their mode shapes); this run is not modal, so the run is refused. Set ANALYSIS to "
+            f"{{\"type\": \"modal\", \"modes\": {MODAL_CASE_MIN_MODES}}} (or more modes), or choose a "
+            f"static validation case."))
+    else:
+        modes = analysis_spec.get("modes")
+        if _modes_valid(modes) and modes < MODAL_CASE_MIN_MODES:
+            found.append((
+                "modal_case_modes",
+                f"Validation case '{MODAL_CASE}' needs at least {MODAL_CASE_MIN_MODES} modes (the first "
+                f"axial mode of its beam is the 8th, and every bending order comes as a pair); ANALYSIS "
+                f"asks 'modes' {modes}. Ask for {MODAL_CASE_MIN_MODES} or more."))
+        if "frequency_range" in analysis_spec:
+            found.append((
+                "modal_case_range",
+                f"Validation case '{MODAL_CASE}' compares the lowest modes of its beam, and a "
+                f"'frequency_range' can leave some of them out, so the case could only end "
+                f"inconclusive. Remove 'frequency_range' from ANALYSIS for this case."))
+    entries = constraints if isinstance(constraints, list) else []
+    held = entries[0] if len(entries) == 1 and isinstance(entries[0], dict) else None
+    target = held.get("target") if held is not None else None
+    dof = held.get("dof") if held is not None else None
+    fully_held = bool(held is not None and "value" not in held and isinstance(target, str) and target.strip()
+                      and isinstance(dof, list)
+                      and all(isinstance(d, int) and not isinstance(d, bool) for d in dof)
+                      and sorted(dof) == [1, 2, 3])
+    is_face = fully_held and (tag_dims is None or tag_dims.get(target.upper()) == 2)
+    if not is_face:
+        what = (f"this run has {len(entries)} constraint entries" if len(entries) != 1 else
+                f"the one constraint entry of this run (on {_names(entries) or 'no readable tag'}) is not that")
+        found.append((
+            "modal_case_support",
+            f"Validation case '{MODAL_CASE}' is the beam clamped at ONE end face: it needs exactly one "
+            f"constraint entry, a FACE tag held in dof [1, 2, 3] without a \"value\"; {what}. The "
+            f"case's closed forms hold for that support only."))
+    extra = sorted(str(key) for key in validation if key != "case")
+    if extra:
+        found.append((
+            "modal_case_keys",
+            f"Validation case '{MODAL_CASE}' takes the key \"case\" only (its reference values are "
+            f"its own constants, never read from the block); unknown key(s): "
+            f"{', '.join(repr(k) for k in extra)}. Remove them."))
     return found
 
 

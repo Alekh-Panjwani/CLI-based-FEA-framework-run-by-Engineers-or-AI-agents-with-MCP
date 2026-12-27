@@ -30,6 +30,12 @@ constraints and no loads: a modal run takes no load; MODAL_WITHOUT_SUPPORT says 
 check 9 (a plastic material without "plasticity" on: MODAL_MATERIAL_PLASTIC). On a static run both
 are unchanged.
 
+G5.1.2.g (the modal validation case): right after the modal rules, analysis_options.modal_case_problems
+is applied on every run whose VALIDATION names "modal_cantilever" (a static run too: then
+MODAL_CASE_ON_STATIC_RUN), one id per branch (_MODAL_CASE_IDS). The face test of MODAL_CASE_SUPPORT is
+made only when the caller hands the tag dimensions (tag_dims; run.py does, `fea presolve-check` does not,
+and its PASSED note says the tags were not checked).
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
@@ -67,6 +73,7 @@ from solving.analysis_options import (
     case_analysis_problem,
     is_modal,
     material_analysis_problem,
+    modal_case_problems,
     modal_problems,
     parse_analysis,
     unsupported_problems,
@@ -89,6 +96,7 @@ O1 = "O1 strain"
 G2132 = "G2.13.2.a equilibrium moment"
 EARLIER = "earlier (pre-O3 refusal)"
 G512A = "G5.1.2.a modal analysis"
+G512G = "G5.1.2.g modal validation case"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -151,6 +159,14 @@ _MODAL_IDS = {
     "modal_without_support": "MODAL_WITHOUT_SUPPORT",
     "modal_with_validation": "MODAL_WITH_VALIDATION",
 }
+_MODAL_CASE_IDS = {
+    "modal_case_on_static_run": "MODAL_CASE_ON_STATIC_RUN",
+    "modal_case_modes": "MODAL_CASE_MODES",
+    "modal_case_range": "MODAL_CASE_RANGE",
+    "modal_case_support": "MODAL_CASE_SUPPORT",
+    "modal_case_keys": "MODAL_CASE_KEYS",
+}
+"""G5.1.2.g: one id per branch of analysis_options.modal_case_problems (the modal validation case)."""
 _MATERIAL_ANALYSIS_IDS = {
     "plastic_material_elastic_analysis": "MATERIAL_PLASTIC_ANALYSIS_ELASTIC",
     "plasticity_without_curve": "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
@@ -176,6 +192,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
     *((i, O1 if i == "ANALYSIS_STRAIN_WITH_PLASTICITY" else G512A if i in _G512A_ANALYSIS_IDS else EARLIER)
       for i in _ANALYSIS_IDS.values()),
     *((i, G512A) for i in _MODAL_IDS.values()),
+    *((i, G512G) for i in _MODAL_CASE_IDS.values()),
     *((i, EARLIER) for i in _MATERIAL_ANALYSIS_IDS.values()),
     ("GRAVITY_MATERIAL_DENSITY", L1),
     ("DISPLACEMENT_COMBINATION", L2),
@@ -263,8 +280,8 @@ class _Collector:
 
 
 def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec: Any,
-              validation_spec: Any, material_name: Any, analysis_spec: Any, on_gravity=None
-              ) -> tuple[list[FailedCheck], PresolveParsed]:
+              validation_spec: Any, material_name: Any, analysis_spec: Any, on_gravity=None,
+              tag_dims: dict[str, int] | None = None) -> tuple[list[FailedCheck], PresolveParsed]:
     c = _Collector()
     parsed = PresolveParsed()
     # G5.1.2.a: read from the RAW value, so the modal rules hold also when the block fails to parse
@@ -370,6 +387,14 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
                 c.add(_MODAL_IDS[branch], message)
         c.guard(_modal)
 
+    # 8c. G5.1.2.g: the modal validation case against the run (on a static run too: the case is then
+    # refused). Inside the guard, so a non-dict VALIDATION or CONSTRAINTS can never replace a first message.
+    def _modal_case():
+        for branch, message in modal_case_problems(validation_spec, analysis_spec=analysis_spec,
+                                                   constraints=constraints, tag_dims=tag_dims):
+            c.add(_MODAL_CASE_IDS[branch], message)
+    c.guard(_modal_case)
+
     # 9. material and ANALYSIS must agree on plasticity (on a modal run it gives way to
     # MODAL_MATERIAL_PLASTIC, which does not tell the user to switch plasticity on)
     if material_ok and analysis is not None and not modal:
@@ -436,27 +461,30 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
 
 def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                    gravity_spec: Any = None, validation_spec: Any = None,
-                   material_name: Any = None, analysis_spec: Any = None) -> list[FailedCheck]:
+                   material_name: Any = None, analysis_spec: Any = None,
+                   tag_dims: dict[str, int] | None = None) -> list[FailedCheck]:
     """Every failed pre-solve check, as FailedCheck(id, message, owner_feature), in run order.
     Empty list = all pass. The arguments are the raw values of run_config.py (CONSTRAINTS, LOADS,
-    SYMMETRY_PLANE, GRAVITY, VALIDATION, MATERIAL, ANALYSIS); nothing is meshed or solved."""
+    SYMMETRY_PLANE, GRAVITY, VALIDATION, MATERIAL, ANALYSIS); nothing is meshed or solved. tag_dims
+    (G5.1.2.g, optional: tag NAME -> 2 face, 1 edge) lets MODAL_CASE_SUPPORT tell a face; None: not told."""
     return _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                      gravity_spec=gravity_spec, validation_spec=validation_spec,
-                     material_name=material_name, analysis_spec=analysis_spec)[0]
+                     material_name=material_name, analysis_spec=analysis_spec, tag_dims=tag_dims)[0]
 
 
 def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                      gravity_spec: Any = None, validation_spec: Any = None,
                      material_name: Any = None, analysis_spec: Any = None,
-                     on_gravity=None) -> PresolveParsed:
+                     on_gravity=None, tag_dims: dict[str, int] | None = None) -> PresolveParsed:
     """check_presolve, then raise PresolveRefusal for the first failed check; else return the parsed
     gravity, material and ANALYSIS options. on_gravity(gravity) is called with the parsed GRAVITY (when
     one parsed) BEFORE any raise (it is called inside _evaluate right after the parse), because the
-    legacy code recorded it in the run summary before its later refusals and before any later crash."""
+    legacy code recorded it in the run summary before its later refusals and before any later crash.
+    tag_dims: as check_presolve."""
     failed, parsed = _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                                gravity_spec=gravity_spec, validation_spec=validation_spec,
                                material_name=material_name, analysis_spec=analysis_spec,
-                               on_gravity=on_gravity)
+                               on_gravity=on_gravity, tag_dims=tag_dims)
     if failed:
         raise PresolveRefusal(failed)
     return parsed

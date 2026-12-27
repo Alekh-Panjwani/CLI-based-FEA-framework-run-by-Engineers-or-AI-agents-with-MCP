@@ -791,7 +791,7 @@
         "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
         "bar_bilinear_plastic", "cantilever_plastic_increment", "bar_plastic_finite_strain",
         "cantilever_plastic_large_deflection", "hanging_bar_self_weight", "cantilever_self_weight",
-        "bar_prescribed_displacement"],
+        "bar_prescribed_displacement", "modal_cantilever"],
       "solving/validation_block_options.py:KEYS_READ_BY_VALIDATOR": {
         "nafems_le10": ["point", "component", "reference", "tolerance"],
         "cantilever_plastic_increment": ["role", "target", "length", "width", "height", "station",

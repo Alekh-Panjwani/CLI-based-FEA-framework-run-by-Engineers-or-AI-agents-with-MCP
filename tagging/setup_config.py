@@ -75,6 +75,9 @@ from solving.analysis_options import (
     case_analysis_problem,
     check_material_matches_analysis,
     is_modal,
+    MODAL_CASE,
+    MODAL_CASE_MIN_MODES,
+    modal_case_problems,
     modal_problems,
     parse_analysis,
     read_back_settings,
@@ -109,9 +112,11 @@ VALIDATION_CASES = (
     "cantilever_plastic_large_deflection",
     "hanging_bar_self_weight", "cantilever_self_weight",
     "bar_prescribed_displacement",
+    "modal_cantilever",
 )
-"""The cases run.py can validate (kept in step with run.py's validators table;
-a test asserts it)."""
+"""The cases run.py can validate (kept in step with run.py's two validators tables, the static one
+and MODAL_VALIDATORS; a test asserts it). modal_cantilever (G5.1.2.g) is the one case of a modal run
+(its set-up rule: solving.analysis_options.modal_case_problems)."""
 
 PLASTIC_LD_TOLERANCE_CONSTANTS = (
     "VALIDATION_PLASTIC_LD_DY_REL_TOL", "VALIDATION_PLASTIC_LD_DSIN_REL_TOL",
@@ -127,9 +132,12 @@ def available_cases_text() -> str:
     mark = " (tolerances " + ("unset" if unset else "PROVISIONAL") + ")"
     gravity_mark = " (needs GRAVITY and no loads)"
     displacement_mark = " (needs one prescribed displacement, states its own delta, no loads)"
+    modal_mark = (f" (a modal run only: one face held in dof [1, 2, 3], at least {MODAL_CASE_MIN_MODES} "
+                  f"modes, no frequency_range)")
     return ", ".join(case + (mark if case == "cantilever_plastic_large_deflection"
                              else gravity_mark if case in GRAVITY_VALIDATION_CASES
                              else displacement_mark if case == displacement_options.BAR_VALIDATION_CASE
+                             else modal_mark if case == MODAL_CASE
                              else "")
                      for case in VALIDATION_CASES)
 
@@ -527,6 +535,11 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
             material_name=config.get("material"),
             has_density=None if material is None else material_loader.DENSITY_KEY in material,
             is_plastic=None if material is None else material_loader.has_plasticity(material)))
+    # G5.1.2.g: the modal validation case against the run (a static run too), the same rule and text
+    # as the pre-solve checks MODAL_CASE_* (the face test with the tag dimensions known here)
+    problems.extend(message for _, message in modal_case_problems(
+        config.get("validation"), analysis_spec=config.get("analysis"),
+        constraints=config.get("constraints"), tag_dims=tags))
 
     # validation (only when asked for)
     if "validation" in config and config["validation"] is not None:

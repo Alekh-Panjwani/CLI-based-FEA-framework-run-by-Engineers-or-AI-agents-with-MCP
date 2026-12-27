@@ -305,9 +305,11 @@ def _run_locked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, coll
             raise
         rec["exit_code"] = code
         if code == 0 and rec.get("modal_result"):
-            # G5.1.2.e: a modal run whose results were saved; no check of a modal result exists, so
-            # its phrase never says "trusted" (the status word stays ok: run_summary.STATUS_WORD).
-            rec["status"] = run_summary.STATUS_MODAL
+            # G5.1.2.e: a modal run whose results were saved and that no case checked: its phrase never
+            # says "trusted" (the status word stays ok: run_summary.STATUS_WORD). G5.1.2.g: a modal run
+            # whose validation case (MODAL_VALIDATORS) ended PASS, with no rigid-body mode, is trusted.
+            rec["status"] = (run_summary.STATUS_TRUSTED if rec.get("modal_validation") == MODAL_CASE_PASS
+                             else run_summary.STATUS_MODAL)
         else:
             rec["status"] = run_summary.STATUS_TRUSTED if code == 0 else run_summary.STATUS_UNTRUSTED
         if code != 0 and not rec.get("untrusted"):
@@ -577,6 +579,70 @@ MODAL_NOTE_IDS = (NOTE_FEWER, NOTE_RANGE, NOTE_RIGID)
 """The ids of the notes of a modal run, in the order they are listed (mode_table.json `notes`)."""
 
 
+def _validate_modal_cantilever(**inputs):
+    """The case modal_cantilever (postprocessing.modal_validation; imported only when a run asks for it)."""
+    from postprocessing import modal_validation
+    return modal_validation.validate_modal_cantilever(**inputs)
+
+
+MODAL_VALIDATORS = {
+    "modal_cantilever": _validate_modal_cantilever,
+}
+"""G5.1.2.g (CRITIC_PLAN C-1): the validation cases of a MODAL run, called by _run_modal after the mode
+table and the mode shapes were saved (the static validators table further down is never reached on a
+modal run). Each takes table_path, shapes_path, node_ids, coordinates and held_node_ids and returns a
+result with state ("pass", "fail", "inconclusive"), passed, report() and as_data()."""
+
+MODAL_CASE_PASS = "pass"
+MODAL_CASE_LINES = {
+    "fail": ("the modal validation case modal_cantilever: fail (a gated frequency or share lies outside "
+             "its tolerance; see the validation text)"),
+    "inconclusive": ("the modal validation case modal_cantilever: inconclusive (no verdict could be "
+                     "reached, for the reasons in the validation text; never a pass)"),
+}
+"""G5.1.2.g (CRITIC_PLAN C-4): the untrusted reason of a modal run whose case did not pass. Both end
+exit 2, status untrusted; the state word in the line (and in validation_report.json) tells them apart."""
+
+NO_MODAL_CASE_LINE = ("No known-answer check was asked for this run: its frequencies are not checked "
+                      "(the one modal case: modal_cantilever).")
+"""Printed by a modal run without a validation case (G5.1.2.g; it was "No check of a modal result is
+built yet in this version.")."""
+
+
+def _modal_case_of(validation_spec) -> str | None:
+    """The modal validation case a VALIDATION value names (lower-cased; a key of MODAL_VALIDATORS), or None."""
+    if isinstance(validation_spec, dict) and isinstance(validation_spec.get("case"), str):
+        case = validation_spec["case"].lower()
+        return case if case in MODAL_VALIDATORS else None
+    return None
+
+
+def _modal_case_tag_dims(run_dir: Path, validation_spec) -> dict | None:
+    """G5.1.2.g: the tag dimensions of the run's manifest (NAME -> 2 face, 1 edge), handed to the
+    pre-solve checks only when VALIDATION names a modal case (MODAL_CASE_SUPPORT tells a face by them);
+    None for every other run, which reads nothing more than before."""
+    if _modal_case_of(validation_spec) is None:
+        return None
+    from tagging import fingerprint
+    manifest = fingerprint.load_manifest(run_layout.manifest_file(run_dir))
+    return {str(name).upper(): int(entry["dim"]) for name, entry in manifest["tags"].items()}
+
+
+def _modal_case_geometry(model, constraints: list) -> dict:
+    """G5.1.2.g (CRITIC_PLAN C-2): what the modal case needs of the mesh this run solves, read from the
+    mesh the run loaded (solving.pygccx_builder.load_mesh_into_model): every node id with its coordinates
+    (model.mesh.nodes) and the node ids of the held face's tag (the one constraint entry; the pre-solve
+    check MODAL_CASE_SUPPORT holds it to one entry)."""
+    import numpy as np
+
+    nodes = model.mesh.nodes
+    ids = sorted(int(n) for n in nodes)
+    coordinates = np.asarray([nodes[n] for n in ids], dtype=np.float64).reshape(-1, 3)
+    held_tag = str(constraints[0]["target"]).upper()
+    held = sorted(int(n) for n in model.mesh.get_node_set_by_name(held_tag).ids)
+    return {"node_ids": np.asarray(ids, dtype=np.int64), "coordinates": coordinates, "held_node_ids": held}
+
+
 def is_rigid_body(eigenvalue: float, imaginary: float) -> bool:
     """The rigid-body rule of G5.1.2.f (RIGID_BODY_EIGENVALUE): eigenvalue < 1.0 (rad/s)^2 or an
     imaginary part that is not 0."""
@@ -784,7 +850,7 @@ def _modal_label(options) -> str:
 def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Path, mesh_path: Path,
                required_tags: set, constraints: list, loads: list, material: dict, entity_centroids: dict,
                manifest: dict, analysis_options, gravity, preflight, verbose: bool, quiet: bool, rec: dict,
-               solve_failed_marker: Path) -> tuple[Path, Path, dict]:
+               solve_failed_marker: Path, validation_spec=None) -> tuple[Path, Path, dict]:
     """The modal path of _run_core (G5.1.2.e), after the shared start (pre-solve checks, mesh test,
     resource check): the deck of solving/pygccx_builder.build_model (one *FREQUENCY step; loads and
     constraints handed as LISTS, G5.1.2.b CRITIC_WORK C-1), the solve with the resource check's time
@@ -793,13 +859,19 @@ def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Pat
     (save_modal_result). Every PipelineError of the solve, the rule or the save writes its text into
     the marker of a run not completed (it stays) and is raised: exit 1. A ResourceStop passes as in a
     static run. Returns (table path, shapes path, the facts of the summary); the caller removes the
-    marker."""
+    marker.
+    G5.1.2.g: when VALIDATION names a modal case (MODAL_VALIDATORS), the node coordinates and the held
+    face's node ids are read from the loaded mesh (_modal_case_geometry), and after the two files were
+    saved and read back the case runs on them: its text goes to rec["validation"] and validation.txt,
+    its data to validation_report.json (core.run_layout), its state word to rec["modal_validation"]."""
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage (modal: one frequency step) ---")
     jobname = run_layout.jobname(project_dir, run_name)
     where = {"project": project_dir.name, "run": run_name}
     solver_log = run_layout.solver_log_file(results_dir, jobname)
+    case = _modal_case_of(validation_spec)
+    geometry = None
     with pygccx_builder.create_model(
         ccx_path=cfg.CCX_PATH,
         cgx_path=cfg.CGX_PATH,
@@ -807,6 +879,8 @@ def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Pat
         working_dir=run_layout.raw_dir(run_dir),
     ) as model:
         pygccx_builder.load_mesh_into_model(model, mesh_path, required_tags, verbose=verbose)
+        if case is not None:
+            geometry = _modal_case_geometry(model, constraints)
         pygccx_builder.build_model(
             model,
             material=material,
@@ -852,6 +926,16 @@ def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Pat
     frequency = [float(f) for f in result.frequency]
     facts = {"modes": len(result.modes), "first_hz": frequency[0], "last_hz": frequency[-1],
              "mode_table": str(table_path), "mode_shapes": str(shapes_path), "table": modes}
+    if case is not None:
+        log.stage("--- Validation stage (modal case %s) ---", case)
+        outcome = MODAL_VALIDATORS[case](table_path=table_path, shapes_path=shapes_path, **geometry)
+        report = outcome.report()
+        rec["validation"] = report.strip()
+        rec["modal_validation"] = outcome.state
+        run_layout.validation_file(results_dir).write_text(report, encoding="utf-8")
+        run_layout.validation_report_file(results_dir).write_text(
+            json.dumps(outcome.as_data(), indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+        facts["validation_report"] = report
     return table_path, shapes_path, facts
 
 
@@ -936,7 +1020,8 @@ def _run_core(
         constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
         gravity_spec=getattr(run_config, "GRAVITY", None), validation_spec=validation_spec,
         material_name=getattr(run_config, "MATERIAL", None),
-        analysis_spec=getattr(run_config, "ANALYSIS", None), on_gravity=_record_gravity)
+        analysis_spec=getattr(run_config, "ANALYSIS", None), on_gravity=_record_gravity,
+        tag_dims=_modal_case_tag_dims(run_dir, validation_spec))
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
     # G5.1.2.e: a modal run (accepted by the pre-solve checks: supports, no load, density) shares the
@@ -959,6 +1044,9 @@ def _run_core(
         from postprocessing.run_summary import MODAL_NOT_APPLICABLE
         rec["analysis"] = _modal_label(analysis_options)
         rec.update(equilibrium=MODAL_NOT_APPLICABLE, validation=MODAL_NOT_APPLICABLE)
+        if _modal_case_of(validation_spec) is not None:
+            # G5.1.2.g: replaced by the case's own text once it ran (_run_modal)
+            rec["validation"] = f"not reached (modal case {_modal_case_of(validation_spec)})"
     rec["material"] = f"{material_name} ({material.get('display_name', material_name)})"
 
     # ------------------------------------------------------- mesh precondition
@@ -1085,7 +1173,7 @@ def _run_core(
         table_path, shapes_path, facts = _run_modal(
             project_dir, run_name, run_dir, results_dir, mesh_path, required_tags, constraints, loads,
             material, entity_centroids, manifest, analysis_options, gravity, preflight, verbose, quiet,
-            rec, solve_failed_marker)
+            rec, solve_failed_marker, validation_spec)
         # The marker of a run not completed goes only now: both files were written and read back.
         solve_failed_marker.unlink(missing_ok=True)
         rec["modal_result"] = facts
@@ -1100,14 +1188,24 @@ def _run_core(
         for line in modal_table_lines(facts["table"]):
             print(f"  {line}")
         print()
-        print("  No check of a modal result is built yet in this version.")
+        state = rec.get("modal_validation")
+        if state is None:
+            print(f"  {NO_MODAL_CASE_LINE}")
+        else:
+            print(facts["validation_report"])
         print()
-        # G5.1.2.f (CRITIC_PLAN C-3): a rigid-body mode makes the run untrusted, exit 2, with ONE reason,
-        # this line (never the static default of _run_locked). The mode table, the shapes, the report
-        # note and the summary's table are written as for exit 0.
+        # G5.1.2.f (CRITIC_PLAN C-3): a rigid-body mode makes the run untrusted, exit 2, with this line as
+        # its reason (never the static default of _run_locked). G5.1.2.g (CRITIC_PLAN C-4): so does a
+        # modal case that did not pass, FAIL or INCONCLUSIVE, with its own line naming the state word.
+        # The mode table, the shapes, the report note and the summary's table are written as for exit 0.
+        reasons = []
         if any(row["rigid_body"] for row in facts["table"]["rows"]):
-            rec["untrusted"] = [RIGID_BODY_LINE]
-            print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {RIGID_BODY_LINE}.")
+            reasons.append(RIGID_BODY_LINE)
+        if state is not None and state != MODAL_CASE_PASS:
+            reasons.append(MODAL_CASE_LINES[state])
+        if reasons:
+            rec["untrusted"] = reasons
+            print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {'; '.join(reasons)}.")
             print()
             return 2
         return 0

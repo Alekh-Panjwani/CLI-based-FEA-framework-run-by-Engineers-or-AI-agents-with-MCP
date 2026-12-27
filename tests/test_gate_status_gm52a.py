@@ -1073,7 +1073,7 @@ class ZEntry(_Rows):
     def test_z1(self):
         """ONE call with the root alone gives five parts, and each part equals what the reader of
         its leaf gives for the same root: the status part is Table T; 61 pairs and 7 takers; 14
-        key tables with 73 names. Import alone, with all five surfaces read: the child process
+        key tables with 74 names. Import alone, with all five surfaces read: the child process
         (cwd fea_pipeline, stdin closed) that imports mcp_server.surface and makes that call ends
         with exit code 0 and nothing on stdout or stderr, and has loaded no pipeline module, no
         gmsh and no numpy."""
@@ -1088,7 +1088,7 @@ class ZEntry(_Rows):
         self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (79, 10))     # 74 before GM.20.2.c1 (`--picture`); 69 before GM.6.2.b (cli.mcp_command); 70 and 9 before GM.20.2.b; 72 before GM.20.2.b2
         self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
         self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
-                         (14, 73))     # 70 before G5.1.2.a ("type", "modes", "frequency_range")
+                         (14, 74))     # 73 before G5.1.2.g ("modal_cantilever"); 70 before G5.1.2.a ("type", "modes", "frequency_range")
         self.assertTrue(head["commands"])
         self.assertTrue(head["parser_options"])
         for moment in ("loaded", "loaded_at_end"):
