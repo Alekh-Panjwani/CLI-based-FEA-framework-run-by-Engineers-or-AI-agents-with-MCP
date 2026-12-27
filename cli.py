@@ -4497,10 +4497,12 @@ def _copy_run_menu(project: str) -> None:
                     axis, old_value = copy_run.force_axis_and_value(snapshot, target)
                     raw = ask_text(f"New value along {copy_run.AXIS_NAMES[axis]} (N, signed)",
                                    default=str(old_value))
+                    # G5.10.1.a: the terminal's finite check (_finite), so nan, inf and -inf are
+                    # refused with one line naming the value and the list is asked again
                     try:
-                        new_value = float(raw)
-                    except ValueError:
-                        print(f"\n  '{raw}' is not a number.\n")
+                        new_value = _finite(raw, f"force on '{target}'")
+                    except _CopyRunRefused as refusal:
+                        print(f"\n  {refusal}\n")
                         continue
                     result = config_patch.patch_load_force(current_text, target, new_value, axis)
                     if not result.ok:
