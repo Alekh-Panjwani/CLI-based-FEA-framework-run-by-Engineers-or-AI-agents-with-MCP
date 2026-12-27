@@ -217,8 +217,12 @@ class PresolveCheckTests(unittest.TestCase):
                 self.assertEqual(run_presolve(block), [])
 
     def test_it_is_the_last_id(self):
-        self.assertEqual(pc.ALL_CHECK_IDS[-1], NEW_ID)
-        self.assertEqual(pc.ALL_CHECK_IDS[-2], "VALIDATION_CASE_NEEDS_ANALYSIS")
+        # CHANGED ON PURPOSE (G8.2.2.b): the last id before the load-history ids (owner G822B), which
+        # stand after it, last.
+        ids = [i for i, owner in pc.CHECKS if owner != pc.G822B]
+        self.assertEqual(ids[-1], NEW_ID)
+        self.assertEqual(ids[-2], "VALIDATION_CASE_NEEDS_ANALYSIS")
+        self.assertEqual(ids, list(pc.ALL_CHECK_IDS[:len(ids)]))
 
     def test_other_cases_are_not_checked(self):
         failed = pc.check_presolve(constraints=[PLAIN], loads=[FORCE], material_name="ss304",

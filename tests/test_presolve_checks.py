@@ -70,6 +70,19 @@ def good(**changes):
     return base
 
 
+# G8.2.2.b: a load history that passes every check (a ramp on the one force); hist(...) changes it
+RAMP = {"shape": "ramp", "end": 1}
+HFORCE = dict(FORCE, curve="r")
+HIST = {"duration": 1, "output_count": 4}
+
+
+def hist(**changes):
+    """The changes that give good() a load history that passes, with changes on top."""
+    base = dict(loads=[HFORCE], curves_spec={"r": RAMP}, history_spec=HIST)
+    base.update(changes)
+    return base
+
+
 def ids(**changes):
     return [f.id for f in pc.check_presolve(**good(**changes))]
 
@@ -202,6 +215,30 @@ PROVOKE = {
                                  validation_spec=LD),
     "VALIDATION_CASE_NEEDS_ANALYSIS": dict(validation_spec={"case": "cantilever_large_deflection"}),
     "VALIDATION_BLOCK_INVALID": dict(validation_spec={"case": "nafems_le10", "point": [0, 0, 0], "reference": 0}),
+    # G8.2.2.b: the load history (solving.history_options.history_problems, one id per branch)
+    "HISTORY_CURVES_NOT_DICT": hist(curves_spec=[1]),
+    "HISTORY_NOT_DICT": hist(history_spec=[1]),
+    "HISTORY_UNKNOWN_KEY": hist(history_spec={**HIST, "x": 1}),
+    "HISTORY_KEY_MISSING": hist(history_spec={"duration": 1}),
+    "HISTORY_CURVE_NAME_INVALID": hist(curves_spec={"r": RAMP, "bad name": RAMP}),
+    "HISTORY_CSV_NOT_STORED": hist(curves_spec={"r": {"shape": "table", "csv": "/no/such.csv"}}),
+    "HISTORY_CURVE_REFUSED": hist(curves_spec={"r": {"shape": "cosine"}}),
+    "HISTORY_CURVE_WITHOUT_HISTORY": hist(history_spec=None),
+    "HISTORY_CURVE_ON_SUPPORT": hist(constraints=[dict(PLAIN, curve="r")]),
+    "HISTORY_UNKNOWN_CURVE": hist(loads=[dict(FORCE, curve="x")]),
+    "HISTORY_UNUSED_CURVE": hist(curves_spec={"r": RAMP, "s": RAMP}),
+    "HISTORY_WITHOUT_CURVE": hist(curves_spec=None, loads=[FORCE]),
+    "HISTORY_DURATION_INVALID": hist(history_spec={**HIST, "duration": 0}),
+    "HISTORY_OUTPUT_COUNT_INVALID": hist(history_spec={**HIST, "output_count": 0}),
+    "HISTORY_OUTPUT_TIMES_REFUSED": hist(history_spec={**HIST, "output_count": 200},
+                                         curves_spec={"r": {"shape": "step", "at": 0.0025}}),
+    "HISTORY_RESPONSE_INVALID": hist(history_spec={**HIST, "response": "TIP"}, tag_names=["FIXED_END", "LOAD_FACE"]),
+    "HISTORY_RESPONSE_UNCHECKED": hist(history_spec={**HIST, "response": "LOAD_FACE"}),
+    "HISTORY_WITH_ANALYSIS_TYPE": hist(analysis_spec=BUCK),
+    "HISTORY_WITH_VALIDATION": hist(validation_spec={"case": "cantilever_end_load"}),
+    "HISTORY_WITH_PLASTICITY": hist(material_name="benchmark_plastic", analysis_spec={"plasticity": True}),
+    "HISTORY_WITH_NLGEOM": hist(analysis_spec={"nlgeom": True}),
+    "HISTORY_WITH_SYMMETRY_PLANE": hist(symmetry_plane="XZ"),
 }
 
 # The ids as they were first shipped. A change here is a change of contract: it must be deliberate.
@@ -246,6 +283,14 @@ PINNED_IDS = (
     "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD",
     "NLGEOM_UNSUPPORTED_FEATURES", "PLASTICITY_UNSUPPORTED_FEATURES", "LD_VALIDATION_CONFIG",
     "VALIDATION_CASE_NEEDS_ANALYSIS", "VALIDATION_BLOCK_INVALID",
+    # G8.2.2.b (a deliberate change of contract: the ids of the load history, last)
+    "HISTORY_CURVES_NOT_DICT", "HISTORY_NOT_DICT", "HISTORY_UNKNOWN_KEY", "HISTORY_KEY_MISSING",
+    "HISTORY_CURVE_NAME_INVALID", "HISTORY_CSV_NOT_STORED", "HISTORY_CURVE_REFUSED",
+    "HISTORY_CURVE_WITHOUT_HISTORY", "HISTORY_CURVE_ON_SUPPORT", "HISTORY_UNKNOWN_CURVE", "HISTORY_UNUSED_CURVE",
+    "HISTORY_WITHOUT_CURVE", "HISTORY_DURATION_INVALID", "HISTORY_OUTPUT_COUNT_INVALID",
+    "HISTORY_OUTPUT_TIMES_REFUSED", "HISTORY_RESPONSE_INVALID", "HISTORY_RESPONSE_UNCHECKED",
+    "HISTORY_WITH_ANALYSIS_TYPE", "HISTORY_WITH_VALIDATION", "HISTORY_WITH_PLASTICITY", "HISTORY_WITH_NLGEOM",
+    "HISTORY_WITH_SYMMETRY_PLANE",
 )
 
 

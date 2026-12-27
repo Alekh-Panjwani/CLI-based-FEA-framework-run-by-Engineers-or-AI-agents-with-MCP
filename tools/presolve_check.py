@@ -14,6 +14,11 @@ G5.2.2.j (PLAN_AMENDMENT_A B1): when VALIDATION names the buckling case "bucklin
 reads the run's tag manifest (tagging.fingerprint.load_manifest) and hands its tags to check_presolve as
 tag_geometry, as run.py does; a manifest that cannot be read hands none, and the case is then refused
 with BUCKLING_CASE_GEOMETRY. Every other run reads nothing more than before.
+G8.2.2.b: it also reads CURVES and HISTORY (the load history) as run.py does and hands them to
+check_presolve (the HISTORY_* ids); when HISTORY names a response place it reads the names of the run's
+tags from the manifest, as run.py does (a manifest that cannot be read hands none: the place is then
+refused as unchecked, HISTORY_RESPONSE_UNCHECKED). A passing run with a load history is still not
+solved by `fea run` in this version (solving.history_options.NOT_BUILT_TEXT).
 
 This is NOT `fea check` (that is the solver determinism check and is unchanged).
 
@@ -96,6 +101,8 @@ def check_run(project_dir: Path, run: str) -> dict[str, Any]:
         gravity_spec = getattr(config, "GRAVITY", None)
         material_name = getattr(config, "MATERIAL", None)
         analysis_spec = getattr(config, "ANALYSIS", None)
+        curves_spec = getattr(config, "CURVES", None)
+        history_spec = getattr(config, "HISTORY", None)
     except (Exception, SystemExit) as exc:  # noqa: BLE001  (anything the config's own code does)
         return _result(project_dir, run, CONFIG_LOAD_ERROR, [],
                        f"run_config.py of {project_dir.name}/{run} could not be loaded: "
@@ -106,7 +113,9 @@ def check_run(project_dir: Path, run: str) -> dict[str, Any]:
             constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
             gravity_spec=gravity_spec, validation_spec=validation_spec,
             material_name=material_name, analysis_spec=analysis_spec,
-            tag_geometry=_buckling_case_tags(run_dir, validation_spec))
+            tag_geometry=_buckling_case_tags(run_dir, validation_spec),
+            curves_spec=curves_spec, history_spec=history_spec,
+            tag_names=_history_tag_names(run_dir, history_spec))
     except Exception:  # noqa: BLE001  (never a failed check: stop loudly with the trace)
         return _result(project_dir, run, INTERNAL_ERROR, [], traceback.format_exc())
 
@@ -134,6 +143,20 @@ def _buckling_case_tags(run_dir: Path, validation_spec: Any) -> dict[str, Any] |
     from tagging import fingerprint
     try:
         return fingerprint.load_manifest(run_layout.manifest_file(run_dir))["tags"]
+    except PipelineError:
+        return None
+
+
+def _history_tag_names(run_dir: Path, history_spec: Any) -> list | None:
+    """G8.2.2.b: the names of the tags of the run's manifest when HISTORY names a response place, else
+    None (and None when the manifest cannot be read: the place is then refused as unchecked), as run.py
+    reads them."""
+    from core.logging_setup import PipelineError
+    if not (isinstance(history_spec, dict) and "response" in history_spec):
+        return None
+    from tagging import fingerprint
+    try:
+        return list(fingerprint.load_manifest(run_layout.manifest_file(run_dir))["tags"])
     except PipelineError:
         return None
 

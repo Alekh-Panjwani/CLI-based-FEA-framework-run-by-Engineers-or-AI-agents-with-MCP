@@ -23,7 +23,7 @@ from core import prompts
 from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from core.names import ask_valid_name, check_directory_name
-from solving import analysis_options, displacement_options
+from solving import analysis_options, displacement_options, history_options
 from solving.gravity_options import (
     NO_LOADS_TEXT, gravity_validation_refusal, has_any_load, parse_gravity)
 from tagging import fingerprint
@@ -1556,7 +1556,9 @@ def buckling_block_lines(analysis: dict) -> list[str]:
 
 
 def _constraint_lines(constraints: list[dict]) -> list[str]:
-    """The per-entry lines of the CONSTRAINTS list, as render_config() writes them."""
+    """The per-entry lines of the CONSTRAINTS list, as render_config() writes them. G8.2.2.b: the
+    "curve" of an entry is written after its "value" only when the entry has one (a validated
+    curve name), so an entry without it is written as before."""
     lines: list[str] = []
     for entry in constraints:
         dof = entry["dof"]
@@ -1565,9 +1567,10 @@ def _constraint_lines(constraints: list[dict]) -> list[str]:
             # Prescribed displacement (L2.2): the value is written, never dropped. float()
             # then repr() round-trips exactly; an int 1 is written 1.0 and reads back equal.
             value = float(entry["value"])
+            curve, note = _curve_parts(entry)
             lines.append(
-                f'    {{"target": "{entry["target"]}", "dof": {dof}, "value": {value!r}}},'
-                f"  # prescribed displacement {value:g} mm in {labels}"
+                f'    {{"target": "{entry["target"]}", "dof": {dof}, "value": {value!r}{curve}}},'
+                f"  # prescribed displacement {value:g} mm in {labels}{note}"
             )
             continue
         comment = "fully fixed" if len(dof) == 3 else f"held in {labels} only"
@@ -1578,10 +1581,20 @@ def _constraint_lines(constraints: list[dict]) -> list[str]:
     return lines
 
 
+def _curve_parts(entry: dict) -> tuple[str, str]:
+    """G8.2.2.b: the text an entry's "curve" adds inside its braces and to its comment, or two
+    empty texts when the entry names no curve."""
+    if "curve" not in entry:
+        return "", ""
+    return f', "curve": {_literal(entry["curve"])}', f", curve {entry['curve']}"
+
+
 def _load_lines(loads: list[dict]) -> list[str]:
-    """The per-entry lines of the LOADS list, as render_config() writes them."""
+    """The per-entry lines of the LOADS list, as render_config() writes them. G8.2.2.b: the
+    "curve" of an entry is written last, only when the entry has one."""
     lines: list[str] = []
     for entry in loads:
+        curve, note = _curve_parts(entry)
         if entry["type"] == "force":
             vector = entry["vector"]
             axis = next((AXES[i + 1][0] for i, v in enumerate(vector) if v), "?")
@@ -1591,21 +1604,21 @@ def _load_lines(loads: list[dict]) -> list[str]:
                 lines.append(
                     f'    {{"target": "{entry["target"]}", "type": "force", '
                     f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}], '
-                    f'"offset": [{_num(offset[0])}, {_num(offset[1])}, {_num(offset[2])}]}},'
+                    f'"offset": [{_num(offset[0])}, {_num(offset[1])}, {_num(offset[2])}]{curve}}},'
                     f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}, "
-                    f"offset {[round(v, 4) for v in offset]} mm from centroid"
+                    f"offset {[round(v, 4) for v in offset]} mm from centroid{note}"
                 )
             else:
                 lines.append(
                     f'    {{"target": "{entry["target"]}", "type": "force", '
-                    f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}]}},'
-                    f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}"
+                    f'"vector": [{_num(vector[0])}, {_num(vector[1])}, {_num(vector[2])}]{curve}}},'
+                    f"  # {abs(magnitude):g} N along {'-' if magnitude < 0 else '+'}{axis}{note}"
                 )
         else:
             lines.append(
                 f'    {{"target": "{entry["target"]}", "type": "pressure", '
-                f'"magnitude": {_num(entry["magnitude"])}}},'
-                f"  # MPa, positive into the face"
+                f'"magnitude": {_num(entry["magnitude"])}{curve}}},'
+                f"  # MPa, positive into the face{note}"
             )
     return lines
 
@@ -1625,16 +1638,96 @@ def _symmetry_lines(symmetry_plane: str) -> list[str]:
 def _gravity_lines(gravity: dict) -> list[str]:
     """The GRAVITY assignment and its docstring, as render_config() writes them. `gravity` is
     the validated dict: "direction" (three numbers, written as given) and optional "g"
-    (mm/s^2, written explicitly, default 9810.0)."""
+    (mm/s^2, written explicitly, default 9810.0). G8.2.2.b: its "curve" is written last, only
+    when the block has one."""
     direction = ", ".join(_num(float(v)) for v in gravity["direction"])
     g = _num(float(gravity.get("g", 9810.0)))
+    curve, _ = _curve_parts(gravity)
     return [
-        f'GRAVITY = {{"direction": [{direction}], "g": {g}}}',
+        f'GRAVITY = {{"direction": [{direction}], "g": {g}{curve}}}',
         '"""Self-weight: a body load on the whole part (the BODY element set), in the',
         "direction a free body would fall, with g in mm/s^2 (standard gravity is 9810,",
         "NOT 9.81). Needs the material's density. Not an entry in LOADS - see",
         'solving/gravity_options.py."""',
     ]
+
+
+def _literal(value: Any) -> str:
+    """G8.2.2.b: a validated value of a load history (a text, a number, true or false, or a list
+    or dict of these) as Python source that core.config_loader executes and ast.literal_eval reads
+    back as the same value: texts in double quotes (json.dumps, ASCII), floats by repr."""
+    import json
+
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_literal(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_literal(key)}: {_literal(item)}" for key, item in value.items()) + "}"
+    raise PipelineError(f"Internal error: the load-history value {value!r} cannot be written into "
+                        f"run_config.py. Nothing was written.")
+
+
+HISTORY_POINTS_PER_LINE = 6
+"""G8.2.2.b: the [time, factor] pairs of a table curve written on one line of CURVES."""
+
+
+def history_block_lines(curves: dict | None, history: dict | None,
+                        csv_sources: dict | None = None) -> list[str]:
+    """
+    G8.2.2.b: the CURVES and HISTORY assignments and their docstrings, as render_config() writes
+    them for a validated load history (solving/history_options.py). Above CURVES, one comment line
+    per curve whose points were read from a CSV file: "# curve <name>: points read at setup from
+    <absolute path> (sha256 <hex>)" (no name the run reads). Each curve is one entry of CURVES, its
+    keys in the order given; a table's points follow on lines of HISTORY_POINTS_PER_LINE pairs.
+    HISTORY holds its keys in the order duration, output_count, response.
+    """
+    lines: list[str] = []
+    if curves is not None:
+        for name in curves:
+            if csv_sources and name in csv_sources:
+                path, digest = csv_sources[name]
+                shown = path if path.isprintable() else ascii(path)
+                lines.append(f"# curve {name}: points read at setup from {shown} (sha256 {digest})")
+        lines.append("CURVES = {")
+        for name, spec in curves.items():
+            head = ", ".join(f"{_literal(key)}: {_literal(item)}" for key, item in spec.items()
+                             if key != "points")
+            if "points" not in spec:
+                lines.append(f"    {_literal(name)}: {{{head}}},")
+                continue
+            points = spec["points"]
+            lines.append(f"    {_literal(name)}: {{{head}, \"points\": [")
+            for start in range(0, len(points), HISTORY_POINTS_PER_LINE):
+                lines.append("        " + ", ".join(_literal(point) for point in
+                                                    points[start:start + HISTORY_POINTS_PER_LINE]) + ",")
+            lines.append("    ]},")
+        lines += [
+            "}",
+            '"""Load curves: each named curve gives the factor by which a load that names it',
+            '("curve": "<name>" on a force, a pressure, GRAVITY or a prescribed displacement) is',
+            "multiplied at each time of the load history; its shape and parameters are those of",
+            "core/load_curves.py. A load without a curve is held at its full value for the whole",
+            'history - see solving/history_options.py."""',
+        ]
+    if history is not None:
+        if lines:
+            lines.append("")
+        body = ", ".join(f"{_literal(key)}: {_literal(history[key])}"
+                         for key in ("duration", "output_count", "response") if key in history)
+        lines += [
+            f"HISTORY = {{{body}}}",
+            '"""The load history: its duration (in the time unit of the curves), the number of',
+            "evenly spaced output times asked (the corners and peaks of the curves are added to",
+            "them; one step is solved per output time) and the optional response place, a tag. Set",
+            "up and checked in this version; fea run does not solve a load history yet - see",
+            'solving/history_options.py."""',
+        ]
+    return lines
 
 
 def render_config(material: str,
@@ -1643,7 +1736,10 @@ def render_config(material: str,
                   symmetry_plane: str | None = None,
                   analysis: dict | None = None,
                   validation_source: str | None = None,
-                  gravity: dict | None = None) -> str:
+                  gravity: dict | None = None,
+                  curves: dict | None = None,
+                  history: dict | None = None,
+                  csv_sources: dict | None = None) -> str:
     """
     Render a run_config.py from the answers given.
 
@@ -1666,6 +1762,9 @@ def render_config(material: str,
             written as a GRAVITY block after LOADS/SYMMETRY_PLANE. None writes
             nothing - the config produced is byte-identical to before this
             parameter existed.
+        curves, history, csv_sources: G8.2.2.b, an optional validated load history
+            (history_block_lines), written after GRAVITY. None writes nothing - the
+            config produced is byte-identical to before these parameters existed.
     """
     lines = [
         '"""',
@@ -1702,6 +1801,9 @@ def render_config(material: str,
 
     if gravity:
         lines += [""] + _gravity_lines(gravity)
+
+    if curves is not None or history is not None:
+        lines += [""] + history_block_lines(curves, history, csv_sources)
 
     if analysis and analysis.get("type") == "modal":
         # G5.1.2.a: a modal block (validated before; it carries no nlgeom, plasticity or strain)
@@ -1851,6 +1953,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         run_lock.refuse_if_locked(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         existing_config = load_config_module(existing_path, "existing_run_config")
+        # G8.2.2.b (PLAN A5): the questions keep no load history (CURVES, HISTORY and the "curve" of
+        # each load would be lost), so a run that holds one is refused HERE, before any other check
+        # and before the first question, in one line; nothing is written.
+        if history_options.has_history(getattr(existing_config, "CURVES", None),
+                                       getattr(existing_config, "HISTORY", None)):
+            raise PipelineError(history_options.EDIT_REFUSAL)
         # G5.1.3.c: a modal run is edited with the questions of a new modal run (its supports,
         # material, modes and range, each with the run's current answer as the default); its block
         # is read once, here, and a block the rules refuse stops the edit before any question.

@@ -159,9 +159,12 @@ class PresolveCheckTests(unittest.TestCase):
 
     def test_it_is_the_last_id_and_comes_after_the_other_checks(self):
         # CHANGED ON PURPOSE (chunk 2): VALIDATION_BLOCK_INVALID is now the last id, this one the one before.
-        self.assertEqual(pc.ALL_CHECK_IDS[-1], "VALIDATION_BLOCK_INVALID")
-        self.assertEqual(pc.ALL_CHECK_IDS[-2], NEW_ID)
-        self.assertEqual(pc.ALL_CHECK_IDS[-3], "LD_VALIDATION_CONFIG")
+        # CHANGED ON PURPOSE (G8.2.2.b): the load-history ids (owner G822B) stand after them, last.
+        ids = [i for i, owner in pc.CHECKS if owner != pc.G822B]
+        self.assertEqual(ids[-1], "VALIDATION_BLOCK_INVALID")
+        self.assertEqual(ids[-2], NEW_ID)
+        self.assertEqual(ids[-3], "LD_VALIDATION_CONFIG")
+        self.assertEqual(list(pc.ALL_CHECK_IDS[len(ids):]), [i for i, owner in pc.CHECKS if owner == pc.G822B])
         failed = pc.check_presolve(constraints=[PLAIN], loads=[FORCE], symmetry_plane="ab",
                                    validation_spec={"case": "cantilever_large_deflection"},
                                    material_name="ss304")

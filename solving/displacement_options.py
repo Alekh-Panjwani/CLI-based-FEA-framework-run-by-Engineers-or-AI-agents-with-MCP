@@ -11,6 +11,12 @@ A CONSTRAINTS entry in run_config.py is
 separate entry). Absent "value" is completely unchanged behaviour: the entry is
 a support at zero and the .inp is byte-identical to before.
 
+G8.2.2.b: a valued entry may also carry "curve", the name of a load curve of the
+run's load history (solving/history_options.py holds its rules, among them that
+a support without "value" takes no curve). The key stands in ALLOWED_ENTRY_KEYS,
+the twin of tagging/setup_config.py's CONSTRAINT_KEYS; DisplacementEntry does
+not carry it (no load history is solved in this version).
+
 Rules (D2 and R3 of the L2/O2 plan, decided before any measurement):
   * the value is a finite real number: a bool, NaN, inf or a string is refused;
   * the value 0 is REFUSED, with the message that a plain support (an entry
@@ -34,7 +40,7 @@ from typing import Any
 
 from core.logging_setup import PipelineError
 
-ALLOWED_ENTRY_KEYS = {"target", "dof", "value"}
+ALLOWED_ENTRY_KEYS = {"target", "dof", "value", "curve"}
 UNIT = "mm"
 
 TEMPORARY_STOP_TEXT = "Prescribed displacement is not complete yet (L2.2 in progress)"

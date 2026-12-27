@@ -64,12 +64,23 @@ A run made with new tags is created in ONE step: everything is validated first (
 every entity number exists in the geometry), the run is built in a staging folder next to runs/
 and renamed into place, so a failure leaves no run folder behind. It records tags_source "new". A load is {"target", "type": "force", "vector": [fx, fy, fz],
 optional "offset": [dx, dy, dz]} or {"target", "type": "pressure", "magnitude"}.
+
+G8.2.2.b, a LOAD HISTORY (all optional; a configuration without these keys writes the same file as
+before, byte for byte): "curves" {"<name>": {"shape": ..., <its parameters>}} (a table curve by
+"points" or by "csv", the path of a CSV file: read ONCE here, its points stored in run_config.py,
+with one comment line naming the file and its sha256; a relative path is taken from the folder of
+the configuration file, and refused for a configuration read from standard input), "history"
+{"duration": D, "output_count": n, "response": "<TAG>" optional}, and "curve": "<name>" inside a
+force or pressure entry, a constraint entry with "value" and "gravity". Every rule is
+solving.history_options.history_problems'; the message of a written run carries the read-back of
+the history (history_options.readback_lines). `fea run` does not solve a load history yet.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import pprint
 import sys
 import time
@@ -81,6 +92,7 @@ from core.logging_setup import PipelineError, get_logger
 from core.materials import material_loader
 from tagging import run_record
 from solving.validation_block_options import validation_block_problem
+from solving import history_options
 from solving.analysis_options import (
     AnalysisOptions,
     BUCKLING_CASE,
@@ -110,7 +122,7 @@ from solving.gravity_options import (
 log = get_logger(__name__)
 
 REQUIRED_KEYS = ("material", "constraints", "loads")
-OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity")
+OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity", "curves", "history")
 
 # The PHYSICAL values this validator fills in when a configuration leaves them out: the ONE table.
 # Each row: (block key, value key, the value that is filled in, its unit). The value itself is
@@ -119,7 +131,9 @@ OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity")
 # always passes) a configuration that holds the block and leaves the value out is refused, and
 # the check reads this table and nothing else (physical_default_problems). Not physical values,
 # and so not here: "tags" absent (replicate), "analysis" absent (the default analysis settings),
-# a force "offset" absent (no offset is written), a constraint "value" absent (a fixed support).
+# a force "offset" absent (no offset is written), a constraint "value" absent (a fixed support),
+# a default of a load-curve parameter (G8.2.2.b: a curve shapes a factor of the load the analyst
+# gives; its value 1, start 0 or peak_at 0.5 is no physical value).
 PHYSICAL_DEFAULTS = (
     ("gravity", "g", STANDARD_GRAVITY_MM_S2, GRAVITY_UNIT),
 )
@@ -167,9 +181,10 @@ def available_cases_text() -> str:
                              else "")
                      for case in VALIDATION_CASES)
 
-CONSTRAINT_KEYS = {"target", "dof", "value"}   # "value": prescribed displacement in mm (L2.2)
-FORCE_KEYS = {"target", "type", "vector", "offset"}
-PRESSURE_KEYS = {"target", "type", "magnitude"}
+CONSTRAINT_KEYS = {"target", "dof", "value", "curve"}   # "value": prescribed displacement in mm (L2.2)
+FORCE_KEYS = {"target", "type", "vector", "offset", "curve"}
+PRESSURE_KEYS = {"target", "type", "magnitude", "curve"}
+# "curve" (G8.2.2.b): the name of a load curve of the load history (solving/history_options.py)
 
 
 class ConfigRefused(PipelineError):
@@ -213,7 +228,8 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
             problems.append(f"{label}: missing {', '.join(repr(k) for k in missing)}.")
         extra = sorted(set(entry) - CONSTRAINT_KEYS)
         if extra:
-            problems.append(f"{label}: unknown key(s) {', '.join(map(repr, extra))}; allowed: target, dof, value.")
+            problems.append(f"{label}: unknown key(s) {', '.join(map(repr, extra))}; allowed: target, dof, value, "
+                            f"curve.")
         target = entry.get("target")
         if "target" in entry:
             if not isinstance(target, str) or not target.strip():
@@ -415,7 +431,8 @@ def physical_default_problems(config: Any) -> list[str]:
 
 def validate_config(project_dir: Path, run_name: str, config: Any,
                     physical_defaults: bool = True, *,
-                    run_tags: dict[str, Any] | None = None) -> list[str]:
+                    run_tags: dict[str, Any] | None = None,
+                    refused_curves: dict | None = None) -> list[str]:
     """Every problem with this configuration, as plain sentences (empty = valid).
     physical_defaults=False also refuses a configuration that leaves out a physical value this
     validator would fill in (the table PHYSICAL_DEFAULTS).
@@ -423,7 +440,9 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     that holds them already: the guided set-up of a new run, whose tags were replicated or picked
     before this check and which gives no "tags" setting. When given, the buckling case's face tests
     read them in place of the geometry found from the "tags" setting; nothing else reads them, and
-    the rule is the same one (buckling_case_problems)."""
+    the rule is the same one (buckling_case_problems).
+    refused_curves (G8.2.2.b): name -> (branch, message) of a CSV curve that write_run_from_config
+    could not read (history_options.read_csv_curves); listed with the history's problems."""
     from tagging import config_patch, fingerprint
 
     problems: list[str] = []
@@ -661,15 +680,40 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
         block = validation_block_problem(validation)
         if block:
             problems.append(block)
+
+    # G8.2.2.b: the load history ("curves", "history" and the "curve" a load names): every problem
+    # of the ONE rule module, solving.history_options, after all the others; none at all for a
+    # configuration without these keys. The response place is held against the tags known here.
+    problems.extend(message for _, message in history_options.history_problems(
+        curves=config.get("curves"), history=config.get("history"), loads=config.get("loads"),
+        constraints=config.get("constraints"), gravity=config.get("gravity"),
+        analysis=config.get("analysis"), validation=config.get("validation"),
+        symmetry_plane=config.get("symmetry_plane"),
+        tag_names=None if tags is None else list(tags), refused_curves=refused_curves))
     return problems
 
 
+def _plain(value: Any) -> Any:
+    """`value` with every tuple made a list (as run_config.py is read back), dicts copied."""
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
 def _normalised(config: dict[str, Any]) -> dict[str, Any]:
+    """The values render_config writes and the read-back compares: the constraints and loads (each
+    with its "curve" when it names one, G8.2.2.b), the curves as written (None when absent) and the
+    history with its keys in HISTORY_KEYS order and the response place in upper case (None when
+    absent)."""
     constraints = []
     for e in config["constraints"]:
         entry = {"target": str(e["target"]).upper(), "dof": [int(d) for d in e["dof"]]}
         if "value" in e:            # prescribed displacement (L2.2): never dropped
             entry["value"] = float(e["value"])
+        if history_options.CURVE_KEY in e:      # G8.2.2.b: never dropped
+            entry[history_options.CURVE_KEY] = e[history_options.CURVE_KEY]
         constraints.append(entry)
     loads = []
     for e in config.get("loads") or []:      # absent or [] only with gravity (validated)
@@ -682,8 +726,17 @@ def _normalised(config: dict[str, Any]) -> dict[str, Any]:
         else:
             entry = {"target": str(e["target"]).upper(), "type": "pressure",
                      "magnitude": float(e["magnitude"])}
+        if history_options.CURVE_KEY in e:      # G8.2.2.b: never dropped
+            entry[history_options.CURVE_KEY] = e[history_options.CURVE_KEY]
         loads.append(entry)
-    return {"constraints": constraints, "loads": loads}
+    history = config.get("history")
+    if history is not None:
+        history = {key: history[key] for key in history_options.HISTORY_KEYS if key in history}
+        if "response" in history:
+            history["response"] = history["response"].strip().upper()
+    curves = config.get("curves")
+    return {"constraints": constraints, "loads": loads,
+            "curves": None if curves is None else _plain(curves), "history": history}
 
 
 def validation_block_source(validation: dict[str, Any]) -> str:
@@ -693,8 +746,11 @@ def validation_block_source(validation: dict[str, Any]) -> str:
     return "VALIDATION = " + pprint.pformat(validation, sort_dicts=False) + "\n"
 
 
-def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any]) -> str:
-    """The run_config.py text for a VALID configuration (call validate_config first)."""
+def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any],
+                       csv_sources: dict | None = None) -> str:
+    """The run_config.py text for a VALID configuration (call validate_config first). csv_sources
+    (G8.2.2.b): curve name -> (absolute path, sha256) of a curve whose points were read from a CSV
+    file (history_options.read_csv_curves); one comment line above CURVES names each."""
     from tagging.setup_run import render_config
 
     norm = _normalised(config)
@@ -707,12 +763,14 @@ def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any])
         project=Path(project_dir).name, run_name=run_name,
         symmetry_plane=symmetry.upper() if symmetry else None,
         analysis=config.get("analysis"), validation_source=validation_source,
-        gravity=config.get("gravity"),
+        gravity=config.get("gravity"), curves=norm["curves"], history=norm["history"],
+        csv_sources=csv_sources,
     )
 
 
 def write_run_from_config(project_dir: Path, run_name: str, config: Any,
-                          physical_defaults: bool = True, notes: list | None = None) -> Path:
+                          physical_defaults: bool = True, notes: list | None = None, *,
+                          config_dir: Path | None = None) -> Path:
     """Validate, then write projects/<p>/runs/<run>/run_config.py.
 
     physical_defaults  False = `--no-physical-defaults`: see validate_config.
@@ -721,6 +779,10 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any,
                        NOTHING is printed to stdout here; each such line, and the removal of a
                        staging folder left by an interrupted attempt, is appended to the list as
                        one text.
+    config_dir         G8.2.2.b: the folder of the configuration file, from which a relative
+                       "csv" path of a curve is taken; None (standard input, or a configuration
+                       handed in as an object) refuses a relative path. Each CSV file is read ONCE,
+                       here, before the validator (history_options.read_csv_curves).
 
     Raises:
         ConfigRefused: with EVERY problem listed, and nothing written.
@@ -734,18 +796,28 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any,
             notes.append(line.strip())
 
     project_dir = Path(project_dir)
-    problems = validate_config(project_dir, run_name, config, physical_defaults=physical_defaults)
+    csv_sources: dict = {}
+    refused_curves: dict = {}
+    if isinstance(config, dict) and "curves" in config:
+        curves, csv_sources, refused_curves = history_options.read_csv_curves(config["curves"], config_dir)
+        config = {**config, "curves": curves}
+    problems = validate_config(project_dir, run_name, config, physical_defaults=physical_defaults,
+                               refused_curves=refused_curves)
     if problems:
         raise ConfigRefused(problems)
-    text = render_from_config(project_dir, run_name, config)
+    # The call of a configuration that read no CSV file is the call it has always been.
+    text = (render_from_config(project_dir, run_name, config, csv_sources=csv_sources) if csv_sources
+            else render_from_config(project_dir, run_name, config))
 
     # Read the rendered text back (parsed, never executed) and compare, so a
-    # rendering fault can never reach a solve.
+    # rendering fault can never reach a solve. G8.2.2.b: the curves, the history and the "curve"
+    # of every entry and of GRAVITY are compared too, so a writer that drops one fails here.
     snapshot = copy_run.read_snapshot_from_text(text)
     norm = _normalised(config)
     if (snapshot.material != config["material"] or snapshot.constraints != norm["constraints"]
             or snapshot.loads != norm["loads"]
             or parse_gravity(snapshot.gravity) != parse_gravity(config.get("gravity"))
+            or snapshot.curves != norm["curves"] or snapshot.history != norm["history"]
             or not _analysis_reads_back(snapshot.analysis, config.get("analysis"))):
         raise PipelineError("Internal check failed: the rendered run_config.py does not read back "
                             "as the given configuration. Nothing was written.")
@@ -782,13 +854,21 @@ def written_message(path: Path) -> str:
     """The message of a written run (the terminal line and the JSON "message" of `fea setup
     --config`): "Written: <path>", and for a buckling run (G5.2.2.a) a second line with
     analysis_options.BUCKLING_LOADS_SCALED. The ANALYSIS is read from the written file as text
-    (parsed, never executed), as the read-back reads it."""
+    (parsed, never executed), as the read-back reads it. G8.2.2.b: for a run with a load history
+    (CURVES or HISTORY) the lines of history_options.readback_lines follow, from the CURVES,
+    HISTORY, LOADS, CONSTRAINTS and GRAVITY of the written file read the same way."""
     from tagging import copy_run
 
     message = f"Written: {path}"
-    analysis = copy_run.read_snapshot_from_text(Path(path).read_text(encoding="utf-8")).analysis
+    snapshot = copy_run.read_snapshot_from_text(Path(path).read_text(encoding="utf-8"))
+    analysis = snapshot.analysis
     if is_buckling(analysis):
         message += "\n" + BUCKLING_LOADS_SCALED
+    if history_options.has_history(snapshot.curves, snapshot.history):
+        found = history_options.readback(curves=snapshot.curves, history=snapshot.history,
+                                         loads=snapshot.loads, constraints=snapshot.constraints,
+                                         gravity=snapshot.gravity)
+        message += "\n" + "\n".join(history_options.readback_lines(found))
     return message
 
 
@@ -947,4 +1027,5 @@ def write_run_from_config_file(project_dir: Path, run_name: str, config_path: Pa
     except (OSError, ValueError) as exc:
         raise ConfigRefused([f"The configuration file {config_path} is not valid JSON: {exc}"])
     return write_run_from_config(project_dir, run_name, config,
-                                 physical_defaults=physical_defaults, notes=notes)
+                                 physical_defaults=physical_defaults, notes=notes,
+                                 config_dir=Path(os.path.abspath(config_path)).parent)

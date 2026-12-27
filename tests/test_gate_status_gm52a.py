@@ -1088,7 +1088,7 @@ class ZEntry(_Rows):
         self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (79, 10))     # 74 before GM.20.2.c1 (`--picture`); 69 before GM.6.2.b (cli.mcp_command); 70 and 9 before GM.20.2.b; 72 before GM.20.2.b2
         self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
         self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
-                         (14, 75))     # 74 before G5.2.2.j ("buckling_euler_column"); 73 before G5.1.2.g ("modal_cantilever"); 70 before G5.1.2.a ("type", "modes", "frequency_range")
+                         (14, 82))     # 75 before G8.2.2.b ("curves", "history", "curve" in five tables); 74 before G5.2.2.j ("buckling_euler_column"); 73 before G5.1.2.g ("modal_cantilever"); 70 before G5.1.2.a ("type", "modes", "frequency_range")
         self.assertTrue(head["commands"])
         self.assertTrue(head["parser_options"])
         for moment in ("loaded", "loaded_at_end"):

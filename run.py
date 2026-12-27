@@ -51,7 +51,7 @@ from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa:
 from core import resource_policy  # noqa: E402
 from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop  # noqa: E402
 from core.materials import material_loader  # noqa: E402
-from solving import displacement_options, presolve_checks  # noqa: E402
+from solving import displacement_options, history_options, presolve_checks  # noqa: E402
 from solving.gravity_options import GRAVITY_VALIDATION_CASES  # noqa: E402
 
 log = get_logger("run")
@@ -703,6 +703,20 @@ def _buckling_case_tags(run_dir: Path, validation_spec) -> dict | None:
         return None
     from tagging import fingerprint
     return fingerprint.load_manifest(run_layout.manifest_file(run_dir))["tags"]
+
+
+def _history_tag_names(run_dir: Path, history_spec) -> list | None:
+    """G8.2.2.b: the names of the tags of the run's own manifest, handed to the pre-solve checks only
+    when HISTORY names a response place (HISTORY_RESPONSE_INVALID holds it against them); None for every
+    other run, which reads nothing more than before, and None when the manifest cannot be read (the place
+    is then refused as unchecked, HISTORY_RESPONSE_UNCHECKED). tools/presolve_check.py reads the same."""
+    if not (isinstance(history_spec, dict) and "response" in history_spec):
+        return None
+    from tagging import fingerprint
+    try:
+        return list(fingerprint.load_manifest(run_layout.manifest_file(run_dir))["tags"])
+    except PipelineError:
+        return None
 
 
 def is_rigid_body(eigenvalue: float, imaginary: float) -> bool:
@@ -1365,13 +1379,18 @@ def _run_core(
         # recorded for the run summary (only when set, so other runs' records are unchanged)
         rec.update(gravity={"direction": list(gravity.unit_direction), "g": gravity.g})
 
+    # G8.2.2.b: the load history (CURVES, HISTORY), read here and handed to the same ONE call
+    curves_spec = getattr(run_config, "CURVES", None)
+    history_spec = getattr(run_config, "HISTORY", None)
     parsed = presolve_checks.require_presolve(
         constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
         gravity_spec=getattr(run_config, "GRAVITY", None), validation_spec=validation_spec,
         material_name=getattr(run_config, "MATERIAL", None),
         analysis_spec=getattr(run_config, "ANALYSIS", None), on_gravity=_record_gravity,
         tag_dims=_modal_case_tag_dims(run_dir, validation_spec),
-        tag_geometry=_buckling_case_tags(run_dir, validation_spec))
+        tag_geometry=_buckling_case_tags(run_dir, validation_spec),
+        curves_spec=curves_spec, history_spec=history_spec,
+        tag_names=_history_tag_names(run_dir, history_spec))
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
     if analysis_options.type not in ("static", "modal", "buckling"):
@@ -1381,6 +1400,12 @@ def _run_core(
         # first, so this stays as a defence only. Not a check id.
         rec["analysis"] = analysis_options.type
         raise PipelineError(type_not_built_line(project_dir.name, run_name, analysis_options.type))
+    if history_options.has_history(curves_spec, history_spec):
+        # G8.2.2.b (PLAN K-6): a run with a load history passed its pre-solve checks, but solving a
+        # history is not built yet: ONE line, after the checks and BEFORE the mesh test, so nothing is
+        # meshed or solved. Not a check id (removed when the history is solved, G8.2.2.g).
+        rec["analysis"] = "static with a load history (not solved in this version)"
+        raise PipelineError(history_options.NOT_BUILT_TEXT)
     # G5.1.2.e: a modal run (accepted by the pre-solve checks: supports, no load, density) shares the
     # start below with a static run (mesh test, resource check) and takes its OWN path after the
     # resource check (_run_modal): no static check is entered and nothing static is written.

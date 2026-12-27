@@ -1638,10 +1638,17 @@ def _copy_run_edits(options: dict, text: str, run_dir: Path,
     analysis type the force, axis, material and validation-force edits take from
     analysis_options.run_analysis_type (G5.1.2.d2 round 2)."""
     from core.materials import material_loader
-    from solving import analysis_options
+    from solving import analysis_options, history_options
     from tagging import config_patch, copy_run
 
     snapshot = copy_run.read_snapshot_from_text(text)
+    # G8.2.2.b (PLAN A5): an edit of a run with a load history (CURVES or HISTORY) is refused before
+    # anything is asked or written, in one line: the patches would keep no curve of an entry they
+    # rewrite. A copy without edits keeps run_config.py byte for byte.
+    if ((options["force"] or options["axis"] or options["material"] is not None
+         or options["nlgeom"] is not None)
+            and history_options.has_history(snapshot.curves, snapshot.history)):
+        raise _CopyRunRefused(history_options.EDIT_REFUSAL)
     changes: list[str] = []
     type_word: list[str] = []
 

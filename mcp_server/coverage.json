@@ -778,12 +778,18 @@
       },
       "gravity": {
         "tables": ["solving/gravity_options.py:ALLOWED_KEYS"]
+      },
+      "curves": {
+        "reason": "Its keys are the analyst's own curve names, each holding a load-curve spec whose shapes and parameters are the tables of core/load_curves.py (SHAPES, _PARAMETERS), a file the key-table reader does not read; its rules are in solving/history_options.py."
+      },
+      "history": {
+        "reason": "Its keys (duration, output_count, response) are held by solving/history_options.py (HISTORY_KEYS), a file the key-table reader does not read; its rules are in the same file."
       }
     },
     "tables": {
-      "tagging/setup_config.py:CONSTRAINT_KEYS": ["target", "dof", "value"],
-      "tagging/setup_config.py:FORCE_KEYS": ["target", "type", "vector", "offset"],
-      "tagging/setup_config.py:PRESSURE_KEYS": ["target", "type", "magnitude"],
+      "tagging/setup_config.py:CONSTRAINT_KEYS": ["target", "dof", "value", "curve"],
+      "tagging/setup_config.py:FORCE_KEYS": ["target", "type", "vector", "offset", "curve"],
+      "tagging/setup_config.py:PRESSURE_KEYS": ["target", "type", "magnitude", "curve"],
       "solving/analysis_options.py:ALLOWED_KEYS": ["nlgeom", "max_increments", "plasticity", "strain",
                                                    "type", "modes", "frequency_range"],
       "tagging/setup_config.py:SYMMETRY_PLANES": ["XY", "YZ", "XZ"],
@@ -805,7 +811,7 @@
       "solving/displacement_options.py:BAR_VALIDATION_KEYS": ["delta", "length", "width", "height",
                                                               "youngs_modulus"],
       "solving/gravity_options.py:_GRAVITY_VALIDATION_KEYS": ["case", "target"],
-      "solving/gravity_options.py:ALLOWED_KEYS": ["direction", "g"]
+      "solving/gravity_options.py:ALLOWED_KEYS": ["direction", "g", "curve"]
     }
   },
   "manifest_hand_options": {

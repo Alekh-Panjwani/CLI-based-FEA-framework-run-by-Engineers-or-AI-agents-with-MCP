@@ -9,8 +9,11 @@ direction is the direction the acceleration points (the way a free body would
 fall), any non-zero vector, normalised here; it is REQUIRED and never
 defaulted. g is the magnitude of the acceleration in mm/s^2 (the pipeline's
 unit system is mm-N-MPa-tonne, so standard gravity is 9810 mm/s^2, NOT 9.81);
-it defaults to 9810.0 and must be finite and positive. Any other key is
-refused. Absent GRAVITY (None) is completely unchanged behaviour.
+it defaults to 9810.0 and must be finite and positive. G8.2.2.b: "curve", the
+name of a load curve of the run's load history (solving/history_options.py
+holds its rules; this module only lets the key stand and carries it in
+GravityOptions.curve). Any other key is refused. Absent GRAVITY (None) is
+completely unchanged behaviour.
 
 This module is deliberately small and pure, modelled on
 solving/analysis_options.py: parse_gravity() turns the raw dict into a typed,
@@ -26,7 +29,7 @@ from typing import Any
 
 from core.logging_setup import PipelineError
 
-ALLOWED_KEYS = {"direction", "g"}
+ALLOWED_KEYS = {"direction", "g", "curve"}
 STANDARD_GRAVITY_MM_S2 = 9810.0
 UNIT = "mm/s^2"
 
@@ -37,6 +40,9 @@ class GravityOptions:
 
     direction: tuple[float, float, float]
     g: float = STANDARD_GRAVITY_MM_S2
+    curve: Any = None
+    """G8.2.2.b: the "curve" of the block as written (the name of a load curve), or None when the
+    block names none. Its rules are solving.history_options.history_problems'."""
 
     @property
     def unit_direction(self) -> tuple[float, float, float]:
@@ -119,7 +125,7 @@ def parse_gravity(spec: Any) -> GravityOptions | None:
     direction = spec["direction"]
     vector = (float(direction[0]), float(direction[1]), float(direction[2]))
     g = spec.get("g", STANDARD_GRAVITY_MM_S2)
-    return GravityOptions(direction=vector, g=float(g))
+    return GravityOptions(direction=vector, g=float(g), curve=spec.get("curve"))
 
 
 NO_LOADS_TEXT = "The run configuration defines no loads and no prescribed displacement."

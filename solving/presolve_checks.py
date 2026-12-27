@@ -56,6 +56,13 @@ BUCKLING_CASE_ON_STATIC_RUN; on a modal run it gives way to MODAL_WITH_VALIDATIO
 presolve-check` hand them when the case is named); with none the case is refused (BUCKLING_CASE_GEOMETRY),
 never passed unchecked.
 
+G8.2.2.b (the load history): LAST, check 15, solving.history_options.history_problems on CURVES, HISTORY
+and the "curve" of every entry and of GRAVITY, one id per branch (_HISTORY_IDS, owner G822B). It gives
+nothing for a run without these names, so every other run is judged as before. The response place is
+held against tag_names, the names of the run's tags (run.py and `fea presolve-check` read the manifest
+when HISTORY names a response); with none it is refused as unchecked (HISTORY_RESPONSE_UNCHECKED). A
+run that passes is still not solved: run.py ends it with history_options.NOT_BUILT_TEXT (not a check).
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
@@ -74,7 +81,7 @@ and replaced the first message; fixed in round 2 and pinned by tests).
 
 Dependency direction: run.py -> solving.presolve_checks -> solving siblings and core. Two lazy imports
 (tagging.config_patch, postprocessing.plastic_ld_validation), exactly the two run.py already made.
-Nothing imports this module except run.py. No CalculiX, gmsh or file access beyond the material file.
+Imported by run.py and tools/presolve_check.py. No CalculiX, gmsh or file access beyond the material file.
 """
 
 from __future__ import annotations
@@ -84,7 +91,7 @@ from typing import Any
 
 from core.logging_setup import PipelineError
 from core.materials import material_loader
-from solving import displacement_options
+from solving import displacement_options, history_options
 from solving.validation_block_options import validation_block_problem
 from solving.analysis_options import (
     AnalysisOptions,
@@ -123,6 +130,7 @@ G512G = "G5.1.2.g modal validation case"
 G522A = "G5.2.2.a buckling analysis"
 G522B2 = "G5.2.2.b2 buckling offset force"
 G522J = "G5.2.2.j buckling validation case"
+G822B = "G8.2.2.b load history"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -250,6 +258,32 @@ _UNSUPPORTED_IDS = {
     "nlgeom_unsupported_features": "NLGEOM_UNSUPPORTED_FEATURES",
     "plasticity_unsupported_features": "PLASTICITY_UNSUPPORTED_FEATURES",
 }
+_HISTORY_IDS = {
+    "curves_not_dict": "HISTORY_CURVES_NOT_DICT",
+    "history_not_dict": "HISTORY_NOT_DICT",
+    "history_unknown_key": "HISTORY_UNKNOWN_KEY",
+    "history_key_missing": "HISTORY_KEY_MISSING",
+    "curve_name_invalid": "HISTORY_CURVE_NAME_INVALID",
+    "csv_not_stored": "HISTORY_CSV_NOT_STORED",
+    "curve_refused": "HISTORY_CURVE_REFUSED",
+    "curve_without_history": "HISTORY_CURVE_WITHOUT_HISTORY",
+    "curve_on_support": "HISTORY_CURVE_ON_SUPPORT",
+    "unknown_curve": "HISTORY_UNKNOWN_CURVE",
+    "unused_curve": "HISTORY_UNUSED_CURVE",
+    "history_without_curve": "HISTORY_WITHOUT_CURVE",
+    "duration_invalid": "HISTORY_DURATION_INVALID",
+    "output_count_invalid": "HISTORY_OUTPUT_COUNT_INVALID",
+    "output_times_refused": "HISTORY_OUTPUT_TIMES_REFUSED",
+    "response_invalid": "HISTORY_RESPONSE_INVALID",
+    "response_unchecked": "HISTORY_RESPONSE_UNCHECKED",
+    "with_analysis_type": "HISTORY_WITH_ANALYSIS_TYPE",
+    "with_validation": "HISTORY_WITH_VALIDATION",
+    "with_plasticity": "HISTORY_WITH_PLASTICITY",
+    "with_nlgeom": "HISTORY_WITH_NLGEOM",
+    "with_symmetry_plane": "HISTORY_WITH_SYMMETRY_PLANE",
+}
+"""G8.2.2.b: one id per branch of solving.history_options.history_problems that a run_config.py can give
+(every branch of history_options.BRANCHES but csv_relative, which only the set-up's CSV reading gives)."""
 
 CHECKS: tuple[tuple[str, str], ...] = (
     *((i, L1) for i in _GRAVITY_IDS.values()),
@@ -278,6 +312,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("LD_VALIDATION_CONFIG", EARLIER),
     ("VALIDATION_CASE_NEEDS_ANALYSIS", EARLIER),
     ("VALIDATION_BLOCK_INVALID", EARLIER),
+    *((i, G822B) for i in _HISTORY_IDS.values()),
 )
 """Every check id the list can return, with its owner feature, in run order. PRESOLVE_INTERNAL_ERROR
 (below) is not a check: it records a crash of a check that came after a first failure."""
@@ -356,7 +391,8 @@ class _Collector:
 def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec: Any,
               validation_spec: Any, material_name: Any, analysis_spec: Any, on_gravity=None,
               tag_dims: dict[str, int] | None = None,
-              tag_geometry: dict[str, Any] | None = None) -> tuple[list[FailedCheck], PresolveParsed]:
+              tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
+              history_spec: Any = None, tag_names: Any = None) -> tuple[list[FailedCheck], PresolveParsed]:
     c = _Collector()
     parsed = PresolveParsed()
     # G5.1.2.a: read from the RAW value, so the modal rules hold also when the block fails to parse
@@ -566,6 +602,18 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
             c.add("VALIDATION_BLOCK_INVALID", message)
     c.guard(_block)
 
+    # 15. G8.2.2.b: the load history (CURVES, HISTORY and the "curve" of every entry and of GRAVITY),
+    # every problem of history_options.history_problems, each under its own id. It gives nothing for a
+    # run without these names. Inside the guard, so a value it cannot read can never replace a first
+    # message.
+    def _history():
+        for branch, message in history_options.history_problems(
+                curves=curves_spec, history=history_spec, loads=loads, constraints=constraints,
+                gravity=gravity_spec, analysis=analysis_spec, validation=validation_spec,
+                symmetry_plane=symmetry_plane, tag_names=tag_names):
+            c.add(_HISTORY_IDS[branch], message)
+    c.guard(_history)
+
     return c.failed, parsed
 
 
@@ -573,34 +621,40 @@ def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                    gravity_spec: Any = None, validation_spec: Any = None,
                    material_name: Any = None, analysis_spec: Any = None,
                    tag_dims: dict[str, int] | None = None,
-                   tag_geometry: dict[str, Any] | None = None) -> list[FailedCheck]:
+                   tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
+                   history_spec: Any = None, tag_names: Any = None) -> list[FailedCheck]:
     """Every failed pre-solve check, as FailedCheck(id, message, owner_feature), in run order.
     Empty list = all pass. The arguments are the raw values of run_config.py (CONSTRAINTS, LOADS,
     SYMMETRY_PLANE, GRAVITY, VALIDATION, MATERIAL, ANALYSIS); nothing is meshed or solved. tag_dims
     (G5.1.2.g, optional: tag NAME -> 2 face, 1 edge) lets MODAL_CASE_SUPPORT tell a face; None: not told.
     tag_geometry (G5.2.2.j, optional: the "tags" of the run's tag manifest, NAME -> entry) is what the
     BUCKLING_CASE_* face tests read; None: a run naming the buckling case is refused
-    (BUCKLING_CASE_GEOMETRY)."""
+    (BUCKLING_CASE_GEOMETRY). curves_spec, history_spec (G8.2.2.b): the raw CURVES and HISTORY;
+    tag_names: the names of the run's tags, read for a HISTORY response place only (None: such a
+    place is refused as unchecked)."""
     return _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                      gravity_spec=gravity_spec, validation_spec=validation_spec,
                      material_name=material_name, analysis_spec=analysis_spec, tag_dims=tag_dims,
-                     tag_geometry=tag_geometry)[0]
+                     tag_geometry=tag_geometry, curves_spec=curves_spec, history_spec=history_spec,
+                     tag_names=tag_names)[0]
 
 
 def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                      gravity_spec: Any = None, validation_spec: Any = None,
                      material_name: Any = None, analysis_spec: Any = None,
                      on_gravity=None, tag_dims: dict[str, int] | None = None,
-                     tag_geometry: dict[str, Any] | None = None) -> PresolveParsed:
+                     tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
+                     history_spec: Any = None, tag_names: Any = None) -> PresolveParsed:
     """check_presolve, then raise PresolveRefusal for the first failed check; else return the parsed
     gravity, material and ANALYSIS options. on_gravity(gravity) is called with the parsed GRAVITY (when
     one parsed) BEFORE any raise (it is called inside _evaluate right after the parse), because the
     legacy code recorded it in the run summary before its later refusals and before any later crash.
-    tag_dims, tag_geometry: as check_presolve."""
+    tag_dims, tag_geometry, curves_spec, history_spec, tag_names: as check_presolve."""
     failed, parsed = _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                                gravity_spec=gravity_spec, validation_spec=validation_spec,
                                material_name=material_name, analysis_spec=analysis_spec,
-                               on_gravity=on_gravity, tag_dims=tag_dims, tag_geometry=tag_geometry)
+                               on_gravity=on_gravity, tag_dims=tag_dims, tag_geometry=tag_geometry,
+                               curves_spec=curves_spec, history_spec=history_spec, tag_names=tag_names)
     if failed:
         raise PresolveRefusal(failed)
     return parsed

@@ -144,6 +144,12 @@ class RunSnapshot:
     gravity: dict[str, Any] | None = None
     """The run's GRAVITY dict (L1.2), or None when the run has none. Read for DISPLAY only
     (the summary line); the edit loop never changes it - gravity_kept() guards that."""
+    curves: Any = None
+    """G8.2.2.b: the run's CURVES (its named load curves), or None when the run has none. Read by
+    the set-up's read-back compare and its message, and by the edit routes' refusal of a run with a
+    load history; a copy without edits keeps it byte for byte."""
+    history: Any = None
+    """G8.2.2.b: the run's HISTORY (duration, output count, response place), or None."""
 
 
 def read_snapshot(run_config_path: Path) -> RunSnapshot:
@@ -176,6 +182,8 @@ def read_snapshot_from_text(source: str) -> RunSnapshot:
         symmetry_plane=values.get("SYMMETRY_PLANE"),
         constraints=values.get("CONSTRAINTS", []),
         gravity=values.get("GRAVITY"),
+        curves=values.get("CURVES"),
+        history=values.get("HISTORY"),
     )
 
 
