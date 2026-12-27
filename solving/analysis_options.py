@@ -622,17 +622,24 @@ def _offset_forces(loads: Any) -> list[dict[str, Any]]:
     """G5.2.2.b2: the entries of a LOADS value that are forces with an offset that is not zero.
     A force is judged as the solver-input builder reads it (solving.pygccx_builder.build_model: a
     "type" left out, or a text that reads "force" in any case: "force", "Force", "FORCE"; CRITIC_PLAN
-    C-1 of the leaf). The offset counts only when it is well formed as the set-up's shape check takes
-    it (a list or tuple of three finite numbers, true and false being no number) and one of the three
-    is not 0. Never raises, for any value of loads, of an entry or of an offset (PLAN_AMENDMENT_A A1):
-    a malformed offset ("x", 5, [1, 2], [None, 0, 0], NaN) is not judged here and is left to the
-    shape check of the set-up (tagging.setup_config._check_loads), as before this leaf."""
-    def _finite(value: Any) -> bool:
-        if isinstance(value, bool):
-            return False
-        if isinstance(value, int):
-            return True
-        return isinstance(value, float) and math.isfinite(value)
+    C-1 of the leaf). The offset is read as that builder reads it too (round 2 of the leaf, CRITIC_WORK
+    C-1): float() of each of its values, so a text "10" is 10, True is 1, the text "123" is 1, 2 and
+    3, and NaN and an infinity are numbers that are not 0. It counts when that reading gives exactly
+    three numbers and one of them is not 0, whatever the set-up's shape check
+    (tagging.setup_config._check_loads) says of it: the builder would write such a force with that
+    offset. Never raises, for any value of loads, of an entry or of an offset (PLAN_AMENDMENT_A A1):
+    an offset the builder cannot read as three numbers ("x", 5, None, [1, 2], [None, 0, 0]) is not
+    judged here and is left to that shape check, as before this leaf."""
+    def _builder_offset(offset: Any) -> list[float] | None:
+        """The offset as pygccx_builder.build_model reads it ([float(v) for v in offset], an offset
+        None being no offset), or None when that reading fails or does not give three values."""
+        if offset is None:
+            return None
+        try:
+            values = [float(v) for v in offset]
+        except Exception:  # noqa: BLE001 - any failure of the builder's own reading: not judged here
+            return None
+        return values if len(values) == 3 else None
 
     def _is_offset_force(entry: Any) -> bool:
         if not isinstance(entry, dict):
@@ -640,9 +647,8 @@ def _offset_forces(loads: Any) -> list[dict[str, Any]]:
         kind = entry.get("type", "force")
         if not (isinstance(kind, str) and kind.lower() == "force"):
             return False
-        offset = entry.get("offset")
-        return (isinstance(offset, (list, tuple)) and len(offset) == 3
-                and all(_finite(v) for v in offset) and any(v != 0 for v in offset))
+        values = _builder_offset(entry.get("offset"))
+        return values is not None and any(v != 0.0 for v in values)
 
     if not isinstance(loads, (list, tuple)):
         return []

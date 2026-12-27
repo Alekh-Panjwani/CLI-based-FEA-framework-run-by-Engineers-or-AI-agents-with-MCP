@@ -358,7 +358,7 @@ DESCRIPTIONS = {
         "load, gravity, prescribed displacement, symmetry_plane or validation; a buckling run needs "
         "modes, a support and at least one force or pressure (all loads are scaled together) and "
         "takes no gravity, prescribed displacement, symmetry_plane, validation, frequency_range or "
-        "force with an offset (an eccentric force). "
+        "force with a non-zero offset (an eccentric force). "
         "Physical "
         "inputs are required and none is defaulted: material, constraints and loads must be given "
         "(loads may be left out only with gravity or on a modal run), and the tool always passes "

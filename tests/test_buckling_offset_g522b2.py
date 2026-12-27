@@ -12,6 +12,12 @@ What is held here (PLAN.md of the leaf with PLAN_AMENDMENT_A A1 to A6; CRITIC_PL
     builder reads them); a hand-written run_config.py with a plain force beside {"type": "Force", ...,
     "offset": [0, 0, 10]} is listed; the rule never raises, and a malformed offset ("x", [1, 2]) gives
     the set-up's shape problem only, and nothing at presolve-check (no PRESOLVE_INTERNAL_ERROR);
+  * round 2 (ROUND2.md R2-1, CRITIC_WORK C-1): the offset is read as the solver-input builder reads it
+    (float() of each value). An offset it reads as three numbers that are not all 0 (["0", "0", "10"],
+    [True, 0, 0], "123") is refused on a buckling run: listed by presolve-check on a hand-written
+    run_config.py, raised by require_presolve (the list `fea run` reads), refused by the builder and by
+    the edit recheck, and listed at set-up beside the shape problem; an offset it reads as three zeros
+    (["0", "0", "0"]) is not refused by the rule; one it cannot read as three numbers stays as before;
   * P2: not refused: offset absent, offset [0, 0, 0], a pressure; A6 (C-6): the same offset force on a
     STATIC run is written and passes presolve-check as before;
   * A5 (C-5): an offset force beside a pressure on a buckling run gives both refusals, each with its id;
@@ -58,6 +64,9 @@ WORDS = ("offset", "eccentric", "centroid of the loaded face", DONE_TEST_SENTENC
          "Remove the offset for the buckling run", "run a linear static analysis with the offset force")
 NEVER = ("large deflection", "large-deflection", "nlgeom")
 ECCENTRIC_WITH_PRESSURE = "An offset (eccentric) force load together with a pressure load"
+SHAPE_PROBLEM = "loads[0]: 'offset' must be three finite numbers [dx, dy, dz] in mm."
+# ROUND2.md R2-1: offsets the solver-input builder reads (float() of each value) as three numbers not all 0
+BUILDER_READ = (["0", "0", "10"], [True, 0, 0], "123")
 
 
 def config(**changes):
@@ -133,9 +142,9 @@ class RuleTests(unittest.TestCase):
     def test_a_pressure_entry_with_an_offset_key_is_not_a_force(self):
         self.assertNotIn("buckling_with_offset_force", branches([dict(PRESSURE, offset=[0, 0, 10])]))
 
-    def test_a1_never_raises_and_leaves_a_malformed_offset_to_the_shape_check(self):
-        bad_offsets = ("x", 5, None, [], [1, 2], [1, 2, 3, 4], [None, 0, 0], ["0", "0", "10"],
-                       [float("nan"), 0, 0], [float("inf"), 0, 0], [True, 0, 0], {"x": 1}, "123")
+    def test_a1_never_raises_and_leaves_an_offset_the_builder_cannot_read_to_the_shape_check(self):
+        bad_offsets = ("x", 5, None, [], [1, 2], [1, 2, 3, 4], [None, 0, 0], {"x": 1}, "1e5", "12",
+                       ["0", "0", "ten"], object())
         for offset in bad_offsets:
             with self.subTest(offset=offset):
                 self.assertNotIn("buckling_with_offset_force", branches([dict(AXIAL, offset=offset)]))
@@ -144,6 +153,15 @@ class RuleTests(unittest.TestCase):
                       [{"offset": "x"}], [{"type": "force", "offset": 5}]):
             with self.subTest(loads=loads):
                 self.assertNotIn("buckling_with_offset_force", branches(loads))
+
+    def test_r2_the_offset_is_read_as_the_builder_reads_it(self):
+        # ROUND2.md R2-1: float() of each value, as solving.pygccx_builder.build_model reads it
+        for offset in BUILDER_READ + ((0, " -5 ", 0), [float("nan"), 0, 0], [float("inf"), 0, 0]):
+            with self.subTest(offset=offset):
+                self.assertEqual(branches([dict(AXIAL, offset=offset)]), ["buckling_with_offset_force"])
+        for offset in (["0", "0", "0"], [False, 0, 0], "000", [0.0, -0.0, "0"]):
+            with self.subTest(offset=offset):
+                self.assertEqual(rule([dict(AXIAL, offset=offset)]), [])
 
     def test_several_offset_forces_give_one_problem_that_names_them_all(self):
         found = rule([OFFSET, dict(OFFSET, target="OTHER_FACE", offset=[5, 0, 0])])
@@ -195,6 +213,20 @@ class PresolveListTests(unittest.TestCase):
 
     def test_a5_beside_a_pressure_both_ids_in_this_order(self):
         self.assertEqual(presolve_ids([PRESSURE, OFFSET]), [ID, "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD"])
+
+    def test_r2_an_offset_the_builder_reads_is_listed_and_stops_require_presolve(self):
+        for offset in BUILDER_READ:
+            loads = [dict(AXIAL, offset=offset)]
+            with self.subTest(offset=offset):
+                self.assertEqual(presolve_ids(loads), [ID])
+                with self.assertRaises(pc.PresolveRefusal) as caught:
+                    pc.require_presolve(constraints=[FIXED], loads=copy.deepcopy(loads), symmetry_plane=None,
+                                        gravity_spec=None, validation_spec=None, material_name="ss304",
+                                        analysis_spec=BUCK)
+                self.assertEqual(caught.exception.check_id, ID)
+                self.assertIn(DONE_TEST_SENTENCE, str(caught.exception))
+                # static untouched: the same force on a static run is not listed by this rule
+                self.assertNotIn(ID, presolve_ids(loads, analysis=None))
 
     def test_a6_c6_a_static_run_with_the_same_force_passes(self):
         self.assertEqual(presolve_ids([OFFSET], analysis=None), [])
@@ -274,7 +306,22 @@ class SetupAndPresolveTests(_Project):
             with self.subTest(offset=offset):
                 problems = self.refused(config(loads=[dict(AXIAL, offset=offset)]))
                 self.assertEqual(problems,
-                                 ["loads[0]: 'offset' must be three finite numbers [dx, dy, dz] in mm."])
+                                 [SHAPE_PROBLEM])
+
+    def test_r2_an_offset_the_builder_reads_gets_the_shape_problem_and_this_rule_at_setup(self):
+        for offset in BUILDER_READ:
+            with self.subTest(offset=offset):
+                problems = self.refused(config(loads=[dict(AXIAL, offset=offset)]))
+                self.assertIn(SHAPE_PROBLEM, problems)
+                self.assertEqual(len(self.offset_problems(problems)), 1, problems)
+
+    def test_r2_a_hand_written_offset_the_builder_reads_is_listed_by_presolve_check(self):
+        for number, offset in enumerate(BUILDER_READ):
+            with self.subTest(offset=offset):
+                checked = self.presolve(config(loads=[dict(AXIAL, offset=offset)]), run=f"hand{number}")
+                self.assertEqual(checked["status"], "PRESOLVE_CHECKS_FAILED")
+                self.assertEqual([c["id"] for c in checked["failed_checks"]], [ID])
+                self.assertIn(DONE_TEST_SENTENCE, checked["failed_checks"][0]["message"])
 
     def test_p2_written_without_offset_with_a_zero_offset_and_with_a_pressure(self):
         for run, loads in (("n1", [AXIAL]), ("n2", [dict(AXIAL, offset=[0, 0, 0])]), ("n3", [PRESSURE])):
@@ -311,6 +358,13 @@ class OtherDoorTests(unittest.TestCase):
             self.build(ao.parse_analysis(BUCK), [copy.deepcopy(OFFSET)])
         self.assertIn(DONE_TEST_SENTENCE, str(ctx.exception))
 
+    def test_r2_the_builder_refuses_an_offset_it_reads_as_numbers(self):
+        for offset in BUILDER_READ:
+            with self.subTest(offset=offset):
+                with self.assertRaises(PipelineError) as ctx:
+                    self.build(ao.parse_analysis(BUCK), [dict(AXIAL, offset=offset)])
+                self.assertIn(DONE_TEST_SENTENCE, str(ctx.exception))
+
     def test_the_builder_takes_the_same_force_on_a_static_run_to_its_first_keyword(self):
         with self.assertRaises(AssertionError) as ctx:
             self.build(ao.parse_analysis(None), [copy.deepcopy(OFFSET)])
@@ -321,6 +375,14 @@ class OtherDoorTests(unittest.TestCase):
         self.assertIsNotNone(refusal)
         self.assertIn(DONE_TEST_SENTENCE, refusal)
         self.assertIsNone(copy_run.buckling_edit_refusal(run_config_text(config(loads=[AXIAL]))))
+
+    def test_r2_the_edit_recheck_names_an_offset_the_builder_reads(self):
+        for offset in BUILDER_READ:
+            with self.subTest(offset=offset):
+                refusal = copy_run.buckling_edit_refusal(
+                    run_config_text(config(loads=[dict(AXIAL, offset=offset)])))
+                self.assertIsNotNone(refusal)
+                self.assertIn(DONE_TEST_SENTENCE, refusal)
 
 
 if __name__ == "__main__":
