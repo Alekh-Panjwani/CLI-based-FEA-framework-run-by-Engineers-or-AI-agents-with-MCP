@@ -236,7 +236,9 @@ class RefusalTests(unittest.TestCase):
                 (AnalysisOptions(type="modal"), "needs 'modes'"),
                 (AnalysisOptions(type="modal", modes=0), "ANALYSIS 'modes' must be a whole number"),
                 (AnalysisOptions(type="modal", modes=10, max_increments=50), "'max_increments'"),
-                (AnalysisOptions(type="buckling"), "'buckling' is not a known analysis type")):
+                # G5.2.2.a: a type other than static and modal is refused by the builder's whitelist
+                # (DECK_NOT_BUILT_TEXT) before any rule; "Buckling" stands for an unknown word
+                (AnalysisOptions(type="Buckling"), "'Buckling' (ANALYSIS \"type\") has no solver input")):
             self.assertIn(words, self.refused(LE10, options))
 
 

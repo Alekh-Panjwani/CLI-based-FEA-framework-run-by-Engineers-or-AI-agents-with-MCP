@@ -39,6 +39,7 @@ BAR = {"case": "bar_prescribed_displacement", "delta": 0.1, "length": 400, "widt
        "youngs_modulus": 193000}
 LD = {"case": "cantilever_plastic_large_deflection", "role": "zzz"}
 MODAL = {"type": "modal", "modes": 10}     # G5.1.2.a
+BUCK = {"type": "buckling", "modes": 3}    # G5.2.2.a (needs a force or a pressure: the good FORCE stays)
 
 
 def good(**changes):
@@ -99,7 +100,8 @@ PROVOKE = {
                                             analysis_spec={"strain": True, "plasticity": True}),
     "ANALYSIS_MAX_INCREMENTS_INVALID": dict(analysis_spec={"max_increments": 0}),
     # G5.1.2.a: the analysis type (a modal run takes no load, hence loads=[] beside MODAL)
-    "ANALYSIS_TYPE_UNKNOWN": dict(analysis_spec={"type": "buckling"}),
+    # (G5.2.2.a: "buckling" is a known type now; "Buckling" is still refused: exact lower case)
+    "ANALYSIS_TYPE_UNKNOWN": dict(analysis_spec={"type": "Buckling"}),
     "ANALYSIS_MODES_WITHOUT_MODAL": dict(analysis_spec={"modes": 10}),
     "ANALYSIS_FREQUENCY_RANGE_WITHOUT_MODAL": dict(analysis_spec={"frequency_range": [50, 2000]}),
     "ANALYSIS_MAX_INCREMENTS_WITH_MODAL": dict(loads=[], analysis_spec={**MODAL, "max_increments": 50}),
@@ -109,6 +111,14 @@ PROVOKE = {
     "ANALYSIS_MODAL_WITH_NLGEOM": dict(loads=[], analysis_spec={**MODAL, "nlgeom": True}),
     "ANALYSIS_MODAL_WITH_PLASTICITY": dict(loads=[], analysis_spec={**MODAL, "plasticity": True}),
     "ANALYSIS_MODAL_WITH_STRAIN": dict(loads=[], analysis_spec={**MODAL, "strain": True}),
+    # G5.2.2.a: the block rules of a buckling ANALYSIS
+    "ANALYSIS_MAX_INCREMENTS_WITH_BUCKLING": dict(analysis_spec={**BUCK, "max_increments": 50}),
+    "ANALYSIS_BUCKLING_MODES_MISSING": dict(analysis_spec={"type": "buckling"}),
+    "ANALYSIS_BUCKLING_MODES_INVALID": dict(analysis_spec={"type": "buckling", "modes": 0}),
+    "ANALYSIS_FREQUENCY_RANGE_WITH_BUCKLING": dict(analysis_spec={**BUCK, "frequency_range": [50, 2000]}),
+    "ANALYSIS_BUCKLING_WITH_NLGEOM": dict(analysis_spec={**BUCK, "nlgeom": True}),
+    "ANALYSIS_BUCKLING_WITH_PLASTICITY": dict(analysis_spec={**BUCK, "plasticity": True}),
+    "ANALYSIS_BUCKLING_WITH_STRAIN": dict(analysis_spec={**BUCK, "strain": True}),
     "MODAL_MATERIAL_NO_DENSITY": dict(loads=[], analysis_spec=MODAL),       # density removed by a patch below
     "MODAL_MATERIAL_PLASTIC": dict(loads=[], material_name="benchmark_plastic", analysis_spec=MODAL),
     "MODAL_WITH_LOADS": dict(analysis_spec=MODAL),
@@ -127,6 +137,14 @@ PROVOKE = {
                                validation_spec={"case": "modal_cantilever"}, analysis_spec=MODAL),
     "MODAL_CASE_KEYS": dict(loads=[], validation_spec={"case": "modal_cantilever", "density": 7.8e-9},
                             analysis_spec=MODAL),
+    # G5.2.2.a: a buckling run against the rest of its configuration (analysis_options.buckling_problems)
+    "BUCKLING_MATERIAL_PLASTIC": dict(material_name="benchmark_plastic", analysis_spec=BUCK),
+    "BUCKLING_WITHOUT_LOAD": dict(loads=[], analysis_spec=BUCK),
+    "BUCKLING_WITH_PRESCRIBED_DISPLACEMENT": dict(constraints=[PLAIN, DRIVEN], analysis_spec=BUCK),
+    "BUCKLING_WITH_GRAVITY": dict(gravity_spec=GRAV, analysis_spec=BUCK),
+    "BUCKLING_WITH_SYMMETRY_PLANE": dict(symmetry_plane="XZ", analysis_spec=BUCK),
+    "BUCKLING_WITHOUT_SUPPORT": dict(constraints=[], analysis_spec=BUCK),
+    "BUCKLING_WITH_VALIDATION": dict(validation_spec={"case": "cantilever_end_load"}, analysis_spec=BUCK),
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC": dict(material_name="benchmark_plastic"),
     "ANALYSIS_PLASTIC_MATERIAL_ELASTIC": dict(analysis_spec={"plasticity": True}),
     "GRAVITY_MATERIAL_DENSITY": dict(loads=[], gravity_spec=GRAV),          # density removed by a patch below
@@ -161,11 +179,18 @@ PINNED_IDS = (
     "ANALYSIS_MAX_INCREMENTS_WITH_MODAL", "ANALYSIS_MODES_MISSING", "ANALYSIS_MODES_INVALID",
     "ANALYSIS_FREQUENCY_RANGE_INVALID", "ANALYSIS_MODAL_WITH_NLGEOM", "ANALYSIS_MODAL_WITH_PLASTICITY",
     "ANALYSIS_MODAL_WITH_STRAIN",
+    # G5.2.2.a (a deliberate change of contract: the ids of a buckling block, inside the list)
+    "ANALYSIS_MAX_INCREMENTS_WITH_BUCKLING", "ANALYSIS_BUCKLING_MODES_MISSING", "ANALYSIS_BUCKLING_MODES_INVALID",
+    "ANALYSIS_FREQUENCY_RANGE_WITH_BUCKLING", "ANALYSIS_BUCKLING_WITH_NLGEOM", "ANALYSIS_BUCKLING_WITH_PLASTICITY",
+    "ANALYSIS_BUCKLING_WITH_STRAIN",
     "MODAL_MATERIAL_NO_DENSITY", "MODAL_MATERIAL_PLASTIC", "MODAL_WITH_LOADS", "MODAL_WITH_GRAVITY",
     "MODAL_WITH_PRESCRIBED_DISPLACEMENT", "MODAL_WITH_SYMMETRY_PLANE", "MODAL_WITHOUT_SUPPORT",
     "MODAL_WITH_VALIDATION",
     # G5.1.2.g (a deliberate change of contract: the ids of the modal validation case)
     "MODAL_CASE_ON_STATIC_RUN", "MODAL_CASE_MODES", "MODAL_CASE_RANGE", "MODAL_CASE_SUPPORT", "MODAL_CASE_KEYS",
+    # G5.2.2.a (a deliberate change of contract: the ids of a buckling run)
+    "BUCKLING_MATERIAL_PLASTIC", "BUCKLING_WITHOUT_LOAD", "BUCKLING_WITH_PRESCRIBED_DISPLACEMENT",
+    "BUCKLING_WITH_GRAVITY", "BUCKLING_WITH_SYMMETRY_PLANE", "BUCKLING_WITHOUT_SUPPORT", "BUCKLING_WITH_VALIDATION",
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
     "GRAVITY_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",

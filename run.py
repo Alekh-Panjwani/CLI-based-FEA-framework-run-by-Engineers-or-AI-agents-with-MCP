@@ -939,6 +939,15 @@ def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Pat
     return table_path, shapes_path, facts
 
 
+def type_not_built_line(project: str, run_name: str, word: str) -> str:
+    """G5.2.2.a: the ONE line `fea run` ends with (PipelineError, exit 1) on a run whose analysis type
+    passed its pre-solve checks but has no solve in this version (buckling until G5.2.2.f)."""
+    return (f"Run {project}/{run_name} is a {word} analysis (ANALYSIS \"type\": \"{word}\"). Solving a "
+            f"{word} run is not built yet in this version, so the run was stopped after its pre-solve "
+            f"checks, before any mesh or solver work; it is never solved as a static or a modal run. "
+            f"Nothing was solved.")
+
+
 def _run_core(
     project_dir: Path,
     run_name: str,
@@ -1024,6 +1033,12 @@ def _run_core(
         tag_dims=_modal_case_tag_dims(run_dir, validation_spec))
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
+    if analysis_options.type not in ("static", "modal"):
+        # G5.2.2.a: a run whose type has no solve of its own yet (buckling until G5.2.2.f) stops here,
+        # after its pre-solve checks and before the analysis label, the mesh test and any solver work:
+        # it is never solved as a static or a modal run. Not a check id.
+        rec["analysis"] = analysis_options.type
+        raise PipelineError(type_not_built_line(project_dir.name, run_name, analysis_options.type))
     # G5.1.2.e: a modal run (accepted by the pre-solve checks: supports, no load, density) shares the
     # start below with a static run (mesh test, resource check) and takes its OWN path after the
     # resource check (_run_modal): no static check is entered and nothing static is written.

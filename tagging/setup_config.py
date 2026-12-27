@@ -32,6 +32,12 @@ given: a run needs a face load or gravity. A modal run (G5.1.2.a: "analysis": {"
 NO load, so "loads" may be absent or empty, and a load, gravity, a prescribed displacement, a
 symmetry plane, a validation block, a material without density or with a plasticity curve, and a
 part with no support are refused (solving.analysis_options.modal_problems).
+A buckling run (G5.2.2.a: "analysis": {"type": "buckling", "modes": N}) needs supports AND at
+least one force or pressure ("loads" stays required; all loads are scaled together), and a
+prescribed displacement, gravity, a symmetry plane, a validation block, a free part, a material
+with a plasticity curve, a frequency range and nlgeom, plasticity or strain are refused
+(solving.analysis_options.buckling_problems and analysis_problems). A material without density is
+accepted. The message of a written buckling run carries analysis_options.BUCKLING_LOADS_SCALED.
 
 "gravity": {"direction": [dx, dy, dz], "g": 9810.0} is a self-weight body load on the
 whole body (direction required and never defaulted; g in mm/s^2, default 9810.0). It
@@ -71,9 +77,12 @@ from tagging import run_record
 from solving.validation_block_options import validation_block_problem
 from solving.analysis_options import (
     AnalysisOptions,
+    BUCKLING_LOADS_SCALED,
     analysis_problems,
+    buckling_problems,
     case_analysis_problem,
     check_material_matches_analysis,
+    is_buckling,
     is_modal,
     MODAL_CASE,
     MODAL_CASE_MIN_MODES,
@@ -168,11 +177,13 @@ def _vector3(value: Any) -> bool:
 
 def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: list[str],
                        modal: bool = False) -> None:
+    """`modal`: True on a modal or a buckling run (G5.1.2.a, G5.2.2.a): the static sentence of an
+    empty list gives way to the type's own rule (modal_problems, buckling_problems)."""
     if not isinstance(constraints, list):
         problems.append("constraints must be a list of {\"target\", \"dof\"} objects "
                         "(an entry may carry a \"value\", a prescribed displacement in mm).")
         return
-    if not constraints and not modal:      # a modal run: modal_problems says it (G5.1.2.a)
+    if not constraints and not modal:      # a modal or buckling run: its own rule says it
         problems.append("constraints is empty: at least one constrained region is required "
                         "(an unconstrained part is singular).")
     for i, entry in enumerate(constraints):
@@ -212,6 +223,8 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
 
 def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str],
                  gravity: Any = None, constraints: Any = None, modal: bool = False) -> None:
+    """`modal`: True on a modal or a buckling run (G5.1.2.a, G5.2.2.a): the static no-load sentence
+    (which counts gravity and a constraint "value") gives way to the type's own rule."""
     if not isinstance(loads, list):
         problems.append("loads must be a list of load objects.")
         return
@@ -397,6 +410,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     # G5.1.2.a: whether the run is modal is read from the RAW value of "analysis", so the modal
     # rules hold also when another key of the block is refused.
     modal = is_modal(config.get("analysis"))
+    # G5.2.2.a: likewise a buckling run; "loads" stays required for it (it needs a force or a pressure)
+    buckling = is_buckling(config.get("analysis"))
     # "loads" is required unless gravity is given (a run needs a face load or gravity), or the run
     # is modal (a modal run takes no load).
     required = [k for k in REQUIRED_KEYS
@@ -453,7 +468,7 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
                 problems.append(f"material {name!r}: {exc}")
 
     if "constraints" in config:
-        _check_constraints(config["constraints"], tags, problems, modal=modal)
+        _check_constraints(config["constraints"], tags, problems, modal=modal or buckling)
 
     # gravity (L1.2): parsed with the pipeline's own parser; None when absent or refused
     gravity = None
@@ -471,7 +486,7 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
             problems.append(str(exc))
     if "loads" in config:
         _check_loads(config["loads"], tags, problems, gravity, config.get("constraints"),
-                     modal=modal)
+                     modal=modal or buckling)
 
     # symmetry plane
     symmetry_plane = None
@@ -496,9 +511,9 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
             problems.extend(f"analysis: {message}" for _, message in block_problems)
         else:
             options = parse_analysis(config["analysis"])
-    if modal:
-        # G5.1.2.a: the material rules of a modal run take the place of the two below (they would
-        # tell the user to switch plasticity on)
+    if modal or buckling:
+        # G5.1.2.a, G5.2.2.a: the material rule of a modal or buckling run takes the place of the two
+        # below (they would tell the user to switch plasticity on)
         pass
     elif options is not None and material is not None:
         try:
@@ -517,7 +532,17 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     # it is refused with nlgeom, plasticity, gravity, any load or a symmetry plane.
     constraints_list = config.get("constraints")
     valued = displacement_options.has_valued_entry(constraints_list)
-    if loads_ok and (options is not None or gravity is not None or valued):
+    if buckling:
+        # G5.2.2.a: of these rules only an eccentric force beside a pressure is left for a buckling
+        # run (gravity, a prescribed displacement, nlgeom and plasticity are refused below, in
+        # buckling words), as in the pre-solve check list
+        if loads_ok:
+            try:
+                refuse_unsupported(options if options is not None else AnalysisOptions(),
+                                   loads_list, symmetry_plane, None, None)
+            except PipelineError as exc:
+                problems.append(str(exc))
+    elif loads_ok and (options is not None or gravity is not None or valued):
         try:
             refuse_unsupported(options if options is not None else AnalysisOptions(),
                                loads_list, symmetry_plane, gravity, constraints_list)
@@ -535,11 +560,23 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
             material_name=config.get("material"),
             has_density=None if material is None else material_loader.DENSITY_KEY in material,
             is_plastic=None if material is None else material_loader.has_plasticity(material)))
+    # G5.2.2.a: a buckling run against the rest of its configuration, every rule that applies
+    if buckling:
+        problems.extend(message for _, message in buckling_problems(
+            constraints=config.get("constraints"),
+            loads=config.get("loads"),
+            symmetry_plane=config.get("symmetry_plane"),
+            gravity_present=config.get("gravity") is not None,
+            validation=config.get("validation"),
+            material_name=config.get("material"),
+            is_plastic=None if material is None else material_loader.has_plasticity(material)))
     # G5.1.2.g: the modal validation case against the run (a static run too), the same rule and text
-    # as the pre-solve checks MODAL_CASE_* (the face test with the tag dimensions known here)
-    problems.extend(message for _, message in modal_case_problems(
-        config.get("validation"), analysis_spec=config.get("analysis"),
-        constraints=config.get("constraints"), tag_dims=tags))
+    # as the pre-solve checks MODAL_CASE_* (the face test with the tag dimensions known here); not on
+    # a buckling run (G5.2.2.a: buckling_with_validation says it)
+    if not buckling:
+        problems.extend(message for _, message in modal_case_problems(
+            config.get("validation"), analysis_spec=config.get("analysis"),
+            constraints=config.get("constraints"), tag_dims=tags))
 
     # validation (only when asked for)
     if "validation" in config and config["validation"] is not None:
@@ -570,7 +607,9 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
         # analysis is the default AnalysisOptions() (setting missing); an analysis that failed to
         # parse is skipped so the user sees only the parse problem. The same rule and text as the
         # pre-solve check VALIDATION_CASE_NEEDS_ANALYSIS (solving.analysis_options).
-        if isinstance(validation, dict) and not analysis_unparsable:
+        # Not on a buckling run (G5.2.2.a): the setting it would ask for is refused there, and
+        # buckling_with_validation refuses the block.
+        if isinstance(validation, dict) and not analysis_unparsable and not buckling:
             needs = case_analysis_problem(
                 validation.get("case", ""), options if options is not None else AnalysisOptions())
             if needs:
@@ -696,6 +735,20 @@ def _analysis_reads_back(written: Any, sent: Any) -> bool:
         return read_back_settings(parse_analysis(written)) == read_back_settings(parse_analysis(sent))
     except PipelineError:
         return False
+
+
+def written_message(path: Path) -> str:
+    """The message of a written run (the terminal line and the JSON "message" of `fea setup
+    --config`): "Written: <path>", and for a buckling run (G5.2.2.a) a second line with
+    analysis_options.BUCKLING_LOADS_SCALED. The ANALYSIS is read from the written file as text
+    (parsed, never executed), as the read-back reads it."""
+    from tagging import copy_run
+
+    message = f"Written: {path}"
+    analysis = copy_run.read_snapshot_from_text(Path(path).read_text(encoding="utf-8")).analysis
+    if is_buckling(analysis):
+        message += "\n" + BUCKLING_LOADS_SCALED
+    return message
 
 
 _RENAME_ATTEMPTS = 5            # Windows only: one try plus four retries

@@ -27,6 +27,14 @@ G5.1.2.g: the ONE modal validation case, MODAL_CASE ("modal_cantilever"), and it
 modal_case_problems (one branch per refusal), used by setup (tagging.setup_config.validate_config) and
 the pre-solve check list (solving.presolve_checks); modal_problems refuses a validation block on a modal
 run unless its case is that one.
+
+G5.2.2.a: a third type word, "buckling" (a linear buckling analysis). Its block carries "modes" (the
+SAME key as a modal run: the number of buckling factors, required, a whole number from 1 to
+MODES_LIMIT) and nothing else of the modal keys; its rules against the rest of the configuration stand
+in buckling_problems (at least one force or pressure; no prescribed displacement, gravity, symmetry
+plane, validation block, free part or material with a plasticity curve). The plasticity-curve rule is
+ONE helper for both eigen types (_plastic_material_problem). No solver input is written for it in this
+version (solving.pygccx_builder refuses it; run.py stops it after the pre-solve checks).
 """
 
 from __future__ import annotations
@@ -44,11 +52,17 @@ MAX_INCREMENTS_LIMIT = 10000
 
 STATIC = "static"
 MODAL = "modal"
-ANALYSIS_TYPES = (STATIC, MODAL)
+BUCKLING = "buckling"
+ANALYSIS_TYPES = (STATIC, MODAL, BUCKLING)
 """The analysis types a run can ask for, compared exactly (lower case). Absent = STATIC."""
 MODES_LIMIT = 200
-"""PROVISIONAL (no measured basis): the largest mode count a modal run may ask for. It stops a
-typing slip; it is not a memory guard (G5.1.2.a PLAN D-a)."""
+"""PROVISIONAL (no measured basis): the largest mode count a modal run, and the largest number of
+buckling factors a buckling run (G5.2.2.a), may ask for. It stops a typing slip; it is not a memory
+guard (G5.1.2.a PLAN D-a)."""
+
+BUCKLING_LOADS_SCALED = ("All loads of a buckling run are scaled together: each buckling factor "
+                         "multiplies every force and pressure of the run.")
+"""G5.2.2.a: the sentence `fea setup --config` adds to the message of a written buckling run."""
 
 MODAL_CASE = "modal_cantilever"
 """G5.1.2.g: the one validation case that checks a modal run (postprocessing.modal_validation)."""
@@ -67,9 +81,10 @@ class AnalysisOptions:
     """O1.1: also request the total strain (E) from the solver. OPT-IN, default off, so
     the .inp of every run that does not ask for it stays byte-identical."""
     type: str = STATIC
-    """G5.1.2.a: "static" (the default) or "modal"."""
+    """G5.1.2.a: "static" (the default) or "modal"; G5.2.2.a: or "buckling"."""
     modes: int | None = None
-    """G5.1.2.a: the number of natural frequencies a modal run asks for; None for a static run."""
+    """G5.1.2.a: the number of natural frequencies a modal run asks for (G5.2.2.a: the number of
+    buckling factors a buckling run asks for); None for a static run."""
     frequency_range: tuple[float, float] | None = None
     """G5.1.2.a: the optional [low, high] of a modal run in Hz, as floats; None when not given."""
 
@@ -78,6 +93,13 @@ def is_modal(spec: Any) -> bool:
     """True when the RAW ANALYSIS value is a dictionary whose "type" is exactly "modal". Read from the
     raw value, so the modal rules apply also when another key of the block is refused."""
     return isinstance(spec, dict) and isinstance(spec.get("type"), str) and spec["type"] == MODAL
+
+
+def is_buckling(spec: Any) -> bool:
+    """G5.2.2.a: True when the RAW ANALYSIS value is a dictionary whose "type" is exactly "buckling".
+    Read from the raw value, so the buckling rules apply also when another key of the block is
+    refused."""
+    return isinstance(spec, dict) and isinstance(spec.get("type"), str) and spec["type"] == BUCKLING
 
 
 def _type_is_known(spec: dict) -> bool:
@@ -141,7 +163,8 @@ def analysis_problems(spec: Any) -> list[tuple[str, str]]:
         found.append((
             "type_unknown",
             f"ANALYSIS 'type' {spec['type']!r} is not a known analysis type. Use \"static\" (the "
-            f"default when 'type' is left out) or \"modal\", written exactly so, in lower case."))
+            f"default when 'type' is left out), \"modal\" or \"buckling\", written exactly so, in "
+            f"lower case."))
     legacy = _legacy_problem(spec)
     if legacy is not None:
         found.append(legacy)
@@ -149,9 +172,10 @@ def analysis_problems(spec: Any) -> list[tuple[str, str]]:
         if "modes" in spec:
             found.append((
                 "modes_without_modal",
-                "ANALYSIS 'modes' belongs to a modal analysis, but this ANALYSIS does not ask for "
-                "one, so the key would be ignored and the run is refused. Add \"type\": \"modal\" "
-                "to ANALYSIS, or remove 'modes'."))
+                "ANALYSIS 'modes' belongs to a modal analysis (the number of natural frequencies) "
+                "or to a buckling analysis (the number of buckling factors), but this ANALYSIS asks "
+                "for neither, so the key would be ignored and the run is refused. Add \"type\": "
+                "\"modal\" or \"type\": \"buckling\" to ANALYSIS, or remove 'modes'."))
         if "frequency_range" in spec:
             found.append((
                 "frequency_range_without_modal",
@@ -190,6 +214,46 @@ def analysis_problems(spec: Any) -> list[tuple[str, str]]:
                     f"ANALYSIS asks for a modal analysis together with {words}: a modal analysis "
                     f"in this version is linear and elastic and has no {key} setting, so the run "
                     f"is refused. Remove '{key}' from this modal ANALYSIS."))
+    if is_buckling(spec):
+        found.extend(_buckling_block_problems(spec))
+    return found
+
+
+def _buckling_block_problems(spec: dict) -> list[tuple[str, str]]:
+    """G5.2.2.a: the rules of a buckling block, in the order of their ids (presolve_checks)."""
+    found: list[tuple[str, str]] = []
+    if "max_increments" in spec:
+        found.append((
+            "max_increments_with_buckling",
+            "ANALYSIS 'max_increments' belongs to a nonlinear static analysis; a buckling analysis "
+            "in this version is a linear eigenvalue step and has no load increments, so the key "
+            "would be ignored and the run is refused. Remove 'max_increments' from this buckling "
+            "ANALYSIS."))
+    if "modes" not in spec:
+        found.append((
+            "buckling_modes_missing",
+            f"ANALYSIS of type \"buckling\" needs 'modes': the number of buckling factors to find, "
+            f"a whole number from 1 to {MODES_LIMIT}. It is never defaulted."))
+    elif not _modes_valid(spec["modes"]):
+        found.append((
+            "buckling_modes_invalid",
+            f"ANALYSIS 'modes' must be a whole number from 1 to {MODES_LIMIT} (the number of "
+            f"buckling factors to find); {spec['modes']!r} was given."))
+    if "frequency_range" in spec:
+        found.append((
+            "frequency_range_with_buckling",
+            "ANALYSIS 'frequency_range' belongs to a modal analysis; a buckling analysis finds its "
+            "buckling factors from the lowest up and takes no frequency range, so the key would be "
+            "ignored and the run is refused. Remove 'frequency_range' from this buckling ANALYSIS."))
+    for key, words in (("nlgeom", "large deflection (nlgeom)"),
+                       ("plasticity", "plasticity"),
+                       ("strain", "the strain output (strain)")):
+        if spec.get(key) is True:
+            found.append((
+                f"buckling_with_{key}",
+                f"ANALYSIS asks for a buckling analysis together with {words}: a buckling analysis "
+                f"in this version is a linear, elastic eigenvalue step and has no {key} setting, so "
+                f"the run is refused. Remove '{key}' from this buckling ANALYSIS."))
     return found
 
 
@@ -228,6 +292,8 @@ def parse_analysis(spec: Any) -> AnalysisOptions:
         return AnalysisOptions(type=MODAL, modes=spec["modes"],
                                frequency_range=(None if span is None
                                                 else (float(span[0]), float(span[1]))))
+    if is_buckling(spec):
+        return AnalysisOptions(type=BUCKLING, modes=spec["modes"])
     return AnalysisOptions(nlgeom=spec.get("nlgeom", False),
                            max_increments=spec.get("max_increments", DEFAULT_MAX_INCREMENTS),
                            plasticity=spec.get("plasticity", False),
@@ -381,11 +447,7 @@ def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity
             f"(tonne/mm^3, e.g. 7.85e-9 for steel) to the material file, or choose a material "
             f"that has one."))
     if is_plastic is True:
-        found.append((
-            "modal_material_plastic",
-            f"Material '{name}' has a plasticity curve. A modal analysis in this version is linear "
-            f"and elastic, and a material with a plasticity curve is not validated for it, so the "
-            f"run is refused. Choose a material without a plasticity curve for a modal run."))
+        found.append(_plastic_material_problem(MODAL, name))
     if isinstance(loads, list) and loads:
         targets = _names(loads)
         what = (f"the load(s) on {targets}" if targets else "the entries of loads")
@@ -432,6 +494,93 @@ def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity
             f"{named} checks a static result; the one validation case of this version that checks "
             f"a modal analysis is '{MODAL_CASE}', so the run is refused. Remove the validation "
             f"block, or use {{\"case\": \"{MODAL_CASE}\"}}, for a modal run."))
+    return found
+
+
+def _plastic_material_problem(type_word: str, name: str) -> tuple[str, str]:
+    """THE rule of a material with a plasticity curve on an eigen run (G5.1.2.a for a modal run,
+    G5.2.2.a for a buckling run: one rule for both types), as (branch, message). The modal text is
+    the one G5.1.2.a shipped, byte for byte."""
+    return (f"{type_word}_material_plastic",
+            f"Material '{name}' has a plasticity curve. A {type_word} analysis in this version is "
+            f"linear and elastic, and a material with a plasticity curve is not validated for it, so "
+            f"the run is refused. Choose a material without a plasticity curve for a {type_word} run.")
+
+
+def _has_force_or_pressure(loads: Any) -> bool:
+    """Whether a LOADS value holds at least one entry of type "force" or "pressure" (G5.2.2.a: the
+    only loads a buckling step scales). Gravity and a prescribed displacement are not loads here,
+    so gravity_options.has_any_load (which counts them) is not used."""
+    return isinstance(loads, list) and any(
+        isinstance(entry, dict) and entry.get("type") in ("force", "pressure") for entry in loads)
+
+
+def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_present: bool,
+                      validation: Any, material_name: Any = None,
+                      is_plastic: bool | None = None) -> list[tuple[str, str]]:
+    """
+    G5.2.2.a: the rules of a BUCKLING run against the rest of its configuration, every one that
+    applies, as (branch, message), in the order of their pre-solve ids. The caller applies them only
+    when is_buckling(raw ANALYSIS) holds, also when another key of the block is refused. `is_plastic`
+    is a fact of the loaded material, None when the material could not be loaded (then the material
+    rule is not evaluated). A material without density is accepted (a buckling step needs none).
+    Branches: buckling_material_plastic (the rule of a modal run, one helper);
+    buckling_without_load (no force and no pressure: gravity and a constraint "value" do not count);
+    buckling_with_prescribed_displacement; buckling_with_gravity; buckling_with_symmetry_plane;
+    buckling_without_support; buckling_with_validation (any validation block, whatever it holds).
+    """
+    found: list[tuple[str, str]] = []
+    name = material_name if isinstance(material_name, str) else "?"
+    if is_plastic is True:
+        found.append(_plastic_material_problem(BUCKLING, name))
+    if not _has_force_or_pressure(loads):
+        found.append((
+            "buckling_without_load",
+            "A buckling analysis needs at least one load, a force or a pressure: the buckling "
+            "factors are multiples of the loads of the run, so without a load there is nothing to "
+            "scale and no answer. Gravity and a prescribed displacement do not count as a load "
+            "here. Add a force or a pressure to loads."))
+    valued = [e for e in constraints if isinstance(e, dict) and "value" in e] \
+        if isinstance(constraints, list) else []
+    if valued:
+        targets = _names(valued)
+        found.append((
+            "buckling_with_prescribed_displacement",
+            f"A prescribed displacement (the constraint \"value\" on {targets or 'a constraint'}) "
+            f"cannot be part of a buckling run: a buckling step scales loads, not displacements, so "
+            f"the buckling factors would have no clear meaning, and the run is refused. Remove the "
+            f"\"value\" (a constraint without a value is a support) and drive the part with a force "
+            f"or a pressure."))
+    if gravity_present:
+        found.append((
+            "buckling_with_gravity",
+            "GRAVITY (the self-weight) is not validated for buckling in this version: no buckling "
+            "case with a self-weight has been checked, so the run is refused. Remove the gravity "
+            "for a buckling run and apply the loads as forces or pressures."))
+    if symmetry_plane:
+        found.append((
+            "buckling_with_symmetry_plane",
+            f"SYMMETRY_PLANE {symmetry_plane!r} declares the part, its supports and its loads "
+            f"symmetric about that plane. A buckling analysis must not rest on symmetry: the "
+            f"buckling modes that are not symmetric about the plane would be lost, and the lowest "
+            f"buckling factor can be one of them, so the run is refused. Remove the symmetry plane "
+            f"and model the whole part for a buckling run."))
+    supports = [e for e in constraints if isinstance(e, dict) and "value" not in e] \
+        if isinstance(constraints, list) else []
+    if isinstance(constraints, list) and not supports:
+        found.append((
+            "buckling_without_support",
+            "A buckling analysis needs at least one support (a constraint without a \"value\"). A "
+            "free part (no support) can move as a rigid body and has no buckling answer, so a free "
+            "part is refused."))
+    if validation is not None:
+        case = validation.get("case") if isinstance(validation, dict) else None
+        named = f"Validation case {case!r}" if case is not None else "The validation block"
+        found.append((
+            "buckling_with_validation",
+            f"{named} checks a static or a modal result; no validation case of this version checks "
+            f"a buckling analysis, so the run is refused. Remove the validation block for a "
+            f"buckling run."))
     return found
 
 

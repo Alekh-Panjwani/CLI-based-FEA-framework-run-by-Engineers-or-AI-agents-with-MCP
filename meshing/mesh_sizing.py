@@ -365,8 +365,8 @@ MISSING_RUN_HINT = ("Write the run configuration first (fea setup <project> <run
 def run_kind(project_dir: Path, run_name: str) -> str:
     """Linear, nonlinear or modal (G5.1.2.b; core.resource_policy.analysis_kind), read from the
     run's ANALYSIS block WITHOUT executing run_config.py (a plain literal parse, so the
-    bytecode-cache hazard cannot apply)."""
-    from solving.analysis_options import parse_analysis
+    bytecode-cache hazard cannot apply). G5.2.2.a: a buckling run is sized as linear (PROVISIONAL)."""
+    from solving.analysis_options import BUCKLING, parse_analysis
     from tagging import copy_run
 
     config = run_layout.config_file(run_layout.require_existing_run(project_dir, run_name, MISSING_RUN_HINT))
@@ -374,7 +374,13 @@ def run_kind(project_dir: Path, run_name: str) -> str:
     analysis = snapshot.analysis
     if analysis is copy_run._UNREADABLE:
         raise PipelineError(f"ANALYSIS in {config} is not a plain literal; cannot size the mesh.")
-    return policy.analysis_kind(parse_analysis(analysis))
+    options = parse_analysis(analysis)
+    if options.type == BUCKLING:
+        # G5.2.2.a: PROVISIONAL until G5.2.2.k measures a buckling solve: meshed with the density of a
+        # linear run. Only the MESH sizing maps it here; core.resource_policy.analysis_kind still
+        # refuses "buckling", so the resource check before a solve stops a buckling run.
+        return policy.KIND_LINEAR
+    return policy.analysis_kind(options)
 
 
 def hex_node_count(nx: int, ny: int, nz: int) -> int:

@@ -36,6 +36,15 @@ MODAL_CASE_ON_STATIC_RUN), one id per branch (_MODAL_CASE_IDS). The face test of
 made only when the caller hands the tag dimensions (tag_dims; run.py does, `fea presolve-check` does not,
 and its PASSED note says the tags were not checked).
 
+G5.2.2.a (the buckling type): the block rules of a buckling ANALYSIS have their own ids (in _ANALYSIS_IDS,
+after the modal ones), and a run whose raw ANALYSIS is buckling (analysis_options.is_buckling) is held
+against analysis_options.buckling_problems, one id per branch (_BUCKLING_IDS), right after the modal rules
+and also when the parse failed. On a buckling run the static checks that would point the wrong way give
+way: check 3 (BUCKLING_WITHOUT_LOAD and BUCKLING_WITHOUT_SUPPORT say what it lacks), 8c (the modal case:
+BUCKLING_WITH_VALIDATION), 9 (a plastic material: BUCKLING_MATERIAL_PLASTIC), 12 and 13 (a validation case:
+BUCKLING_WITH_VALIDATION); check 11 keeps only its rule of an eccentric force beside a pressure (gravity,
+a prescribed displacement, nlgeom and plasticity are refused by the buckling ids in buckling words).
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
@@ -70,7 +79,9 @@ from solving.analysis_options import (
     AnalysisOptions,
     analysis_problem,
     analysis_problems,
+    buckling_problems,
     case_analysis_problem,
+    is_buckling,
     is_modal,
     material_analysis_problem,
     modal_case_problems,
@@ -97,6 +108,7 @@ G2132 = "G2.13.2.a equilibrium moment"
 EARLIER = "earlier (pre-O3 refusal)"
 G512A = "G5.1.2.a modal analysis"
 G512G = "G5.1.2.g modal validation case"
+G522A = "G5.2.2.a buckling analysis"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -142,6 +154,14 @@ _ANALYSIS_IDS = {
     "modal_with_nlgeom": "ANALYSIS_MODAL_WITH_NLGEOM",
     "modal_with_plasticity": "ANALYSIS_MODAL_WITH_PLASTICITY",
     "modal_with_strain": "ANALYSIS_MODAL_WITH_STRAIN",
+    # G5.2.2.a: the block rules of a buckling ANALYSIS
+    "max_increments_with_buckling": "ANALYSIS_MAX_INCREMENTS_WITH_BUCKLING",
+    "buckling_modes_missing": "ANALYSIS_BUCKLING_MODES_MISSING",
+    "buckling_modes_invalid": "ANALYSIS_BUCKLING_MODES_INVALID",
+    "frequency_range_with_buckling": "ANALYSIS_FREQUENCY_RANGE_WITH_BUCKLING",
+    "buckling_with_nlgeom": "ANALYSIS_BUCKLING_WITH_NLGEOM",
+    "buckling_with_plasticity": "ANALYSIS_BUCKLING_WITH_PLASTICITY",
+    "buckling_with_strain": "ANALYSIS_BUCKLING_WITH_STRAIN",
 }
 _G512A_ANALYSIS_IDS = {
     "ANALYSIS_TYPE_UNKNOWN", "ANALYSIS_MODES_WITHOUT_MODAL", "ANALYSIS_FREQUENCY_RANGE_WITHOUT_MODAL",
@@ -149,6 +169,11 @@ _G512A_ANALYSIS_IDS = {
     "ANALYSIS_FREQUENCY_RANGE_INVALID", "ANALYSIS_MODAL_WITH_NLGEOM", "ANALYSIS_MODAL_WITH_PLASTICITY",
     "ANALYSIS_MODAL_WITH_STRAIN"}
 """The ANALYSIS ids G5.1.2.a added (their owner feature)."""
+_G522A_ANALYSIS_IDS = {
+    "ANALYSIS_MAX_INCREMENTS_WITH_BUCKLING", "ANALYSIS_BUCKLING_MODES_MISSING",
+    "ANALYSIS_BUCKLING_MODES_INVALID", "ANALYSIS_FREQUENCY_RANGE_WITH_BUCKLING",
+    "ANALYSIS_BUCKLING_WITH_NLGEOM", "ANALYSIS_BUCKLING_WITH_PLASTICITY", "ANALYSIS_BUCKLING_WITH_STRAIN"}
+"""The ANALYSIS ids G5.2.2.a added (their owner feature)."""
 _MODAL_IDS = {
     "modal_material_no_density": "MODAL_MATERIAL_NO_DENSITY",
     "modal_material_plastic": "MODAL_MATERIAL_PLASTIC",
@@ -167,6 +192,16 @@ _MODAL_CASE_IDS = {
     "modal_case_keys": "MODAL_CASE_KEYS",
 }
 """G5.1.2.g: one id per branch of analysis_options.modal_case_problems (the modal validation case)."""
+_BUCKLING_IDS = {
+    "buckling_material_plastic": "BUCKLING_MATERIAL_PLASTIC",
+    "buckling_without_load": "BUCKLING_WITHOUT_LOAD",
+    "buckling_with_prescribed_displacement": "BUCKLING_WITH_PRESCRIBED_DISPLACEMENT",
+    "buckling_with_gravity": "BUCKLING_WITH_GRAVITY",
+    "buckling_with_symmetry_plane": "BUCKLING_WITH_SYMMETRY_PLANE",
+    "buckling_without_support": "BUCKLING_WITHOUT_SUPPORT",
+    "buckling_with_validation": "BUCKLING_WITH_VALIDATION",
+}
+"""G5.2.2.a: one id per branch of analysis_options.buckling_problems (a buckling run)."""
 _MATERIAL_ANALYSIS_IDS = {
     "plastic_material_elastic_analysis": "MATERIAL_PLASTIC_ANALYSIS_ELASTIC",
     "plasticity_without_curve": "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
@@ -189,10 +224,12 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("VALIDATION_LOAD_MISMATCH", EARLIER),
     ("MATERIAL_NOT_NAMED", EARLIER),
     ("MATERIAL_UNUSABLE", EARLIER),
-    *((i, O1 if i == "ANALYSIS_STRAIN_WITH_PLASTICITY" else G512A if i in _G512A_ANALYSIS_IDS else EARLIER)
+    *((i, O1 if i == "ANALYSIS_STRAIN_WITH_PLASTICITY" else G512A if i in _G512A_ANALYSIS_IDS
+       else G522A if i in _G522A_ANALYSIS_IDS else EARLIER)
       for i in _ANALYSIS_IDS.values()),
     *((i, G512A) for i in _MODAL_IDS.values()),
     *((i, G512G) for i in _MODAL_CASE_IDS.values()),
+    *((i, G522A) for i in _BUCKLING_IDS.values()),
     *((i, EARLIER) for i in _MATERIAL_ANALYSIS_IDS.values()),
     ("GRAVITY_MATERIAL_DENSITY", L1),
     ("DISPLACEMENT_COMBINATION", L2),
@@ -286,6 +323,8 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
     parsed = PresolveParsed()
     # G5.1.2.a: read from the RAW value, so the modal rules hold also when the block fails to parse
     modal = is_modal(analysis_spec)
+    # G5.2.2.a: likewise for a buckling run
+    buckling = is_buckling(analysis_spec)
 
     # 1. GRAVITY parse (L1)
     if gravity_spec is not None:
@@ -314,9 +353,10 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
     c.guard(_plane)
 
     # 3. nothing to tag: neither constraints nor loads (on a modal run it gives way to the modal ids:
-    # a modal run takes no load, and MODAL_WITHOUT_SUPPORT names what it lacks)
+    # a modal run takes no load, and MODAL_WITHOUT_SUPPORT names what it lacks; on a buckling run to
+    # BUCKLING_WITHOUT_LOAD and BUCKLING_WITHOUT_SUPPORT)
     def _tags():
-        if modal:
+        if modal or buckling:
             return
         if not {str(e["target"]).upper() for e in constraints + loads}:
             c.add("NO_CONSTRAINTS_OR_LOADS",
@@ -387,17 +427,33 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
                 c.add(_MODAL_IDS[branch], message)
         c.guard(_modal)
 
+    # 8b'. G5.2.2.a: a buckling run against the rest of its configuration (also when the parse failed)
+    if buckling:
+        def _buckling():
+            material = parsed.material if material_ok else None
+            for branch, message in buckling_problems(
+                    constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
+                    gravity_present=gravity_spec is not None, validation=validation_spec,
+                    material_name=material_name,
+                    is_plastic=None if material is None else material_loader.has_plasticity(material)):
+                c.add(_BUCKLING_IDS[branch], message)
+        c.guard(_buckling)
+
     # 8c. G5.1.2.g: the modal validation case against the run (on a static run too: the case is then
-    # refused). Inside the guard, so a non-dict VALIDATION or CONSTRAINTS can never replace a first message.
+    # refused; on a buckling run it gives way to BUCKLING_WITH_VALIDATION). Inside the guard, so a
+    # non-dict VALIDATION or CONSTRAINTS can never replace a first message.
     def _modal_case():
+        if buckling:
+            return
         for branch, message in modal_case_problems(validation_spec, analysis_spec=analysis_spec,
                                                    constraints=constraints, tag_dims=tag_dims):
             c.add(_MODAL_CASE_IDS[branch], message)
     c.guard(_modal_case)
 
     # 9. material and ANALYSIS must agree on plasticity (on a modal run it gives way to
-    # MODAL_MATERIAL_PLASTIC, which does not tell the user to switch plasticity on)
-    if material_ok and analysis is not None and not modal:
+    # MODAL_MATERIAL_PLASTIC, on a buckling run to BUCKLING_MATERIAL_PLASTIC: neither tells the user to
+    # switch plasticity on)
+    if material_ok and analysis is not None and not modal and not buckling:
         def _material_analysis():
             found = material_analysis_problem(analysis, material_name,
                                               material_loader.has_plasticity(parsed.material))
@@ -409,18 +465,21 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
     if parsed.gravity is not None and material_ok:
         c.guard(lambda: material_loader.require_density(parsed.material), "GRAVITY_MATERIAL_DENSITY")
 
-    # 11. unsupported combinations (L2 displacement, L1 gravity, large deflection, plasticity)
+    # 11. unsupported combinations (L2 displacement, L1 gravity, large deflection, plasticity). On a
+    # buckling run only the rule of an eccentric force beside a pressure is left (no gravity and no
+    # constraints handed): the others are refused there by the buckling ids, in buckling words.
     if analysis is not None:
         def _unsupported():
-            for branch, message in unsupported_problems(analysis, loads, symmetry_plane,
-                                                        parsed.gravity, constraints):
+            for branch, message in unsupported_problems(
+                    analysis, loads, symmetry_plane,
+                    None if buckling else parsed.gravity, None if buckling else constraints):
                 c.add(_UNSUPPORTED_IDS[branch], message)
         c.guard(_unsupported)
 
     # 12. the plasticity + large-deflection cantilever case. The CONDITION is inside the guard too: a
     # non-dict VALIDATION makes validation_spec.get raise, and after an earlier failure that must not
-    # replace the first message.
-    if analysis is not None:
+    # replace the first message. Not on a buckling run (BUCKLING_WITH_VALIDATION).
+    if analysis is not None and not buckling:
         def _ld():
             if not (validation_spec and str(validation_spec.get("case", "")).lower() == LD_CASE):
                 return
@@ -436,8 +495,9 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
     # this only AFTER the solve). An absent ANALYSIS is AnalysisOptions() (settings off = missing); an
     # ANALYSIS that failed to parse (analysis is None) skips the check so only the parse problem shows.
     # Everything, the case lookup included, sits in the guard; a non-dict VALIDATION is skipped here
-    # (earlier checks and step 12 deal with it as before).
-    if analysis is not None:
+    # (earlier checks and step 12 deal with it as before). Not on a buckling run (BUCKLING_WITH_VALIDATION:
+    # the setting this check would ask for is refused on a buckling run).
+    if analysis is not None and not buckling:
         def _case_needs_analysis():
             if not isinstance(validation_spec, dict):
                 return

@@ -971,6 +971,21 @@ def modal_block_lines(analysis: dict) -> list[str]:
     ]
 
 
+def buckling_block_lines(analysis: dict) -> list[str]:
+    """G5.2.2.a: the ANALYSIS assignment and its docstring for a BUCKLING run (a validated block:
+    "type" "buckling" and "modes" only). The count is written as given (repr), so the file reads
+    back as the same parsed settings."""
+    return [
+        f'ANALYSIS = {{"type": "buckling", "modes": {analysis["modes"]!r}}}',
+        '"""Linear buckling analysis: the buckling factors and buckling mode shapes of the supported',
+        'part. "modes" is the number of buckling factors asked for. All loads of a buckling run are',
+        "scaled together: each buckling factor multiplies every force and pressure of the run. A",
+        "buckling run needs at least one force or pressure and takes no gravity, no prescribed",
+        "displacement, no symmetry plane and no validation case. Not solved in this version - see",
+        'solving/analysis_options.py."""',
+    ]
+
+
 def _constraint_lines(constraints: list[dict]) -> list[str]:
     """The per-entry lines of the CONSTRAINTS list, as render_config() writes them."""
     lines: list[str] = []
@@ -1122,6 +1137,9 @@ def render_config(material: str,
     if analysis and analysis.get("type") == "modal":
         # G5.1.2.a: a modal block (validated before; it carries no nlgeom, plasticity or strain)
         lines += [""] + modal_block_lines(analysis)
+    elif analysis and analysis.get("type") == "buckling":
+        # G5.2.2.a: a buckling block (validated before; it carries "modes" only)
+        lines += [""] + buckling_block_lines(analysis)
     elif analysis and analysis.get("strain") and analysis.get("plasticity"):
         # O1.1: refused in this slice (analysis_options.parse_analysis refuses it too); never written
         # as a plastic block with the strain key silently dropped.
@@ -2666,7 +2684,7 @@ def config_json_body(argv: list[str]) -> dict:
         return setup_config.json_body("resource_stop", str(exc), project=project, run=run, notes=notes)
     except PipelineError as exc:
         return setup_config.json_body("error", str(exc), project=project, run=run, notes=notes)
-    return setup_config.json_body("written", f"Written: {path}", project=project, run=run,
+    return setup_config.json_body("written", setup_config.written_message(path), project=project, run=run,
                                   run_config=str(path), notes=notes)
 
 
@@ -2694,7 +2712,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.config is not None:
         path = _write_from_config(args)
-        print(f"  Written: {path}")
+        from tagging import setup_config
+        for line in setup_config.written_message(path).splitlines():
+            print(f"  {line}")
         return 0
 
     if args.no_physical_defaults:

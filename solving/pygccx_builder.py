@@ -67,6 +67,13 @@ MODAL_FREQUENCY_STORAGE = False
 run would carry STORAGE=YES (CalculiX then stores the eigenmodes and the mass and stiffness
 matrices in jobname.eig for a following modal dynamic step). Nothing in this version sets it."""
 
+DECK_NOT_BUILT_TEXT = ("The analysis type {word!r} (ANALYSIS \"type\") has no solver input in this "
+                       "version (a buckling deck comes with G5.2.2.c), so nothing was written; it is "
+                       "never written as a static or a modal step.")
+"""G5.2.2.a: the refusal of build_model for every analysis type other than static and modal, made
+before any rule and before the first keyword: a valid "buckling" must never fall through to a static
+step. Formatted with word=the type word."""
+
 
 def _settings_block(options: AnalysisOptions) -> dict[str, Any]:
     """The ANALYSIS block that `options` stands for (only the keys it sets), so that a modal or other
@@ -304,6 +311,10 @@ def build_model(
     metadata: dict[str, Any] = {"constraints": [], "loads": [], "pilot_nodes": {}}
 
     options = analysis if analysis is not None else AnalysisOptions()
+    if options.type not in (STATIC, MODAL):
+        # G5.2.2.a: a WHITELIST, before any rule and before the first model.add_model_keywords: a
+        # type with no deck of its own (buckling until G5.2.2.c) is never built as another step.
+        raise PipelineError(DECK_NOT_BUILT_TEXT.format(word=options.type))
     if options.type != STATIC:
         # G5.1.2.b: refused here, before the first model.add_model_keywords (defence in depth:
         # set-up and the pre-solve checks refuse the same first).

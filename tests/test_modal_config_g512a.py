@@ -143,7 +143,8 @@ class BlockRuleTests(unittest.TestCase):
         return [b for b, _ in ao.analysis_problems(spec)]
 
     def test_u1_an_unknown_type_names_the_value_and_the_two_words(self):
-        for value in ("buckling", "modl", 5, "Modal", None):
+        # G5.2.2.a: "buckling" is a known type now; "Buckling" stands for an unknown word (exact lower case)
+        for value in ("Buckling", "modl", 5, "Modal", None):
             with self.subTest(value=value):
                 found = ao.analysis_problems({"type": value, "modes": 10})
                 self.assertEqual([b for b, _ in found], ["type_unknown"])
@@ -266,8 +267,8 @@ class WrittenTests(_Project):
 # --------------------------------------------------------------------------- set-up and presolve: refused
 # row -> (the configuration, the pre-solve id, words the set-up problem holds, words it must not hold)
 ROWS = {
-    "U1 buckling": (m1(analysis={"type": "buckling", "modes": 10}), "ANALYSIS_TYPE_UNKNOWN",
-                    ("'buckling'", '"static"', '"modal"'), ()),
+    "U1 Buckling": (m1(analysis={"type": "Buckling", "modes": 10}), "ANALYSIS_TYPE_UNKNOWN",
+                    ("'Buckling'", '"static"', '"modal"'), ()),
     "U1 5": (m1(analysis={"type": 5, "modes": 10}), "ANALYSIS_TYPE_UNKNOWN", ("5", '"static"', '"modal"'), ()),
     "U2 modes 0": (m1(analysis=modal(modes=0)), "ANALYSIS_MODES_INVALID", ("'modes'", "1 to 200"), ()),
     "U2 modes 201": (m1(analysis=modal(modes=201)), "ANALYSIS_MODES_INVALID", ("'modes'", "1 to 200"), ()),
