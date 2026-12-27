@@ -386,5 +386,68 @@ class ClaimedRules(_Edits):
         self.refused(lambda: M.read_frd_modes(path), path, "mode 1", "node 9 stands twice")
 
 
+# ----------------------------------------------------------------------------- G5.9.1.a: a row cut short
+def _short_format(lines: list) -> list:
+    """The lines of a long-format (FORMAT 1) .frd written in the short format (FORMAT 0): every DISP
+    row becomes ` -1`, the id in 5 columns and the same 3 values (44 characters)."""
+    out, in_disp = [], False
+    for line in lines:
+        if line.startswith("  100C"):
+            line = _set_cols(line, 74, 75, " 0")
+            in_disp = True
+        elif line.startswith(" -3"):
+            in_disp = False
+        elif in_disp and line.startswith(" -1"):
+            line = " -1" + f"{int(line[3:13]):5d}" + line[13:49]
+        out.append(line)
+    return out
+
+
+class RowCutShort(_Edits):
+    """G5.9.1.a (1): a -1 row of a DISP block shorter than its FORMAT allows (long: 49 characters,
+    short: 44) is refused with the file and the line named. Before the leaf such a row was padded with
+    blanks and read: each cut below leaves a last value that still reads as a number (asserted), in the
+    middle of the file, where the end check (no 9999 line) does not see it."""
+
+    # (name, .frd, .dat, line of a row in the middle of the file, the block it stands in)
+    CASES = (("tet", TET_FRD, TET_DAT, 61, "mode 2"), ("hex", HEX_FRD, HEX_DAT, 54, "mode 1"))
+
+    def check_cut(self, name: str, lines: list, dat: Path, number: int, label: str, width: int,
+                  keeps: tuple) -> None:
+        row = lines[number - 1]
+        self.assertTrue(row.startswith(" -1"), row)
+        self.assertEqual(len(row), width)
+        last_value = width - 12                       # 0-based start of the last value's 12 columns
+        for keep in keeps:
+            with self.subTest(name=name, keep=keep):
+                self.assertIsNotNone(M._finite(row[last_value:keep].strip()), row[:keep])
+                cut = list(lines)
+                cut[number - 1] = row[:keep]
+                path = self.write(f"{name}_cut{keep}.frd", cut)
+                message = self.refused(lambda: M.read_frd_modes(path), path, f"line {number}", label,
+                                       "DISP block", "cut short", f"{keep} characters", f"has {width}")
+                self.assertIn(repr(row[:keep]), message)
+                self.refused(lambda: M.read_modal_result(dat, path), path, f"line {number}", "cut short")
+
+    def test_long_row_cut_inside_its_last_value_is_refused_tet_and_hex(self):
+        for name, frd, dat, number, label in self.CASES:
+            self.check_cut(name, _lines(frd), dat, number, label, 49, (45, 48))
+
+    def test_short_row_cut_inside_its_last_value_is_refused_tet(self):
+        # tet only: a hex id (100001 ...) has 6 digits and does not fit the 5 id columns of FORMAT 0
+        for name, frd, dat, number, label in self.CASES[:1]:
+            lines = _short_format(_lines(frd))
+            whole = M.read_frd_modes(self.write(f"{name}_short.frd", lines))      # 44 characters read
+            self.assertEqual([s.displacement.tolist() for s in whole],
+                             [s.displacement.tolist() for s in M.read_frd_modes(frd)])
+            self.check_cut(f"{name}_short", lines, dat, number, label, 44, (40, 43))
+
+    def test_a_longer_row_is_still_refused(self):
+        lines = _lines(TET_FRD)
+        lines[60] = lines[60] + "7"
+        path = self.write("long.frd", lines)
+        self.refused(lambda: M.read_frd_modes(path), path, "line 61", "text after the 3 values")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -420,5 +420,80 @@ class ClaimedRules(_Edits):
         self.refused(lambda: M.read_dat_buckling(missing), missing, "buckling result", "does not exist")
 
 
+# ----------------------------------------------------------------------------- G5.9.1.a
+class RowCutShort(_Edits):
+    """G5.9.1.a (1): a -1 row of a DISP block shorter than its FORMAT allows (long: 49 characters,
+    short: 44) is refused with the file and the line named. Before the leaf such a row was padded with
+    blanks and read: each cut below leaves a last value that still reads as a number (asserted), in the
+    middle of the file, where the end check (no 9999 line) does not see it."""
+
+    # (name, .frd, .dat, line of a row in the middle of the file, the block it stands in)
+    CASES = (("tet", TET_FRD, TET_DAT, 48, "factor field 2"),
+             ("tet_static", TET_FRD, TET_DAT, 24, "static field (VALUE 0)"),
+             ("hex", HEX_FRD, HEX_DAT, 47, "factor field 1"))
+
+    def check_cut(self, name: str, lines: list, dat: Path, number: int, label: str, width: int,
+                  keeps: tuple) -> None:
+        row = lines[number - 1]
+        self.assertTrue(row.startswith(" -1"), row)
+        self.assertEqual(len(row), width)
+        last_value = width - 12                       # 0-based start of the last value's 12 columns
+        for keep in keeps:
+            with self.subTest(name=name, keep=keep):
+                self.assertIsNotNone(M._finite(row[last_value:keep].strip()), row[:keep])
+                cut = list(lines)
+                cut[number - 1] = row[:keep]
+                path = self.write(f"{name}_cut{keep}.frd", cut)
+                message = self.refused(lambda: M.read_frd_buckling(path), path, f"line {number}", label,
+                                       "DISP block", "cut short", f"{keep} characters", f"has {width}")
+                self.assertIn(repr(row[:keep]), message)
+                self.refused(lambda: M.read_buckling_result(dat, path), path, f"line {number}", "cut short")
+
+    def test_long_row_cut_inside_its_last_value_is_refused_tet_and_hex(self):
+        for name, frd, dat, number, label in self.CASES:
+            self.check_cut(name, _lines(frd), dat, number, label, 49, (45, 48))
+
+    def test_short_row_cut_inside_its_last_value_is_refused_tet(self):
+        # tet only: a hex id (100001 ...) has 6 digits and does not fit the 5 id columns of FORMAT 0
+        from tests.test_modal_results import _short_format
+        for name, frd, dat, number, label in self.CASES[:2]:
+            lines = _short_format(_lines(frd))
+            whole = M.read_frd_buckling(self.write(f"{name}_short.frd", lines))     # 44 characters read
+            self.assertEqual([s.displacement.tolist() for s in whole.shapes],
+                             [s.displacement.tolist() for s in M.read_frd_buckling(frd).shapes])
+            self.check_cut(f"{name}_short", lines, dat, number, label, 44, (40, 43))
+
+
+class CountMismatchNames(_Edits):
+    """G5.9.1.a (3): when the counts differ, the message names the factor that has no field (or the
+    field that has no factor) by the file-order pairing: the first one past the shorter side. An earlier
+    pair whose values differ is named apart and is never called the one without a partner."""
+
+    def test_fewer_fields_names_the_factor_past_the_last_field(self):
+        frd = self.write("no_field_2.frd", self.without(_lines(TET_FRD), *range(40, 52)))   # field 0.8 gone
+        self.assertEqual([s.value for s in M.read_frd_buckling(frd).shapes], [-2.5, 12.5])
+        message = self.refused(lambda: M.read_buckling_result(TET_DAT, frd), TET_DAT, "has no field",
+                               "2 factor fields for 3 factors")
+        self.assertTrue(message.startswith(f"{TET_DAT}: factor 3 = 12.5 (printed 0.1250000E+02) "), message)
+        self.assertNotIn("factor 2 = 0.8 (printed", message)
+        self.assertIn("factor field 2 at 100C line 41 (VALUE 12.5) differs from factor 2 = 0.8", message)
+
+    def test_more_fields_names_the_field_past_the_last_factor(self):
+        lines = self.without(_lines(HEX_DAT), 7)          # factor 2 (24) gone, factor 3 (0.6) now 2
+        lines[6] = "      2" + lines[6][7:]
+        dat = self.write("factor_2_gone.dat", lines)
+        self.assertEqual(M.read_dat_buckling(dat).factors.tolist(), [24.0, 0.6])
+        message = self.refused(lambda: M.read_buckling_result(dat, HEX_FRD), HEX_FRD, "has no factor",
+                               "3 factor fields for 2 factors")
+        self.assertTrue(message.startswith(f"{HEX_FRD}: DISP block at 100C line 69 (VALUE 0.6) "), message)
+        self.assertNotIn("line 53 (VALUE 24.0) has no factor", message)
+        self.assertIn("factor field 2 at 100C line 53 (VALUE 24.0) differs from factor 2 = 0.6", message)
+
+    def test_no_earlier_difference_names_none(self):
+        frd = self.write("no_field_3.frd", self.without(_lines(TET_FRD), *range(52, 64)))
+        message = self.refused(lambda: M.read_buckling_result(TET_DAT, frd), TET_DAT, "factor 3", "has no field")
+        self.assertNotIn("differs", message)
+
+
 if __name__ == "__main__":
     unittest.main()

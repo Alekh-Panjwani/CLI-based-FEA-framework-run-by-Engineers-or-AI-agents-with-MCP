@@ -42,7 +42,8 @@ Reading rules of the modal .dat file:
 Reading rules of the modal .frd file (columns are 1-based, both ends included):
   F1 Fixed columns, never split on blanks: 100C VALUE cols 13-24, NUMNOD 25-36, ICTYPE 57-58,
      FORMAT 74-75; -4 name cols 6-13; -1 long: id cols 4-13, values cols 14-25, 26-37, 38-49 (short:
-     id 4-8, values from col 9). FORMAT 2/3 (binary) is refused.
+     id 4-8, values from col 9). FORMAT 2/3 (binary) is refused. A -1 row shorter than its last value
+     column (long 49, short 44) is refused, never padded with blanks and read (G5.9.1.a).
   F2 A mode = a DISP block with ICTYPE 2; its mode number = the 1PMODE line between the previous
      block end (-3) and its 100C line; its frequency = VALUE. Pairing with the .dat by 1PMODE only,
      never by position, set name or step number.
@@ -602,12 +603,16 @@ class _FrdLines:
 
 def _read_disp_rows(path: Path, reader: _FrdLines, label: str, numnod: int, fmt: int, where: str):
     """The rows of one DISP block: exactly NUMNOD `-1` lines, unique ids, 3 values each. label names
-    the block in messages ("mode 2", "factor field 1", ...)."""
+    the block in messages ("mode 2", "factor field 1", ...). A row is never padded: a `-1` line
+    shorter than the last column of its third value (FORMAT 1: 49 characters, FORMAT 0: 44; the line
+    end is not counted) is refused, because a row cut inside its last value would still read as a
+    (wrong) number, e.g. ` 1.50000E+01` cut to ` 1.50000` (G5.9.1.a)."""
     error = reader.error
     if fmt == 1:
-        id_cols, value_cols, rest = (4, 13), ((14, 25), (26, 37), (38, 49)), 50
+        id_cols, value_cols, form = (4, 13), ((14, 25), (26, 37), (38, 49)), "long"
     else:
-        id_cols, value_cols, rest = (4, 8), ((9, 20), (21, 32), (33, 44)), 45
+        id_cols, value_cols, form = (4, 8), ((9, 20), (21, 32), (33, 44)), "short"
+    width = value_cols[-1][1]              # the characters of a whole row: the id and the 3 values
     ids, rows, seen = [], [], {}
     while True:
         number, text = reader.next(f"the {where} ({label})")
@@ -619,19 +624,23 @@ def _read_disp_rows(path: Path, reader: _FrdLines, label: str, numnod: int, fmt:
         if key != " -1":
             raise error(f"{path}: {where}, {label}, line {number}: a line that is no "
                         f"-1 row and no -3 end: {text.rstrip()!r}")
-        padded = text.ljust(rest - 1)
-        node = _frd_int(path, number, "node id", _col(padded, *id_cols), f"{where}, {label}", error)
+        if len(text) < width:
+            raise error(f"{path}: {where}, {label}, line {number}: the row is cut short: "
+                        f"{len(text)} characters where a FORMAT {fmt} ({form}) row has {width} (a node "
+                        f"id and 3 values in fixed columns); a short row is never padded and read: "
+                        f"{text!r}")
+        node = _frd_int(path, number, "node id", _col(text, *id_cols), f"{where}, {label}", error)
         values = []
         for first, last in value_cols:
-            value = _finite(_col(padded, first, last).strip())
+            value = _finite(_col(text, first, last).strip())
             if value is None:
                 raise error(f"{path}: {where}, {label}, line {number}: columns "
-                            f"{first}-{last} {_col(padded, first, last)!r} are not a number "
+                            f"{first}-{last} {_col(text, first, last)!r} are not a number "
                             f"(a row holds a node id and 3 values)")
             values.append(value)
-        if padded[rest - 1:].strip():
+        if text[width:].strip():
             raise error(f"{path}: {where}, {label}, line {number}: text after the 3 "
-                        f"values of the row: {padded[rest - 1:].strip()!r}")
+                        f"values of the row: {text[width:].strip()!r}")
         if node in seen:
             raise error(f"{path}: {where}, {label}, line {number}: node {node} stands "
                         f"twice (lines {seen[node]} and {number})")
@@ -893,8 +902,10 @@ def read_buckling_result(dat_path, frd_path) -> BucklingResult:
     """Read the .dat factor table and the .frd fields of one buckling run and pair them (rules F3, F4):
     factor field j pairs with .dat row j (file order); the counts must be equal and each VALUE must
     equal its .dat factor within FACTOR_REL_TOL. Each shape then carries the number and the factor of
-    its .dat row. The paths are given by the caller (the run's files come from core/run_layout.py:
-    dat_file, frd_file)."""
+    its .dat row. When the counts differ, the message names the first factor (or field) past the
+    shorter side as the one without a partner, and names apart the first earlier pair whose values
+    differ, if there is one. The paths are given by the caller (the run's files come from
+    core/run_layout.py: dat_file, frd_file)."""
     dat_path, frd_path = Path(dat_path), Path(frd_path)
     table = read_dat_buckling(dat_path)
     zero = [number for number, factor in zip(table.numbers, table.factors.tolist()) if factor == 0.0]
@@ -908,18 +919,26 @@ def read_buckling_result(dat_path, frd_path) -> BucklingResult:
     pairs = min(n_dat, n_frd)
     first_bad = next((j for j in range(pairs)
                       if not _same_value(shapes[j].value, float(table.factors[j]), FACTOR_REL_TOL)), pairs)
+    # Counts that differ (G5.9.1.a): by the file-order pairing the factor (or field) without a partner
+    # is the first one past the shorter side, index `pairs`. An earlier pair whose values differ is
+    # named apart and is never called the one without a partner.
+    besides = ""
+    if n_frd != n_dat and first_bad < pairs:
+        bad = shapes[first_bad]
+        besides = (f"; besides, factor field {bad.number} at 100C line {bad.line} (VALUE {bad.value}) "
+                   f"differs from factor {table.numbers[first_bad]} = {float(table.factors[first_bad])}")
     if n_frd < n_dat:
-        j = first_bad
+        j = pairs
         raise BucklingResultError(f"{dat_path}: factor {table.numbers[j]} = {float(table.factors[j])} "
                                   f"(printed {table.printed[j]}) of the {BUCKLING} table has no field in "
                                   f"{frd_path}: {n_frd} factor fields for {n_dat} factors (fields pair "
-                                  f"with the factors in file order){note}")
+                                  f"with the factors in file order){besides}{note}")
     if n_frd > n_dat:
-        shape = shapes[first_bad]
+        shape = shapes[pairs]
         raise BucklingResultError(f"{frd_path}: DISP block at 100C line {shape.line} (VALUE {shape.value}) "
                                   f"has no factor in the {BUCKLING} table of {dat_path}: {n_frd} factor "
                                   f"fields for {n_dat} factors (fields pair with the factors in file "
-                                  f"order){note}")
+                                  f"order){besides}{note}")
     if first_bad < pairs:
         j = first_bad
         shape = shapes[j]
