@@ -29,6 +29,7 @@ a crash and never as a completed run.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -149,6 +150,48 @@ MAX_ITERATIONS = 5
 
 MIN_ELEMENTS_ACROSS = 2
 """PROVISIONAL. At least this many elements across the thinnest dimension."""
+
+TEST_NODE_CEILING_ENV = "FEA_TEST_NODE_CEILING"
+"""Environment variable for TESTS ONLY: a whole number >= 1 that LOWERS the node ceiling of every
+analysis kind to min(the pipeline's ceiling, the value). It never raises a limit. It lets a test show a
+node-ceiling stop on a tiny mesh instead of building a mesh above the real ceiling (owner, 2026-12-27:
+light testing). Unset or empty: no effect. Any other value: PipelineError naming the variable."""
+
+TEST_MEMORY_BUDGET_ENV = "FEA_TEST_MEMORY_BUDGET_MB"
+"""Environment variable for TESTS ONLY: a whole number >= 1 (MiB) that LOWERS the solver memory budget to
+min(the pipeline's budget, the value). It never raises the budget, and it also lowers the memory guard of
+the solve, which reads the same budget. Unset or empty: no effect. Any other value: PipelineError."""
+
+
+def env_test_limit(name: str) -> int | None:
+    """The value of the test-limit variable `name` (TEST_NODE_CEILING_ENV or TEST_MEMORY_BUDGET_ENV), or
+    None when it is unset or empty. A value that is not a whole number >= 1 raises PipelineError: a typo
+    must never leave the real limit in force while the caller believes a lower one is."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return None
+    text = raw.strip()
+    if not text.isdigit() or int(text) < 1:
+        raise PipelineError(
+            f"{name}={raw!r} is not a whole number of 1 or more. This variable is for tests only and "
+            f"can only lower a limit; unset it to use the pipeline's own limit. Nothing was meshed or "
+            f"solved because of it.")
+    return int(text)
+
+
+def env_test_limit_lines() -> list[str]:
+    """One line per test limit in force (empty when none is set), for the resource-check line."""
+    lines = []
+    ceiling = env_test_limit(TEST_NODE_CEILING_ENV)
+    if ceiling is not None:
+        lines.append(f"TEST LIMIT in force: {TEST_NODE_CEILING_ENV}={ceiling} (the pipeline's own node "
+                     f"ceiling: {NODE_CEILING_LINEAR:,} linear, {NODE_CEILING_NONLINEAR:,} nonlinear)")
+    budget = env_test_limit(TEST_MEMORY_BUDGET_ENV)
+    if budget is not None:
+        lines.append(f"TEST LIMIT in force: {TEST_MEMORY_BUDGET_ENV}={budget} (the pipeline's own budget: "
+                     f"{BUDGET_FRACTION * 100:.0f} percent of the installed RAM)")
+    return lines
+
 
 KIND_LINEAR = "linear"
 KIND_NONLINEAR = "nonlinear"
@@ -295,10 +338,18 @@ def _known_kind(kind: str) -> str:
     return kind
 
 
-def node_ceiling(kind: str) -> int:
-    """The node ceiling of `kind`; a modal and a buckling run take the linear one (PROVISIONAL for
-    them)."""
+def own_node_ceiling(kind: str) -> int:
+    """The pipeline's own node ceiling of `kind`, before any test lowering; a modal and a buckling
+    run take the linear one (PROVISIONAL for them)."""
     return NODE_CEILING_NONLINEAR if _known_kind(kind) == KIND_NONLINEAR else NODE_CEILING_LINEAR
+
+
+def node_ceiling(kind: str) -> int:
+    """The node ceiling of `kind` in force: own_node_ceiling, lowered by FEA_TEST_NODE_CEILING (tests
+    only) when that is set and lower; it is never raised."""
+    ceiling = own_node_ceiling(kind)
+    lowered = env_test_limit(TEST_NODE_CEILING_ENV)
+    return ceiling if lowered is None else min(ceiling, lowered)
 
 
 def target_nodes(kind: str) -> int:
@@ -389,7 +440,9 @@ def solver_budget_bytes(ram_bytes: int | None = None, step: str = STEP_RUN) -> i
                 step=step),
             reason="ram_minimum",
         )
-    return int(ram * BUDGET_FRACTION)
+    budget = int(ram * BUDGET_FRACTION)
+    lowered = env_test_limit(TEST_MEMORY_BUDGET_ENV)
+    return budget if lowered is None else min(budget, lowered * 1024 * 1024)
 
 
 def memory_estimate_bytes(nodes: int, mesher: str, modes: int = 0) -> int:
@@ -463,6 +516,7 @@ class Preflight:
             f"of a {self.budget_bytes / GIB:.1f} GiB budget (installed "
             f"{self.ram_bytes / GIB:.1f} GiB); time limit {self.time_limit_s // 60} min."
             + "".join(f"\n  {line}" for line in self.overrides)
+            + "".join(f"\n  {line}" for line in env_test_limit_lines())
         )
         if self.kind == KIND_MODAL:
             term = self.nodes * self.modes * MODAL_BYTES_PER_NODE_PER_MODE
@@ -556,11 +610,15 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
         overrides.append(f"RESOURCE LIMIT OVERRIDDEN BY USER: memory budget "
                          f"{estimate / GIB:.2f} GiB estimated vs {budget / GIB:.2f} GiB budget")
     if nodes > ceiling and "node_ceiling" not in accepted:
+        own = own_node_ceiling(kind)
+        limit_text = (f"{ceiling:,}-node ceiling (provisional)" if ceiling >= own
+                      else f"{ceiling:,}-node ceiling, lowered for a test by {TEST_NODE_CEILING_ENV} "
+                           f"(the pipeline's own: {own:,})")
         raise ResourceStop(
             stop_message(
                 f"NODE CEILING EXCEEDED. {what} is {verdict}.",
                 f"{nodes:,} nodes ({mesher}, {kind} run)",
-                f"{ceiling:,}-node ceiling (provisional)",
+                limit_text,
                 (([coarser] + option_c("node_ceiling",
                                        "solve anyway, this one run only, at the risk of swapping to disk, "
                                        "running very slowly or crashing"))
@@ -576,8 +634,11 @@ def check_nodes(nodes: int, mesher: str, kind: str, ram_bytes: int | None = None
             stop_message(
                 f"MEMORY BUDGET EXCEEDED. {what} is {verdict}.",
                 f"{nodes:,} nodes ({mesher}); estimated {estimate / GIB:.2f} GiB",
-                f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
-                f"{ram / GIB:.1f} GiB installed)",
+                (f"{budget / GIB:.2f} GiB solver budget ({BUDGET_FRACTION * 100:.0f} percent of "
+                 f"{ram / GIB:.1f} GiB installed)" if budget >= int(ram * BUDGET_FRACTION) else
+                 f"{budget / GIB:.2f} GiB solver budget, lowered for a test by {TEST_MEMORY_BUDGET_ENV} "
+                 f"(the pipeline's own: {int(ram * BUDGET_FRACTION) / GIB:.2f} GiB, "
+                 f"{BUDGET_FRACTION * 100:.0f} percent of {ram / GIB:.1f} GiB installed)"),
                 (([coarser] + option_c("memory_budget",
                                        "solve anyway, this one run only, at the risk of swapping or a crash"))
                  if offer_override else
