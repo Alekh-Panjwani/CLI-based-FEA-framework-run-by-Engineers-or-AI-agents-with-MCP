@@ -34,11 +34,12 @@ MODAL_NOT_APPLICABLE = "not applicable: modal run"
 
 STATUS_BUCKLING = "COMPLETED - buckling factors not checked yet"
 """G5.2.2.f: a buckling run whose buckling step completed and whose factor table, buckled shapes and
-static answer were saved and read back. No check judges a buckling result in this version, so the
-phrase never says "trusted". G5.2.2.g (F5 a) keeps it for a run with a first positive factor (the
-table, the critical loads and the notes stand in the RESULT block); a run with NO positive factor ends
-STATUS_UNTRUSTED instead (exit 2, NO_POSITIVE_TEXT its one reason). PROVISIONAL wording until a check
-of a buckling result exists."""
+static answer were saved and read back, and that no validation case checked: its phrase never says
+"trusted". G5.2.2.g (F5 a) keeps it for a run with a first positive factor (the table, the critical
+loads and the notes stand in the RESULT block); a run with NO positive factor ends STATUS_UNTRUSTED
+instead (exit 2, NO_POSITIVE_TEXT its one reason). G5.2.2.j: a buckling run whose validation case
+buckling_euler_column ended PASS (exit 0) is STATUS_TRUSTED; one whose case ended FAIL or INCONCLUSIVE
+is STATUS_UNTRUSTED (exit 2). PROVISIONAL wording."""
 
 BUCKLING_NOT_APPLICABLE = "not applicable: buckling run"
 """The EQUILIBRIUM and VALIDATION lines of a buckling run (run.py sets them; no static check runs)."""
@@ -62,6 +63,20 @@ def buckling_result_line(found: int, asked: int, table_path: str) -> str:
     inside the run folder). Since G5.2.2.g the first line of buckling_block_lines (the table, the first
     positive factor and the notes follow it)."""
     return f"Buckling factors: {found} found of {asked} asked ({table_path})"
+
+
+def buckling_status_phrase(results_dir: Path) -> str:
+    """G5.2.2.j: the Status phrase run.py gives a buckling run that ended with exit 0, read back from its
+    files: STATUS_TRUSTED when results/validation_report.json (core.run_layout) is the report of the
+    buckling case with the state "pass", else STATUS_BUCKLING (no such file: the run asked no case;
+    every run start removes the files of the earlier solve). A report that cannot be read raises."""
+    from solving.analysis_options import BUCKLING_CASE
+    path = run_layout.validation_report_file(results_dir)
+    if not path.is_file():
+        return STATUS_BUCKLING
+    report = json.loads(path.read_text(encoding="utf-8"))
+    passed = isinstance(report, dict) and report.get("case") == BUCKLING_CASE and report.get("state") == "pass"
+    return STATUS_TRUSTED if passed else STATUS_BUCKLING
 
 
 # --------------------------------------------------------------------------- the buckling block (G5.2.2.g)

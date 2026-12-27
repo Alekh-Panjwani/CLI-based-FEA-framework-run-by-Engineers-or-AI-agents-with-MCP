@@ -40,6 +40,26 @@ BAR = {"case": "bar_prescribed_displacement", "delta": 0.1, "length": 400, "widt
 LD = {"case": "cantilever_plastic_large_deflection", "role": "zzz"}
 MODAL = {"type": "modal", "modes": 10}     # G5.1.2.a
 BUCK = {"type": "buckling", "modes": 3}    # G5.2.2.a (needs a force or a pressure: the good FORCE stays)
+# G5.2.2.j: the buckling validation case; its face tests read the tags of the run (tag_geometry, in the
+# form of a tag manifest: the beam 400 x 20 x 20 mm, end faces of 400 mm^2 at x = 0 and x = 400)
+EULER_CASE = {"case": "buckling_euler_column"}
+EULER_FORCE = {"target": "LOAD_FACE", "type": "force", "vector": [-1000.0, 0.0, 0.0]}
+
+
+def _face(centroid, normal, size=400.0, dim=2):
+    return {"dim": dim, "members": [{"centroid": centroid, "size": size, "direction": normal}]}
+
+
+EULER_TAGS = {"FIXED_END": _face([0.0, 10.0, 10.0], [-1.0, 0.0, 0.0]),
+              "LOAD_FACE": _face([400.0, 10.0, 10.0], [1.0, 0.0, 0.0])}
+
+
+def euler(**changes):
+    """The changes that make good() the accepted buckling case, with changes on top."""
+    base = dict(loads=[EULER_FORCE], analysis_spec={"type": "buckling", "modes": 4}, validation_spec=EULER_CASE,
+                tag_geometry=EULER_TAGS)
+    base.update(changes)
+    return base
 
 
 def good(**changes):
@@ -147,6 +167,26 @@ PROVOKE = {
     "BUCKLING_WITH_VALIDATION": dict(validation_spec={"case": "cantilever_end_load"}, analysis_spec=BUCK),
     # G5.2.2.b2: a force with an offset that is not zero on a buckling run
     "BUCKLING_WITH_OFFSET_FORCE": dict(loads=[dict(FORCE, offset=[0.0, 0.0, 10.0])], analysis_spec=BUCK),
+    # G5.2.2.j: the buckling validation case (analysis_options.buckling_case_problems, one id per branch)
+    "BUCKLING_CASE_ON_STATIC_RUN": dict(validation_spec=EULER_CASE),
+    "BUCKLING_CASE_FEW_FACTORS": euler(analysis_spec={"type": "buckling", "modes": 3}),
+    "BUCKLING_CASE_MANY_FACTORS": euler(analysis_spec={"type": "buckling", "modes": 9}),
+    "BUCKLING_CASE_KEYS": euler(validation_spec={**EULER_CASE, "youngs_modulus": 231000}),
+    "BUCKLING_CASE_SUPPORT": euler(constraints=[{"target": "FIXED_END", "dof": [1, 2]}]),
+    "BUCKLING_CASE_LOAD_COUNT": euler(loads=[EULER_FORCE, EULER_FORCE]),
+    "BUCKLING_CASE_LOAD_TYPE": euler(loads=[{"target": "LOAD_FACE", "type": "pressure", "magnitude": 2.5}]),
+    "BUCKLING_CASE_FORCE_SIZE": euler(loads=[dict(EULER_FORCE, vector=[-2000.0, 0.0, 0.0])]),
+    "BUCKLING_CASE_GEOMETRY": euler(tag_geometry=None),
+    "BUCKLING_CASE_NOT_FACE": euler(tag_geometry={**EULER_TAGS, "FIXED_END": _face([0.0, 10.0, 10.0],
+                                                                                    [-1.0, 0.0, 0.0], dim=1)}),
+    "BUCKLING_CASE_AXIS_LENGTH": euler(tag_geometry={**EULER_TAGS, "LOAD_FACE": _face([400.5, 10.0, 10.0],
+                                                                                      [1.0, 0.0, 0.0])}),
+    "BUCKLING_CASE_FACE_SIZE": euler(tag_geometry={**EULER_TAGS, "LOAD_FACE": _face([400.0, 10.0, 10.0],
+                                                                                    [1.0, 0.0, 0.0], 300.0)}),
+    "BUCKLING_CASE_FACE_NORMAL": euler(tag_geometry={**EULER_TAGS, "FIXED_END": _face([0.0, 10.0, 10.0],
+                                                                                      [-1.0, 0.1, 0.0])}),
+    "BUCKLING_CASE_FORCE_AXIS": euler(loads=[dict(EULER_FORCE, vector=[-800.0, 600.0, 0.0])]),
+    "BUCKLING_CASE_TENSILE": euler(loads=[dict(EULER_FORCE, vector=[1000.0, 0.0, 0.0])]),
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC": dict(material_name="benchmark_plastic"),
     "ANALYSIS_PLASTIC_MATERIAL_ELASTIC": dict(analysis_spec={"plasticity": True}),
     "GRAVITY_MATERIAL_DENSITY": dict(loads=[], gravity_spec=GRAV),          # density removed by a patch below
@@ -195,6 +235,11 @@ PINNED_IDS = (
     "BUCKLING_WITH_GRAVITY", "BUCKLING_WITH_SYMMETRY_PLANE", "BUCKLING_WITHOUT_SUPPORT", "BUCKLING_WITH_VALIDATION",
     # G5.2.2.b2 (a deliberate change of contract: the id of an offset force on a buckling run)
     "BUCKLING_WITH_OFFSET_FORCE",
+    # G5.2.2.j (a deliberate change of contract: the ids of the buckling validation case)
+    "BUCKLING_CASE_ON_STATIC_RUN", "BUCKLING_CASE_FEW_FACTORS", "BUCKLING_CASE_MANY_FACTORS", "BUCKLING_CASE_KEYS",
+    "BUCKLING_CASE_SUPPORT", "BUCKLING_CASE_LOAD_COUNT", "BUCKLING_CASE_LOAD_TYPE", "BUCKLING_CASE_FORCE_SIZE",
+    "BUCKLING_CASE_GEOMETRY", "BUCKLING_CASE_NOT_FACE", "BUCKLING_CASE_AXIS_LENGTH", "BUCKLING_CASE_FACE_SIZE",
+    "BUCKLING_CASE_FACE_NORMAL", "BUCKLING_CASE_FORCE_AXIS", "BUCKLING_CASE_TENSILE",
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
     "GRAVITY_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",

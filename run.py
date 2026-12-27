@@ -313,7 +313,10 @@ def _run_locked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, coll
         elif code == 0 and rec.get("buckling_result"):
             # G5.2.2.f: a buckling run whose results were saved: no check judges a buckling result yet
             # (G5.2.2.g), so its phrase never says "trusted" (the status word stays ok).
-            rec["status"] = run_summary.STATUS_BUCKLING
+            # G5.2.2.j: a buckling run whose validation case (BUCKLING_VALIDATORS) ended PASS is
+            # trusted; every other buckling run that ended 0 keeps that phrase.
+            rec["status"] = (run_summary.STATUS_TRUSTED if rec.get("buckling_validation") == BUCKLING_CASE_PASS
+                             else run_summary.STATUS_BUCKLING)
         else:
             rec["status"] = run_summary.STATUS_TRUSTED if code == 0 else run_summary.STATUS_UNTRUSTED
         if code != 0 and not rec.get("untrusted"):
@@ -639,7 +642,9 @@ def _modal_case_geometry(model, constraints: list) -> dict:
     """G5.1.2.g (CRITIC_PLAN C-2): what the modal case needs of the mesh this run solves, read from the
     mesh the run loaded (solving.pygccx_builder.load_mesh_into_model): every node id with its coordinates
     (model.mesh.nodes) and the node ids of the held face's tag (the one constraint entry; the pre-solve
-    check MODAL_CASE_SUPPORT holds it to one entry)."""
+    check MODAL_CASE_SUPPORT holds it to one entry). G5.2.2.j: the buckling case reads the same, BEFORE
+    build_model (which adds the pilot node of a force to the mesh), so only mesh nodes are in it (its
+    pre-solve check BUCKLING_CASE_SUPPORT holds the constraints to one entry)."""
     import numpy as np
 
     nodes = model.mesh.nodes
@@ -648,6 +653,56 @@ def _modal_case_geometry(model, constraints: list) -> dict:
     held_tag = str(constraints[0]["target"]).upper()
     held = sorted(int(n) for n in model.mesh.get_node_set_by_name(held_tag).ids)
     return {"node_ids": np.asarray(ids, dtype=np.int64), "coordinates": coordinates, "held_node_ids": held}
+
+
+# --------------------------------------------------------------------------- the buckling case (G5.2.2.j)
+def _validate_buckling_euler_column(**inputs):
+    """The case buckling_euler_column (postprocessing.buckling_validation; imported only when a run asks
+    for it)."""
+    from postprocessing import buckling_validation
+    return buckling_validation.validate_buckling_euler_column(**inputs)
+
+
+BUCKLING_VALIDATORS = {
+    "buckling_euler_column": _validate_buckling_euler_column,
+}
+"""G5.2.2.j: the validation cases of a BUCKLING run, called by _run_buckling after the factor table and the
+buckled shapes were saved and read back (the static validators table further down is never reached on a
+buckling run). Each takes table_path, shapes_path, node_ids, coordinates and held_node_ids and returns a
+result with state ("pass", "fail", "inconclusive"), passed, report() and as_data()."""
+
+BUCKLING_CASE_PASS = "pass"
+BUCKLING_CASE_LINES = {
+    "fail": ("the buckling validation case buckling_euler_column: fail (a factor is not positive, a "
+             "bending pair is incomplete, or a gated factor lies outside its tolerance; see the "
+             "validation text)"),
+    "inconclusive": ("the buckling validation case buckling_euler_column: inconclusive (no verdict could be "
+                     "reached, for the reasons in the validation text; never a pass)"),
+}
+"""G5.2.2.j (PLAN J3): the untrusted reason of a buckling run whose case did not pass. Both end exit 2,
+status untrusted; the state word in the line (and in validation_report.json) tells them apart. It joins
+the reason NO_POSITIVE_TEXT of G5.2.2.g when both hold."""
+
+
+def _buckling_case_of(validation_spec) -> str | None:
+    """The buckling validation case a VALIDATION value names (lower-cased; a key of BUCKLING_VALIDATORS),
+    or None."""
+    if isinstance(validation_spec, dict) and isinstance(validation_spec.get("case"), str):
+        case = validation_spec["case"].lower()
+        return case if case in BUCKLING_VALIDATORS else None
+    return None
+
+
+def _buckling_case_tags(run_dir: Path, validation_spec) -> dict | None:
+    """G5.2.2.j (PLAN_AMENDMENT_A B1): the tags of the run's own manifest (NAME -> entry with its members'
+    centroid, normal and area), handed to the pre-solve checks only when VALIDATION names the buckling
+    case (its BUCKLING_CASE_* face tests read them); None for every other run, which reads nothing more
+    than before."""
+    from solving import analysis_options
+    if not analysis_options.names_buckling_case(validation_spec):
+        return None
+    from tagging import fingerprint
+    return fingerprint.load_manifest(run_layout.manifest_file(run_dir))["tags"]
 
 
 def is_rigid_body(eigenvalue: float, imaginary: float) -> bool:
@@ -1135,7 +1190,7 @@ def buckling_block_of_saved(table_path: Path) -> dict:
 def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: Path, mesh_path: Path,
                   required_tags: set, constraints: list, loads: list, material: dict, entity_centroids: dict,
                   manifest: dict, analysis_options, gravity, preflight, verbose: bool, quiet: bool, rec: dict,
-                  solve_failed_marker: Path) -> dict:
+                  solve_failed_marker: Path, validation_spec=None) -> dict:
     """The buckling path of _run_core (G5.2.2.f; the modal path of G5.1.2.e generalised), after the
     shared start (pre-solve checks, mesh test, resource check): the deck of
     solving/pygccx_builder.build_model (one *BUCKLE step, G5.2.2.c; loads and constraints handed as
@@ -1147,13 +1202,20 @@ def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: 
     stays), leaves none of the three files, and is raised: exit 1. A ResourceStop passes as in a static
     run. G5.2.2.g: the block of the factor table (buckling_block_of_saved) is built inside the same
     rule, so a table it cannot show ends the run the same way. Returns the facts of the summary (the
-    block under "block"); the caller removes the marker."""
+    block under "block"); the caller removes the marker.
+    G5.2.2.j: when VALIDATION names a buckling case (BUCKLING_VALIDATORS), the node coordinates and the
+    held face's node ids are read from the loaded mesh BEFORE build_model (_modal_case_geometry: the
+    pilot node of the force is not a mesh node), and after the three files were saved and read back the
+    case runs on the table and the shapes: its text goes to rec["validation"] and validation.txt, its
+    data to validation_report.json (core.run_layout), its state word to rec["buckling_validation"]."""
     from solving import pygccx_builder, solve_runner
 
     log.stage("--- Solving stage (buckling: one buckle step) ---")
     jobname = run_layout.jobname(project_dir, run_name)
     where = {"project": project_dir.name, "run": run_name}
     solver_log = run_layout.solver_log_file(results_dir, jobname)
+    case = _buckling_case_of(validation_spec)
+    geometry = None
     with pygccx_builder.create_model(
         ccx_path=cfg.CCX_PATH,
         cgx_path=cfg.CGX_PATH,
@@ -1161,6 +1223,8 @@ def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: 
         working_dir=run_layout.raw_dir(run_dir),
     ) as model:
         pygccx_builder.load_mesh_into_model(model, mesh_path, required_tags, verbose=verbose)
+        if case is not None:
+            geometry = _modal_case_geometry(model, constraints)
         pygccx_builder.build_model(
             model,
             material=material,
@@ -1195,10 +1259,21 @@ def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: 
         _remove_buckling_files(results_dir)        # none is left (plan D6), whatever rule failed
         solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
         raise
-    return {"asked": int(analysis_options.modes), "found": len(result.table.numbers),
-            "factors_table": str(table_path), "buckled_shapes": str(shapes_path),
-            "buckling_static": str(static_path),
-            "table_in_run": table_path.relative_to(run_dir).as_posix(), "block": block}
+    facts = {"asked": int(analysis_options.modes), "found": len(result.table.numbers),
+             "factors_table": str(table_path), "buckled_shapes": str(shapes_path),
+             "buckling_static": str(static_path),
+             "table_in_run": table_path.relative_to(run_dir).as_posix(), "block": block}
+    if case is not None:
+        log.stage("--- Validation stage (buckling case %s) ---", case)
+        outcome = BUCKLING_VALIDATORS[case](table_path=table_path, shapes_path=shapes_path, **geometry)
+        report = outcome.report()
+        rec["validation"] = report.strip()
+        rec["buckling_validation"] = outcome.state
+        run_layout.validation_file(results_dir).write_text(report, encoding="utf-8")
+        run_layout.validation_report_file(results_dir).write_text(
+            json.dumps(outcome.as_data(), indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+        facts["validation_report"] = report
+    return facts
 
 
 def type_not_built_line(project: str, run_name: str, word: str) -> str:
@@ -1295,7 +1370,8 @@ def _run_core(
         gravity_spec=getattr(run_config, "GRAVITY", None), validation_spec=validation_spec,
         material_name=getattr(run_config, "MATERIAL", None),
         analysis_spec=getattr(run_config, "ANALYSIS", None), on_gravity=_record_gravity,
-        tag_dims=_modal_case_tag_dims(run_dir, validation_spec))
+        tag_dims=_modal_case_tag_dims(run_dir, validation_spec),
+        tag_geometry=_buckling_case_tags(run_dir, validation_spec))
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
     if analysis_options.type not in ("static", "modal", "buckling"):
@@ -1334,6 +1410,9 @@ def _run_core(
         from postprocessing.run_summary import BUCKLING_NOT_APPLICABLE
         rec["analysis"] = buckling_label(analysis_options.modes)
         rec.update(equilibrium=BUCKLING_NOT_APPLICABLE, validation=BUCKLING_NOT_APPLICABLE)
+        if _buckling_case_of(validation_spec) is not None:
+            # G5.2.2.j: replaced by the case's own text once it ran (_run_buckling)
+            rec["validation"] = f"not reached (buckling case {_buckling_case_of(validation_spec)})"
     rec["material"] = f"{material_name} ({material.get('display_name', material_name)})"
 
     # ------------------------------------------------------- mesh precondition
@@ -1504,7 +1583,7 @@ def _run_core(
         facts = _run_buckling(
             project_dir, run_name, run_dir, results_dir, mesh_path, required_tags, constraints, loads,
             material, entity_centroids, manifest, analysis_options, gravity, preflight, verbose, quiet,
-            rec, solve_failed_marker)
+            rec, solve_failed_marker, validation_spec)
         # The marker of a run not completed goes only now: the three files were written and read back.
         solve_failed_marker.unlink(missing_ok=True)
         rec["buckling_result"] = facts
@@ -1514,12 +1593,24 @@ def _run_core(
         for line in buckling_block_lines(facts["block"]):
             print(f"  {line}")
         print()
+        state = rec.get("buckling_validation")
+        if state is not None:
+            # G5.2.2.j: the case's text (a run with no case prints nothing more than before)
+            print(facts["validation_report"])
+            print()
         # G5.2.2.g (F5 b): with no positive factor no critical load of the loads as applied is known:
         # untrusted, exit 2, with that one reason (never the static default of run()). The three files,
         # the table and the summary are kept as for exit 0, and the marker is gone as for exit 0.
+        # G5.2.2.j (PLAN J3): so does a buckling case that did not pass, FAIL or INCONCLUSIVE, with its
+        # own line naming the state word; both lines stand when both hold.
+        reasons = []
         if facts["block"]["first_positive"] is None:
-            rec["untrusted"] = [NO_POSITIVE_TEXT]
-            print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {NO_POSITIVE_TEXT}.")
+            reasons.append(NO_POSITIVE_TEXT)
+        if state is not None and state != BUCKLING_CASE_PASS:
+            reasons.append(BUCKLING_CASE_LINES[state])
+        if reasons:
+            rec["untrusted"] = reasons
+            print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {'; '.join(reasons)}.")
             print()
             return 2
         return 0

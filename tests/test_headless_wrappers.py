@@ -234,16 +234,20 @@ class SetupConfigRefusesTests(unittest.TestCase):
         """The other direction: a case run.py can validate that setup_config would REFUSE is a case
         nobody can configure (found while adding cantilever_plastic_large_deflection). G5.1.2.g
         (CRITIC_PLAN C-1): run.py holds two tables, the static `validators` and MODAL_VALIDATORS (the
-        cases of a modal run); VALIDATION_CASES is their union."""
+        cases of a modal run); VALIDATION_CASES is their union. G5.2.2.j: a third table,
+        BUCKLING_VALIDATORS (the cases of a buckling run); VALIDATION_CASES is the union of the three."""
         import re
         source = (REPO / "run.py").read_text(encoding="utf-8")
         block = source.split("validators = {", 1)[1].split("\n        }", 1)[0]
         modal_block = source.split("MODAL_VALIDATORS = {", 1)[1].split("\n}", 1)[0]
+        buckling_block = source.split("BUCKLING_VALIDATORS = {", 1)[1].split("\n}", 1)[0]
         in_run_py = set(re.findall(r'"([a-z0-9_]+)":', block))
         in_modal = set(re.findall(r'"([a-z0-9_]+)":', modal_block))
+        in_buckling = set(re.findall(r'"([a-z0-9_]+)":', buckling_block))
         self.assertTrue(in_run_py)
         self.assertEqual(in_modal, {"modal_cantilever"})
-        self.assertEqual(in_run_py | in_modal, set(setup_config.VALIDATION_CASES))
+        self.assertEqual(in_buckling, {"buckling_euler_column"})
+        self.assertEqual(in_run_py | in_modal | in_buckling, set(setup_config.VALIDATION_CASES))
 
 
 class SetupCommandLineTests(unittest.TestCase):

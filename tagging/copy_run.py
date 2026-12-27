@@ -373,7 +373,7 @@ def modal_material_refusal(snapshot: RunSnapshot, material_name: str,
     return " ".join(messages) or None
 
 
-def buckling_edit_refusal(text: str) -> str | None:
+def buckling_edit_refusal(text: str, run_dir: Path | None = None) -> str | None:
     """G5.2.2.e (CRITIC_PLAN C-1): the ONE recheck of an edited buckling run's configuration TEXT
     (run_config.py source) against G5.2.2.a's rule function analysis_options.buckling_problems (no
     second copy of a rule), with the values of read_snapshot_from_text(text): constraints, loads,
@@ -382,7 +382,11 @@ def buckling_edit_refusal(text: str) -> str | None:
     is the messages of every branch found, joined by one space in the order returned, nothing
     added; None when none applies. The caller asks it only when the run's type (the ONE type reader,
     analysis_options.run_analysis_type) is "buckling": cli._copy_run_edits once after all edits,
-    cli._copy_run_menu right after each force, axis or validation-force patch."""
+    cli._copy_run_menu right after each force, axis or validation-force patch.
+    G5.2.2.j (PLAN_AMENDMENT_A B1): when the text names the buckling case, the case's rule
+    analysis_options.buckling_case_problems is held too, its face tests on the tags of the manifest
+    of run_dir (the run the edit starts from: copy-run copies its tags, edit-run keeps them); with no
+    run_dir, or a manifest that cannot be read, the case is refused (buckling_case_geometry)."""
     snapshot = read_snapshot_from_text(text)
     is_plastic: bool | None = None
     if isinstance(snapshot.material, str):
@@ -394,6 +398,17 @@ def buckling_edit_refusal(text: str) -> str | None:
         constraints=snapshot.constraints, loads=snapshot.loads,
         symmetry_plane=snapshot.symmetry_plane, gravity_present=snapshot.gravity is not None,
         validation=snapshot.validation, material_name=snapshot.material, is_plastic=is_plastic)
+    if analysis_options.names_buckling_case(snapshot.validation):
+        geometry = None
+        if run_dir is not None:
+            from tagging import fingerprint
+            try:
+                geometry = fingerprint.load_manifest(run_layout.manifest_file(run_dir))["tags"]
+            except PipelineError:
+                geometry = None
+        found += analysis_options.buckling_case_problems(
+            snapshot.validation, analysis_spec=snapshot.analysis, constraints=snapshot.constraints,
+            loads=snapshot.loads, geometry=geometry)
     return " ".join(message for _, message in found) or None
 
 

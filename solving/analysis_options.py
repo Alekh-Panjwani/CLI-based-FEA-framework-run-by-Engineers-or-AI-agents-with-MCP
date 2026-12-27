@@ -40,6 +40,13 @@ buckling result (buckling_result_file), whatever its run_config.py says now.
 G5.2.2.b2: buckling_problems also refuses a force with an offset that is not zero (an eccentric force):
 a linear buckling step scales the moment of the offset with the load but does not give the strength
 lost by an eccentric column. Refused, not validated (branch buckling_with_offset_force).
+G5.2.2.j: the ONE buckling validation case, BUCKLING_CASE ("buckling_euler_column", the Euler column of
+postprocessing.buckling_validation), and its set-up rule buckling_case_problems (one branch per refusal),
+used by setup (tagging.setup_config.validate_config), the pre-solve check list (solving.presolve_checks)
+and the recheck of an edited buckling run (tagging.copy_run.buckling_edit_refusal); buckling_problems
+refuses a validation block on a buckling run unless its case is that one. The rule reads the faces of
+the run's tags as DATA handed in by its caller (the entries of a tag manifest: centroid, normal, area
+of every member), never by importing the tagging package.
 """
 
 from __future__ import annotations
@@ -73,6 +80,36 @@ MODAL_CASE = "modal_cantilever"
 """G5.1.2.g: the one validation case that checks a modal run (postprocessing.modal_validation)."""
 MODAL_CASE_MIN_MODES = 10
 """G5.1.2.g: the modes the case needs at least (the first axial mode of its beam is the 8th)."""
+
+BUCKLING_CASE = "buckling_euler_column"
+"""G5.2.2.j: the one validation case that checks a buckling run (postprocessing.buckling_validation):
+the beam 400 x 20 x 20 mm held at one end face, pressed along its axis by one force of 1000 N on the
+other end face (Euler's fixed-free column)."""
+BUCKLING_CASE_MIN_FACTORS = 4
+"""G5.2.2.j: the factors the case needs at least: bending pairs 1 and 2 (each order of a square section
+comes as a pair) are its gated rows."""
+BUCKLING_CASE_MAX_FACTORS = 8
+"""G5.2.2.j (PLAN_AMENDMENT_A B3): the factors the case takes at most. The case names bending orders
+1 to 4 only, 8 modes; a 9th factor would be bending pair 5, which it cannot name, so a correct solve
+would end inconclusive."""
+BUCKLING_CASE_FORCE_N = 1000.0
+"""G5.2.2.j: the one force of the case, in N (its factors then read as critical loads in kN)."""
+BUCKLING_CASE_LENGTH_MM = 400.0
+"""G5.2.2.j: the length of the case's beam, mm (STEP files/beam_400x20x20.step)."""
+BUCKLING_CASE_SECTION_SIDE_MM = 20.0
+"""G5.2.2.j: the side of the case's square section, mm; an end face is 20 x 20 = 400 mm^2."""
+BUCKLING_CASE_LENGTH_TOL_MM = 0.01
+"""G5.2.2.j (PLAN_AMENDMENT_A B2): the distance between the centroids of the held face and the loaded
+face must be the beam's length within this many mm (the benchmark's bounding-box tolerance)."""
+BUCKLING_CASE_AREA_REL_TOL = 0.005
+"""G5.2.2.j (PLAN_AMENDMENT_A B2): the total area of each of the two tags must be 400 mm^2 within this
+fraction. PROVISIONAL (no measured basis; it refuses a part of an end face)."""
+BUCKLING_CASE_NORMAL_COS = 0.999
+"""G5.2.2.j (PLAN J4): every member face of the two tags must have |cos| of its normal with the beam
+axis at least this. PROVISIONAL (no measured basis; a plane end face gives 1)."""
+BUCKLING_CASE_FORCE_REL_TOL = 1e-9
+"""G5.2.2.j (PLAN J4): the force's size must be BUCKLING_CASE_FORCE_N, and its part across the beam
+axis at most this fraction of its size (a written number, not a measured tolerance)."""
 
 
 @dataclass(frozen=True)
@@ -587,9 +624,11 @@ def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity
     if validation is not None and not _names_modal_case(validation):
         case = validation.get("case") if isinstance(validation, dict) else None
         named = f"Validation case {case!r}" if case is not None else "The validation block"
+        # G5.2.2.j: the buckling case is named as what it is (it checks a buckling result)
+        checks = "a buckling result" if names_buckling_case(validation) else "a static result"
         found.append((
             "modal_with_validation",
-            f"{named} checks a static result; the one validation case of this version that checks "
+            f"{named} checks {checks}; the one validation case of this version that checks "
             f"a modal analysis is '{MODAL_CASE}', so the run is refused. Remove the validation "
             f"block, or use {{\"case\": \"{MODAL_CASE}\"}}, for a modal run."))
     return found
@@ -682,6 +721,8 @@ def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, grav
     G5.2.2.b2: buckling_with_offset_force (a force with an offset that is not zero, _offset_forces;
     ONE problem that names every such force; beside a pressure the rule of an eccentric force with a
     pressure, ECCENTRIC_FORCE_WITH_PRESSURE_LOAD, is given as well).
+    G5.2.2.j: buckling_with_validation no longer refuses a block whose case, lower-cased, is
+    BUCKLING_CASE (its own rules stand in buckling_case_problems); every other block still is.
     """
     found: list[tuple[str, str]] = []
     name = material_name if isinstance(material_name, str) else "?"
@@ -727,14 +768,14 @@ def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, grav
             "A buckling analysis needs at least one support (a constraint without a \"value\"). A "
             "free part (no support) can move as a rigid body and has no buckling answer, so a free "
             "part is refused."))
-    if validation is not None:
+    if validation is not None and not names_buckling_case(validation):
         case = validation.get("case") if isinstance(validation, dict) else None
         named = f"Validation case {case!r}" if case is not None else "The validation block"
         found.append((
             "buckling_with_validation",
-            f"{named} checks a static or a modal result; no validation case of this version checks "
-            f"a buckling analysis, so the run is refused. Remove the validation block for a "
-            f"buckling run."))
+            f"{named} checks a static or a modal result; the one validation case of this version "
+            f"that checks a buckling analysis is '{BUCKLING_CASE}', so the run is refused. Remove the "
+            f"validation block, or use {{\"case\": \"{BUCKLING_CASE}\"}}, for a buckling run."))
     eccentric = _offset_forces(loads)
     if eccentric:
         targets = _names(list(eccentric))
@@ -825,6 +866,266 @@ def modal_case_problems(validation: Any, *, analysis_spec: Any, constraints: Any
             f"Validation case '{MODAL_CASE}' takes the key \"case\" only (its reference values are "
             f"its own constants, never read from the block); unknown key(s): "
             f"{', '.join(repr(k) for k in extra)}. Remove them."))
+    return found
+
+
+# --------------------------------------------------------------------------- the buckling case (G5.2.2.j)
+def names_buckling_case(validation: Any) -> bool:
+    """Whether a raw VALIDATION value names BUCKLING_CASE (its "case", lower-cased; a text only)."""
+    return (isinstance(validation, dict) and isinstance(validation.get("case"), str)
+            and validation["case"].lower() == BUCKLING_CASE)
+
+
+def _finite_triple(value: Any) -> list[float] | None:
+    """Three finite numbers (not booleans) as floats, or None."""
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value):
+        return None
+    return [float(v) for v in value]
+
+
+def _norm(vector: list[float]) -> float:
+    return math.sqrt(sum(v * v for v in vector))
+
+
+def _case_face(geometry: dict[str, Any], name: str, role: str) -> tuple[tuple[str, str] | None, Any]:
+    """One tag of the case as the geometry holds it: (None, (centroid, total area, [normals])) or
+    (problem, None). The entry is read in the two forms a tag manifest holds (tagging.fingerprint:
+    version 3 a list "members", versions 1 and 2 one entity inline), each member with "centroid" (three
+    numbers), "direction" (the face normal, three numbers, not zero) and "size" (the area, above 0)."""
+    entry = geometry.get(name)
+    if not isinstance(entry, dict):
+        return ("buckling_case_geometry",
+                f"Validation case '{BUCKLING_CASE}' tests the {role} face {name!r} on its geometry, and the "
+                f"tag geometry this check was given holds no entry for that tag, so the case cannot be "
+                f"established and the run is refused."), None
+    if entry.get("dim") != 2:
+        return ("buckling_case_not_face",
+                f"Validation case '{BUCKLING_CASE}' needs the {role} tag {name!r} to be a FACE tag; its "
+                f"entry has dim {entry.get('dim')!r} (2 is a face, 1 an edge). The case's closed form "
+                f"holds for an end face held or loaded whole."), None
+    members = entry["members"] if "members" in entry else [entry]
+    centroids, areas, normals, lacking = [], [], [], []
+    for index, member in enumerate(members if isinstance(members, list) and members else [None]):
+        member = member if isinstance(member, dict) else {}
+        centroid = _finite_triple(member.get("centroid"))
+        normal = _finite_triple(member.get("direction"))
+        area = member.get("size")
+        area_ok = (isinstance(area, (int, float)) and not isinstance(area, bool) and math.isfinite(area)
+                   and area > 0)
+        missing = [word for word, ok in (("centroid", centroid is not None),
+                                         ("normal", normal is not None and _norm(normal) > 0),
+                                         ("area", area_ok)) if not ok]
+        if missing:
+            lacking.append(f"member {index + 1}: {', '.join(missing)}")
+            continue
+        centroids.append(centroid)
+        areas.append(float(area))
+        normals.append(normal)
+    if lacking:
+        return ("buckling_case_geometry",
+                f"Validation case '{BUCKLING_CASE}' tests the {role} face {name!r} on its geometry, and "
+                f"its tag entry lacks a usable {'; '.join(lacking)} (each member needs a centroid, a "
+                f"normal that is not zero and an area above 0), so the case cannot be established and "
+                f"the run is refused."), None
+    total = sum(areas)
+    centroid = [sum(c[axis] * a for c, a in zip(centroids, areas)) / total for axis in range(3)]
+    return None, (centroid, total, normals)
+
+
+def buckling_case_problems(validation: Any, *, analysis_spec: Any, constraints: Any, loads: Any,
+                           geometry: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """
+    G5.2.2.j: THE set-up rule of the buckling validation case BUCKLING_CASE, as (branch, message), every
+    one that applies; [] when `validation` (the raw VALIDATION value) does not name the case. Used by
+    tagging.setup_config.validate_config, solving.presolve_checks (one id per branch there) and
+    tagging.copy_run.buckling_edit_refusal; no second copy. The callers do not apply it on a modal run
+    (modal_with_validation refuses the block there). `geometry` is the tags of the run as a tag
+    manifest holds them (NAME -> entry with "dim" and its members' centroid, normal "direction" and
+    area "size"): at `fea setup --config` the entries set-up builds for new tags, or the previous run's
+    manifest for "replicate"; at the run, `fea presolve-check`, copy-run and edit-run the run's own
+    manifest. With geometry None, or an entry that lacks a value, the case is REFUSED, never passed
+    unchecked. Branches, in this order:
+      buckling_case_on_static_run  the case on a run whose raw ANALYSIS is not buckling (that one alone);
+      buckling_case_few_factors    'modes' (a valid whole number) below BUCKLING_CASE_MIN_FACTORS;
+      buckling_case_many_factors   'modes' above BUCKLING_CASE_MAX_FACTORS;
+      buckling_case_keys           a key other than "case" in the block;
+      buckling_case_support        not exactly one constraint entry held in dof 1, 2 and 3 without a
+                                   "value";
+      buckling_case_load_count     not exactly one load entry;
+      buckling_case_load_type      the one load is not a force (a pressure, for one);
+      buckling_case_force_size     the force's target or vector cannot be read, or its size is not
+                                   1000 N;
+      buckling_case_geometry       no geometry given, no entry for a tag, or an entry that lacks a
+                                   centroid, a normal or an area;
+      buckling_case_not_face       a tag of the two is not a face tag;
+      buckling_case_axis_length    the centroids of the two faces are not the beam's length apart;
+      buckling_case_face_size      a tag's total area is not 400 mm^2;
+      buckling_case_face_normal    a member face's normal is not along the axis between the centroids;
+      buckling_case_force_axis     the force has a part across that axis;
+      buckling_case_tensile        the force does not press the loaded face toward the held face.
+    The geometry branches are tested only when the support and the load are each one readable entry;
+    the axis branches only when the two faces' geometry was read. A 'modes' that is itself invalid is
+    left to the ANALYSIS rules; gravity, a prescribed displacement and an offset are refused by
+    buckling_problems (BUCKLING_WITH_GRAVITY, BUCKLING_WITH_PRESCRIBED_DISPLACEMENT,
+    BUCKLING_WITH_OFFSET_FORCE).
+    """
+    if not names_buckling_case(validation):
+        return []
+    case = BUCKLING_CASE
+    if not is_buckling(analysis_spec):
+        return [(
+            "buckling_case_on_static_run",
+            f"Validation case '{case}' checks a buckling analysis (buckling factors named by their buckled "
+            f"shapes); this run is not a buckling run, so the run is refused. Set ANALYSIS to "
+            f"{{\"type\": \"buckling\", \"modes\": {BUCKLING_CASE_MIN_FACTORS}}} ({BUCKLING_CASE_MIN_FACTORS} "
+            f"to {BUCKLING_CASE_MAX_FACTORS} factors), or choose a static validation case.")]
+    found: list[tuple[str, str]] = []
+    modes = analysis_spec.get("modes")
+    if _modes_valid(modes) and modes < BUCKLING_CASE_MIN_FACTORS:
+        found.append((
+            "buckling_case_few_factors",
+            f"Validation case '{case}' needs {BUCKLING_CASE_MIN_FACTORS} to {BUCKLING_CASE_MAX_FACTORS} "
+            f"buckling factors: its gated rows are bending pairs 1 and 2, and every bending order of its "
+            f"square beam comes as a pair; ANALYSIS asks 'modes' {modes}. Ask for "
+            f"{BUCKLING_CASE_MIN_FACTORS} to {BUCKLING_CASE_MAX_FACTORS}."))
+    if _modes_valid(modes) and modes > BUCKLING_CASE_MAX_FACTORS:
+        found.append((
+            "buckling_case_many_factors",
+            f"Validation case '{case}' takes {BUCKLING_CASE_MIN_FACTORS} to {BUCKLING_CASE_MAX_FACTORS} "
+            f"buckling factors: it names bending orders 1 to 4 (8 modes), and a further factor would be "
+            f"a mode it cannot name, so a correct solve could only end inconclusive; ANALYSIS asks "
+            f"'modes' {modes}. Ask for {BUCKLING_CASE_MIN_FACTORS} to {BUCKLING_CASE_MAX_FACTORS}."))
+    extra = sorted(str(key) for key in validation if key != "case")
+    if extra:
+        found.append((
+            "buckling_case_keys",
+            f"Validation case '{case}' takes the key \"case\" only (its reference values are its own "
+            f"constants, never read from the block); unknown key(s): "
+            f"{', '.join(repr(k) for k in extra)}. Remove them."))
+
+    entries = constraints if isinstance(constraints, list) else []
+    held = entries[0] if len(entries) == 1 and isinstance(entries[0], dict) else None
+    target = held.get("target") if held is not None else None
+    dof = held.get("dof") if held is not None else None
+    held_name = None
+    if (held is not None and "value" not in held and isinstance(target, str) and target.strip()
+            and isinstance(dof, list) and all(isinstance(d, int) and not isinstance(d, bool) for d in dof)
+            and sorted(dof) == [1, 2, 3]):
+        held_name = target.upper()
+    else:
+        what = (f"this run has {len(entries)} constraint entries" if len(entries) != 1 else
+                f"the one constraint entry of this run (on {_names(entries) or 'no readable tag'}) is not that")
+        found.append((
+            "buckling_case_support",
+            f"Validation case '{case}' is the beam held at ONE end face: it needs exactly one constraint "
+            f"entry, a face tag held in dof [1, 2, 3] without a \"value\"; {what}. The case's closed form "
+            f"holds for that support only."))
+
+    load_entries = loads if isinstance(loads, list) else []
+    force_name, force = None, None
+    if len(load_entries) != 1:
+        found.append((
+            "buckling_case_load_count",
+            f"Validation case '{case}' is pressed by ONE force: it needs exactly one load entry; this run "
+            f"has {len(load_entries)}. Nothing else may be loaded."))
+    else:
+        entry = load_entries[0] if isinstance(load_entries[0], dict) else {}
+        kind = entry.get("type", "force")
+        if not (isinstance(kind, str) and kind.lower() == "force"):
+            found.append((
+                "buckling_case_load_type",
+                f"Validation case '{case}' is pressed by one FORCE; the one load of this run is of type "
+                f"{kind!r}. A pressure is not this case (the case is set up with a force only). Use "
+                f"{{\"type\": \"force\", \"vector\": [...]}} of {BUCKLING_CASE_FORCE_N:g} N."))
+        else:
+            vector = _finite_triple(entry.get("vector"))
+            name = entry.get("target")
+            if vector is None or not (isinstance(name, str) and name.strip()):
+                found.append((
+                    "buckling_case_force_size",
+                    f"Validation case '{case}' needs one force of {BUCKLING_CASE_FORCE_N:g} N on a named "
+                    f"face; the target or the vector of the one force of this run cannot be read (a "
+                    f"vector is three finite numbers)."))
+            else:
+                size = _norm(vector)
+                if abs(size - BUCKLING_CASE_FORCE_N) > BUCKLING_CASE_FORCE_REL_TOL * BUCKLING_CASE_FORCE_N:
+                    found.append((
+                        "buckling_case_force_size",
+                        f"Validation case '{case}' is pressed by one force of {BUCKLING_CASE_FORCE_N:g} N; "
+                        f"the force of this run has the size {size:.6g} N. Give the force the size "
+                        f"{BUCKLING_CASE_FORCE_N:g} N."))
+                force_name, force = name.upper(), vector
+
+    if held_name is None or force_name is None:
+        return found
+    if geometry is None:
+        found.append((
+            "buckling_case_geometry",
+            f"Validation case '{case}' tests the held face and the loaded face on their geometry (centroid, "
+            f"normal and area of every member of the two tags), and no tag geometry was given to this "
+            f"check, so the case cannot be established and the run is refused."))
+        return found
+    by_name = {str(key).upper(): value for key, value in geometry.items()} if isinstance(geometry, dict) else {}
+    faces = {}
+    for role, name in (("held", held_name), ("loaded", force_name)):
+        problem, face = _case_face(by_name, name, role)
+        if problem is not None:
+            found.append(problem)
+        else:
+            faces[role] = face
+    if len(faces) != 2:
+        return found
+
+    held_centroid, held_area, held_normals = faces["held"]
+    load_centroid, load_area, load_normals = faces["loaded"]
+    axis = [lc - hc for lc, hc in zip(load_centroid, held_centroid)]
+    length = _norm(axis)
+    if abs(length - BUCKLING_CASE_LENGTH_MM) > BUCKLING_CASE_LENGTH_TOL_MM:
+        found.append((
+            "buckling_case_axis_length",
+            f"Validation case '{case}' is held at one END face and loaded on the other: the centroids of "
+            f"{held_name!r} and {force_name!r} must lie the beam's length, {BUCKLING_CASE_LENGTH_MM:g} mm "
+            f"(within {BUCKLING_CASE_LENGTH_TOL_MM:g} mm), apart; they lie {length:.6g} mm apart."))
+    area = BUCKLING_CASE_SECTION_SIDE_MM ** 2
+    wrong = [f"{name!r} {size:.6g} mm^2" for name, size in ((held_name, held_area), (force_name, load_area))
+             if abs(size - area) > BUCKLING_CASE_AREA_REL_TOL * area]
+    if wrong:
+        found.append((
+            "buckling_case_face_size",
+            f"Validation case '{case}' holds and loads WHOLE end faces of {area:g} mm^2 (within "
+            f"{BUCKLING_CASE_AREA_REL_TOL:.1%}, PROVISIONAL); the total area of {', '.join(wrong)} is not "
+            f"that (a side face, or a part of an end face)."))
+    if length > 0:
+        unit = [v / length for v in axis]
+        tilted = []
+        for name, normals in ((held_name, held_normals), (force_name, load_normals)):
+            worst = min(abs(sum(n * u for n, u in zip(normal, unit))) / _norm(normal) for normal in normals)
+            if worst < BUCKLING_CASE_NORMAL_COS:
+                tilted.append(f"{name!r} (|cos| {worst:.6f})")
+        if tilted:
+            found.append((
+                "buckling_case_face_normal",
+                f"Validation case '{case}' needs every face of the held and the loaded tag to face along the "
+                f"axis between their centroids (|cos| of the normal with that axis at least "
+                f"{BUCKLING_CASE_NORMAL_COS}, PROVISIONAL); not so for {', '.join(tilted)}."))
+        size = _norm(force)
+        along = sum(f * u for f, u in zip(force, unit))
+        across = _norm([f - along * u for f, u in zip(force, unit)])
+        if across > BUCKLING_CASE_FORCE_REL_TOL * size:
+            found.append((
+                "buckling_case_force_axis",
+                f"Validation case '{case}' presses its beam ALONG its axis (from the centroid of "
+                f"{held_name!r} to that of {force_name!r}); the force of this run has a part of "
+                f"{across:.6g} N across that axis. Give the force along the axis only."))
+        if along >= 0:
+            found.append((
+                "buckling_case_tensile",
+                f"Validation case '{case}' presses its beam: the force on {force_name!r} must point toward "
+                f"the held face {held_name!r} (compression); the force of this run does not (its part "
+                f"along the axis from {held_name!r} to {force_name!r} is {along:.6g} N). Reverse the "
+                f"force."))
     return found
 
 

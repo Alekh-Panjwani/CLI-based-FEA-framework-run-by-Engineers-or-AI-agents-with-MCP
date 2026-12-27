@@ -34,10 +34,14 @@ symmetry plane, a validation block, a material without density or with a plastic
 part with no support are refused (solving.analysis_options.modal_problems).
 A buckling run (G5.2.2.a: "analysis": {"type": "buckling", "modes": N}) needs supports AND at
 least one force or pressure ("loads" stays required; all loads are scaled together), and a
-prescribed displacement, gravity, a symmetry plane, a validation block, a free part, a material
-with a plasticity curve, a frequency range and nlgeom, plasticity or strain are refused
+prescribed displacement, gravity, a symmetry plane, a validation block (G5.2.2.j: other than the
+buckling case "buckling_euler_column"), a free part, a material with a plasticity curve, a frequency
+range and nlgeom, plasticity or strain are refused
 (solving.analysis_options.buckling_problems and analysis_problems). A material without density is
 accepted. The message of a written buckling run carries analysis_options.BUCKLING_LOADS_SCALED.
+The buckling case (G5.2.2.j) is held to solving.analysis_options.buckling_case_problems, whose face
+tests read the geometry of the run's tags: with "tags": {"new": ...} the entries this validator builds
+for the new tags (tagging.pick.entries_for_project), with "replicate" the previous run's manifest.
 
 "gravity": {"direction": [dx, dy, dz], "g": 9810.0} is a self-weight body load on the
 whole body (direction required and never defaulted; g in mm/s^2, default 9810.0). It
@@ -77,8 +81,12 @@ from tagging import run_record
 from solving.validation_block_options import validation_block_problem
 from solving.analysis_options import (
     AnalysisOptions,
+    BUCKLING_CASE,
+    BUCKLING_CASE_MAX_FACTORS,
+    BUCKLING_CASE_MIN_FACTORS,
     BUCKLING_LOADS_SCALED,
     analysis_problems,
+    buckling_case_problems,
     buckling_problems,
     case_analysis_problem,
     check_material_matches_analysis,
@@ -122,10 +130,13 @@ VALIDATION_CASES = (
     "hanging_bar_self_weight", "cantilever_self_weight",
     "bar_prescribed_displacement",
     "modal_cantilever",
+    "buckling_euler_column",
 )
-"""The cases run.py can validate (kept in step with run.py's two validators tables, the static one
-and MODAL_VALIDATORS; a test asserts it). modal_cantilever (G5.1.2.g) is the one case of a modal run
-(its set-up rule: solving.analysis_options.modal_case_problems)."""
+"""The cases run.py can validate (kept in step with run.py's three validators tables, the static one,
+MODAL_VALIDATORS and BUCKLING_VALIDATORS; a test asserts it). modal_cantilever (G5.1.2.g) is the one
+case of a modal run (its set-up rule: solving.analysis_options.modal_case_problems);
+buckling_euler_column (G5.2.2.j) the one case of a buckling run (its set-up rule:
+solving.analysis_options.buckling_case_problems)."""
 
 PLASTIC_LD_TOLERANCE_CONSTANTS = (
     "VALIDATION_PLASTIC_LD_DY_REL_TOL", "VALIDATION_PLASTIC_LD_DSIN_REL_TOL",
@@ -143,10 +154,14 @@ def available_cases_text() -> str:
     displacement_mark = " (needs one prescribed displacement, states its own delta, no loads)"
     modal_mark = (f" (a modal run only: one face held in dof [1, 2, 3], at least {MODAL_CASE_MIN_MODES} "
                   f"modes, no frequency_range)")
+    buckling_mark = (f" (a buckling run only: one end face held in dof [1, 2, 3], one force of 1000 N "
+                     f"pressing the other end face along the beam, {BUCKLING_CASE_MIN_FACTORS} to "
+                     f"{BUCKLING_CASE_MAX_FACTORS} factors)")
     return ", ".join(case + (mark if case == "cantilever_plastic_large_deflection"
                              else gravity_mark if case in GRAVITY_VALIDATION_CASES
                              else displacement_mark if case == displacement_options.BAR_VALIDATION_CASE
                              else modal_mark if case == MODAL_CASE
+                             else buckling_mark if case == BUCKLING_CASE
                              else "")
                      for case in VALIDATION_CASES)
 
@@ -357,8 +372,10 @@ def _pick_arguments(new_tags: dict) -> tuple[list[str], list[str]]:
     return arguments(new_tags["faces"]), arguments(new_tags["edges"])
 
 
-def _replicable_tags(project_dir: Path, previous: str | None, problems: list[str]) -> dict[str, int] | None:
-    """The tag names (and dimensions) of the previous run, or None after adding why not."""
+def _replicable_tags(project_dir: Path, previous: str | None, problems: list[str]) -> dict[str, Any] | None:
+    """The tags of the previous run's manifest (NAME -> entry: its dimension and its members' centroid,
+    normal and area), or None after adding why not. G5.2.2.j: the whole entries, not only the
+    dimensions, so the buckling case's face tests can read them (validate_config)."""
     from tagging import fingerprint
 
     if previous is None:
@@ -371,7 +388,7 @@ def _replicable_tags(project_dir: Path, previous: str | None, problems: list[str
     try:
         manifest_path = run_layout.require_manifest(run_layout.run_root(project_dir, previous))
         manifest = fingerprint.load_manifest(manifest_path)
-        return {str(k).upper(): int(v["dim"]) for k, v in manifest["tags"].items()}
+        return {str(k).upper(): v for k, v in manifest["tags"].items()}
     except PipelineError as exc:
         problems.append(f"The tag manifest of run {previous!r} cannot be used: {exc}")
         return None
@@ -438,6 +455,10 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
 
     # tags: replicate the previous run's, or new ones given in the configuration
     tags: dict[str, int] | None = None
+    # G5.2.2.j (PLAN_AMENDMENT_A B1): the geometry of the run's tags for the buckling case's face tests:
+    # the entries built here for new tags (kept, no longer thrown away), or the previous run's manifest
+    # for "replicate"; None when neither could be had (the case is then refused, never passed unchecked).
+    tag_geometry: dict[str, Any] | None = None
     mode, new_tags = _check_tag_setting(config, problems)
     if mode == "new":
         tags = {name: fingerprint.DIM_FACE for name in new_tags["faces"]}
@@ -445,7 +466,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
         face_args, edge_args = _pick_arguments(new_tags)
         try:
             from tagging import pick
-            pick.entries_for_project(project_dir, face_args, edge_args)
+            entries, _ = pick.entries_for_project(project_dir, face_args, edge_args)
+            tag_geometry = {str(name).upper(): entry for name, entry in entries.items()}
         except PipelineError as exc:
             problems.append(f"tags: the new tags cannot be recorded: {exc}")
     elif mode is None:
@@ -453,7 +475,9 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     else:
         previous = run_record.previous_run(
             project_dir, warn=lambda line: print(line, file=sys.stderr))
-        tags = _replicable_tags(project_dir, previous, problems)
+        tag_geometry = _replicable_tags(project_dir, previous, problems)
+        if tag_geometry is not None:
+            tags = {name: int(entry["dim"]) for name, entry in tag_geometry.items()}
 
     # material
     material = None
@@ -577,6 +601,13 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
         problems.extend(message for _, message in modal_case_problems(
             config.get("validation"), analysis_spec=config.get("analysis"),
             constraints=config.get("constraints"), tag_dims=tags))
+    # G5.2.2.j: the buckling validation case against the run (a static run too), the same rule and text
+    # as the pre-solve checks BUCKLING_CASE_* (the face tests on the geometry of the tags known here);
+    # not on a modal run (modal_with_validation says it)
+    if not modal:
+        problems.extend(message for _, message in buckling_case_problems(
+            config.get("validation"), analysis_spec=config.get("analysis"),
+            constraints=config.get("constraints"), loads=config.get("loads"), geometry=tag_geometry))
 
     # validation (only when asked for)
     if "validation" in config and config["validation"] is not None:

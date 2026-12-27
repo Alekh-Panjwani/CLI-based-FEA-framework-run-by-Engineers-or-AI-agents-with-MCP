@@ -488,7 +488,7 @@ class OnTheTree(_Rows):
         self.assertEqual(len(pairs), 79)
         self.assertEqual({file: sum(1 for pair in pairs if pair[0] == file) for file in {pair[0] for pair in pairs}},
                          PAIRS_OF_FILE)
-        self.assertEqual(len(self.files()), 115)     # 114 before G5.1.2.g (postprocessing/modal_validation.py); 113 before G5.1.2.c (postprocessing/modal_results.py); 112 before GM.20.2.c3 (core/check_json.py); 111 before GM.20.2.c1 (core/picture_json.py); 110 before GM.20.2.b (core/study_json.py);     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py); 109 before GM.6.2.a (mcp_server/manual.py)
+        self.assertEqual(len(self.files()), 116)     # 115 before G5.2.2.j (postprocessing/buckling_validation.py); 114 before G5.1.2.g (postprocessing/modal_validation.py); 113 before G5.1.2.c (postprocessing/modal_results.py); 112 before GM.20.2.c3 (core/check_json.py); 111 before GM.20.2.c1 (core/picture_json.py); 110 before GM.20.2.b (core/study_json.py);     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py); 109 before GM.6.2.a (mcp_server/manual.py)
 
     def test_e2(self):
         """Table J by literal: 7 files, 4 by a literal of their own, 3 through the helper; the four

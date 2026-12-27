@@ -981,8 +981,8 @@ def buckling_block_lines(analysis: dict) -> list[str]:
         'part. "modes" is the number of buckling factors asked for. All loads of a buckling run are',
         "scaled together: each buckling factor multiplies every force and pressure of the run. A",
         "buckling run needs at least one force or pressure and takes no gravity, no prescribed",
-        "displacement, no symmetry plane and no validation case. Not solved in this version - see",
-        'solving/analysis_options.py."""',
+        "displacement, no symmetry plane and no validation case but buckling_euler_column. Not",
+        'solved in this version - see solving/analysis_options.py."""',
     ]
 
 

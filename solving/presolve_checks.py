@@ -49,6 +49,13 @@ G5.2.2.b2 (an offset force on a buckling run): one more branch of buckling_probl
 BUCKLING_WITH_OFFSET_FORCE and its own owner feature. An offset force beside a pressure on a buckling run
 gives both BUCKLING_WITH_OFFSET_FORCE (8b') and ECCENTRIC_FORCE_WITH_PRESSURE_LOAD (11), in that order.
 
+G5.2.2.j (the buckling validation case): right after the modal case, analysis_options.buckling_case_problems
+is applied on every run whose VALIDATION names "buckling_euler_column" (a static run too: then
+BUCKLING_CASE_ON_STATIC_RUN; on a modal run it gives way to MODAL_WITH_VALIDATION), one id per branch
+(_BUCKLING_CASE_IDS). Its face tests read tag_geometry, the tags of the run's manifest (run.py and `fea
+presolve-check` hand them when the case is named); with none the case is refused (BUCKLING_CASE_GEOMETRY),
+never passed unchecked.
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
@@ -84,6 +91,7 @@ from solving.analysis_options import (
     analysis_problem,
     analysis_problems,
     buckling_problems,
+    buckling_case_problems,
     case_analysis_problem,
     is_buckling,
     is_modal,
@@ -114,6 +122,7 @@ G512A = "G5.1.2.a modal analysis"
 G512G = "G5.1.2.g modal validation case"
 G522A = "G5.2.2.a buckling analysis"
 G522B2 = "G5.2.2.b2 buckling offset force"
+G522J = "G5.2.2.j buckling validation case"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -211,6 +220,24 @@ _BUCKLING_IDS = {
 """G5.2.2.a: one id per branch of analysis_options.buckling_problems (a buckling run)."""
 _G522B2_BUCKLING_IDS = {"BUCKLING_WITH_OFFSET_FORCE"}
 """The buckling id G5.2.2.b2 added (its owner feature)."""
+_BUCKLING_CASE_IDS = {
+    "buckling_case_on_static_run": "BUCKLING_CASE_ON_STATIC_RUN",
+    "buckling_case_few_factors": "BUCKLING_CASE_FEW_FACTORS",
+    "buckling_case_many_factors": "BUCKLING_CASE_MANY_FACTORS",
+    "buckling_case_keys": "BUCKLING_CASE_KEYS",
+    "buckling_case_support": "BUCKLING_CASE_SUPPORT",
+    "buckling_case_load_count": "BUCKLING_CASE_LOAD_COUNT",
+    "buckling_case_load_type": "BUCKLING_CASE_LOAD_TYPE",
+    "buckling_case_force_size": "BUCKLING_CASE_FORCE_SIZE",
+    "buckling_case_geometry": "BUCKLING_CASE_GEOMETRY",
+    "buckling_case_not_face": "BUCKLING_CASE_NOT_FACE",
+    "buckling_case_axis_length": "BUCKLING_CASE_AXIS_LENGTH",
+    "buckling_case_face_size": "BUCKLING_CASE_FACE_SIZE",
+    "buckling_case_face_normal": "BUCKLING_CASE_FACE_NORMAL",
+    "buckling_case_force_axis": "BUCKLING_CASE_FORCE_AXIS",
+    "buckling_case_tensile": "BUCKLING_CASE_TENSILE",
+}
+"""G5.2.2.j: one id per branch of analysis_options.buckling_case_problems (the buckling validation case)."""
 _MATERIAL_ANALYSIS_IDS = {
     "plastic_material_elastic_analysis": "MATERIAL_PLASTIC_ANALYSIS_ELASTIC",
     "plasticity_without_curve": "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
@@ -239,6 +266,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
     *((i, G512A) for i in _MODAL_IDS.values()),
     *((i, G512G) for i in _MODAL_CASE_IDS.values()),
     *((i, G522B2 if i in _G522B2_BUCKLING_IDS else G522A) for i in _BUCKLING_IDS.values()),
+    *((i, G522J) for i in _BUCKLING_CASE_IDS.values()),
     *((i, EARLIER) for i in _MATERIAL_ANALYSIS_IDS.values()),
     ("GRAVITY_MATERIAL_DENSITY", L1),
     ("DISPLACEMENT_COMBINATION", L2),
@@ -327,7 +355,8 @@ class _Collector:
 
 def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec: Any,
               validation_spec: Any, material_name: Any, analysis_spec: Any, on_gravity=None,
-              tag_dims: dict[str, int] | None = None) -> tuple[list[FailedCheck], PresolveParsed]:
+              tag_dims: dict[str, int] | None = None,
+              tag_geometry: dict[str, Any] | None = None) -> tuple[list[FailedCheck], PresolveParsed]:
     c = _Collector()
     parsed = PresolveParsed()
     # G5.1.2.a: read from the RAW value, so the modal rules hold also when the block fails to parse
@@ -459,6 +488,18 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
             c.add(_MODAL_CASE_IDS[branch], message)
     c.guard(_modal_case)
 
+    # 8d. G5.2.2.j: the buckling validation case against the run (on a static run too: the case is
+    # then refused; on a modal run it gives way to MODAL_WITH_VALIDATION). Inside the guard, so a
+    # non-dict VALIDATION, CONSTRAINTS or LOADS can never replace a first message.
+    def _buckling_case():
+        if modal:
+            return
+        for branch, message in buckling_case_problems(validation_spec, analysis_spec=analysis_spec,
+                                                      constraints=constraints, loads=loads,
+                                                      geometry=tag_geometry):
+            c.add(_BUCKLING_CASE_IDS[branch], message)
+    c.guard(_buckling_case)
+
     # 9. material and ANALYSIS must agree on plasticity (on a modal run it gives way to
     # MODAL_MATERIAL_PLASTIC, on a buckling run to BUCKLING_MATERIAL_PLASTIC: neither tells the user to
     # switch plasticity on)
@@ -531,29 +572,35 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
 def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                    gravity_spec: Any = None, validation_spec: Any = None,
                    material_name: Any = None, analysis_spec: Any = None,
-                   tag_dims: dict[str, int] | None = None) -> list[FailedCheck]:
+                   tag_dims: dict[str, int] | None = None,
+                   tag_geometry: dict[str, Any] | None = None) -> list[FailedCheck]:
     """Every failed pre-solve check, as FailedCheck(id, message, owner_feature), in run order.
     Empty list = all pass. The arguments are the raw values of run_config.py (CONSTRAINTS, LOADS,
     SYMMETRY_PLANE, GRAVITY, VALIDATION, MATERIAL, ANALYSIS); nothing is meshed or solved. tag_dims
-    (G5.1.2.g, optional: tag NAME -> 2 face, 1 edge) lets MODAL_CASE_SUPPORT tell a face; None: not told."""
+    (G5.1.2.g, optional: tag NAME -> 2 face, 1 edge) lets MODAL_CASE_SUPPORT tell a face; None: not told.
+    tag_geometry (G5.2.2.j, optional: the "tags" of the run's tag manifest, NAME -> entry) is what the
+    BUCKLING_CASE_* face tests read; None: a run naming the buckling case is refused
+    (BUCKLING_CASE_GEOMETRY)."""
     return _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                      gravity_spec=gravity_spec, validation_spec=validation_spec,
-                     material_name=material_name, analysis_spec=analysis_spec, tag_dims=tag_dims)[0]
+                     material_name=material_name, analysis_spec=analysis_spec, tag_dims=tag_dims,
+                     tag_geometry=tag_geometry)[0]
 
 
 def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                      gravity_spec: Any = None, validation_spec: Any = None,
                      material_name: Any = None, analysis_spec: Any = None,
-                     on_gravity=None, tag_dims: dict[str, int] | None = None) -> PresolveParsed:
+                     on_gravity=None, tag_dims: dict[str, int] | None = None,
+                     tag_geometry: dict[str, Any] | None = None) -> PresolveParsed:
     """check_presolve, then raise PresolveRefusal for the first failed check; else return the parsed
     gravity, material and ANALYSIS options. on_gravity(gravity) is called with the parsed GRAVITY (when
     one parsed) BEFORE any raise (it is called inside _evaluate right after the parse), because the
     legacy code recorded it in the run summary before its later refusals and before any later crash.
-    tag_dims: as check_presolve."""
+    tag_dims, tag_geometry: as check_presolve."""
     failed, parsed = _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                                gravity_spec=gravity_spec, validation_spec=validation_spec,
                                material_name=material_name, analysis_spec=analysis_spec,
-                               on_gravity=on_gravity, tag_dims=tag_dims)
+                               on_gravity=on_gravity, tag_dims=tag_dims, tag_geometry=tag_geometry)
     if failed:
         raise PresolveRefusal(failed)
     return parsed

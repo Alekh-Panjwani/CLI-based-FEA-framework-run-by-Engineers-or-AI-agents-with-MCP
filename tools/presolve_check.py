@@ -10,6 +10,10 @@ run.py does (run.py _run_core, "constraints = list(getattr(...))" onward) and ca
 solving.presolve_checks.check_presolve, which returns EVERY failed check with its id. It never calls
 run.py, never creates a folder, a log or a result. (Opening the material file and importing modules is all
 it touches.)
+G5.2.2.j (PLAN_AMENDMENT_A B1): when VALIDATION names the buckling case "buckling_euler_column", it also
+reads the run's tag manifest (tagging.fingerprint.load_manifest) and hands its tags to check_presolve as
+tag_geometry, as run.py does; a manifest that cannot be read hands none, and the case is then refused
+with BUCKLING_CASE_GEOMETRY. Every other run reads nothing more than before.
 
 This is NOT `fea check` (that is the solver determinism check and is unchanged).
 
@@ -101,7 +105,8 @@ def check_run(project_dir: Path, run: str) -> dict[str, Any]:
         failed = presolve_checks.check_presolve(
             constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
             gravity_spec=gravity_spec, validation_spec=validation_spec,
-            material_name=material_name, analysis_spec=analysis_spec)
+            material_name=material_name, analysis_spec=analysis_spec,
+            tag_geometry=_buckling_case_tags(run_dir, validation_spec))
     except Exception:  # noqa: BLE001  (never a failed check: stop loudly with the trace)
         return _result(project_dir, run, INTERNAL_ERROR, [], traceback.format_exc())
 
@@ -117,6 +122,20 @@ def check_run(project_dir: Path, run: str) -> dict[str, Any]:
                        f"{len(genuine)} pre-solve check(s) failed; mesh, tags, element types and solver "
                        f"were NOT checked")
     return _result(project_dir, run, PASSED, [], PASSED_NOTE)
+
+
+def _buckling_case_tags(run_dir: Path, validation_spec: Any) -> dict[str, Any] | None:
+    """G5.2.2.j: the tags of the run's manifest when VALIDATION names the buckling case, else None (and
+    None when the manifest cannot be read: the case is then refused with BUCKLING_CASE_GEOMETRY)."""
+    from core.logging_setup import PipelineError
+    from solving import analysis_options
+    if not analysis_options.names_buckling_case(validation_spec):
+        return None
+    from tagging import fingerprint
+    try:
+        return fingerprint.load_manifest(run_layout.manifest_file(run_dir))["tags"]
+    except PipelineError:
+        return None
 
 
 def format_text(result: dict[str, Any]) -> str:

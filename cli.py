@@ -1799,7 +1799,8 @@ def _copy_run_edits(options: dict, text: str, run_dir: Path,
     # the run's type (force, axis, material, validation force), so a plain copy and an --nlgeom
     # edit read no type (as before; --nlgeom on a buckling run is refused above).
     if changes and type_word and analysis_type() == analysis_options.BUCKLING:
-        buckling_refusal = copy_run.buckling_edit_refusal(text)
+        # G5.2.2.j: the run's own tags are what the buckling case's face tests read (run_dir)
+        buckling_refusal = copy_run.buckling_edit_refusal(text, run_dir)
         if buckling_refusal:
             raise _CopyRunRefused(buckling_refusal)
 
@@ -3075,6 +3076,18 @@ def job_is_buckling(project: str, run: str) -> bool:
     return analysis_options.buckling_result_file(run_dir_of(project, run)) is not None
 
 
+def job_buckling_phrase(project: str, run: str) -> str | None:
+    """G5.2.2.j: None when the run's results folder holds no file of a buckling result (job_is_buckling);
+    else the Status phrase of the run's summary for a buckling run that answered ok, read from the run's
+    files by postprocessing.run_summary.buckling_status_phrase ("COMPLETED - result trusted" for a run
+    whose buckling validation case passed, else "COMPLETED - buckling factors not checked yet"). A fault
+    of the lookup is not caught (as job_is_buckling)."""
+    if not job_is_buckling(project, run):
+        return None
+    from postprocessing import run_summary
+    return run_summary.buckling_status_phrase(run_layout.results_dir(run_dir_of(project, run)))
+
+
 def check_ended_lines(job: dict) -> list[str]:
     """job_ended_lines for a job that is a determinism check: repeatability only."""
     from core import job_json
@@ -3154,7 +3167,7 @@ def study_ended_lines(job: dict, sizes: str) -> list[str]:
 
 
 def job_ended_lines(job: dict, study: str | None = None, check: bool = False,
-                    buckling: bool = False) -> list[str]:
+                    buckling: bool | str = False) -> list[str]:
     """The line(s) the run screen shows above its entries for a job that has ENDED, from the
     answer of `fea run-status` at that moment. They stand for as long as the job's record does
     (the next solve, mesh build or report removes it: run_job.clear_ended). study: the sizes
@@ -3162,7 +3175,10 @@ def job_ended_lines(job: dict, study: str | None = None, check: bool = False,
     the job is a determinism check (job_is_check); the lines then name the check. buckling: the
     run holds a buckling result (job_is_buckling); an `ok` answer then gives the Status phrase of
     the run's summary (run_summary.STATUS_BUCKLING), never "every check passed": no check of a
-    buckling result exists yet (G5.2.2.f round 2). Every other line is the same with or without it."""
+    buckling result existed (G5.2.2.f round 2). G5.2.2.j: buckling may be that phrase itself
+    (job_buckling_phrase: "COMPLETED - result trusted" for a run whose buckling case passed), which
+    an `ok` answer then gives; True gives run_summary.STATUS_BUCKLING as before. Every other line is
+    the same with or without it."""
     from core import job_json
     if check:
         return check_ended_lines(job)
@@ -3181,7 +3197,8 @@ def job_ended_lines(job: dict, study: str | None = None, check: bool = False,
     if result.get("status") == job_json.OK:
         if buckling:
             from postprocessing import run_summary
-            return [f"Background run finished: {run_summary.STATUS_BUCKLING}."]
+            phrase = buckling if isinstance(buckling, str) else run_summary.STATUS_BUCKLING
+            return [f"Background run finished: {phrase}."]
         return ["Background run finished: every check passed."]
     said = [line.strip() for line in str(result.get("message") or "").splitlines() if line.strip()]
     # Plain words per verdict (no status word of the code on the screen); a word this table does
@@ -3460,7 +3477,7 @@ def run_menu(project: str, run: str) -> None:
                  + f"running in the background since {job_since(job['started_at'])}"
                  if running else ""))
         if job is not None and not running:
-            for line in job_ended_lines(job, study, check, buckling=job_is_buckling(project, run)):
+            for line in job_ended_lines(job, study, check, buckling=job_buckling_phrase(project, run) or False):
                 print(f"  {line}")
         options, headings = _flatten_groups([
             ("SETUP",
@@ -4706,7 +4723,8 @@ def _copy_run_menu(project: str) -> None:
             # the load entry above); a refusal prints the line and undoes that edit.
             if action in ("force", "axis", "validation_force") and current_text != saved_text \
                     and type_word and type_word[0] == analysis_options.BUCKLING:
-                buckling_refusal = copy_run.buckling_edit_refusal(current_text)
+                # G5.2.2.j: the source run's tags are what the buckling case's face tests read
+                buckling_refusal = copy_run.buckling_edit_refusal(current_text, run_dir_of(project, source))
                 if buckling_refusal:
                     print(f"\n  {buckling_refusal}\n")
                     current_text = saved_text
