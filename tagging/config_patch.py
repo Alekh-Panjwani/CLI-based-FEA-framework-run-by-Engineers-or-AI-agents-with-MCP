@@ -748,17 +748,50 @@ def _same_value(a: Any, b: Any) -> bool:
     return a == b
 
 
+def dof_multiset(dof: Any) -> list[int] | None:
+    """G5.2.2.b3 (B2): a support's dof list read as a SET of directions: the whole numbers of a list
+    or a tuple, sorted (a repeat stays, so [1, 1] is never [1]); None when `dof` is not a list or
+    tuple of whole numbers (true/false are not numbers here). [3, 2, 1] and (1, 2, 3) give
+    [1, 2, 3], fully fixed."""
+    if isinstance(dof, (list, tuple)) and all(type(d) is int for d in dof):
+        return sorted(dof)
+    return None
+
+
+def same_entry(a: Any, b: Any) -> bool:
+    """One CONSTRAINTS or LOADS entry against another: _same_value on every key, except that a
+    "dof" of whole numbers is compared as a set (dof_multiset; G5.2.2.b3 A4: a support written
+    [3, 2, 1] equals the [1, 2, 3] the questions write, so it is never rewritten in another order).
+    Used by the guided edit's round trip (setup_run._guided_edit_problem) and by this patcher."""
+    if not (isinstance(a, dict) and isinstance(b, dict)):
+        return _same_value(a, b)
+    if a.keys() != b.keys():
+        return False
+    for key in a:
+        if key == "dof":
+            first, second = dof_multiset(a[key]), dof_multiset(b[key])
+            if first is not None and second is not None:
+                if first != second:
+                    return False
+                continue
+        if not _same_value(a[key], b[key]):
+            return False
+    return True
+
+
 def _same_entries(old: Any, new: Any) -> bool:
     """CONSTRAINTS / LOADS: the same entries in the same order, or the same entries in another
-    order (the guided questions walk the tags alphabetically; a hand-written file need not)."""
+    order (the guided questions walk the tags alphabetically; a hand-written file need not).
+    Each pair through same_entry (G5.2.2.b3: a dof compared as a set)."""
     if _same_value(old, new):
         return True
-    if not isinstance(old, (list, tuple)) or len(old) != len(new):
+    if (not isinstance(old, (list, tuple)) or not isinstance(new, (list, tuple))
+            or len(old) != len(new)):
         return False
     remaining = list(new)
     for entry in old:
         for i, candidate in enumerate(remaining):
-            if _same_value(entry, candidate):
+            if same_entry(entry, candidate):
                 del remaining[i]
                 break
         else:

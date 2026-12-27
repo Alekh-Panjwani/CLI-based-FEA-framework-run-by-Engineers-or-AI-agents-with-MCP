@@ -246,77 +246,230 @@ def buckling_write_problems(analysis: Any, constraints: list[dict], loads: list[
 
 def _buckling_edit_problem(config: Any, validation: Any) -> str | None:
     """
-    G5.2.3.a2 (E3; the Owner's Eye E-3): None when the guided questions of a buckling run can keep
-    every value of an edited buckling run (`config`, its loaded run_config module; `validation`, the
-    raw value of its VALIDATION or None), else the sentences that say what they cannot keep. Checked
-    before the first question, so nothing is answered in vain and nothing is rewritten in silence:
-      * the rules no question can change: the branches BUCKLING_EDIT_FIXED_BRANCHES of
-        analysis_options.buckling_problems (an offset force, the words of G5.2.2.b2, among them) and,
-        on a run naming the case, BUCKLING_CASE_FIXED_BRANCHES of buckling_case_problems, in their
-        own words, ended by BUCKLING_EDIT_FIX_FIRST;
-      * what the questions would write otherwise (they give each tag one role, a support all three
-        directions or one, a force one direction through the centroid): a tag with more than one
-        entry (each named: "LOAD_FACE carries 2 loads (a pressure and a force)"), a support held in
-        two directions, a force with a part along more than one axis or with an "offset" entry, a
-        load whose type is not exactly "force" or "pressure"; ended by EDIT_WOULD_LOSE, the static
-        edit's words (the run may be valid; only the edit would lose part of it; EYE.md E-10).
+    G5.2.3.a2's name for the check of an edited buckling run, kept for its tests and the manual's
+    source cells: _guided_edit_problem on a buckling run with no manifest (every tag read as a
+    face, the tag list not checked). Since G5.2.2.b3 the check itself is _guided_edit_problem, ONE
+    function for the static, modal and buckling edits (B1); the guided edit calls that one.
     """
-    constraints = getattr(config, "CONSTRAINTS", None)
-    loads = getattr(config, "LOADS", None)
-    constraints = constraints if isinstance(constraints, list) else []
-    loads = loads if isinstance(loads, list) else []
-    found = analysis_options.buckling_problems(
-        constraints=constraints, loads=loads,
-        symmetry_plane=getattr(config, "SYMMETRY_PLANE", None),
-        gravity_present=getattr(config, "GRAVITY", None) is not None, validation=validation)
-    messages = [message for branch, message in found if branch in BUCKLING_EDIT_FIXED_BRANCHES]
-    messages += [message for branch, message in analysis_options.buckling_case_problems(
-        validation, analysis_spec=getattr(config, "ANALYSIS", None), constraints=constraints,
-        loads=loads, geometry=None) if branch in BUCKLING_CASE_FIXED_BRANCHES]
-    if messages:
-        return " ".join(messages + [BUCKLING_EDIT_FIX_FIRST])
+    return _guided_edit_problem(config, analysis_options.BUCKLING, validation, tags=None)
+
+
+_ASKED_IN_PLACE = object()
+"""G5.2.2.b3: in _default_written_entries, a value whose default the questions refuse and ask again
+in place (the person types it; it is never written in silence), so the round trip does not compare
+it: a buckling force or pressure of 0 or not finite, a buckling force with no direction, a
+prescribed displacement that displacement_options.value_problem refuses."""
+
+
+def _axis_number(value: Any) -> int:
+    """A direction 1, 2 or 3 as the direction questions take their default (int(str(dof))); any
+    other value raises ValueError (those questions could not offer it as their default)."""
+    number = int(str(value))
+    if number not in (1, 2, 3):
+        raise ValueError(f"no direction {value!r}")
+    return number
+
+
+def _default_written_entries(config: Any, tag: str, is_face: bool,
+                             analysis_type: str) -> list[dict]:
+    """
+    G5.2.2.b3 (PLAN_AMENDMENT_A A3): the entries, "target" left out, that the questions of a guided
+    edit of `analysis_type` write for `tag` when every question takes its default: the role that
+    _existing_defaults_for_tag reads, if _role_options offers it for this face or edge, else
+    "Nothing" (no entry); then each value as the role's steps in _entity_steps take it as their
+    default and _entity_role_from_state writes it (a support all three directions or one, a force
+    along one axis, an offset along one axis on a static run only, numbers as floats). A value
+    asked again in place is _ASKED_IN_PLACE. Raises TypeError, ValueError, KeyError, IndexError or
+    AttributeError where the questions could not read the run's entries of the tag.
+    """
+    import math
+    buckling = analysis_type == analysis_options.BUCKLING
+    existing = _existing_defaults_for_tag(config, tag)
+    options, default_index = _role_options(is_face, analysis_type == analysis_options.MODAL,
+                                           buckling)
+    keys = [k for k, _ in options]
+    role = existing.get("role") if existing else None
+    if role not in keys:
+        role = keys[default_index - 1]
+    if role == "fixed":
+        return [{"dof": [1, 2, 3]}]
+    if role == "symmetry":
+        return [{"dof": [_axis_number(existing["dof"][0])]}]
+    if role == "displacement":
+        axis = _axis_number(existing["dof"][0]) if existing.get("dof") else 1
+        value = existing["value"]
+        kept = _ASKED_IN_PLACE if displacement_options.value_problem(value) else float(value)
+        return [{"dof": [axis], "value": kept}]
+    if role == "force":
+        axis_index, magnitude = existing["axis_index"], float(existing["magnitude"])
+        if buckling and (axis_index is None or not math.isfinite(magnitude) or magnitude == 0):
+            return [{"type": "force", "vector": _ASKED_IN_PLACE}]
+        vector = [0.0, 0.0, 0.0]
+        vector[axis_index if axis_index is not None else 1] = magnitude
+        written: dict[str, Any] = {"type": "force", "vector": vector}
+        if not buckling and "offset_axis_index" in existing:
+            offset = [0.0, 0.0, 0.0]
+            offset[existing["offset_axis_index"]] = float(existing["offset_distance"])
+            written["offset"] = offset
+        return [written]
+    if role == "pressure":
+        magnitude = float(existing["magnitude"])
+        if buckling and (not math.isfinite(magnitude) or magnitude == 0):
+            return [{"type": "pressure", "magnitude": _ASKED_IN_PLACE}]
+        return [{"type": "pressure", "magnitude": magnitude}]
+    return []
+
+
+def _entries_text(entries: list[dict]) -> str:
+    """Entries of one tag ("target" left out) as one line: "[{'dof': [2, 3]}]"."""
+    return "[" + ", ".join("{" + ", ".join(f"{k!r}: {v!r}" for k, v in entry.items()) + "}"
+                           for entry in entries) + "]"
+
+
+def _guided_edit_problem(config: Any, analysis_type: str, validation: Any = None,
+                         tags: dict[str, Any] | None = None) -> str | None:
+    """
+    G5.2.2.b3 (B1, PLAN_AMENDMENT_A A1-A3): THE one check, made before the first question of every
+    guided edit (`fea setup <project> <run> --edit`, the menu's "Edit this run's values") of a
+    static, a modal or a buckling run, of whether the questions can keep the run. None when they
+    can, else the sentences that name each tag and what it holds, ended by EDIT_WOULD_LOSE (the
+    static edit's words; the run itself may be valid, only the edit would lose part of it) or, for a
+    buckling rule no question can change, by BUCKLING_EDIT_FIX_FIRST. So nothing is answered in vain
+    and nothing is rewritten in silence.
+
+    `config`: the loaded run_config module; `analysis_type`: analysis_options.STATIC, MODAL or
+    BUCKLING; `validation`: the raw VALIDATION or None (read on a buckling run only); `tags`: the
+    run's manifest tags, name -> entry (None: every tag read as a face, the tag list not checked).
+    A list of CONSTRAINTS or LOADS may be a list or a tuple. In this order:
+      1. an entry that is not a dict with a "target";
+      2. a prescribed displacement the questions cannot express (_valued_edit_problem's words);
+      3. on a BUCKLING run only (A1): the rules no question of a buckling run can change, in their
+         own words: BUCKLING_EDIT_FIXED_BRANCHES of analysis_options.buckling_problems (an offset
+         force, gravity, a symmetry plane, a prescribed displacement, a validation block) and, on a
+         run naming the case, BUCKLING_CASE_FIXED_BRANCHES of buckling_case_problems;
+      4. the ROUND TRIP per tag (A3): the entries the questions write from their default answers for
+         the tag (_default_written_entries) must equal the run's own entries for it
+         (config_patch.same_entry: a dof compared as a set, numbers as written, tuples read as
+         lists); any difference is refused. Named first in the words of G5.2.3.a2's list (its D1):
+         a tag with more than one entry, a support whose dof is neither one direction nor all three
+         (two directions, a repeat), and on a static or buckling run a load whose type is not
+         exactly "force" or "pressure" and a force with a part along more than one axis, and on a
+         buckling run only a force with an "offset" entry; then every other tag whose round trip
+         differs (a tag that is not one of the run's tags; a role the questions of this analysis
+         type do not offer, such as a load or a prescribed displacement on a modal run; any value
+         they would write back otherwise).
+    """
+    from tagging import config_patch
+    if analysis_type not in (analysis_options.STATIC, analysis_options.MODAL,
+                             analysis_options.BUCKLING):
+        raise PipelineError(f"Internal error: no guided edit of the analysis type "
+                            f"{analysis_type!r}. Nothing was written.")
+    modal = analysis_type == analysis_options.MODAL
+    buckling = analysis_type == analysis_options.BUCKLING
+    lists: dict[str, list] = {}
+    for name in ("CONSTRAINTS", "LOADS"):
+        value = getattr(config, name, None)
+        lists[name] = list(value) if isinstance(value, (list, tuple)) else []
+    constraints, loads = lists["CONSTRAINTS"], lists["LOADS"]
+    for name, entries in lists.items():
+        for entry in entries:
+            if not isinstance(entry, dict) or "target" not in entry:
+                return (f"{name} holds the entry {entry!r} with no \"target\", and the questions "
+                        f"write each entry for one tag. {EDIT_WOULD_LOSE}")
+    problem = _valued_edit_problem(constraints)
+    if problem:
+        return f"{problem} {EDIT_WOULD_LOSE}"
+    if buckling:
+        found = analysis_options.buckling_problems(
+            constraints=constraints, loads=loads,
+            symmetry_plane=getattr(config, "SYMMETRY_PLANE", None),
+            gravity_present=getattr(config, "GRAVITY", None) is not None, validation=validation)
+        messages = [message for branch, message in found if branch in BUCKLING_EDIT_FIXED_BRANCHES]
+        messages += [message for branch, message in analysis_options.buckling_case_problems(
+            validation, analysis_spec=getattr(config, "ANALYSIS", None), constraints=constraints,
+            loads=loads, geometry=None) if branch in BUCKLING_CASE_FIXED_BRANCHES]
+        if messages:
+            return " ".join(messages + [BUCKLING_EDIT_FIX_FIRST])
+
     per_tag: dict[str, list[str]] = {}
-    for entry in constraints:
-        tag = str(entry.get("target") if isinstance(entry, dict) else entry).upper()
-        per_tag.setdefault(tag, []).append("a support")
-    for entry in loads:
-        tag = str(entry.get("target") if isinstance(entry, dict) else entry).upper()
-        kind = entry.get("type") if isinstance(entry, dict) else None
-        per_tag.setdefault(tag, []).append(f"a {kind}" if kind in ("force", "pressure") else "a load")
+    own: dict[str, list[dict]] = {}
+    for is_load, entries in ((False, constraints), (True, loads)):
+        for entry in entries:
+            tag = str(entry["target"]).upper()
+            if is_load:
+                kind = entry.get("type")
+                kind = f"a {kind}" if kind in ("force", "pressure") else "a load"
+            else:
+                kind = "a prescribed displacement" if "value" in entry else "a support"
+            per_tag.setdefault(tag, []).append(kind)
+            own.setdefault(tag, []).append({k: v for k, v in entry.items() if k != "target"})
     shapes: list[str] = []
+    named: set[str] = set()
+
+    def say(tag: Any, sentence: str) -> None:
+        shapes.append(sentence)
+        named.add(str(tag).upper())
+
     for tag, kinds in per_tag.items():
         if len(kinds) < 2:
             continue
-        named = ", ".join(kinds[:-1]) + " and " + kinds[-1]
+        listed = ", ".join(kinds[:-1]) + " and " + kinds[-1]
         if all(kind == "a support" for kind in kinds):
             carried = f"{len(kinds)} supports"
-        elif "a support" in kinds:
-            carried = named
+        elif "a support" in kinds or "a prescribed displacement" in kinds:
+            carried = listed
         else:
-            carried = f"{len(kinds)} loads ({named})"
-        shapes.append(f"{tag} carries {carried}, and the questions give each tag one role.")
+            carried = f"{len(kinds)} loads ({listed})"
+        say(tag, f"{tag} carries {carried}, and the questions give each tag one role.")
     for entry in constraints:
-        dof = entry.get("dof") if isinstance(entry, dict) else None
-        if isinstance(dof, list) and len(dof) != 1 and dof != [1, 2, 3]:
-            shapes.append(f"the support on {entry.get('target')} holds dof {dof}, and the questions "
-                          f"hold a tag in all three directions or in one.")
-    for entry in loads:
-        if not isinstance(entry, dict):
-            continue
+        dof = entry.get("dof")
+        if (isinstance(dof, (list, tuple)) and len(dof) != 1
+                and config_patch.dof_multiset(dof) != [1, 2, 3]):
+            say(entry["target"], f"the support on {entry['target']} holds dof {list(dof)}, and the "
+                                 f"questions hold a tag in all three directions or in one.")
+    for entry in loads if not modal else []:
         kind = entry.get("type")
         if kind not in ("force", "pressure"):
-            shapes.append(f"the load on {entry.get('target')} has the type {kind!r}, and the "
-                          f"questions write \"force\" or \"pressure\".")
+            say(entry["target"], f"the load on {entry['target']} has the type {kind!r}, and the "
+                                 f"questions write \"force\" or \"pressure\".")
             continue
         if kind != "force":
             continue
         vector = entry.get("vector")
-        if isinstance(vector, list) and sum(1 for v in vector if v) > 1:
-            shapes.append(f"the force on {entry.get('target')} has the vector {vector}, with a part "
-                          f"along more than one axis, and the questions give a force one direction.")
-        if "offset" in entry:
-            shapes.append(f"the force on {entry.get('target')} carries an \"offset\" entry, and the "
-                          f"questions write a force through the centroid without one.")
+        if isinstance(vector, (list, tuple)) and sum(1 for v in vector if v) > 1:
+            say(entry["target"], f"the force on {entry['target']} has the vector {list(vector)}, "
+                                 f"with a part along more than one axis, and the questions give a "
+                                 f"force one direction.")
+        if buckling and "offset" in entry:
+            say(entry["target"], f"the force on {entry['target']} carries an \"offset\" entry, and "
+                                 f"the questions write a force through the centroid without one.")
+
+    dims = None if tags is None else {str(name).upper(): entry for name, entry in tags.items()}
+    for tag, entries in own.items():
+        if tag in named:
+            continue
+        what = per_tag[tag][0]
+        if dims is not None and tag not in dims:
+            shapes.append(f"{tag} carries {what}, and {tag} is not one of this run's tags, so no "
+                          f"question asks it.")
+            continue
+        is_face = dims is None or dims[tag]["dim"] == fingerprint.DIM_FACE
+        try:
+            written = _default_written_entries(config, tag, is_face, analysis_type)
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+            shapes.append(f"{tag} holds {_entries_text(entries)}, which the questions cannot read.")
+            continue
+        if not written:
+            shapes.append(f"{tag} carries {what}, and the questions of a {analysis_type} run do not "
+                          f"offer that for {'a face' if is_face else 'an edge'}.")
+            continue
+        shown = [{k: (mine.get(k) if v is _ASKED_IN_PLACE else v) for k, v in theirs.items()}
+                 for mine, theirs in zip(entries, written)]
+        if len(entries) == len(written) and all(
+                config_patch.same_entry(mine, theirs) for mine, theirs in zip(entries, shown)):
+            continue
+        shapes.append(f"{tag} holds {_entries_text(entries)}, and the questions would write it "
+                      f"back as {_entries_text(shown)}.")
     return " ".join(shapes + [EDIT_WOULD_LOSE]) if shapes else None
 
 
@@ -569,6 +722,41 @@ def _flush_setup_log(run_dir: Path | None, lines: list[str]) -> None:
             f.write(f"NOTE: {line}\n")
 
 
+def _role_options(is_face: bool, modal: bool = False,
+                  buckling: bool = False) -> tuple[list[tuple[str, str]], int]:
+    """The options of the question "What is <tag> for?" for a face or an edge of a static, modal
+    or buckling run, and the number of the option Enter takes when the run gives no earlier role
+    ("Nothing"). Asked by _entity_steps; read by _guided_edit_problem (G5.2.2.b3) for the role the
+    questions would keep, so the two never offer different roles."""
+    options = [
+        ("fixed", "Fully fixed - clamped, cannot move at all"),
+        ("symmetry", "Held in one direction only - a symmetry plane or a support"),
+        ("force", "Carries a force"),
+    ]
+    if is_face:
+        options.append(("pressure", "Carries a pressure"))
+    options.append(("none", "Nothing - only used for measuring results"))
+    # Last, so the numbers of the older answers do not move; Enter still means "Nothing".
+    default_index = len(options)
+    options.append(("displacement",
+                    "Prescribed displacement - moved a set distance in one direction"))
+    if modal:
+        # G5.1.3.a: the supports and "Nothing" only, in the static order; Enter = "Nothing" (3).
+        options = [option for option in options if option[0] in MODAL_ROLES]
+        default_index = len(options)
+    if buckling:
+        # G5.2.3.a: supports, force, pressure and "Nothing", in the static order (the numbers
+        # of a face keep their static meaning); A2's words for roles 2 and "Nothing" (Enter).
+        # An EDGE is offered no load: `fea setup --config` refuses a load on an edge ("a load
+        # needs a FACE", setup_config._check_loads) and so does the solver-input builder, so
+        # the menu never writes a buckling run the terminal command refuses.
+        words = {"symmetry": BUCKLING_SUPPORT_LABEL, "none": BUCKLING_NONE_LABEL}
+        options = [(k, words.get(k, label)) for k, label in options
+                   if k in BUCKLING_ROLES and (is_face or k not in ("force", "pressure"))]
+        default_index = [k for k, _ in options].index("none") + 1
+    return options, default_index
+
+
 def _entity_steps(name: str, entry: dict[str, Any],
                   existing: dict[str, Any] | None = None,
                   verbose: bool = False,
@@ -621,33 +809,7 @@ def _entity_steps(name: str, entry: dict[str, Any],
               f"{fingerprint.entry_size(entry):.1f})")
         print("  " + "-" * 62)
 
-        options = [
-            ("fixed", "Fully fixed - clamped, cannot move at all"),
-            ("symmetry", "Held in one direction only - a symmetry plane or a support"),
-            ("force", "Carries a force"),
-        ]
-        if is_face:
-            options.append(("pressure", "Carries a pressure"))
-        options.append(("none", "Nothing - only used for measuring results"))
-        # Last, so the numbers of the older answers do not move; Enter still means "Nothing".
-        default_index = len(options)
-        options.append(("displacement",
-                        "Prescribed displacement - moved a set distance in one direction"))
-        if modal:
-            # G5.1.3.a: the supports and "Nothing" only, in the static order; Enter = "Nothing" (3).
-            options = [option for option in options if option[0] in MODAL_ROLES]
-            default_index = len(options)
-        if buckling:
-            # G5.2.3.a: supports, force, pressure and "Nothing", in the static order (the numbers
-            # of a face keep their static meaning); A2's words for roles 2 and "Nothing" (Enter).
-            # An EDGE is offered no load: `fea setup --config` refuses a load on an edge ("a load
-            # needs a FACE", setup_config._check_loads) and so does the solver-input builder, so
-            # the menu never writes a buckling run the terminal command refuses.
-            words = {"symmetry": BUCKLING_SUPPORT_LABEL, "none": BUCKLING_NONE_LABEL}
-            options = [(k, words.get(k, label)) for k, label in options
-                       if k in BUCKLING_ROLES and (is_face or k not in ("force", "pressure"))]
-            default_index = [k for k, _ in options].index("none") + 1
-
+        options, default_index = _role_options(is_face, modal, buckling)
         role_keys = [k for k, _ in options]
         previous = state.get(key("role"), existing_role)
         if previous in role_keys:
@@ -942,10 +1104,12 @@ def _existing_defaults_for_tag(run_config, tag_name: str) -> dict[str, Any] | No
             # the default answers - never as a symmetry plane or a fixed face.
             return {"role": "displacement", "dof": list(entry["dof"]), "value": entry["value"]}
 
+    from tagging import config_patch
     for entry in getattr(run_config, "CONSTRAINTS", []):
         if str(entry["target"]).upper() == tag_name:
             dof = entry["dof"]
-            if dof == [1, 2, 3]:
+            # G5.2.2.b3 (B2): dof read as a set: [3, 2, 1] or (1, 2, 3) is fully fixed too
+            if config_patch.dof_multiset(dof) == [1, 2, 3]:
                 return {"role": "fixed"}
             return {"role": "symmetry", "dof": dof}
 
@@ -1604,12 +1768,6 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         run_lock.refuse_if_locked(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         existing_config = load_config_module(existing_path, "existing_run_config")
-        # The guided questions keep ONE role per tag: a prescribed displacement is kept (its
-        # direction and value are the defaults) unless the file holds something the questions
-        # cannot express; that is refused BEFORE any question, never silently rewritten.
-        problem = _valued_edit_problem(getattr(existing_config, "CONSTRAINTS", None))
-        if problem:
-            raise PipelineError(f"Run '{run_name}': {problem} {EDIT_WOULD_LOSE}")
         # G5.1.3.c: a modal run is edited with the questions of a new modal run (its supports,
         # material, modes and range, each with the run's current answer as the default); its block
         # is read once, here, and a block the rules refuse stops the edit before any question.
@@ -1648,15 +1806,20 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         # Read BEFORE any question is asked: an unsafe block stops the edit
         # here, with the file untouched, rather than after a full session.
         carried = _extract_validation(existing_path)
-        if existing_buckling is not None:
-            # G5.2.3.a2 (E3): what the questions of a buckling run cannot keep or change (an offset
-            # force, gravity, a symmetry plane, a prescribed displacement, a validation block the
-            # rule refuses, ...) stops the edit here, in one line, nothing written; the line ends
-            # as _buckling_edit_problem says (EDIT_WOULD_LOSE or BUCKLING_EDIT_FIX_FIRST).
-            problem = _buckling_edit_problem(existing_config,
-                                             carried[1] if carried is not None else None)
-            if problem:
-                raise PipelineError(f"Run '{run_name}': {problem}")
+        # G5.2.2.b3 (B1): the guided questions keep ONE role per tag. What they cannot keep or
+        # would write back otherwise (a prescribed displacement they cannot express, two entries on
+        # a tag, a support in two directions, a force along two axes, ...; on a buckling run also
+        # what no question of it can change: G5.2.3.a2 E3) stops the edit HERE, before the first
+        # question, in one line, nothing written: ONE function for the static, modal and buckling
+        # edits, which reads the run's own tags (the manifest) for the roles each tag is offered.
+        edit_type = (analysis_options.MODAL if existing_modal is not None
+                     else analysis_options.BUCKLING if existing_buckling is not None
+                     else analysis_options.STATIC)
+        problem = _guided_edit_problem(
+            existing_config, edit_type, carried[1] if carried is not None else None,
+            fingerprint.load_manifest(run_layout.require_manifest(tags_run_dir))["tags"])
+        if problem:
+            raise PipelineError(f"Run '{run_name}': {problem}")
 
     print()
     print("=" * 66)
