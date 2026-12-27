@@ -98,9 +98,11 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                             range_hz (null or [low, high] in Hz), found, notes ([{id, text}]; ids
                             fewer_modes_than_asked, range_may_hold_more, rigid_body_modes), rows ([{mode,
                             frequency_hz, share [X, Y, Z], running_total [X, Y, Z], rigid_body}])}. share =
-                            effective mass / total effective mass of the direction (that total leaves
-                            out the mass on held degrees of freedom, so a running total need not reach
-                            1); null where that total is 0. A run with a rigid-body mode is untrusted
+                            effective mass / total effective mass of the direction (The total effective
+                            mass counts only the mass on DOFs that are not held, so summed over every
+                            mode of the model the running total reaches 1; what it lacks of 1 is carried
+                            by the modes not computed. No pass or fail is given on the running total.);
+                            null where that total is 0. A run with a rigid-body mode is untrusted
                             (exit 2) with that one reason. Absent from every other body.
 
     No result numbers are in the body except `modes` of a modal run (they stay in the run folder).

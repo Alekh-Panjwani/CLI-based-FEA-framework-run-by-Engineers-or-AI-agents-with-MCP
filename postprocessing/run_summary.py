@@ -49,9 +49,10 @@ NO_SOLVE_SENTENCE = "No solve ran to its end in this run."
 # --------------------------------------------------------------------------- the modal table (G5.1.2.f)
 MODAL_SHARE_LINES = (
     "Share = effective mass of the mode / total effective mass of the direction (the .dat's TOTAL",
-    "EFFECTIVE MASS); Total = the running total of the shares, in the order of the table. The total",
-    "effective mass leaves out the mass on held degrees of freedom, so a running total does not reach 1.",
-    "No pass or fail is given on the running total.")
+    "EFFECTIVE MASS); Total = the running total of the shares, in the order of the table.",
+    "The total effective mass counts only the mass on DOFs that are not held, so summed over every",
+    "mode of the model the running total reaches 1; what it lacks of 1 is carried by the modes not",
+    "computed. No pass or fail is given on the running total.")
 """The lines under the mode table of a modal run (SCOUT G5.1.1.a:27, :31): what a share is divided by."""
 
 RIGID_ROW_MARK = "rigid-body mode"

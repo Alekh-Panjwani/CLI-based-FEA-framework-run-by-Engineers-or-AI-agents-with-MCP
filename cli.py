@@ -1289,7 +1289,9 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
         modes          only with ok, only for a modal run (G5.1.2.f): the object `modes` of the
                        `fea run --json` body, read from the run's results/mode_table.json by
                        postprocessing.run_summary.modes_of_table; null when the summary names a modal
-                       analysis and no mode table is there. A mode table that cannot be read: status
+                       analysis and no mode table is there, and null while the marker of a run not
+                       completed (run_layout.solve_failed_file) stands, whatever table is on disk
+                       (G5.1.2.f round 2, CRITIC_WORK C-2). A mode table that cannot be read: status
                        "error" (1). Absent for every other run.
     """
     if extra:
@@ -1322,8 +1324,14 @@ def summary_json(project: str, run: str | None, extra: list[str]) -> int:
     # or the solver log. The key stands only for a modal run: the table file is there, or the summary
     # names a modal analysis (then null: no table was saved). Every other body is unchanged.
     modal = {}
-    table = run_layout.mode_table_file(run_layout.results_dir(run_dir_of(project, run)))
-    if table.is_file():
+    results = run_layout.results_dir(run_dir_of(project, run))
+    table = run_layout.mode_table_file(results)
+    if run_layout.solve_failed_file(results).exists():
+        # the run is marked not completed: its table is not shown as a result (C-2); the key stays
+        # for a modal run (table there, or the summary names a modal analysis) and is null
+        if table.is_file() or SUMMARY_MODAL_LINE in text:
+            modal["modes"] = None
+    elif table.is_file():
         from postprocessing import run_summary
         try:
             modal["modes"] = run_summary.modes_of_table(table)

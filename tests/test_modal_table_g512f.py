@@ -175,7 +175,9 @@ class TableAndBody(_Runs):
                         self.assertEqual(words[:8], [str(mode), f"{frequency:.6g}",
                                                      *(f"{v:.3f}" for v in share + running)])
                         self.assertEqual(words[8:], ["rigid-body", "mode"] if rigid else [])
-                    self.assertIn("leaves out the mass on held degrees of freedom", where)
+                    self.assertIn("counts only the mass on DOFs that are not held", where)
+                    self.assertIn("what it lacks of 1 is carried by the modes not", where)
+                    self.assertNotIn("does not reach 1", where)
                 # the body of `fea run --json` and of `fea summary --json`: ONE object, equal
                 body = self.run_body(mesher, run)
                 self.assert_rows(mesher, body["modes"])
@@ -299,6 +301,23 @@ class OtherBodies(_Runs):
         code, summary = self.summary_body("m_tet")
         self.assertEqual((code, summary["status"]), (1, "error"))
         self.assertIn("could not be read as a mode table", summary["message"])
+
+    def test_no_modes_while_the_run_is_marked_not_completed(self):
+        """CRITIC_WORK C-2: the mode table on disk and the marker of a run not completed written back
+        beside it: `fea summary --json` is ok with `modes` null (the table is not shown as a result)."""
+        for mesher in MESHERS:
+            with self.subTest(mesher=mesher):
+                run = f"m_{mesher}"
+                self.solve(mesher, run)
+                res = self.results(run)
+                self.assertTrue(run_layout.mode_table_file(res).is_file())
+                code, summary = self.summary_body(run)
+                self.assertIsNotNone(summary["modes"])                   # without the marker: the table
+                run_layout.solve_failed_file(res).write_text("not completed\n", encoding="utf-8")
+                code, summary = self.summary_body(run)
+                self.assertEqual((code, summary["status"]), (0, "ok"))
+                self.assertIn("modes", summary)
+                self.assertIsNone(summary["modes"])
 
 
 if __name__ == "__main__":
