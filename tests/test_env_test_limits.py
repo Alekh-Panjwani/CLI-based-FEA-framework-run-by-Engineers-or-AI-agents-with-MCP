@@ -46,7 +46,7 @@ class TestNodeCeiling(unittest.TestCase):
             self.assertEqual(policy.node_ceiling("nonlinear"), 300_000)
 
     def test_u4_bad_values_refused_by_name(self):
-        for bad in ("abc", "0", "-5", "1.5", "1e3", "5 0"):
+        for bad in ("abc", "0", "-5", "1.5", "1e3", "5 0", "\u00b2", "\u0661\u0662"):   # a superscript two, Arabic-Indic digits
             with env(**{NODE: bad}):
                 with self.assertRaises(PipelineError) as caught:
                     policy.node_ceiling("linear")

@@ -171,7 +171,7 @@ def env_test_limit(name: str) -> int | None:
     if raw is None or raw.strip() == "":
         return None
     text = raw.strip()
-    if not text.isdigit() or int(text) < 1:
+    if not (text.isascii() and text.isdigit()) or int(text) < 1:
         raise PipelineError(
             f"{name}={raw!r} is not a whole number of 1 or more. This variable is for tests only and "
             f"can only lower a limit; unset it to use the pipeline's own limit. Nothing was meshed or "
