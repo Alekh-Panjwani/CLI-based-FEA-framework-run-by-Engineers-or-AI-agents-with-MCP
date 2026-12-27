@@ -361,12 +361,19 @@ def run_analysis_type(run_dir) -> str:
 
 def not_static_line(run_label: str, word: str, door: str) -> str:
     """G5.1.2.d: the ONE line of a result door that refuses a run whose analysis type `word` is not
-    "static". It names the run, its type word and the door, and what to use instead."""
+    "static". It names the run, its type word and the door, and what to use instead. G5.2.2.e: a
+    buckling run gets a line of its own (a known type, so never "does not know")."""
     if word == MODAL:
         return (f"Run {run_label} is a modal analysis (ANALYSIS \"type\": \"modal\"), and {door} "
                 f"shows the result of a static analysis only: a modal run has no static result to "
                 f"show. Its mode table and mode shapes come with the modal result screens, which "
                 f"are not built yet in this version. Nothing was read, opened or written.")
+    if word == BUCKLING:
+        # G5.2.2.e (CRITIC_PLAN C-3): the ONE buckling line of every door of a static result
+        return (f"Run {run_label} has the analysis type 'buckling' (a buckling analysis), and "
+                f"{door} shows the result of a static analysis only: a buckling run has no static "
+                f"result to show, and no door of this version shows its buckling factors or "
+                f"buckled shapes yet. Nothing was read, opened or written.")
     return (f"Run {run_label} has the analysis type {word!r} (ANALYSIS \"type\" in its "
             f"run_config.py), which {door} does not know: it shows the result of a static "
             f"analysis only, and a run of another type is never shown as one. Use \"static\" or "
@@ -510,9 +517,25 @@ def _plastic_material_problem(type_word: str, name: str) -> tuple[str, str]:
 def _has_force_or_pressure(loads: Any) -> bool:
     """Whether a LOADS value holds at least one entry of type "force" or "pressure" (G5.2.2.a: the
     only loads a buckling step scales). Gravity and a prescribed displacement are not loads here,
-    so gravity_options.has_any_load (which counts them) is not used."""
-    return isinstance(loads, list) and any(
-        isinstance(entry, dict) and entry.get("type") in ("force", "pressure") for entry in loads)
+    so gravity_options.has_any_load (which counts them) is not used. G5.2.2.e (CRITIC_PLAN C-1): a
+    force counts only when its "vector" holds a finite number other than 0, a pressure only when its
+    "magnitude" is a finite number other than 0 (a zero load leaves the buckling factors nothing to
+    scale)."""
+    def _nonzero(value: Any) -> bool:
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value) and value != 0)
+
+    def _counts(entry: Any) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("type") == "force":
+            vector = entry.get("vector")
+            return isinstance(vector, (list, tuple)) and any(_nonzero(v) for v in vector)
+        if entry.get("type") == "pressure":
+            return _nonzero(entry.get("magnitude"))
+        return False
+
+    return isinstance(loads, list) and any(_counts(entry) for entry in loads)
 
 
 def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_present: bool,

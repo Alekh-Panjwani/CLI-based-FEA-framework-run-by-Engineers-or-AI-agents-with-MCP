@@ -441,17 +441,18 @@ class RunStopsTests(_Project):
 
 
 class SizingTests(unittest.TestCase):
-    """C-2: only the mesh sizing reads buckling as linear (PROVISIONAL); the resource check before a solve
-    gives it the kind "buckling" (G5.2.2.c)."""
+    """C-2: the resource check before a solve gives a buckling run the kind "buckling" (G5.2.2.c); since
+    G5.2.2.e (CRITIC_PLAN C-4) the mesh sizing does too (its node target equals the linear one,
+    PROVISIONAL): the literal "linear" of this test moved to "buckling"."""
 
-    def test_run_kind_of_a_buckling_run_is_linear(self):
+    def test_run_kind_of_a_buckling_run_is_buckling(self):
         from meshing import mesh_sizing
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "p"
             config = run_layout.config_file(run_layout.runs_dir(project) / "b1")
             config.parent.mkdir(parents=True)
             config.write_text(run_config_text(B1), encoding="utf-8")
-            self.assertEqual(mesh_sizing.run_kind(project, "b1"), "linear")
+            self.assertEqual(mesh_sizing.run_kind(project, "b1"), "buckling")
 
     def test_analysis_kind_gives_buckling(self):
         self.assertEqual(policy.analysis_kind(ao.parse_analysis({"type": "buckling", "modes": 3})),

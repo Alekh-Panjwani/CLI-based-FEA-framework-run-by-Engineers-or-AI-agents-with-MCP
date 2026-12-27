@@ -229,7 +229,8 @@ def describe_analysis_type(analysis: Any) -> str:
     """G5.1.2.d2: the ONE summary line of a run whose ANALYSIS "type" is not static (it takes the
     place of the "Large deflection" line, which a modal run does not have): "Analysis: modal, N
     modes" and ", frequency range LOW to HIGH Hz" when a range is given; for any other type word
-    "Analysis: type '<word>' (not shown here)"."""
+    "Analysis: type '<word>' (not shown here)". G5.2.2.e: a buckling block gives "Analysis:
+    buckling, N buckling factors"."""
     if analysis_options.is_modal(analysis):
         line = f"Analysis: modal, {_g(analysis.get('modes'))} modes"
         if "frequency_range" in analysis:
@@ -239,6 +240,8 @@ def describe_analysis_type(analysis: Any) -> str:
             else:
                 line += f", frequency range {span!r}"
         return line
+    if analysis_options.is_buckling(analysis):
+        return f"Analysis: buckling, {_g(analysis.get('modes'))} buckling factors"
     return f"Analysis: type {analysis.get('type')!r} (not shown here)"
 
 
@@ -314,8 +317,9 @@ def load_edit_refusal(analysis_type: str) -> str | None:
     reads an annotated, computed or later-line "type" as static). None for "static";
     MODAL_NO_LOAD_REFUSAL for "modal"; for any other word the line of
     config_patch.analysis_type_refusal for that word. Asked BEFORE any force lookup, so a modal run
-    never gets "No editable force loads"."""
-    if analysis_type == analysis_options.STATIC:
+    never gets "No editable force loads". G5.2.2.e: None for "buckling" too (a buckling run has
+    loads; the edited text then passes buckling_edit_refusal)."""
+    if analysis_type in (analysis_options.STATIC, analysis_options.BUCKLING):
         return None
     if analysis_type == analysis_options.MODAL:
         return MODAL_NO_LOAD_REFUSAL
@@ -337,7 +341,22 @@ def modal_material_refusal(snapshot: RunSnapshot, material_name: str,
     DENSITY_KEY in the loaded material, is_plastic = has_plasticity(material), the other arguments
     from the snapshot; only the branches MODAL_MATERIAL_BRANCHES refuse here. The text is their
     messages joined by one space, in the order the function returns them, nothing added. A material
-    that cannot be loaded gives None here: validate_new_material, asked next, names that fault."""
+    that cannot be loaded gives None here: validate_new_material, asked next, names that fault.
+    G5.2.2.e (CRITIC_PLAN C-2): for "buckling" the message of branch buckling_material_plastic of
+    analysis_options.buckling_problems (is_plastic of the chosen material), else None; so a plastic
+    material on a buckling run never gets the static advice to add "plasticity": True."""
+    if analysis_type == analysis_options.BUCKLING:
+        try:
+            material = material_loader.load_material(material_name)
+        except PipelineError:
+            return None
+        found = analysis_options.buckling_problems(
+            constraints=snapshot.constraints, loads=snapshot.loads,
+            symmetry_plane=snapshot.symmetry_plane, gravity_present=snapshot.gravity is not None,
+            validation=snapshot.validation, material_name=material_name,
+            is_plastic=material_loader.has_plasticity(material))
+        messages = [message for branch, message in found if branch == "buckling_material_plastic"]
+        return " ".join(messages) or None
     if analysis_type != analysis_options.MODAL:
         return None
     try:
@@ -352,6 +371,30 @@ def modal_material_refusal(snapshot: RunSnapshot, material_name: str,
         is_plastic=material_loader.has_plasticity(material))
     messages = [message for branch, message in found if branch in MODAL_MATERIAL_BRANCHES]
     return " ".join(messages) or None
+
+
+def buckling_edit_refusal(text: str) -> str | None:
+    """G5.2.2.e (CRITIC_PLAN C-1): the ONE recheck of an edited buckling run's configuration TEXT
+    (run_config.py source) against G5.2.2.a's rule function analysis_options.buckling_problems (no
+    second copy of a rule), with the values of read_snapshot_from_text(text): constraints, loads,
+    symmetry_plane, gravity_present = GRAVITY is not None, validation, material_name = MATERIAL,
+    is_plastic = has_plasticity of the loaded material, or None when it cannot be loaded. The text
+    is the messages of every branch found, joined by one space in the order returned, nothing
+    added; None when none applies. The caller asks it only when the run's type (the ONE type reader,
+    analysis_options.run_analysis_type) is "buckling": cli._copy_run_edits once after all edits,
+    cli._copy_run_menu right after each force, axis or validation-force patch."""
+    snapshot = read_snapshot_from_text(text)
+    is_plastic: bool | None = None
+    if isinstance(snapshot.material, str):
+        try:
+            is_plastic = material_loader.has_plasticity(material_loader.load_material(snapshot.material))
+        except PipelineError:
+            is_plastic = None
+    found = analysis_options.buckling_problems(
+        constraints=snapshot.constraints, loads=snapshot.loads,
+        symmetry_plane=snapshot.symmetry_plane, gravity_present=snapshot.gravity is not None,
+        validation=snapshot.validation, material_name=snapshot.material, is_plastic=is_plastic)
+    return " ".join(message for _, message in found) or None
 
 
 def force_axis_and_value(snapshot: RunSnapshot, target: str) -> tuple[int, float]:

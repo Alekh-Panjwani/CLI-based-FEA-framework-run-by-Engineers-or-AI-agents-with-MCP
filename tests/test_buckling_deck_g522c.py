@@ -441,7 +441,8 @@ class BucklingResourceTests(unittest.TestCase):
             policy.check_nodes(100_001, "tet", "modal", 64 * GIB, modes=10)
         self.assertEqual(ctx.exception.reason, "node_ceiling")
 
-    def test_the_mesh_sizing_still_reads_buckling_as_linear(self):
+    def test_the_mesh_sizing_reads_buckling_as_buckling(self):
+        # G5.2.2.e (CRITIC_PLAN C-4): the literal "linear" moved to "buckling" (TARGET_NODES_BUCKLING)
         from meshing import mesh_sizing
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "p"
@@ -449,7 +450,7 @@ class BucklingResourceTests(unittest.TestCase):
             config.parent.mkdir(parents=True)
             config.write_text('MATERIAL = "ss304"\nANALYSIS = {"type": "buckling", "modes": 3}\n',
                               encoding="utf-8")
-            self.assertEqual(mesh_sizing.run_kind(project, "b1"), "linear")
+            self.assertEqual(mesh_sizing.run_kind(project, "b1"), "buckling")
 
     def test_the_buckling_term_is_provisional_in_the_source(self):
         doc = (Path(policy.__file__)).read_text(encoding="utf-8")

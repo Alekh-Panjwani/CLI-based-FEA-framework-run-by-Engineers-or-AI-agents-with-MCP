@@ -10,7 +10,7 @@ The procedure, exactly:
 
   1. MEASURE the part: volume V and thinnest dimension t.
   2. CHOOSE the target node count N_target (20,000 linear; 10,000 nonlinear or
-     plastic; modal as linear, PROVISIONAL: core.resource_policy.target_nodes)
+     plastic; modal and buckling as linear, PROVISIONAL: core.resource_policy.target_nodes)
      unless the caller gives a size or a node count.
   3. COMPUTE the opening size h = C * (V / N_target)^(1/3), never below t/8.
   4. BUILD the mesh and COUNT the actual nodes.
@@ -363,10 +363,11 @@ MISSING_RUN_HINT = ("Write the run configuration first (fea setup <project> <run
 
 
 def run_kind(project_dir: Path, run_name: str) -> str:
-    """Linear, nonlinear or modal (G5.1.2.b; core.resource_policy.analysis_kind), read from the
-    run's ANALYSIS block WITHOUT executing run_config.py (a plain literal parse, so the
-    bytecode-cache hazard cannot apply). G5.2.2.a: a buckling run is sized as linear (PROVISIONAL)."""
-    from solving.analysis_options import BUCKLING, parse_analysis
+    """Linear, nonlinear, modal or buckling (G5.1.2.b; core.resource_policy.analysis_kind), read from
+    the run's ANALYSIS block WITHOUT executing run_config.py (a plain literal parse, so the
+    bytecode-cache hazard cannot apply). G5.2.2.e: a buckling run is the kind "buckling", whose node
+    target (core.resource_policy.target_nodes) equals the linear one (PROVISIONAL until G5.2.2.k)."""
+    from solving.analysis_options import parse_analysis
     from tagging import copy_run
 
     config = run_layout.config_file(run_layout.require_existing_run(project_dir, run_name, MISSING_RUN_HINT))
@@ -374,14 +375,7 @@ def run_kind(project_dir: Path, run_name: str) -> str:
     analysis = snapshot.analysis
     if analysis is copy_run._UNREADABLE:
         raise PipelineError(f"ANALYSIS in {config} is not a plain literal; cannot size the mesh.")
-    options = parse_analysis(analysis)
-    if options.type == BUCKLING:
-        # G5.2.2.a: PROVISIONAL until G5.2.2.k measures a buckling solve: meshed with the density of a
-        # linear run. Only the MESH sizing maps it here; core.resource_policy.analysis_kind gives the
-        # kind "buckling" (G5.2.2.c) to the resource check before a solve only (the linear numbers and
-        # the memory term per buckling factor), so `fea mesh` keeps the kind word "linear".
-        return policy.KIND_LINEAR
-    return policy.analysis_kind(options)
+    return policy.analysis_kind(parse_analysis(analysis))
 
 
 def hex_node_count(nx: int, ny: int, nz: int) -> int:

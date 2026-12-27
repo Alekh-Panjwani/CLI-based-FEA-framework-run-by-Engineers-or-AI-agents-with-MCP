@@ -68,6 +68,12 @@ modal run (ANALYSIS "type": "modal"): the linear target, 20,000, with no measure
 The ONE value of it (G5.1.2.d3): the tet sizing loop, the hex target and the menu read it only
 through target_nodes(KIND_MODAL); no other file holds a number for it."""
 
+TARGET_NODES_BUCKLING = TARGET_NODES_LINEAR
+"""PROVISIONAL until G5.2.2.k measures a buckling solve. Target node count of the 'easy' density of
+a buckling run (ANALYSIS "type": "buckling"): the linear target, 20,000, with no measured basis of
+its own. The ONE value of it (G5.2.2.e): the tet sizing loop, the hex target and the menu read it
+only through target_nodes(KIND_BUCKLING); no other file holds a number for it."""
+
 TIME_LIMIT_LINEAR_S = 5 * 60
 """PROVISIONAL. Per-solve time limit, linear runs (5 minutes)."""
 
@@ -152,10 +158,11 @@ and time limit, and the node target TARGET_NODES_MODAL (G5.1.2.d3; equal to the 
 PROVISIONAL for a modal run until G5.1.2.i."""
 KIND_BUCKLING = "buckling"
 """G5.2.2.c: the kind of a buckling run (ANALYSIS "type": "buckling") in the resource check before a
-solve. It takes the LINEAR node ceiling (NODE_CEILING_LINEAR), node target (TARGET_NODES_LINEAR) and
-time limit (TIME_LIMIT_LINEAR_S), and the memory term of MODAL_BYTES_PER_NODE_PER_MODE per buckling
-factor: all PROVISIONAL for a buckling run until G5.2.2.k. The mesh sizing still reads a buckling run
-as linear (meshing.mesh_sizing.run_kind), so `fea mesh` never reports this word."""
+solve. It takes the LINEAR node ceiling (NODE_CEILING_LINEAR) and time limit (TIME_LIMIT_LINEAR_S),
+the node target TARGET_NODES_BUCKLING (G5.2.2.e; equal to the linear one), and the memory term of
+MODAL_BYTES_PER_NODE_PER_MODE per buckling factor: all PROVISIONAL for a buckling run until
+G5.2.2.k. Since G5.2.2.e the mesh sizing reads a buckling run as this kind too
+(meshing.mesh_sizing.run_kind), so `fea mesh` names it ("buckling run")."""
 KINDS = (KIND_LINEAR, KIND_NONLINEAR, KIND_MODAL, KIND_BUCKLING)
 """Every analysis kind the resource policy knows. Any other word is refused, never sized as
 linear in silence."""
@@ -296,14 +303,16 @@ def node_ceiling(kind: str) -> int:
 
 def target_nodes(kind: str) -> int:
     """The default node target of `kind`: TARGET_NODES_LINEAR, TARGET_NODES_NONLINEAR or, for a
-    modal run, TARGET_NODES_MODAL (equal to the linear one, PROVISIONAL until G5.1.2.i). Any other
-    word: PipelineError (_known_kind). A buckling run takes TARGET_NODES_LINEAR (PROVISIONAL for it
-    until G5.2.2.k; G5.2.2.c)."""
+    modal run, TARGET_NODES_MODAL (equal to the linear one, PROVISIONAL until G5.1.2.i), and for a
+    buckling run TARGET_NODES_BUCKLING (equal to the linear one, PROVISIONAL until G5.2.2.k;
+    G5.2.2.e). Any other word: PipelineError (_known_kind)."""
     kind = _known_kind(kind)
     if kind == KIND_NONLINEAR:
         return TARGET_NODES_NONLINEAR
     if kind == KIND_MODAL:
         return TARGET_NODES_MODAL
+    if kind == KIND_BUCKLING:
+        return TARGET_NODES_BUCKLING
     return TARGET_NODES_LINEAR
 
 

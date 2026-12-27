@@ -394,7 +394,7 @@ DESCRIPTIONS = {
         "the element size in mm, a positive number), target_nodes (optional, a positive whole "
         "number: the node count the sizing procedure aims at). Give size or target_nodes, not both. "
         "With neither, the command's own default holds: the sizing procedure aims at 20,000 nodes "
-        "for a linear run and 10,000 for a nonlinear run; modal as linear (PROVISIONAL). What size means: on tet it is the size "
+        "for a linear run and 10,000 for a nonlinear run; modal and buckling as linear (PROVISIONAL). What size means: on tet it is the size "
         "the mesh is built with; on hex it is the element size asked for or found by the sizing, "
         "the mesh is built from whole element counts (data.divisions = [axial, across side a, "
         "across side b]) and mesh_state.json stores the mean edge length of the built elements, so "

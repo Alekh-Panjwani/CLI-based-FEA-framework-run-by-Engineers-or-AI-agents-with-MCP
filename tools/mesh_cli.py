@@ -12,7 +12,7 @@ tags it names must be in the tag manifest, otherwise it refuses.
 
   --target-nodes N   use this target node count instead of the default for the
                      run's analysis kind (20,000 linear; 10,000 nonlinear;
-                     modal as linear (PROVISIONAL))
+                     modal and buckling as linear (PROVISIONAL))
   --size S           use this element size (mm); bypasses the sizing loop but
                      still passes the guard (node ceiling, memory budget,
                      thickness check)

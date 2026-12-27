@@ -1615,10 +1615,17 @@ def _copy_run_edits(options: dict, text: str, run_dir: Path,
             type_word.append(analysis_options.run_analysis_type(run_dir))
         return type_word[0]
 
-    # G5.1.2.a: --nlgeom on or off never rebuilds a modal ANALYSIS; refused before any edit
+    # G5.1.2.a: --nlgeom on or off never rebuilds a modal ANALYSIS; refused before any edit.
+    # G5.2.2.e (CRITIC_PLAN C-2): `--nlgeom on` on a buckling ANALYSIS is refused with exactly the
+    # buckling_with_nlgeom message of the block rule (the run's ANALYSIS with "nlgeom": True added)
     if options["nlgeom"] is not None:
         type_refusal = config_patch.analysis_type_refusal(snapshot.analysis)
         if type_refusal:
+            if options["nlgeom"] == "on" and analysis_options.is_buckling(snapshot.analysis):
+                found = analysis_options._buckling_block_problems({**snapshot.analysis, "nlgeom": True})
+                words = [message for branch, message in found if branch == "buckling_with_nlgeom"]
+                if words:
+                    raise _CopyRunRefused(words[0])
             raise _CopyRunRefused(type_refusal)
 
     def patched(result):
@@ -1747,6 +1754,16 @@ def _copy_run_edits(options: dict, text: str, run_dir: Path,
             text = patched(config_patch.patch_validation_literal(text, "force", new_force))
             changes.append(f"Validation force: {old_force} -> {new_force}")
             snapshot = copy_run.read_snapshot_from_text(text)
+
+    # G5.2.2.e (CRITIC_PLAN C-1): an edited buckling run passes the buckling rules of `fea setup
+    # --config` again (one rule function), once, after all edits: a zero force, for one, leaves the
+    # buckling factors nothing to scale. Asked only when the text was edited by an edit that read
+    # the run's type (force, axis, material, validation force), so a plain copy and an --nlgeom
+    # edit read no type (as before; --nlgeom on a buckling run is refused above).
+    if changes and type_word and analysis_type() == analysis_options.BUCKLING:
+        buckling_refusal = copy_run.buckling_edit_refusal(text)
+        if buckling_refusal:
+            raise _CopyRunRefused(buckling_refusal)
 
     return text, changes
 
@@ -4347,6 +4364,7 @@ def _copy_run_menu(project: str) -> None:
     already has to work around) or re-answering the whole guided setup
     just to change one number.
     """
+    from solving import analysis_options
     from tagging import config_patch, copy_run
     from tagging.setup_run import ask_text
 
@@ -4625,6 +4643,19 @@ def _copy_run_menu(project: str) -> None:
                 changes[:] = saved_changes
                 snapshot = copy_run.read_snapshot_from_text(current_text)
                 continue
+
+            # G5.2.2.e (CRITIC_PLAN C-1): right after a force, axis or validation-force patch of a
+            # buckling run, the edited text passes the buckling rules again (the type was read by
+            # the load entry above); a refusal prints the line and undoes that edit.
+            if action in ("force", "axis", "validation_force") and current_text != saved_text \
+                    and type_word and type_word[0] == analysis_options.BUCKLING:
+                buckling_refusal = copy_run.buckling_edit_refusal(current_text)
+                if buckling_refusal:
+                    print(f"\n  {buckling_refusal}\n")
+                    current_text = saved_text
+                    changes[:] = saved_changes
+                    snapshot = copy_run.read_snapshot_from_text(current_text)
+                    continue
 
             warning = config_patch.check_validation_consistency(snapshot.loads, snapshot.validation)
             if warning:
