@@ -359,17 +359,31 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     G5.1.2.a: an existing ANALYSIS whose "type" is not "static" (a modal run) is never replaced
     and never removed: PatchResult(False, reason=analysis_type_refusal(...)). Every door that
     rebuilds the block reaches this function.
+
+    G5.1.3.c: one exception, the guided "Edit this run's values" of a modal run: when the existing
+    ANALYSIS is modal AND `analysis` is a modal block, the assignment and its own docstring are
+    replaced in place by setup_run.modal_block_lines(analysis) (no strain block, no "switches
+    on ..." comment added or removed). A modal block for a run whose ANALYSIS is not modal is
+    refused (MODAL_BLOCK_ON_STATIC_RUN); on a modal run None, nlgeom, strain or plasticity is still
+    refused with analysis_type_refusal.
     """
+    from solving import analysis_options
+
     tree = ast.parse(source)
     node = _find_assignment(tree, "ANALYSIS")
+    wants_modal = analysis_options.is_modal(analysis)
     if node is not None:
         try:
             existing = ast.literal_eval(node.value)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
             existing = None
+        if wants_modal and analysis_options.is_modal(existing):
+            return _replace_modal_block(source, tree, node, analysis)
         refusal = analysis_type_refusal(existing)
         if refusal is not None:
             return PatchResult(False, reason=refusal)
+    if wants_modal:
+        return PatchResult(False, reason=MODAL_BLOCK_ON_STATIC_RUN)
     # This patcher only knows large-deflection blocks. A plasticity setting is
     # never edited or silently dropped here: it is tied to the material, so
     # changing it is done by setting up a new run.
@@ -436,11 +450,46 @@ def patch_analysis(source: str, analysis: dict | None) -> PatchResult:
     return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
 
 
+MODAL_BLOCK_ON_STATIC_RUN = (
+    "A modal ANALYSIS is written here only over the modal ANALYSIS of a modal run, and this run's "
+    "ANALYSIS is not modal. Write a new run with the modal analysis type instead. Nothing was "
+    "written.")
+"""G5.1.3.c: patch_analysis never turns a run that is not modal into a modal one."""
+
+
+def _replace_modal_block(source: str, tree: ast.Module, node: ast.Assign,
+                         analysis: dict) -> PatchResult:
+    """G5.1.3.c: the modal ANALYSIS assignment and its following docstring (the same span and
+    docstring check as patch_analysis) replaced by setup_run.modal_block_lines(analysis); the block
+    is judged first by analysis_options.analysis_problems (every problem refused, nothing written)."""
+    from solving import analysis_options
+    from tagging import setup_run
+
+    problems = analysis_options.analysis_problems(analysis)
+    if problems:
+        return PatchResult(False, reason=" ".join(message for _, message in problems))
+    doc_start, doc_end = _find_following_docstring(tree, node)
+    if doc_start is None:
+        return PatchResult(
+            False,
+            reason="ANALYSIS is not followed by its own usual docstring comment - "
+                   "edit it by hand.",
+        )
+    if not isinstance(node.value, ast.Dict):
+        return PatchResult(
+            False, reason="ANALYSIS is not a plain dict literal - edit it by hand.",
+        )
+    new_source = _splice(source, node.lineno, doc_end, setup_run.modal_block_lines(analysis))
+    return _verify_and_wrap(source, new_source, {}, allow_changed={"ANALYSIS"})
+
+
 MODAL_EDIT_REFUSAL = (
     "This run is a modal analysis: its analysis settings are not edited here yet. Change "
     "\"modes\" or \"frequency_range\" in run_config.py by hand (fea presolve-check checks the "
-    "file), or write a new run with fea setup <project> <run> --config. Nothing was written.")
-"""G5.1.2.a (CRITIC_PLAN C-3): the one line of every door that would rebuild a modal ANALYSIS."""
+    "file), or use the menu's Edit this run's values, or write a new run with fea setup <project> "
+    "<run> --config. Nothing was written.")
+"""G5.1.2.a (CRITIC_PLAN C-3): the one line of every door that would rebuild a modal ANALYSIS
+(G5.1.3.c: except the guided "Edit this run's values", which edits the modal block)."""
 
 
 def analysis_type_refusal(analysis: Any) -> str | None:
@@ -449,7 +498,9 @@ def analysis_type_refusal(analysis: Any) -> str | None:
     modal run, and for any other type word the same refusal naming that word. Called by
     patch_analysis and, before they ask or patch anything, by `fea copy-run` / `fea edit-run
     --nlgeom` (cli._copy_run_edits), the menu action "Large deflection?" of Copy a run
-    (cli._copy_run_menu) and the guided "Edit this run's values" (tagging.setup_run._setup_run)."""
+    (cli._copy_run_menu) and the guided "Edit this run's values" (tagging.setup_run._setup_run;
+    since G5.1.3.c it edits a modal run, so there only a type word other than "static" or "modal"
+    is refused with this line)."""
     if not isinstance(analysis, dict) or "type" not in analysis:
         return None
     kind = analysis["type"]
@@ -779,7 +830,11 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
     except Exception as exc:  # noqa: BLE001 - an unreadable file is a refusal, not a crash
         return PatchResult(False, reason=f"The existing run_config.py cannot be read ({exc}).")
 
-    new_analysis = (analysis if analysis and (analysis.get("nlgeom") or analysis.get("plasticity")
+    # G5.1.3.c: a modal block is kept as well (the guided edit of a modal run); patch_analysis
+    # writes it only over the modal ANALYSIS of a modal run, and the check below compares it.
+    from solving import analysis_options
+    new_analysis = (analysis if analysis and (analysis_options.is_modal(analysis)
+                                              or analysis.get("nlgeom") or analysis.get("plasticity")
                                               or analysis.get("strain")) else None)
     old_analysis = getattr(old, "ANALYSIS", None)
     old_plane = getattr(old, "SYMMETRY_PLANE", None) or None

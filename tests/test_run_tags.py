@@ -198,6 +198,7 @@ class NewRunFlowTests(unittest.TestCase):
                 with self.assertRaises(Exception):
                     self.setup(*answers)
             self.assertEqual(sorted(os.listdir(run_layout.runs_dir(self.project))), before, answers)
+        self.assertEqual(len(seen), 3)        # the stand-in pick ran once per answer list
         self.assertEqual(cli_runs(self.project), ["prev"])
 
 

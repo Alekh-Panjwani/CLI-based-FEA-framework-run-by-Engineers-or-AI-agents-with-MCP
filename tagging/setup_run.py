@@ -74,6 +74,11 @@ MODAL_RANGE_NOTE = ("Optional: search only between two frequencies, in Hz. The r
                     "search without a range.")
 """G5.1.3.a (E-2): the lines above the frequency-range questions of a modal set-up."""
 
+MODAL_RANGE_NOTE_KEEP = (MODAL_RANGE_NOTE[0], MODAL_RANGE_NOTE[1],
+                         "keep the current range, or type none to search without a range.")
+"""G5.1.3.c (CRITIC_PLAN C-2): the same lines when the run already has a range (an edit, or a range
+answered before stepping back): Enter keeps it, none removes it."""
+
 
 def modal_material_facts(name: str) -> dict[str, Any]:
     """G5.1.3.a: the material keyword arguments of analysis_options.modal_problems for one library
@@ -655,6 +660,20 @@ def _gravity_text(gravity: dict | None) -> str:
     return f"direction ({direction}), g = {float(gravity.get('g', 9810.0)):g} mm/s^2"
 
 
+def _range_text(analysis: Any) -> str:
+    """G5.1.3.c: the frequency range of a modal block for the change summary ("none" when absent)."""
+    span = analysis.get("frequency_range") if isinstance(analysis, dict) else None
+    if span is None:
+        return "none"
+    return f"{float(span[0]):g} to {float(span[1]):g} Hz"
+
+
+def _range_floats(analysis: Any) -> tuple[float, float] | None:
+    """The range of a modal block as two floats, so [0, 500] and [0.0, 500.0] compare equal."""
+    span = analysis.get("frequency_range") if isinstance(analysis, dict) else None
+    return None if span is None else (float(span[0]), float(span[1]))
+
+
 def _build_change_summary(
     old_material: str,
     old_constraints: list[dict], old_loads: list[dict],
@@ -662,6 +681,7 @@ def _build_change_summary(
     new_constraints: list[dict], new_loads: list[dict],
     old_symmetry_plane: str | None = None, new_symmetry_plane: str | None = None,
     old_gravity: dict | None = None, new_gravity: dict | None = None,
+    old_analysis: Any = None, new_analysis: Any = None,
 ) -> list[str]:
     """
     Compare an edit's old and new values, returning only the lines that
@@ -672,6 +692,10 @@ def _build_change_summary(
     printed before the final overwrite confirmation, so the effect of the
     edit is visible before committing to it, not only inferable from a full
     new summary block.
+
+    G5.1.3.c: old_analysis / new_analysis (the raw ANALYSIS values; keywords, None by default):
+    when both are modal, a line for the number of modes and one for the frequency range, each only
+    when it changed (the range compared as floats).
     """
     lines = []
 
@@ -712,6 +736,13 @@ def _build_change_summary(
         new_desc = describe(new_entry) if new_entry else "(none)"
         if old_desc != new_desc:
             lines.append(f"  {target:<20} {old_desc} -> {new_desc}")
+
+    if analysis_options.is_modal(old_analysis) and analysis_options.is_modal(new_analysis):
+        if old_analysis.get("modes") != new_analysis.get("modes"):
+            lines.append(f"  {'modes':<22}{old_analysis.get('modes')} -> {new_analysis.get('modes')}")
+        if _range_floats(old_analysis) != _range_floats(new_analysis):
+            lines.append(f"  {'frequency range':<22}{_range_text(old_analysis)} -> "
+                         f"{_range_text(new_analysis)}")
 
     return lines
 
@@ -1213,6 +1244,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     state: dict[str, Any] = {}
 
     existing_config = None
+    existing_modal = None     # G5.1.3.c: the parsed ANALYSIS of a modal run being edited
     carried = None
     tags_run_dir = None       # the run folder whose manifest is read for the tag questions
     tags_choice = None        # "replicate", "new", "own" (an existing run) or None (edit)
@@ -1240,12 +1272,27 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 f"Run '{run_name}': {problem} Edit values would lose part of it, so nothing "
                 f"was changed. Edit run_config.py by hand. Nothing was written."
             )
-        # G5.1.2.a: the questions rebuild the ANALYSIS block from large deflection and strain only,
-        # so a modal run (any type but "static") is refused here, before the first question.
+        # G5.1.3.c: a modal run is edited with the questions of a new modal run (its supports,
+        # material, modes and range, each with the run's current answer as the default); its block
+        # is read once, here, and a block the rules refuse stops the edit before any question.
+        # Any other type word but "static" is still refused here, before the first question, with
+        # the line of config_patch.analysis_type_refusal (G5.1.2.a).
         from tagging import config_patch
-        type_refusal = config_patch.analysis_type_refusal(getattr(existing_config, "ANALYSIS", None))
-        if type_refusal:
-            raise PipelineError(type_refusal)
+        existing_raw_analysis = getattr(existing_config, "ANALYSIS", None)
+        if analysis_options.is_modal(existing_raw_analysis):
+            try:
+                existing_modal = analysis_options.parse_analysis(existing_raw_analysis)
+            except PipelineError as exc:
+                raise PipelineError(
+                    f"ANALYSIS in {existing_path} is not valid ({exc}) - fix it by hand before "
+                    f"editing this run. Nothing was written."
+                ) from exc
+            state["analysis_type"] = analysis_options.MODAL
+            state["frequency_range"] = existing_modal.frequency_range
+        else:
+            type_refusal = config_patch.analysis_type_refusal(existing_raw_analysis)
+            if type_refusal:
+                raise PipelineError(type_refusal)
         try:
             parse_gravity(getattr(existing_config, "GRAVITY", None))
         except PipelineError as exc:
@@ -1381,6 +1428,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     if edit:
         print(f"  {len(entries)} tagged entities. Current values are shown as")
         print("  defaults - press Enter to keep them, or type a new value.")
+        if modal:
+            print(f"  {MODAL_SUPPORT_RULE}")      # G5.1.3.c: the rule of the new modal run
     else:
         print(f"  {len(entries)} tagged entities. For each one, say what it does.")
         if modal:
@@ -1772,22 +1821,39 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     # range. No gravity, symmetry plane, large deflection or strain question is asked, and the menu
     # adds no rule: every refusal is one of solving.analysis_options (analysis_problems,
     # modal_problems), the rules `fea setup --config` applies.
+    # G5.1.3.c: the guided EDIT of a modal run asks the same steps (no copy), each with the run's
+    # current answer as the default; on a run whose VALIDATION names the modal case, the rules of
+    # analysis_options.modal_case_problems are applied in place as well (CRITIC_PLAN N-2).
     entity_steps: list = []      # the role questions of every tag (filled where the chain is built)
+    tag_dims = {str(name).upper(): entry["dim"] for name, entry in entries.items()}
+
+    def _case_problems(block: dict, branches: tuple[str, ...]) -> list[tuple[str, str]]:
+        """G5.1.3.c: the problems of modal_case_problems in `branches` for the VALIDATION an edited
+        run carries ([] on a new run, or when the run's VALIDATION does not name the case)."""
+        if carried is None:
+            return []
+        constraints, _ = collect()
+        return [problem for problem in analysis_options.modal_case_problems(
+                    carried[1], analysis_spec=block, constraints=constraints, tag_dims=tag_dims)
+                if problem[0] in branches]
 
     def modal_support_step(_state: dict):
         """A modal run with no support (E-4 of the Owner's Eye): the words of the rule
         modal_without_support are printed and the role of every tag is asked again in place, until
         one is a support (/b at the first of them steps back to the last role question, /q
         cancels). Any other problem of modal_problems here is a fault of the questions: refused,
-        nothing written."""
+        nothing written. G5.1.3.c: on an edited run whose VALIDATION names the modal case, a
+        support that case refuses (modal_case_support) is asked again in the same way."""
         while True:
             constraints, loads = collect()
             problems = analysis_options.modal_problems(
                 constraints=constraints, loads=loads, symmetry_plane=None, gravity_present=False,
                 validation=None)
+            problems += _case_problems({"type": analysis_options.MODAL}, ("modal_case_support",))
             if not problems:
                 return prompts.SKIP
-            if any(branch != "modal_without_support" for branch, _ in problems):
+            if any(branch not in ("modal_without_support", "modal_case_support")
+                   for branch, _ in problems):
                 raise PipelineError(" ".join(message for _, message in problems)
                                     + " Nothing was written.")
             print()
@@ -1804,8 +1870,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def modal_material_step(_state: dict):
         """E-1 of the Owner's Eye: the material list of a modal run holds only the materials a
-        modal run accepts (modal_materials: analysis_options.modal_problems decides), the first the
-        default, under two lines that say so. None in the library: refused, nothing written."""
+        modal run accepts (modal_materials: analysis_options.modal_problems decides), under two
+        lines that say so. None in the library: refused, nothing written.
+        G5.1.3.c (work review C-1 of G5.1.3.a): the default is the earlier answer (stepping back)
+        or, on an edit, the run's own material; with neither there is NO default (Enter is refused
+        and asked again), so Enter never picks a benchmark-only material. An edited run whose
+        material is not on the list gets the words of modal_problems for it, then no default."""
         if not modal_choices:
             accepted, unreadable = modal_materials()
             for message in unreadable:
@@ -1817,48 +1887,75 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                     "for steel) to an elastic material file. Nothing was written.")
             modal_choices.extend(accepted)
         previous = state.get("material")
-        default = modal_choices.index(previous) + 1 if previous in modal_choices else 1
         print()
+        if previous is None and existing_config is not None:
+            previous = getattr(existing_config, "MATERIAL", None)
+            if previous not in modal_choices:
+                try:
+                    reasons = [message for branch, message in analysis_options.modal_problems(
+                        constraints=[], loads=[], symmetry_plane=None, gravity_present=False,
+                        validation=None, **modal_material_facts(str(previous)))
+                        if branch in MODAL_MATERIAL_BRANCHES]
+                except PipelineError as exc:
+                    reasons = [str(exc)]
+                for message in reasons:
+                    print(f"      {message}")
+        default = modal_choices.index(previous) + 1 if previous in modal_choices else None
         for line in MODAL_MATERIAL_NOTE:
             print(f"      {line}")
         state["material"] = ask_choice(
             "Which material?", [(m, m) for m in modal_choices], default=default,
         )
 
-    def _refused_in_place(block: dict) -> bool:
-        """Print every problem analysis_problems finds in `block` (True when there is one)."""
+    def _refused_in_place(block: dict, case_branches: tuple[str, ...] = ()) -> bool:
+        """Print every problem analysis_problems finds in `block` (True when there is one), and
+        (G5.1.3.c, an edit) those of modal_case_problems in `case_branches`."""
         problems = analysis_options.analysis_problems(block)
+        if not problems:
+            problems = _case_problems(block, case_branches)
         for _, message in problems:
             print(f"      {message}")
         return bool(problems)
 
     def modes_step(_state: dict):
-        """A whole number (an int is stored); Enter takes the number shown."""
-        default = state.get("modes", MODAL_MODES_OFFERED)
+        """A whole number (an int is stored); Enter takes the number shown: the earlier answer, else
+        (G5.1.3.c) the edited run's own, else MODAL_MODES_OFFERED."""
+        default = state.get("modes", existing_modal.modes if existing_modal is not None
+                            else MODAL_MODES_OFFERED)
         print()
         print("      A modal analysis finds the natural frequencies of the supported part and its")
         print("      mode shapes, the lowest first.")
         while True:
             modes = ask_number("Number of modes to find", default=default, integer=True)
             block = {"type": analysis_options.MODAL, "modes": modes}
-            if not _refused_in_place(block):
+            if not _refused_in_place(block, ("modal_case_modes",)):
                 break
         state["modes"] = modes
         state["analysis"] = block
 
     def frequency_range_step(_state: dict):
-        """Optional. Enter at the first answer: no range (the key is left out). Else the low and
-        the high end in Hz, read as float(); the block is kept only when analysis_problems finds no
-        problem in it, else every problem is printed and the range is asked again (/b at the high
-        end asks the low end again)."""
+        """Optional. The current range is state["frequency_range"] (G5.1.3.c, CRITIC_PLAN C-2: None
+        on a new run; on an edit the run's own, from parse_analysis), never state["analysis"],
+        which modes_step rewrites. With no current range, Enter at the first answer: no range (the
+        key is left out), and the prompt and the lines above are those of G5.1.3.a. With a current
+        range, Enter keeps it and the word none (any case) removes it; none is also accepted with
+        no current range. Else the low and the high end in Hz, read as float(); the block is kept
+        only when analysis_problems finds no problem in it, else every problem is printed and the
+        range is asked again (/b at the high end asks the low end again)."""
         modes = state["modes"]
+        current = state.get("frequency_range")
         print()
-        for line in MODAL_RANGE_NOTE:        # E-2 of the Owner's Eye
+        for line in (MODAL_RANGE_NOTE if current is None else MODAL_RANGE_NOTE_KEEP):  # E-2
             print(f"      {line}")
+        question = ("Lowest frequency in Hz (Enter = no range)" if current is None else
+                    f"Lowest frequency of the range in Hz [{float(current[0]):g} to "
+                    f"{float(current[1]):g}] (Enter = keep, none = no range)")
         while True:
-            low_text = ask_text("Lowest frequency in Hz (Enter = no range)")
+            low_text = ask_text(question)
             block: dict[str, Any] = {"type": analysis_options.MODAL, "modes": modes}
-            if low_text:
+            if not low_text and current is not None:
+                block["frequency_range"] = [float(current[0]), float(current[1])]
+            elif low_text and low_text.strip().lower() != "none":
                 try:
                     low = float(low_text)
                 except ValueError:
@@ -1869,8 +1966,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 except prompts.GoBack:
                     continue
                 block["frequency_range"] = [low, float(high)]
-            if not _refused_in_place(block):
+            if not _refused_in_place(block, ("modal_case_range",)):
                 break
+        span = block.get("frequency_range")
+        state["frequency_range"] = None if span is None else (span[0], span[1])
         state["analysis"] = block
 
     # ---------------------------------------------------------------- summary
@@ -1936,6 +2035,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 new_symmetry_plane=symmetry_plane,
                 old_gravity=existing_gravity,
                 new_gravity=current_gravity(),
+                old_analysis=getattr(existing_config, "ANALYSIS", None),
+                new_analysis=analysis,
             )
             print()
             if change_lines:
@@ -1981,12 +2082,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def confirm_step(_state: dict):
         options = [("yes", "Yes"), ("no", "No, cancel")]
-        if not edit and not modal:
+        if not edit:
             # The trigger of the known-answer step (C2a). It is a THIRD option on this existing
             # question, so an old answer sequence (1, 2, Enter, "yes", "no", "n", ...) is read
             # exactly as before and no input line is added. The label must not start with "y" or
             # "n": the question also accepts a typed label prefix, and "yes" must stay unambiguous.
-            # Not on a modal run (G5.1.3.a): its one known-answer case comes with G5.1.3.c.
+            # On a new modal run (G5.1.3.c) it offers the one modal case (modal_known_answer_cases).
             options.append(("known_answer",
                             "Add a known-answer check (VALIDATION case) first, then write"))
         confirm = ask_choice("Write this configuration?", options, default=1)
@@ -2049,6 +2150,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         ("plastic_nlgeom", "plastic_nlgeom  -  the large-deflection plastic run (names its control and twin runs)"),
         ("control", "control  -  the plasticity-only control run"),
     ]
+    # G5.1.3.c: the one known-answer case of a MODAL run (analysis_options.MODAL_CASE), offered by
+    # the same third option of "Write this configuration?" on a new modal run; its block is
+    # {"case": "modal_cantilever"} only, judged by setup_config.validate_config like every case.
+    modal_known_answer_cases = [
+        (analysis_options.MODAL_CASE,
+         f"{analysis_options.MODAL_CASE}  -  a beam clamped at one end face: its lowest natural "
+         f"frequencies named by their mode shapes (needs one fully fixed face, at least "
+         f"{analysis_options.MODAL_CASE_MIN_MODES} modes and no range)"),
+    ]
     # The numbers of the plastic case, in the order they are asked. "force" is signed (it must
     # match this run's own load; the headless check judges that). The values are written as typed.
     plastic_ld_numbers = [
@@ -2083,6 +2193,13 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print()
         print("      A known-answer check compares the result with a closed-form answer and")
         print("      stops the run when they disagree. It does not make a result correct on")
+        if modal:
+            print("      its own. This case asks for no numbers: its reference values are its own.")
+            case = ask_choice("Which known-answer check?", modal_known_answer_cases, default=None)
+            block = {"case": case}
+            _check_known_answer(block)
+            state["validation_block"] = block
+            return
         print("      its own; the numbers asked here are written into run_config.py as typed.")
         case = ask_choice("Which known-answer check?", known_answer_cases, default=None)
         block: dict[str, Any] = {"case": case}
@@ -2411,11 +2528,18 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         # G5.1.3.a: the modal configuration about to be written, judged once more by the rules of
         # `fea setup --config` (no load, gravity, prescribed displacement or symmetry plane ever
         # reaches run_config.py of a modal run); a fault of the questions above stops here, loudly.
+        # G5.1.3.c: with the VALIDATION it will carry (the edited run's own, or the known-answer
+        # block of a new run), judged by modal_problems and modal_case_problems as well.
+        validation = (carried[1] if carried is not None else
+                      state.get("validation_block") if state.get("confirm") == "known_answer"
+                      else None)
         problems = [message for _, message in analysis_options.analysis_problems(analysis)]
         problems += [message for _, message in analysis_options.modal_problems(
             constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
-            gravity_present=current_gravity() is not None, validation=None,
+            gravity_present=current_gravity() is not None, validation=validation,
             **modal_material_facts(material))]
+        problems += [message for _, message in analysis_options.modal_case_problems(
+            validation, analysis_spec=analysis, constraints=constraints, tag_dims=tag_dims)]
         if problems:
             raise PipelineError(" ".join(problems) + " Nothing was written.")
 

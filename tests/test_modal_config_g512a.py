@@ -15,8 +15,9 @@ What is held here (PLAN.md of the leaf with its amendment A; the cases of PLAN_C
     shared mesh test, which refuses it (exit 1) before any solver work (the stop line of G5.1.2.a is
     taken out);
   * no door rebuilds a modal ANALYSIS (A3): config_patch.patch_analysis, `fea copy-run` and `fea edit-run`
-    with --nlgeom, the menu action "Large deflection?" of Copy a run, the guided "Edit this run's values";
-    in each the file is byte-identical afterwards.
+    with --nlgeom, the menu action "Large deflection?" of Copy a run; in each the file is byte-identical
+    afterwards. Since G5.1.3.c the guided "Edit this run's values" edits a modal run (its questions are
+    held in tests/test_edit_modal_g513c.py); here Enter at each of them keeps the file byte-identical.
 
 The project fixture is tests/_project_builder.make_project: a STEP file is read for the tags; nothing
 is meshed or solved. run.py is started as a process only on a run whose refusal comes before the mesh
@@ -425,12 +426,27 @@ class PatchDoorTests(_Project):
         self.assertIn(block, copied)      # the modal block and all after it, byte for byte
 
     def test_c_guided_edit_this_runs_values(self):
-        def no_question(prompt):
-            raise AssertionError(f"a question was asked: {prompt}")
-        with mock.patch.object(setup_run, "_input", no_question), redirect_stdout(io.StringIO()):
-            with self.assertRaises(PipelineError) as caught:
-                setup_run.setup_run(self.project, "m1", edit=True)
-        self.assertEqual(str(caught.exception), config_patch.MODAL_EDIT_REFUSAL)
+        # G5.1.3.c (clause (7), the moved pin): the guided edit of a modal run no longer refuses; it
+        # asks the support roles, the material, the modes and the range, each with the run's answer
+        # as the default, and Enter at every question (2 = yes at "Overwrite it?") writes nothing new.
+        out = io.StringIO()
+        typed_prompts = []
+
+        def enter(prompt):
+            typed_prompts.append(prompt)
+            return "2" if "Overwrite it?" in out.getvalue().rsplit("\n\n", 1)[-1] else ""
+        with mock.patch.object(setup_run, "_input", enter), redirect_stdout(out):
+            setup_run.setup_run(self.project, "m1", edit=True)
+        printed = out.getvalue()
+        self.assertNotIn(config_patch.MODAL_EDIT_REFUSAL, printed)
+        self.assertIn("What is FIXED_END for?", printed)
+        self.assertIn("1. Fully fixed - clamped, cannot move at all (default)", printed)
+        self.assertIn("Which material?", printed)
+        self.assertIn("  Number of modes to find [10] > ", typed_prompts)
+        self.assertIn("  Lowest frequency in Hz (Enter = no range) > ", typed_prompts)
+        self.assertNotIn("Carries a force", printed)
+        self.assertNotIn("Include the part's own weight (gravity)?", printed)
+        self.assertIn("No values were actually changed from the current run.", printed)
         self.assertUntouched()
 
 

@@ -391,13 +391,16 @@ class ModalMaterialTests(_Fixture):
         return MODAL_PRELUDE + FIXED_END_FIXED + LOAD_FACE_NONE + list(material) + MODES_ENTER \
             + NO_RANGE + WRITE
 
-    def test_only_the_materials_a_modal_run_accepts_are_listed_the_first_the_default(self):
-        # E-1 of the Owner's Eye
-        path, text = self.run_setup(self.answers([""]))
+    def test_only_the_materials_a_modal_run_accepts_are_listed_with_no_default(self):
+        # E-1 of the Owner's Eye; G5.1.3.c (work review C-1 of G5.1.3.a): no default on a new run,
+        # so Enter is refused and asked again (it never picks a benchmark-only material)
+        path, text = self.run_setup(self.answers(["", "1"]))
         self.assertEqual(_load(path).MATERIAL, "steel_good")
         block = text.split("Which material?", 1)[1].split("/b back", 1)[0]
-        self.assertIn("1. steel_good (default)", block)
+        self.assertIn("1. steel_good\n", block)
+        self.assertNotIn("(default)", block)
         self.assertNotIn("2.", block)
+        self.assertEqual(text.count("Enter 1 to 1, or the name of an option (there is no default)."), 1)
         for name in ("a_plastic", "steel_nodens"):
             self.assertNotIn(name, text)
         self.assertEqual(text.count(MATERIAL_NOTE), 1)
@@ -420,7 +423,7 @@ class ModalMaterialTests(_Fixture):
 
     def test_a_material_that_cannot_be_read_is_named_and_not_listed(self):
         (material_loader.LIBRARY_DIR / "broken.json").write_text("{", encoding="utf-8")
-        path, text = self.run_setup(self.answers([""]))
+        path, text = self.run_setup(self.answers(["1"]))
         self.assertEqual(_load(path).MATERIAL, "steel_good")
         self.assertIn("Not listed: Material file", text)
         self.assertIn("broken.json is not valid JSON", text)
@@ -461,14 +464,15 @@ class ModalSummaryAndConfirmTests(_Fixture):
         self.assertNotIn("modal", summary)
         self.assertNotIn("frequency range", summary)
 
-    def test_the_confirmation_has_no_known_answer_option(self):
-        path, text = self.run_setup(modal_answers(tail=["3", "1"]))
+    def test_the_confirmation_offers_the_modal_known_answer_case(self):
+        # G5.1.3.c clause (8) replaces the G5.1.3.a pin "no known-answer option on a modal run":
+        # the third option offers the one modal case (tests/test_edit_modal_g513c.py holds the rest)
+        path, text = self.run_setup(modal_answers(tail=["3", "1", "1"]))
         block = text.split("Write this configuration?", 1)[1]
         self.assertIn("1. Yes (default)", block)
         self.assertIn("2. No, cancel", block)
-        self.assertNotIn("known-answer check", text)
-        self.assertEqual(block.count("Enter 1 to 2, or the name of an option."), 1)
-        self.assertTrue(path.is_file())
+        self.assertIn("3. Add a known-answer check (VALIDATION case) first, then write", block)
+        self.assertEqual(_load(path).VALIDATION, {"case": "modal_cantilever"})
 
     def test_no_new_confirmation_prompt(self):
         _, text = self.run_setup(modal_answers())
