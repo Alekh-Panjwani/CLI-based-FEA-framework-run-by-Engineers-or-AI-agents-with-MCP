@@ -188,6 +188,87 @@ BUCKLING_CASE_LINE = (
 """G5.2.3.a2 (the Owner's Eye E-6): printed under the rule lines of the edit of a buckling run whose
 VALIDATION names the case (the words of the case's entry in setup_config.available_cases_text)."""
 
+# ------------------------------------------------- buckling known-answer offer (G5.2.3.c)
+_CASE_BEAM = (f"{analysis_options.BUCKLING_CASE_LENGTH_MM:g} x "
+              f"{analysis_options.BUCKLING_CASE_SECTION_SIDE_MM:g} x "
+              f"{analysis_options.BUCKLING_CASE_SECTION_SIDE_MM:g} mm")
+_CASE_FORCE = f"{analysis_options.BUCKLING_CASE_FORCE_N:g} N"
+_CASE_FACTORS = (f"{analysis_options.BUCKLING_CASE_MIN_FACTORS} to "
+                 f"{analysis_options.BUCKLING_CASE_MAX_FACTORS} factors")
+BUCKLING_CASE_OFFER_LINE = (
+    f"Euler column on the {_CASE_BEAM} beam: one end face fully fixed, one {_CASE_FORCE} force along "
+    f"the beam pushing toward the fixed end, no other load, {_CASE_FACTORS}.")
+"""G5.2.3.c (PLAN C1, PLAN_AMENDMENT_A A2): what the case needs, printed above the offer of the case on
+a new buckling run (wrapped at NOTE_WIDTH); the numbers are those of its set-up rule."""
+
+BUCKLING_CASE_LABEL = (f"{analysis_options.BUCKLING_CASE}  -  Euler column on the {_CASE_BEAM} beam "
+                       f"(needs the set-up above)")
+"""G5.2.3.c: the one entry of "Which known-answer check?" on a new buckling run, kept short (the Owner's
+Eye E-6: the conditions and the material stand in the note above it)."""
+
+BUCKLING_CASE_NOT_YET = "Not written yet: choose again."
+"""G5.2.3.c (A3): the last line of a refusal of the case on a new buckling run, in place of "Nothing was
+written.": the set-up goes on, back at "Write this configuration?"."""
+
+KNOWN_ANSWER_REFUSED = "The known-answer check was REFUSED"
+"""The first words of the refusal of a known-answer block in the guided set-up (_check_known_answer)."""
+
+NOTE_WIDTH = 74
+"""G5.2.3.c: the width a note is wrapped to (80 columns with its 6-space indent)."""
+
+
+def _thousands(value: float) -> str:
+    """A modulus as the notes write it: 210 000 (a space between thousands), else as :g."""
+    number = float(value)
+    return f"{number:,.0f}".replace(",", " ") if number.is_integer() else f"{number:g}"
+
+
+def _wrap_note(text: str, together: list[str]) -> list[str]:
+    """`text` wrapped at NOTE_WIDTH, never inside one of the phrases `together` (a number and its
+    unit, "4 to 8 factors", a quoted status phrase)."""
+    import textwrap
+    keep = "\u00a0"         # a space textwrap does not break at; printed as a plain space
+    for phrase in together:
+        text = text.replace(phrase, phrase.replace(" ", keep))
+    return [line.replace(keep, " ")
+            for line in textwrap.wrap(text, NOTE_WIDTH, break_on_hyphens=False)]
+
+
+def buckling_case_offer_lines(material: str) -> list[str]:
+    """
+    G5.2.3.c: the lines printed (after the two shared lines of the known-answer note) above the offer
+    of buckling_euler_column on a new buckling run, unindented:
+      * the case's own material constants (postprocessing.buckling_validation: YOUNGS_MODULUS_MPA,
+        POISSON_RATIO; A1: the numbers, since the code names no library material for them) and that
+        another material ends FAIL;
+      * A2's line (BUCKLING_CASE_OFFER_LINE);
+      * the end words of the run with and without the check (postprocessing.run_summary STATUS_TRUSTED
+        and STATUS_BUCKLING; the Owner's Eye E-5);
+      * A1's warning, ONE line, when the run's material has another E or nu than the case's (the offer
+        stays selectable: a deliberate FAIL run is a use).
+    """
+    from postprocessing import buckling_validation, run_summary
+
+    case_e = buckling_validation.YOUNGS_MODULUS_MPA
+    case_nu = buckling_validation.POISSON_RATIO
+    modulus, ratio = f"E {_thousands(case_e)} MPa", f"nu {case_nu:g}"
+    reference = f"{modulus}, {ratio}"
+    trusted, unchecked = f"\"{run_summary.STATUS_TRUSTED}\"", f"\"{run_summary.STATUS_BUCKLING}\""
+    paragraphs = [
+        f"its own. This case asks for no numbers. It assumes its own material, {reference} (never "
+        f"read from the run's); with another material the check ends FAIL.",
+        BUCKLING_CASE_OFFER_LINE,
+        f"Passed, it ends the run {trusted}; a buckling run without a check ends {unchecked}.",
+    ]
+    together = [modulus, ratio, _CASE_BEAM, _CASE_FORCE, _CASE_FACTORS, trusted, unchecked]
+    lines = [line for text in paragraphs for line in _wrap_note(text, together)]
+    data = material_loader.load_material(material)
+    run_e, run_nu = data["youngs_modulus"], data["poissons_ratio"]
+    if float(run_e) != float(case_e) or float(run_nu) != float(case_nu):
+        lines.append(f"This run's material is {material} (E {_thousands(run_e)} MPa, nu {float(run_nu):g}); "
+                     f"the check compares with {reference}, so it would end FAIL.")
+    return lines
+
 
 def buckling_materials() -> tuple[list[str], list[str]]:
     """
@@ -230,10 +311,12 @@ def buckling_write_problems(analysis: Any, constraints: list[dict], loads: list[
     guard's pattern): every problem of analysis_options.analysis_problems and of buckling_problems
     (with the material's plasticity fact), as messages; [] when it may be written. A load or a
     support missing here (never reached through the questions) is refused in buckling_problems' own
-    words. `validation`: None on a new buckling run (it carries none, R-6); G5.2.3.a2: on an edit the
-    run's own VALIDATION, kept as it stands, judged by buckling_problems and, when it names the case,
-    by buckling_case_problems on `geometry` (the tags of the run's manifest): the second guard of
-    the case's rule, which the edit applies in place first (A2)."""
+    words. `validation`: None on a new buckling run without the known-answer check; G5.2.3.c: on a new
+    run the check's block {"case": "buckling_euler_column"} when it was chosen (judged first by
+    setup_config.validate_config at the offer); G5.2.3.a2: on an edit the run's own VALIDATION, kept
+    as it stands. Judged by buckling_problems and, when it names the case, by buckling_case_problems
+    on `geometry` (the tags of the run's manifest): the second guard of the case's rule, which the
+    edit applies in place first (A2)."""
     problems = [message for _, message in analysis_options.analysis_problems(analysis)]
     problems += [message for _, message in analysis_options.buckling_problems(
         constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
@@ -2748,13 +2831,14 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def confirm_step(_state: dict):
         options = [("yes", "Yes"), ("no", "No, cancel")]
-        if not edit and not buckling:
+        if not edit:
             # The trigger of the known-answer step (C2a). It is a THIRD option on this existing
             # question, so an old answer sequence (1, 2, Enter, "yes", "no", "n", ...) is read
             # exactly as before and no input line is added. The label must not start with "y" or
             # "n": the question also accepts a typed label prefix, and "yes" must stay unambiguous.
             # On a new modal run (G5.1.3.c) it offers the one modal case (modal_known_answer_cases).
-            # Not on a new buckling run (G5.2.3.a, K-h, R-6: its case is offered by G5.2.3.c).
+            # On a new buckling run (G5.2.3.c, which reverses G5.2.3.a's R-6) the one buckling case
+            # (buckling_known_answer_cases); a refusal of it comes back to this question.
             options.append(("known_answer",
                             "Add a known-answer check (VALIDATION case) first, then write"))
         confirm = ask_choice("Write this configuration?", options, default=1)
@@ -2826,6 +2910,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
          f"frequencies named by their mode shapes (needs one fully fixed face, at least "
          f"{analysis_options.MODAL_CASE_MIN_MODES} modes and no range)"),
     ]
+    # G5.2.3.c: the one known-answer case of a BUCKLING run (analysis_options.BUCKLING_CASE), offered by
+    # the same third option on a new buckling run; its block is {"case": "buckling_euler_column"}
+    # only, judged by setup_config.validate_config like every case, on the run's own tags.
+    buckling_known_answer_cases = [(analysis_options.BUCKLING_CASE, BUCKLING_CASE_LABEL)]
     # The numbers of the plastic case, in the order they are asked. "force" is signed (it must
     # match this run's own load; the headless check judges that). The values are written as typed.
     plastic_ld_numbers = [
@@ -2860,6 +2948,29 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print()
         print("      A known-answer check compares the result with a closed-form answer and")
         print("      stops the run when they disagree. It does not make a result correct on")
+        if buckling:
+            # G5.2.3.c: the case's material and set-up (A1, A2), then the one case (no default, as
+            # on a modal run). A refusal is printed in place with A3's last line and the set-up
+            # goes back to "Write this configuration?" (C2, C4): nothing is written.
+            for line in buckling_case_offer_lines(state["material"]):
+                print(f"      {line}")
+            case = ask_choice("Which known-answer check?", buckling_known_answer_cases, default=None)
+            block = {"case": case}
+            try:
+                _check_known_answer(block)
+            except PipelineError as exc:
+                lines = str(exc).splitlines()
+                if not (len(lines) > 2 and lines[0].startswith(KNOWN_ANSWER_REFUSED)
+                        and lines[-1] == "Nothing was written."):
+                    raise
+                print()
+                print(f"  {lines[0]}")
+                for line in lines[1:-1]:
+                    print(line)
+                print(f"  {BUCKLING_CASE_NOT_YET}")
+                raise prompts.GoBack() from None
+            state["validation_block"] = block
+            return
         if modal:
             print("      its own. This case asks for no numbers: its reference values are its own.")
             case = ask_choice("Which known-answer check?", modal_known_answer_cases, default=None)
@@ -3121,7 +3232,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def _check_known_answer(block: dict) -> None:
         """Hand the block to the headless checker. The run's context (tags, run name) gives the same
-        problems with and without the block, so only the problems the block adds are reported."""
+        problems with and without the block, so only the problems the block adds are reported.
+        G5.2.3.c: on a buckling run the checker is given the run's own tags (run_tags=entries: the
+        tags replicated or picked for this run), which the buckling case's face tests read."""
         from tagging import setup_config
         constraints, loads = collect()
         config: dict[str, Any] = {"material": state["material"], "constraints": constraints,
@@ -3133,13 +3246,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         if state["analysis"]:
             config["analysis"] = state["analysis"]
         name = current_run_name()
-        without = setup_config.validate_config(project_dir, name, config)
-        with_block = setup_config.validate_config(project_dir, name, {**config, "validation": block})
+        run_tags = entries if buckling else None
+        without = setup_config.validate_config(project_dir, name, config, run_tags=run_tags)
+        with_block = setup_config.validate_config(project_dir, name, {**config, "validation": block},
+                                                  run_tags=run_tags)
         added = [p for p in with_block if p not in without]
         if added:
             body = "\n".join(f"  {i}. {p}" for i, p in enumerate(added, 1))
             raise PipelineError(
-                f"The known-answer check was REFUSED ({len(added)} problem"
+                f"{KNOWN_ANSWER_REFUSED} ({len(added)} problem"
                 f"{'s' if len(added) != 1 else ''}):\n{body}\nNothing was written.")
 
     def known_answer_confirm_step(_state: dict):
@@ -3178,9 +3293,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                   known_answer_step, known_answer_confirm_step]
     elif buckling:
         # G5.2.3.a: the check of the roles, material, number of factors, then the summary and the
-        # confirmation (no known-answer option: K-h).
+        # confirmation; G5.2.3.c: on a new run its third option, the buckling known-answer check.
         steps += [buckling_roles_step, buckling_material_step, buckling_factors_step,
-                  summary_step, overwrite_step, confirm_step]
+                  summary_step, overwrite_step, confirm_step,
+                  known_answer_step, known_answer_confirm_step]
     else:
         steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
                   check_roles_step, material_step, gravity_material_step,
@@ -3221,13 +3337,16 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     if buckling:
         # G5.2.3.a (R-2 c): the buckling configuration about to be written, judged once more by the
         # rules of `fea setup --config` (analysis_problems, buckling_problems with the material's
-        # plasticity fact; no validation on a new buckling run: R-6); a fault of the questions above
-        # (a configuration with no load or no support among them) stops here, loudly.
+        # plasticity fact); a fault of the questions above (a configuration with no load or no
+        # support among them) stops here, loudly.
         # G5.2.3.a2: on an edit with the VALIDATION it keeps, and the case's rule on the run's tags
-        # (the second guard of A2; E4).
+        # (the second guard of A2; E4). G5.2.3.c: on a new run with the known-answer block chosen.
+        validation = (carried[1] if carried is not None else
+                      state.get("validation_block") if state.get("confirm") == "known_answer"
+                      else None)
         problems = buckling_write_problems(
             analysis, constraints, loads, symmetry_plane, current_gravity() is not None, material,
-            validation=carried[1] if carried is not None else None, geometry=entries)
+            validation=validation, geometry=entries)
         if problems:
             raise PipelineError(" ".join(problems) + " Nothing was written.")
 

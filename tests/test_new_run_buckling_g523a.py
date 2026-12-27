@@ -26,6 +26,12 @@ route the existing menu tests use, tests._scripted.typed):
     buckling run refused before its first question) is replaced by a test of G5.2.3.a2's row (1):
     the edit changes the factor count and a load size and the run stays buckling (the edit's own
     tests: tests/test_edit_buckling_g523a2.py).
+  * G5.2.3.c (PLAN C3, the moved pin): R-6 is reversed. "Write this configuration?" of a new
+    buckling run now offers the known-answer check as its third option (the case
+    buckling_euler_column): test_the_confirmation_offers_yes_and_no_only is replaced by
+    test_the_confirmation_offers_the_buckling_known_answer_case, and the role test no longer counts
+    the option's words as a question asked (the list "Which known-answer check?" is still not shown
+    when Yes is answered). The offer's own tests: tests/test_new_run_buckling_case_g523c.py.
 
 Run with:
     python -m unittest tests.test_new_run_buckling_g523a -v
@@ -209,7 +215,7 @@ class RoleTests(_Fixture):
         for question in STATIC_ONLY_QUESTIONS + ("Offset from the centroid", "Offset distance",
                                                  "Lowest frequency", "Number of modes",
                                                  "Gravity g", "Displacement in mm",
-                                                 "Add a known-answer check"):
+                                                 "Which known-answer check?"):
             self.assertNotIn(question, asked)
 
     def test_the_file_holds_no_gravity_symmetry_plane_validation_or_offset(self):
@@ -539,14 +545,16 @@ class SummaryAndConfirmTests(_Fixture):
         _, text = self.run_setup(buckling_answers(factors=["1"]))
         self.assertIn(f"  {'analysis':<20} buckling, 1 factor\n", text.split("SUMMARY", 1)[1])
 
-    def test_the_confirmation_offers_yes_and_no_only(self):
-        _, text = self.run_setup(buckling_answers(tail=["3", "1"]))
+    def test_the_confirmation_offers_the_buckling_known_answer_case(self):
+        # G5.2.3.c (C3): the moved pin of R-6; the third option leads to the buckling case
+        path, text = self.run_setup(buckling_answers(roles=FIXED + ["3", "1", "-1000"],
+                                                     tail=["3", "1", "1"]))
         block = text.split("Write this configuration?", 1)[1].split("/b back", 1)[0]
         self.assertIn("1. Yes (default)", block)
         self.assertIn("2. No, cancel", block)
-        self.assertNotIn("3.", block)
-        self.assertNotIn("known-answer", text)
-        self.assertEqual(text.count("Enter 1 to 2, or the name of an option."), 1)
+        self.assertIn("3. Add a known-answer check (VALIDATION case) first, then write", block)
+        self.assertIn(f"1. {setup_run.BUCKLING_CASE_LABEL}", text)
+        self.assertEqual(_load(path).VALIDATION, {"case": analysis_options.BUCKLING_CASE})
         self.assertEqual(text.count("Write this configuration?"), 1)
         self.assertNotIn("Overwrite it?", text)
 

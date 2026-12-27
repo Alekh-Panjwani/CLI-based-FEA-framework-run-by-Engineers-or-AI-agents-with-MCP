@@ -42,6 +42,8 @@ accepted. The message of a written buckling run carries analysis_options.BUCKLIN
 The buckling case (G5.2.2.j) is held to solving.analysis_options.buckling_case_problems, whose face
 tests read the geometry of the run's tags: with "tags": {"new": ...} the entries this validator builds
 for the new tags (tagging.pick.entries_for_project), with "replicate" the previous run's manifest.
+G5.2.3.c: a caller that holds the run's tags already (the guided set-up of a new run, which writes no
+"tags" setting) gives them as `run_tags`; the face tests then read those.
 
 "gravity": {"direction": [dx, dy, dz], "g": 9810.0} is a self-weight body load on the
 whole body (direction required and never defaulted; g in mm/s^2, default 9810.0). It
@@ -412,10 +414,16 @@ def physical_default_problems(config: Any) -> list[str]:
 
 
 def validate_config(project_dir: Path, run_name: str, config: Any,
-                    physical_defaults: bool = True) -> list[str]:
+                    physical_defaults: bool = True, *,
+                    run_tags: dict[str, Any] | None = None) -> list[str]:
     """Every problem with this configuration, as plain sentences (empty = valid).
     physical_defaults=False also refuses a configuration that leaves out a physical value this
-    validator would fill in (the table PHYSICAL_DEFAULTS)."""
+    validator would fill in (the table PHYSICAL_DEFAULTS).
+    run_tags (G5.2.3.c): the run's tags as a tag manifest holds them (NAME -> entry), from a caller
+    that holds them already: the guided set-up of a new run, whose tags were replicated or picked
+    before this check and which gives no "tags" setting. When given, the buckling case's face tests
+    read them in place of the geometry found from the "tags" setting; nothing else reads them, and
+    the rule is the same one (buckling_case_problems)."""
     from tagging import config_patch, fingerprint
 
     problems: list[str] = []
@@ -605,6 +613,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     # as the pre-solve checks BUCKLING_CASE_* (the face tests on the geometry of the tags known here);
     # not on a modal run (modal_with_validation says it)
     if not modal:
+        if run_tags is not None:
+            tag_geometry = {str(name).upper(): entry for name, entry in run_tags.items()}
         problems.extend(message for _, message in buckling_case_problems(
             config.get("validation"), analysis_spec=config.get("analysis"),
             constraints=config.get("constraints"), loads=config.get("loads"), geometry=tag_geometry))
