@@ -79,6 +79,127 @@ MODAL_RANGE_NOTE_KEEP = (MODAL_RANGE_NOTE[0], MODAL_RANGE_NOTE[1],
 """G5.1.3.c (CRITIC_PLAN C-2): the same lines when the run already has a range (an edit, or a range
 answered before stepping back): Enter keeps it, none removes it."""
 
+# ------------------------------------------------------------------ buckling (G5.2.3.a)
+# The words below are those fixed before the build (AGENTS/runs/designer-20261227-1217/G5.2.3.a/
+# PLAN_AMENDMENT_A.md A1, A2, A5 to A7, PLAN_R2.md R-1 to R-6); every refusal is a rule of
+# solving.analysis_options, the rules `fea setup --config` applies.
+
+BUCKLING_TYPE_LABEL = ("buckling  -  supports and loads: the load at which the part buckles "
+                       "(critical load) and its buckled shapes")
+"""G5.2.3.a (A1): the third answer of ANALYSIS_TYPE_QUESTION."""
+
+BUCKLING_ROLES = ("fixed", "symmetry", "force", "pressure", "none")
+"""G5.2.3.a (K-b): the roles a tag is offered on a buckling run, in the static order (so the numbers
+1 to 5 of a face keep their static meaning): the two supports, a force and a pressure (a face only:
+`fea setup --config` refuses a load on an edge, so an edge is offered 1 to 3, the supports and
+none) and none. Never a prescribed displacement (buckling_problems refuses it); no gravity,
+symmetry-plane, large-deflection, plasticity or strain question is asked."""
+
+BUCKLING_SUPPORT_LABEL = "Held in one direction only - a support, not a symmetry plane"
+"""G5.2.3.a (A2): role 2 on a buckling run (buckling_problems refuses a symmetry plane)."""
+
+BUCKLING_NONE_LABEL = "Nothing - not used in this run"
+"""G5.2.3.a (A2, E-9): role 5 on a buckling run (ask_choice adds " (default)")."""
+
+BUCKLING_SYMMETRY_NOTE = (
+    "Note: use this for a real support only. A buckled shape that is not symmetric",
+    "about this face can have the lowest critical load, and it would be missed.")
+"""G5.2.3.a (A2): printed when role 2 is chosen on a buckling run (A2's words, on two lines)."""
+
+BUCKLING_RULE = (
+    "A buckling run needs at least one face or edge that is fully fixed or held in one direction, "
+    "and at least one force or pressure.",
+    "Every force and pressure is multiplied by the same buckling factor: critical load = factor x "
+    "applied load. Give each load at its working size.")
+"""G5.2.3.a (A5): the two lines under "N tagged entities ..." of a buckling set-up."""
+
+BUCKLING_NO_LOAD_LINE = "No tag carries a force or a pressure; a buckling run needs at least one."
+BUCKLING_NO_SUPPORT_LINE = ("No tag is fully fixed or held in one direction; a buckling run needs "
+                            "at least one support.")
+"""G5.2.3.a (A4 words, R-2 b): printed right after the last role question when buckling_problems
+finds buckling_without_load / buckling_without_support; the roles are then asked again in place."""
+
+BUCKLING_REASK_BRANCHES = ("buckling_without_load", "buckling_without_support")
+"""G5.2.3.a (R-2 b): the branches of buckling_problems that ask the roles again; any other branch
+found after the roles is a fault of the questions: refused, nothing written."""
+
+BUCKLING_MATERIAL_BRANCHES = ("buckling_material_plastic",)
+"""G5.2.3.a (R-5): the branch of buckling_problems that decides which materials the material
+question of a buckling run lists (buckling_materials). A buckling run needs no density."""
+
+BUCKLING_MATERIAL_NOTE = ("A buckling run needs the material's elastic constants; materials with a",
+                          "plasticity curve are not listed.")
+"""G5.2.3.a (A7): the lines above the material list of a buckling set-up (A7's words, two lines)."""
+
+BUCKLING_FACTORS_OFFERED = 5
+"""G5.2.3.a (K-e, A6): the number of buckling factors the guided set-up shows and Enter takes.
+PROVISIONAL, a menu offer with no measured basis: CalculiX can list negative factors among the
+lowest, so asking a few makes it likely that a positive one is found (INFERRED; the cost grows
+little, INFERRED). The configuration itself has no default ('modes' is never defaulted)."""
+
+BUCKLING_FACTORS_NOTE = (
+    "The run finds the lowest factors; a negative one means the part buckles only",
+    "under the reversed loads, so ask for a few.")
+"""G5.2.3.a (A6): the sentence above the factor-count question (A6's words, two lines)."""
+
+BUCKLING_FACTORS_QUESTION = (f"Number of buckling factors to find, 1 to "
+                             f"{analysis_options.MODES_LIMIT}")
+"""G5.2.3.a (A6): the factor-count prompt; ask_number adds " [5] >"."""
+
+BUCKLING_ZERO_LOAD = "A buckling load must not be 0: each buckling factor multiplies it."
+BUCKLING_NOT_FINITE = "That is not a finite number."
+"""G5.2.3.a (R-2 a): the in-place refusals of the force size and the pressure on a buckling run
+(buckling_problems counts a force or a pressure only when it is finite and not 0)."""
+
+
+def buckling_materials() -> tuple[list[str], list[str]]:
+    """
+    G5.2.3.a (R-5): the library materials a buckling run accepts, in library order: those in which
+    analysis_options.buckling_problems finds no BUCKLING_MATERIAL_BRANCHES problem (no plasticity
+    curve; a density is not needed). Returns (accepted, unreadable) as modal_materials does: the
+    load_material message of each material that could not be read (not listed either; the caller
+    prints each one).
+    """
+    accepted: list[str] = []
+    unreadable: list[str] = []
+    for name in material_loader.available_materials():
+        try:
+            is_plastic = material_loader.has_plasticity(material_loader.load_material(name))
+        except PipelineError as exc:
+            unreadable.append(str(exc))
+            continue
+        problems = analysis_options.buckling_problems(
+            constraints=[], loads=[], symmetry_plane=None, gravity_present=False, validation=None,
+            material_name=name, is_plastic=is_plastic)
+        if not any(branch in BUCKLING_MATERIAL_BRANCHES for branch, _ in problems):
+            accepted.append(name)
+    return accepted, unreadable
+
+
+def _buckling_role_problems(constraints: list[dict], loads: list[dict]) -> list[tuple[str, str]]:
+    """G5.2.3.a (R-2 b): the check made right after the last role question of a buckling run:
+    analysis_options.buckling_problems(constraints, loads, symmetry_plane=None,
+    gravity_present=False, validation=None)."""
+    return analysis_options.buckling_problems(
+        constraints=constraints, loads=loads, symmetry_plane=None, gravity_present=False,
+        validation=None)
+
+
+def buckling_write_problems(analysis: Any, constraints: list[dict], loads: list[dict],
+                            symmetry_plane: str | None, gravity_present: bool,
+                            material: str) -> list[str]:
+    """G5.2.3.a (R-2 c, R-6): the guard of a buckling configuration about to be written (the modal
+    guard's pattern): every problem of analysis_options.analysis_problems and of buckling_problems
+    (with the material's plasticity fact; validation None, as a new buckling run carries none), as
+    messages; [] when it may be written. A load or a support missing here (never reached through the
+    questions) is refused in buckling_problems' own words."""
+    problems = [message for _, message in analysis_options.analysis_problems(analysis)]
+    problems += [message for _, message in analysis_options.buckling_problems(
+        constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
+        gravity_present=gravity_present, validation=None, material_name=material,
+        is_plastic=material_loader.has_plasticity(material_loader.load_material(material)))]
+    return problems
+
 
 def modal_material_facts(name: str) -> dict[str, Any]:
     """G5.1.3.a: the material keyword arguments of analysis_options.modal_problems for one library
@@ -177,7 +298,7 @@ def ask_choice(question: str, options: list[tuple[str, str]], default: int | Non
         print(f"      Enter 1 to {len(options)}, or the name of an option.")
 
 
-def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) -> str:
+def ask_axis(question: str, options: list[tuple[str, str]], default: int | None = 1) -> str:
     """
     Ask which axis a direction is along, accepting an optional leading sign.
 
@@ -186,6 +307,9 @@ def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) ->
     signed form a person naturally reaches for - the same one used elsewhere
     in engineering notation - should not be rejected just because the axis
     itself has no sign.
+
+    default=None (G5.2.3.a, R-4: the force direction of a buckling run) offers no
+    default, with ask_choice's words: Enter is refused and the question is asked again.
 
     The sign carries no meaning here deliberately: which way the axis points
     is decided by the magnitude entered afterwards (for a force) or has no
@@ -208,9 +332,14 @@ def ask_axis(question: str, options: list[tuple[str, str]], default: int = 1) ->
 
     show()
     while True:
-        answer = prompts.read_answer(f"  > [{default}] ", reader=_reader,
-                                     geometry=_chain_geometry, redraw=show)
+        answer = prompts.read_answer(
+            f"  > [{default}] " if default is not None else "  > ", reader=_reader,
+            geometry=_chain_geometry, redraw=show)
         if not answer:
+            if default is None:
+                print(f"      Enter 1 to {len(options)}, or the name of an option "
+                      f"(there is no default).")
+                continue
             return options[default - 1][0]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
             return options[int(answer) - 1][0]
@@ -325,7 +454,7 @@ def _entity_steps(name: str, entry: dict[str, Any],
                   existing: dict[str, Any] | None = None,
                   verbose: bool = False,
                   log_lines: list[str] | None = None,
-                  modal: bool = False) -> list:
+                  modal: bool = False, buckling: bool = False) -> list:
     """
     The questions that describe what one tagged entity is for, as chain steps
     (see core.prompts.run_chain): the role, then - only for the role chosen -
@@ -337,7 +466,17 @@ def _entity_steps(name: str, entry: dict[str, Any],
     modal=True (G5.1.3.a, a new modal run): the role question offers MODAL_ROLES only (fixed,
     held in one direction, nothing; Enter = nothing, number 3); any other answer is refused by
     ask_choice and the question is asked again.
+
+    buckling=True (G5.2.3.a, a new buckling run): the role question offers BUCKLING_ROLES only,
+    with role 2 and "Nothing" in BUCKLING_SUPPORT_LABEL / BUCKLING_NONE_LABEL words (Enter =
+    nothing); role 2 prints BUCKLING_SYMMETRY_NOTE; the force direction, the force size and the
+    pressure have no default (only an earlier answer, after stepping back), and the size and the
+    pressure refuse 0 and a number that is not finite in place (R-2 a, R-4); the force acts
+    through the centroid: "through" is set to "1" without asking (A3, R-3).
     """
+    if modal and buckling:
+        raise PipelineError("Internal error: a run is modal or buckling, never both. "
+                            "Nothing was written.")
     members = fingerprint.as_members(entry)
     is_face = entry["dim"] == fingerprint.DIM_FACE
     kind = "face" if is_face else "edge"
@@ -376,6 +515,16 @@ def _entity_steps(name: str, entry: dict[str, Any],
             # G5.1.3.a: the supports and "Nothing" only, in the static order; Enter = "Nothing" (3).
             options = [option for option in options if option[0] in MODAL_ROLES]
             default_index = len(options)
+        if buckling:
+            # G5.2.3.a: supports, force, pressure and "Nothing", in the static order (the numbers
+            # of a face keep their static meaning); A2's words for roles 2 and "Nothing" (Enter).
+            # An EDGE is offered no load: `fea setup --config` refuses a load on an edge ("a load
+            # needs a FACE", setup_config._check_loads) and so does the solver-input builder, so
+            # the menu never writes a buckling run the terminal command refuses.
+            words = {"symmetry": BUCKLING_SUPPORT_LABEL, "none": BUCKLING_NONE_LABEL}
+            options = [(k, words.get(k, label)) for k, label in options
+                       if k in BUCKLING_ROLES and (is_face or k not in ("force", "pressure"))]
+            default_index = [k for k, _ in options].index("none") + 1
 
         role_keys = [k for k, _ in options]
         previous = state.get(key("role"), existing_role)
@@ -394,6 +543,11 @@ def _entity_steps(name: str, entry: dict[str, Any],
             # G5.1.3.a (E-3): one direction held on a modal run keeps the symmetric modes only.
             print()
             for line in MODAL_SYMMETRY_NOTE:
+                print(f"      {line}")
+        if buckling:
+            # G5.2.3.a (A2): a real support only; a non-symmetric buckled shape would be missed.
+            print()
+            for line in BUCKLING_SYMMETRY_NOTE:
                 print(f"      {line}")
         state[key("sym_axis")] = ask_axis(
             "Held in which direction?",
@@ -437,20 +591,40 @@ def _entity_steps(name: str, entry: dict[str, Any],
         if not role_is(state, "force"):
             return prompts.SKIP
         default = state.get(key("axis"))
-        if default is None:
+        if default is None and not buckling:
             has_axis = (existing_role == "force"
                         and existing.get("axis_index") is not None)
             default = str(existing["axis_index"] + 1) if has_axis else "2"
+        # G5.2.3.a (A3, R-4): no default on a buckling run (only an earlier answer, stepping back)
         state[key("axis")] = ask_axis(
             "Which direction does the force act along?",
             [("1", "x"), ("2", "y"), ("3", "z")],
-            default=int(default),
+            default=int(default) if default is not None else None,
         )
+
+    def _buckling_load_number(question: str, default: float | None) -> float:
+        """G5.2.3.a (R-2 a): a force size or a pressure of a buckling run: 0 and a number that is
+        not finite are refused in place and asked again (buckling_problems counts neither)."""
+        import math
+        while True:
+            value = ask_number(question, default=default)
+            if not math.isfinite(value):
+                print(f"      {BUCKLING_NOT_FINITE}")
+                continue
+            if value == 0:
+                print(f"      {BUCKLING_ZERO_LOAD}")
+                continue
+            return value
 
     def force_magnitude_step(state: dict):
         if not role_is(state, "force"):
             return prompts.SKIP
         default = state.get(key("magnitude"))
+        if buckling:
+            # G5.2.3.a (A3, R-4): no default (only an earlier answer); 0 and nan/inf refused
+            state[key("magnitude")] = _buckling_load_number(
+                "Total force in newtons (negative acts the other way)", default)
+            return
         if default is None:
             default = existing["magnitude"] if existing_role == "force" else -500.0
         state[key("magnitude")] = ask_number(
@@ -464,6 +638,11 @@ def _entity_steps(name: str, entry: dict[str, Any],
 
     def through_step(state: dict):
         if not role_is(state, "force"):
+            return prompts.SKIP
+        if buckling:
+            # G5.2.3.a (A3, R-3): a buckling force acts through the centroid; not asked
+            # (buckling_problems refuses an offset force)
+            state[key("through")] = "1"
             return prompts.SKIP
         default = state.get(key("through"))
         if default is None:
@@ -517,11 +696,15 @@ def _entity_steps(name: str, entry: dict[str, Any],
         if not role_is(state, "pressure"):
             return prompts.SKIP
         default = state.get(key("pressure"))
-        if default is None:
+        if default is None and not buckling:
             default = existing["magnitude"] if existing_role == "pressure" else 0.1
         print()
         print("      Pressure is positive INTO the face, so a positive value")
         print("      pushes on the surface rather than pulling.")
+        if buckling:
+            # G5.2.3.a (R-4, N-1): no default (only an earlier answer); 0 and nan/inf refused
+            state[key("pressure")] = _buckling_load_number("Pressure in MPa", default)
+            return
         state[key("pressure")] = ask_number("Pressure in MPa", default=default)
 
     return [role_step, symmetry_axis_step, displacement_axis_step, displacement_value_step,
@@ -974,15 +1157,16 @@ def modal_block_lines(analysis: dict) -> list[str]:
 def buckling_block_lines(analysis: dict) -> list[str]:
     """G5.2.2.a: the ANALYSIS assignment and its docstring for a BUCKLING run (a validated block:
     "type" "buckling" and "modes" only). The count is written as given (repr), so the file reads
-    back as the same parsed settings."""
+    back as the same parsed settings. G5.2.3.a (A9): the docstring's last sentence no longer says
+    "Not solved in this version" (`fea run` solves a buckling run since G5.2.2.f)."""
     return [
         f'ANALYSIS = {{"type": "buckling", "modes": {analysis["modes"]!r}}}',
         '"""Linear buckling analysis: the buckling factors and buckling mode shapes of the supported',
         'part. "modes" is the number of buckling factors asked for. All loads of a buckling run are',
         "scaled together: each buckling factor multiplies every force and pressure of the run. A",
         "buckling run needs at least one force or pressure and takes no gravity, no prescribed",
-        "displacement, no symmetry plane and no validation case but buckling_euler_column. Not",
-        'solved in this version - see solving/analysis_options.py."""',
+        "displacement, no symmetry plane and no validation case but buckling_euler_column. It is",
+        'solved by fea run as one *BUCKLE step - see solving/analysis_options.py."""',
     ]
 
 
@@ -1392,14 +1576,18 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             return prompts.SKIP
 
         def analysis_type_step(_state: dict):
-            """G5.1.3.a: static (the default; every later question as before) or modal."""
+            """G5.1.3.a: static (the default; every later question as before) or modal.
+            G5.2.3.a: or buckling (A1), the third answer."""
             options = [
                 (analysis_options.STATIC,
                  "static  -  supports and loads: displacements and stresses (the standard analysis)"),
                 (analysis_options.MODAL,
                  "modal  -  natural frequencies and mode shapes of the supported part (no loads)"),
+                (analysis_options.BUCKLING, BUCKLING_TYPE_LABEL),
             ]
-            default = 2 if state.get("analysis_type") == analysis_options.MODAL else 1
+            keys = [k for k, _ in options]
+            previous = state.get("analysis_type")
+            default = keys.index(previous) + 1 if previous in keys else 1
             state["analysis_type"] = ask_choice(ANALYSIS_TYPE_QUESTION, options, default=default)
 
         def tags_step(_state: dict):
@@ -1440,6 +1628,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             tags_run_dir = new_run_dir
             tags_source = run_record.TAGS_NEW
     modal = state.get("analysis_type") == analysis_options.MODAL
+    # G5.2.3.a: a NEW buckling run (an edit of a buckling run is refused above, before any question,
+    # with the line of config_patch.analysis_type_refusal, until G5.2.3.a2: R-7)
+    buckling = state.get("analysis_type") == analysis_options.BUCKLING
 
     manifest = fingerprint.load_manifest(run_layout.require_manifest(tags_run_dir))
     entries = manifest["tags"]
@@ -1452,6 +1643,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         print(f"  {len(entries)} tagged entities. For each one, say what it does.")
         if modal:
             print(f"  {MODAL_SUPPORT_RULE}")      # G5.1.3.a (E-4): the rule before the questions
+        if buckling:
+            for line in BUCKLING_RULE:            # G5.2.3.a (A5): the two lines before the questions
+                print(f"  {line}")
         print("  Press Enter to take the default shown in brackets.")
 
     # A visual reference alongside the text questions below, showing every
@@ -1990,6 +2184,80 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         state["frequency_range"] = None if span is None else (span[0], span[1])
         state["analysis"] = block
 
+    # ---------------------------------------------------------------- buckling
+    # G5.2.3.a: the questions of a NEW buckling run after its role questions: the check of the roles
+    # (silent when a support and a load were given), the material, the number of buckling factors.
+    # No gravity, symmetry plane, large deflection, plasticity, strain or known-answer question. The
+    # menu adds no rule: every refusal is one of solving.analysis_options (analysis_problems,
+    # buckling_problems), the rules `fea setup --config` applies.
+    def buckling_roles_step(_state: dict):
+        """R-2 (b): right after the last role question, buckling_problems (no symmetry plane, no
+        gravity, no validation). With no load and/or no support, A4's line(s) name what is missing
+        and the role of every tag is asked again in place (/b at the first of them steps back to the
+        last role question, /q cancels); the summary is not reached until both are there. Any other
+        branch here is a fault of the questions: refused, nothing written."""
+        while True:
+            constraints, loads = collect()
+            problems = _buckling_role_problems(constraints, loads)
+            if not problems:
+                return prompts.SKIP
+            branches = [branch for branch, _ in problems]
+            if any(branch not in BUCKLING_REASK_BRANCHES for branch in branches):
+                raise PipelineError(" ".join(message for _, message in problems)
+                                    + " Nothing was written.")
+            print()
+            if "buckling_without_load" in branches:
+                print(f"      {BUCKLING_NO_LOAD_LINE}")
+            if "buckling_without_support" in branches:
+                print(f"      {BUCKLING_NO_SUPPORT_LINE}")
+            print("      Say again what each tagged entity does.")
+            try:
+                prompts.run_chain(list(entity_steps), state)
+            except prompts.BackAtStart:
+                raise prompts.GoBack() from None
+
+    buckling_choices: list[str] = []
+
+    def buckling_material_step(_state: dict):
+        """R-5, A7: the materials a buckling run accepts (buckling_materials: buckling_problems
+        decides), under A7's lines. The default is the earlier answer (stepping back); with none
+        there is NO default (K-d, as on a new modal run). None in the library: refused, nothing
+        written."""
+        if not buckling_choices:
+            accepted, unreadable = buckling_materials()
+            for message in unreadable:
+                print(f"      Not listed: {message}")
+            if not accepted:
+                raise PipelineError(
+                    "No material of the library can be used for a buckling run: each one has a "
+                    "plasticity curve. Add an elastic material file (without a plasticity curve) "
+                    "to the library. Nothing was written.")
+            buckling_choices.extend(accepted)
+        previous = state.get("material")
+        default = buckling_choices.index(previous) + 1 if previous in buckling_choices else None
+        print()
+        for line in BUCKLING_MATERIAL_NOTE:
+            print(f"      {line}")
+        state["material"] = ask_choice(
+            "Which material?", [(m, m) for m in buckling_choices], default=default,
+        )
+
+    def buckling_factors_step(_state: dict):
+        """K-e, A6: a whole number (an int is stored); Enter takes the number shown: the earlier
+        answer, else BUCKLING_FACTORS_OFFERED. Stored only when analysis_problems finds no problem
+        in the block, else every problem is printed and it is asked again."""
+        default = state.get("factors", BUCKLING_FACTORS_OFFERED)
+        print()
+        for line in BUCKLING_FACTORS_NOTE:
+            print(f"      {line}")
+        while True:
+            factors = ask_number(BUCKLING_FACTORS_QUESTION, default=default, integer=True)
+            block = {"type": analysis_options.BUCKLING, "modes": factors}
+            if not _refused_in_place(block):
+                break
+        state["factors"] = factors
+        state["analysis"] = block
+
     # ---------------------------------------------------------------- summary
     def summary_step(_state: dict):
         constraints, loads = collect()
@@ -2032,6 +2300,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             print(f"  {'analysis':<20} modal, {analysis['modes']} modes")
             print(f"  {'frequency range':<20} "
                   + (f"{span[0]:g} to {span[1]:g} Hz" if span is not None else "none"))
+        if analysis and analysis.get("type") == analysis_options.BUCKLING:
+            # G5.2.3.a (A8): "analysis  buckling, 5 factors" (never "modes")
+            count = analysis["modes"]
+            print(f"  {'analysis':<20} buckling, {count} factor{'' if count == 1 else 's'}")
         print(f"  {'writing to':<20} {config_path}")
         print("=" * 66)
 
@@ -2100,12 +2372,13 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def confirm_step(_state: dict):
         options = [("yes", "Yes"), ("no", "No, cancel")]
-        if not edit:
+        if not edit and not buckling:
             # The trigger of the known-answer step (C2a). It is a THIRD option on this existing
             # question, so an old answer sequence (1, 2, Enter, "yes", "no", "n", ...) is read
             # exactly as before and no input line is added. The label must not start with "y" or
             # "n": the question also accepts a typed label prefix, and "yes" must stay unambiguous.
             # On a new modal run (G5.1.3.c) it offers the one modal case (modal_known_answer_cases).
+            # Not on a new buckling run (G5.2.3.a, K-h, R-6: its case is offered by G5.2.3.c).
             options.append(("known_answer",
                             "Add a known-answer check (VALIDATION case) first, then write"))
         confirm = ask_choice("Write this configuration?", options, default=1)
@@ -2517,20 +2790,29 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     steps: list = []
     for name, entry in sorted(entries.items()):
         tag_defaults = _existing_defaults_for_tag(existing_config, name) if existing_config else None
-        steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines, modal=modal)
-    entity_steps.extend(steps)      # asked again by modal_support_step when no tag is a support
+        steps += _entity_steps(name, entry, tag_defaults, verbose, log_lines, modal=modal,
+                               buckling=buckling)
+    # asked again by modal_support_step when no tag is a support, and by buckling_roles_step when
+    # no tag carries a load or none is a support (G5.2.3.a)
+    entity_steps.extend(steps)
     if modal:
         # G5.1.3.a: supports, material, modes, range, then the summary and the confirmation.
         steps += [modal_support_step, modal_material_step, modes_step, frequency_range_step,
                   summary_step, overwrite_step, confirm_step,
                   known_answer_step, known_answer_confirm_step]
+    elif buckling:
+        # G5.2.3.a: the check of the roles, material, number of factors, then the summary and the
+        # confirmation (no known-answer option: K-h).
+        steps += [buckling_roles_step, buckling_material_step, buckling_factors_step,
+                  summary_step, overwrite_step, confirm_step]
     else:
         steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
                   check_roles_step, material_step, gravity_material_step,
                   symmetry_step, nlgeom_step, strain_step, summary_step, overwrite_step, confirm_step,
                   known_answer_step, known_answer_confirm_step]
     # Set on every path (G5.1.3.a): the static path's nlgeom_step and strain_step set it as before;
-    # the modal path's modes and range steps set the modal block.
+    # the modal path's modes and range steps set the modal block; the buckling path's factor step
+    # sets the buckling block (G5.2.3.a).
     state["analysis"] = None
     prompts.run_chain(steps, state)
 
@@ -2558,6 +2840,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             **modal_material_facts(material))]
         problems += [message for _, message in analysis_options.modal_case_problems(
             validation, analysis_spec=analysis, constraints=constraints, tag_dims=tag_dims)]
+        if problems:
+            raise PipelineError(" ".join(problems) + " Nothing was written.")
+    if buckling:
+        # G5.2.3.a (R-2 c): the buckling configuration about to be written, judged once more by the
+        # rules of `fea setup --config` (analysis_problems, buckling_problems with the material's
+        # plasticity fact; no validation on a new buckling run: R-6); a fault of the questions above
+        # (a configuration with no load or no support among them) stops here, loudly.
+        problems = buckling_write_problems(
+            analysis, constraints, loads, symmetry_plane, current_gravity() is not None, material)
         if problems:
             raise PipelineError(" ".join(problems) + " Nothing was written.")
 
@@ -2607,6 +2898,10 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     print()
     print(f"  Written: {config_path}")
+    if buckling:
+        # G5.2.3.a: the second line `fea setup --config` prints for a written buckling run
+        # (setup_config.written_message)
+        print(f"  {analysis_options.BUCKLING_LOADS_SCALED}")
     print()
     print("  Check the boundary conditions are on the right faces, then run it:")
     print(f"      fea view {project} {run_name} --tags")
