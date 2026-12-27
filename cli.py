@@ -684,7 +684,8 @@ def job_command(door: str, words: list[str], *, give_body: bool = False):
         elif door == "start-check":
             # G5.2.2.e round 2 (R2-2): a buckling run gets the check's buckling line (status
             # error, exit 1) BEFORE run_job.start looks for the solver input, whose refusal would
-            # say "solve it first (`fea run ...`)", which `fea run` refuses for a buckling run.
+            # say "solve it first (`fea run ...`)", advice that never leads to a check of a buckling
+            # run (the check refuses every run that is not static).
             from solving import analysis_options
             if analysis_options.is_buckling_run(run_layout.run_root(project_dir, run)):
                 from tools.check_solver_determinism import DOOR_CHECK

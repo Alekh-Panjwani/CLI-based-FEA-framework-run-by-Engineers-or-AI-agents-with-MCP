@@ -15,7 +15,8 @@ What is held here (PLAN.md of the leaf with its amendment A; the configurations 
   * the solver-input builder takes a buckling configuration that is valid under every rule up to its
     first keyword (G5.2.2.c builds the deck: tests/test_buckling_deck_g522c.py), as the static control
     does (C-1 of CRITIC_PLAN.md, inverted by G5.2.2.c);
-  * `fea run` on an accepted buckling run ends with one line, exit 1, before any mesh or solver work;
+  * `fea run` on an accepted buckling run goes past its pre-solve checks (G5.2.2.f: it solves the run;
+    here, with no mesh, the mesh test refuses it);
   * the mesh sizing reads a buckling run as linear (PROVISIONAL) while the resource check before a solve
     gives it the kind "buckling" (C-2; G5.2.2.c); two doors of a static result refuse a buckling run.
 
@@ -419,23 +420,27 @@ class BuilderRefusalTests(unittest.TestCase):
 
 
 class RunStopsTests(_Project):
-    def test_r1_fea_run_on_b1_stops_after_its_presolve_checks(self):
+    """Replaced by G5.2.2.f (PLAN_AMENDMENT_A A3): `fea run` no longer stops an accepted buckling run
+    after its pre-solve checks; it goes on to the shared start (here: the mesh test, which refuses a run
+    with no mesh) as a buckling run, and the stop line of G5.2.2.a is never printed. The solve itself:
+    tests/test_buckling_run_g522f.py (stand-in solver)."""
+
+    def test_r1_fea_run_on_b1_goes_past_its_presolve_checks_to_the_mesh_test(self):
         path = self.write(B1)
         run_dir = path.parent
         done = subprocess.run([sys.executable, "run.py", str(self.project), "r1"], cwd=REPO,
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 1, done.stderr)
-        line = ("Run beamcopy/r1 is a buckling analysis (ANALYSIS \"type\": \"buckling\"). Solving a "
-                "buckling run is not built yet in this version, so the run was stopped after its pre-solve "
-                "checks, before any mesh or solver work; it is never solved as a static or a modal run. "
-                "Nothing was solved.")
-        self.assertIn(line, done.stderr)
+        self.assertIn("No mesh has been built for beamcopy/r1.", done.stderr)
+        self.assertNotIn("Solving a buckling run is not built yet", done.stderr)
         self.assertNotIn("Check id:", done.stderr)
         self.assertNotIn("UNEXPECTED ERROR", done.stderr)
-        self.assertNotIn("No mesh has been built", done.stderr)
         summary = (run_dir / "run_summary.txt").read_text(encoding="utf-8")
-        self.assertIn("Analysis type : buckling", summary)
+        self.assertIn("Analysis type : Linear buckling", summary)
+        self.assertIn("EQUILIBRIUM\n" + "-" * 70 + "\nnot applicable: buckling run", summary)
+        self.assertIn("VALIDATION\n" + "-" * 70 + "\nnot applicable: buckling run", summary)
         self.assertNotIn("linear static", summary)
+        self.assertNotIn("modal", summary)
         solver_files = [p.name for p in run_dir.rglob("*") if p.suffix in (".inp", ".frd", ".dat", ".sta", ".msh")]
         self.assertEqual(solver_files, [])
 

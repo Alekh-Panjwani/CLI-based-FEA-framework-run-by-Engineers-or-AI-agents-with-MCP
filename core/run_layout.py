@@ -79,6 +79,11 @@ _RESULT_FILES = {
     # A modal run (G5.1.2.e): the mode table and the mode shapes, under names no static reader opens
     "mode_table": "mode_table.json",
     "mode_shapes": "mode_shapes.npz",
+    # A buckling run (G5.2.2.f): the factor table, the buckled shapes and the static answer, under names
+    # no static and no modal reader opens (never mode_table.json or mode_shapes.npz)
+    "buckling_factors": "buckling_factors.json",
+    "buckled_shapes": "buckled_shapes.npz",
+    "buckling_static": "buckling_static.npz",
 }
 # key -> file name, for the files in results/raw/ (their names are the same in every layout)
 _RAW_FILES = {
@@ -500,6 +505,24 @@ def mode_shapes_file(results_folder) -> Path:
     """The mode shapes of a modal run (G5.1.2.e): numpy .npz (modes, frequency_hz, node_ids,
     displacement), written by run.py. Never parsed_results.npz: no static reader opens it."""
     return _result(results_folder, "mode_shapes")
+
+
+def buckling_factors_file(results_folder) -> Path:
+    """The buckling factor table of a buckling run (G5.2.2.f): JSON (factors_asked, factors_found,
+    factors [{number, factor}] in file order, applied_loads), written by run.py."""
+    return _result(results_folder, "buckling_factors")
+
+
+def buckled_shapes_file(results_folder) -> Path:
+    """The buckled shapes of a buckling run (G5.2.2.f): numpy .npz (modes, factors, node_ids,
+    displacement), written by run.py. Never mode_shapes.npz: a buckling result never reads as modal."""
+    return _result(results_folder, "buckled_shapes")
+
+
+def buckling_static_file(results_folder) -> Path:
+    """The static answer of a buckling run to its applied load (G5.2.2.f): numpy .npz (node_ids,
+    displacement in mm, value), written by run.py; never an entry of the buckled shapes."""
+    return _result(results_folder, "buckling_static")
 
 
 def misplaced_equilibrium_file(run_folder) -> Path:

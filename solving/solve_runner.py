@@ -822,7 +822,8 @@ def _follow_solver(
 def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM_THREADS,
          verbose: bool = False, quiet: bool = False,
          time_limit_s: float | None = None, memory_limit_bytes: int | None = None,
-         previous_elapsed_s: float | None = None, frequency_step: bool = False) -> Path:
+         previous_elapsed_s: float | None = None, frequency_step: bool = False,
+         buckle_step: bool = False) -> Path:
     """
     Write the CalculiX input file and run the solver.
 
@@ -857,6 +858,13 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
             step is not established: leaf G5.1.2.h measures it); the exit-status, error-marker and
             empty-.frd checks stay. The caller (run.py) then applies the completion rule of a
             frequency step on the .dat and .frd files. False (the default): every check, as before.
+        buckle_step: True for a buckling run (one *BUCKLE step, G5.2.2.f), a keyword of its own
+            beside frequency_step. It skips ONLY the .sta completion gate at the end (the caller,
+            run.py, applies the completion rule of a buckling step on the .dat and .frd files),
+            and it solves with ONE equation-solver thread (CCX_NPROC_EQUATION_SOLVER=1) whatever
+            CCX_EQUATION_SOLVER_THREADS says: a threaded equation solver can give wrong buckling
+            factors with exit status 0 (plan G5.2.2.f D5). An ignored override is one warning in
+            the pipeline log; the solver log names the value passed. False (the default): as before.
 
     Returns:
         Path to the produced .frd result file.
@@ -886,7 +894,17 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
     # with the known race, so the pipeline controls it on every solve instead
     # of trusting that the right value happens to be exported in this shell.
     # WINDOWS-UNTESTED [W-019]: the threaded equation-solver race (wrong answer, exit 0, no warning) is avoided by CCX_NPROC_EQUATION_SOLVER=1: measured on macOS arm64 (Homebrew CalculiX 2.23, SPOOLES solver) and on Windows with Guido Dhondt's CalculiX 2.23 build, which solves with PaStiX (T11, run 6, both Windows versions): with the pin the sweep at 1, 2, 4 and 8 threads reproduced exactly (6 trials each) and with the pin removed the same model at 4 threads was NON-DETERMINISTIC (recorded, not asserted); the pipeline pins the variable on every solve; other Windows builds and other or larger models are untested | RISK: HIGH | VERIFY: on any other Windows CalculiX build, or for a larger model, run python -m tools.check_solver_determinism <project_dir> <run_name> --sweep; results must reproduce exactly (tolerance 1e-12) at every thread count the pipeline uses
-    env["CCX_NPROC_EQUATION_SOLVER"] = str(cfg.CCX_EQUATION_SOLVER_THREADS)
+    # G5.2.2.f (plan D5): a buckling solve is pinned to ONE equation-solver thread whatever
+    # CCX_EQUATION_SOLVER_THREADS says; an ignored override is said once in the pipeline log (a
+    # warning, so it reaches the WARNINGS of run_summary.txt). Static and modal solves unchanged.
+    equation_threads = 1 if buckle_step else cfg.CCX_EQUATION_SOLVER_THREADS
+    if buckle_step and cfg.CCX_EQUATION_SOLVER_THREADS != 1:
+        log.warning(
+            "CCX_EQUATION_SOLVER_THREADS=%s is ignored for this buckling solve: a *BUCKLE step is "
+            "solved with 1 equation-solver thread (CCX_NPROC_EQUATION_SOLVER=1), since a threaded "
+            "equation solver can give wrong buckling factors with exit status 0.",
+            cfg.CCX_EQUATION_SOLVER_THREADS)
+    env["CCX_NPROC_EQUATION_SOLVER"] = str(equation_threads)
 
     solver_log = run_layout.solver_log_file(working_dir, jobname)
     # Read this same run's own previous solve time BEFORE the write below
@@ -900,7 +918,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
 
     log.info(
         "Running CalculiX: %d assembly thread(s), %d equation-solver thread(s)",
-        num_threads, cfg.CCX_EQUATION_SOLVER_THREADS,
+        num_threads, equation_threads,
     )
     completed = _run_with_elapsed_indicator(
         [ccx, "-i", jobname],
@@ -925,7 +943,7 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         f"memory passes: {completed.ps_only_passes} compared ps alone (footprint unreadable), "
         f"{completed.no_figure_passes} with no figure\n"
         f"OMP_NUM_THREADS: {num_threads}\n"
-        f"CCX_NPROC_EQUATION_SOLVER: {cfg.CCX_EQUATION_SOLVER_THREADS}\n"
+        f"CCX_NPROC_EQUATION_SOLVER: {equation_threads}\n"
         f"{'=' * 70}\nSTDOUT\n{'=' * 70}\n{completed.stdout}\n"
         f"{'=' * 70}\nSTDERR\n{'=' * 70}\n{completed.stderr}\n",
         encoding="utf-8",
@@ -1053,6 +1071,16 @@ def solve(model, working_dir: Path, jobname: str, num_threads: int = cfg.CCX_NUM
         # of postprocessing.
         log.info("Solve ended (frequency step). Results: %s (%.1f kB); the completion check of a "
                  "frequency step follows", frd_path, frd_path.stat().st_size / 1024)
+        return frd_path
+
+    if buckle_step:
+        # A buckling run (G5.2.2.f): as for a frequency step, the .sta gate below (increment rows up
+        # to the step time of a static step) is not applied. The completion rule of a buckling step
+        # (the .dat holds no *ERROR line; postprocessing.modal_results.read_buckling_result reads the
+        # .dat and the .frd without error; the stored files read back equal) is applied by run.py
+        # right after this returns.
+        log.info("Solve ended (buckling step). Results: %s (%.1f kB); the completion check of a "
+                 "buckling step follows", frd_path, frd_path.stat().st_size / 1024)
         return frd_path
 
     # Completion gate, applied to EVERY static run, linear included. CalculiX can

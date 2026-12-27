@@ -31,9 +31,18 @@ No check judges a modal result in this version, so the phrase never says "truste
 MODAL_NOT_APPLICABLE = "not applicable: modal run"
 """The EQUILIBRIUM and VALIDATION lines of a modal run (run.py sets them; no static check runs)."""
 
+STATUS_BUCKLING = "COMPLETED - buckling factors not checked yet"
+"""G5.2.2.f: a buckling run whose buckling step completed and whose factor table, buckled shapes and
+static answer were saved and read back. No check judges a buckling result in this version (G5.2.2.g),
+so the phrase never says "trusted". PROVISIONAL wording until that check exists."""
+
+BUCKLING_NOT_APPLICABLE = "not applicable: buckling run"
+"""The EQUILIBRIUM and VALIDATION lines of a buckling run (run.py sets them; no static check runs)."""
+
 STATUS_WORD = {
     STATUS_TRUSTED: run_json.OK,
     STATUS_MODAL: run_json.OK,
+    STATUS_BUCKLING: run_json.OK,
     STATUS_UNTRUSTED: run_json.UNTRUSTED,
     STATUS_STOP: run_json.RESOURCE_STOP,
     STATUS_ERROR: run_json.ERROR,
@@ -41,6 +50,13 @@ STATUS_WORD = {
 """The machine status word of `fea run --json` (core/run_json.py) for each human phrase above: the ONE
 table, phrase <-> word. run.py sets the phrase where the outcome is decided and reads the word from
 here, so the word of a run is never worked out from an exit number (exit 2 is also a usage error)."""
+
+
+def buckling_result_line(found: int, asked: int, table_path: str) -> str:
+    """G5.2.2.f: the ONE line of a buckling result, in the RESULT block of run_summary.txt and on the
+    screen of `fea run`: how many factors were found of how many asked and where the table is (its path
+    inside the run folder). No range, no first and no lowest factor in this version (G5.2.2.g)."""
+    return f"Buckling factors: {found} found of {asked} asked ({table_path})"
 
 
 NO_SOLVE_SENTENCE = "No solve ran to its end in this run."
@@ -253,7 +269,13 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
 
     res = rec.get("results")
     modal = rec.get("modal_result")
-    if modal:
+    buckling = rec.get("buckling_result")
+    if buckling:
+        # G5.2.2.f: a buckling run says how many factors were found of how many asked and where the
+        # table is; nothing more until a check of a buckling result exists (G5.2.2.g).
+        out += _lines_for("RESULT", [buckling_result_line(buckling["found"], buckling["asked"],
+                                                          buckling["table_in_run"])])
+    elif modal:
         # G5.1.2.e: a modal run names how many modes were found and where the mode table is;
         # G5.1.2.f: then the table itself (modal_table_lines) with the notes of the run.
         rows = [

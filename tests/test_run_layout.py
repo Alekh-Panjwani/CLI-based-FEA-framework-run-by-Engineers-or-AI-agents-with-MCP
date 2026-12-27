@@ -64,6 +64,9 @@ EXPECTED = {
     "validation_report_file": (lambda: L.validation_report_file(RES), "/w/projects/beam/runs/r1/results/validation_report.json"),
     "mode_table_file": (lambda: L.mode_table_file(RES), "/w/projects/beam/runs/r1/results/mode_table.json"),     # G5.1.2.e
     "mode_shapes_file": (lambda: L.mode_shapes_file(RES), "/w/projects/beam/runs/r1/results/mode_shapes.npz"),  # G5.1.2.e
+    "buckling_factors_file": (lambda: L.buckling_factors_file(RES), "/w/projects/beam/runs/r1/results/buckling_factors.json"),  # G5.2.2.f
+    "buckled_shapes_file": (lambda: L.buckled_shapes_file(RES), "/w/projects/beam/runs/r1/results/buckled_shapes.npz"),        # G5.2.2.f
+    "buckling_static_file": (lambda: L.buckling_static_file(RES), "/w/projects/beam/runs/r1/results/buckling_static.npz"),     # G5.2.2.f
     "misplaced_equilibrium_file": (lambda: L.misplaced_equilibrium_file(R), "/w/projects/beam/runs/r1/equilibrium.txt"),
     "inp_file": (lambda: L.inp_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.inp"),
     "frd_file": (lambda: L.frd_file(RES, "beam_r1"), "/w/projects/beam/runs/r1/results/raw/beam_r1.frd"),

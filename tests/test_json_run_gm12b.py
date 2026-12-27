@@ -68,7 +68,9 @@ MODAL_KEYS = {"modes"}      # G5.1.2.f: only on an ok or untrusted body of a mod
 PHRASE_WORD = {"COMPLETED - result trusted": "ok", "COMPLETED - RESULT NOT TRUSTED": "untrusted",
                "RESOURCE STOP - run NOT completed": "resource_stop", "ERROR - run NOT completed": "error",
                # G5.1.2.e: a completed modal run; no new status word
-               "COMPLETED - modal result (no check of a modal result is built yet)": "ok"}
+               "COMPLETED - modal result (no check of a modal result is built yet)": "ok",
+               # G5.2.2.f: a completed buckling run; no new status word
+               "COMPLETED - buckling factors not checked yet": "ok"}
 STATUS_PREFIX = "Status      : "
 EXIT_PREFIX = "Exit code   : "
 TRUSTED = "COMPLETED - result trusted"

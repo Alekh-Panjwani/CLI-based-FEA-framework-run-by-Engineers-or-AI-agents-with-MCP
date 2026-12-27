@@ -310,6 +310,10 @@ def _run_locked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, coll
             # whose validation case (MODAL_VALIDATORS) ended PASS, with no rigid-body mode, is trusted.
             rec["status"] = (run_summary.STATUS_TRUSTED if rec.get("modal_validation") == MODAL_CASE_PASS
                              else run_summary.STATUS_MODAL)
+        elif code == 0 and rec.get("buckling_result"):
+            # G5.2.2.f: a buckling run whose results were saved: no check judges a buckling result yet
+            # (G5.2.2.g), so its phrase never says "trusted" (the status word stays ok).
+            rec["status"] = run_summary.STATUS_BUCKLING
         else:
             rec["status"] = run_summary.STATUS_TRUSTED if code == 0 else run_summary.STATUS_UNTRUSTED
         if code != 0 and not rec.get("untrusted"):
@@ -318,6 +322,9 @@ def _run_locked(project_dir: Path, run_name: str, run_dir: Path, rec: dict, coll
             # The HTML report shows a static result only (its door refuses a modal run, G5.1.2.d): it
             # is not started on a modal run, and the summary says so in one line.
             rec["report_note"] = MODAL_REPORT_NOTE
+        elif report and rec.get("buckling_result"):
+            # G5.2.2.f (CRITIC_PLAN C-6): the same for a buckling run (its door refuses it, G5.2.2.e).
+            rec["report_note"] = BUCKLING_REPORT_NOTE
         elif report:
             _report_after_run(project_dir, run_name, run_dir, rec, export_vtu)
         return code
@@ -939,9 +946,241 @@ def _run_modal(project_dir: Path, run_name: str, run_dir: Path, results_dir: Pat
     return table_path, shapes_path, facts
 
 
+# --------------------------------------------------------------------------- the buckling run (G5.2.2.f)
+BUCKLING_LABEL = "Linear buckling"
+"""The `Analysis type` line of a buckling run's summary (plan G5.2.2.f, amendment A1)."""
+
+BUCKLING_REPORT_NOTE = ("HTML report: not written for a buckling run (the report shows a static result "
+                        "only; the screens of a buckling result are not built yet).")
+"""G5.2.2.f (CRITIC_PLAN C-6): the report is not started on a buckling run; this is the summary's line."""
+
+BUCKLE_STEP_NOT_COMPLETED = (
+    "The buckling step of {project}/{run} did not complete: {why} A buckling run is complete only "
+    "when the solver ended with exit status 0, its .dat file holds no *ERROR line, the buckling factor "
+    "table of the .dat file, the static answer and a buckled shape in the .frd file for every factor "
+    "are read without error, and the stored result files read back equal. Nothing of this run is "
+    "shown as a result. See {log}.")
+"""G5.2.2.f: the failure line of the completion rule of a buckling step (the solver's own exit status,
+error text and empty .frd are refused earlier by solving.solve_runner.solve, in its own words)."""
+
+
+def buckling_completion(results_dir: Path, jobname: str, frd_path: Path, solver_log: Path, where: dict):
+    """The completion rule of a buckling step (G5.2.2.f), applied right after
+    solve_runner.solve(..., buckle_step=True) returned (which already held the exit status, the error
+    markers of the solver's output and a non-empty .frd): the .dat file holds no line with `*ERROR`
+    (any case), and postprocessing.modal_results.read_buckling_result reads the .dat factor table and
+    the .frd fields without error. That reader IS the cross-check (one static block of VALUE 0, one
+    field per factor in file order, each VALUE equal to its factor, one node id set); no second copy
+    of it here. Fewer factors than asked is not a failed solve (both counts are stored). Returns the
+    BucklingResult; anything else is a PipelineError naming the reason (a BucklingResultError is
+    caught here: it is not a ModalResultError)."""
+    from postprocessing import modal_results
+
+    dat_path = run_layout.dat_file(results_dir, jobname)
+    errors = _dat_error_lines(dat_path)
+    if errors:
+        why = (f"its .dat file ({dat_path}) holds {len(errors)} line{'s' if len(errors) != 1 else ''} "
+               f"with *ERROR: {' | '.join(errors[:5])}.")
+        raise PipelineError(BUCKLE_STEP_NOT_COMPLETED.format(why=why, log=solver_log, **where))
+    try:
+        return modal_results.read_buckling_result(dat_path, frd_path)
+    except modal_results.BucklingResultError as exc:
+        why = f"its result files cannot be read as a complete buckling result ({exc})."
+        raise PipelineError(BUCKLE_STEP_NOT_COMPLETED.format(why=why, log=solver_log, **where)) from None
+
+
+def buckling_factors_table(result, asked: int, applied_loads: list) -> dict:
+    """buckling_factors.json of a BucklingResult (plan G5.2.2.f, amendment A1): factors_asked (the
+    factors the run asked for), factors_found (the rows of the .dat table), factors [{number, factor}]
+    in the order of the .dat file with the sign as printed (never sorted, equal factors kept apart), and
+    applied_loads = the LOADS list of run_config.py as written (every factor multiplies all of them)."""
+    table = result.table
+    return {"factors_asked": int(asked),
+            "factors_found": len(table.numbers),
+            "factors": [{"number": int(number), "factor": float(factor)}
+                        for number, factor in zip(table.numbers, table.factors.tolist())],
+            "applied_loads": applied_loads}
+
+
+def _sorted_rows(node_ids, displacement, reference, what: str):
+    """(displacement rows in the order of `reference`, the ascending ids): the rows of one field put in
+    the order of the ascending node ids; a field whose id set differs from `reference` is refused."""
+    import numpy as np
+
+    ids = np.asarray(node_ids, dtype=np.int64)
+    order = np.argsort(ids)
+    if not np.array_equal(ids[order], reference):
+        raise PipelineError(f"{what} of the .frd file does not carry the node ids of the first buckled "
+                            f"shape: the buckling result was not saved.")
+    return np.asarray(displacement, dtype=np.float64)[order]
+
+
+def buckled_shapes(result) -> dict:
+    """The arrays of buckled_shapes.npz (amendment A1; the stored form of G5.1.2.e with the factor in
+    the place of the frequency): modes int64 (n,) the factor numbers in file order, factors float64 (n,),
+    node_ids int64 (k,) ascending, displacement float64 (n, k, 3) as read (no physical size), row j of
+    every shape being node node_ids[j]. The reader holds every field to one id set; a shape whose ids
+    differ is refused here too."""
+    import numpy as np
+
+    shapes = result.shapes
+    node_ids = np.sort(np.asarray(shapes[0].node_ids, dtype=np.int64))
+    displacement = np.empty((len(shapes), len(node_ids), 3), dtype=np.float64)
+    for index, shape in enumerate(shapes):
+        displacement[index] = _sorted_rows(shape.node_ids, shape.displacement, node_ids,
+                                           f"buckled shape {shape.number}")
+    return {"modes": np.asarray([int(shape.number) for shape in shapes], dtype=np.int64),
+            "factors": np.asarray([float(shape.factor) for shape in shapes], dtype=np.float64),
+            "node_ids": node_ids,
+            "displacement": displacement}
+
+
+def buckling_static(result, node_ids) -> dict:
+    """The arrays of buckling_static.npz (amendment A1): node_ids int64 (k,) (the ascending ids of the
+    buckled shapes), displacement float64 (k, 3) in mm, the static answer to the applied load, and
+    value float64 () = the VALUE of the static block (0.0). Never an entry of the buckled shapes."""
+    import numpy as np
+
+    static = result.static
+    return {"node_ids": np.asarray(node_ids, dtype=np.int64),
+            "displacement": _sorted_rows(static.node_ids, static.displacement, node_ids, "the static block"),
+            "value": np.asarray(float(static.value), dtype=np.float64)}
+
+
+def _remove_buckling_files(results_dir: Path) -> list[str]:
+    """Remove the three files of a buckling result (core.run_layout); returns those that could not be
+    removed (the marker of a run not completed stands, so no door shows them)."""
+    left = []
+    for path in (run_layout.buckling_factors_file(results_dir), run_layout.buckled_shapes_file(results_dir),
+                 run_layout.buckling_static_file(results_dir)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            left.append(f"{path} ({type(exc).__name__})")
+    return left
+
+
+def _same_npz(path: Path, arrays: dict) -> bool:
+    """Whether the .npz at path, read with allow_pickle=False, holds exactly these arrays (names, dtypes,
+    shapes, values)."""
+    import numpy as np
+
+    with np.load(path, allow_pickle=False) as stored:
+        return (sorted(stored.files) == sorted(arrays)
+                and all(stored[name].dtype == arrays[name].dtype and stored[name].shape == arrays[name].shape
+                        and np.array_equal(stored[name], arrays[name]) for name in arrays))
+
+
+def save_buckling_result(result, results_dir: Path, asked: int, loads: list) -> tuple[Path, Path, Path]:
+    """Write buckling_factors.json, buckled_shapes.npz and buckling_static.npz (paths from
+    core/run_layout.py) and read all three back: the JSON must load equal to the table written and each
+    .npz (allow_pickle=False) must hold the same arrays, names, dtypes and values. Any difference, and
+    any fault of the write or the read, is a PipelineError raised after the three files were removed
+    (amendment A1: the marker of a run not completed stays). Returns (table, shapes, static) paths."""
+    import numpy as np
+
+    table_path = run_layout.buckling_factors_file(results_dir)
+    shapes_path = run_layout.buckled_shapes_file(results_dir)
+    static_path = run_layout.buckling_static_file(results_dir)
+    try:
+        applied = json.loads(json.dumps(list(loads), allow_nan=False))      # the LOADS list as JSON holds it
+        table = buckling_factors_table(result, asked, applied)
+        shapes = buckled_shapes(result)
+        static = buckling_static(result, shapes["node_ids"])
+        run_layout.ensure_parent(table_path).write_text(
+            json.dumps(table, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        for path, arrays in ((shapes_path, shapes), (static_path, static)):
+            with open(path, "wb") as handle:
+                np.savez(handle, **arrays)
+        same = {table_path.name: json.loads(table_path.read_text(encoding="utf-8")) == table,
+                shapes_path.name: _same_npz(shapes_path, shapes),
+                static_path.name: _same_npz(static_path, static)}
+        if not all(same.values()):
+            raise PipelineError(f"The buckling result was written but did not read back equal "
+                                f"({', '.join(name for name, ok in same.items() if not ok)} in {results_dir}).")
+    except (PipelineError, OSError, ValueError, TypeError) as exc:
+        left = _remove_buckling_files(results_dir)
+        text = str(exc) if isinstance(exc, PipelineError) else (
+            f"The buckling result could not be written and read back in {results_dir} "
+            f"({type(exc).__name__}: {exc}).")
+        text += " The files of the buckling result were removed; it is not shown as a result."
+        if left:
+            text += f" These could not be removed: {'; '.join(left)}."
+        raise PipelineError(text) from exc
+    return table_path, shapes_path, static_path
+
+
+def _run_buckling(project_dir: Path, run_name: str, run_dir: Path, results_dir: Path, mesh_path: Path,
+                  required_tags: set, constraints: list, loads: list, material: dict, entity_centroids: dict,
+                  manifest: dict, analysis_options, gravity, preflight, verbose: bool, quiet: bool, rec: dict,
+                  solve_failed_marker: Path) -> dict:
+    """The buckling path of _run_core (G5.2.2.f; the modal path of G5.1.2.e generalised), after the
+    shared start (pre-solve checks, mesh test, resource check): the deck of
+    solving/pygccx_builder.build_model (one *BUCKLE step, G5.2.2.c; loads and constraints handed as
+    LISTS), the solve with the resource check's time and memory limits and buckle_step=True (no .sta
+    gate; one equation-solver thread), the completion rule of a buckling step (buckling_completion),
+    then the factor table, the buckled shapes and the static answer written and read back
+    (save_buckling_result). No static or modal check runs, prints or writes a file. Every PipelineError
+    of the solve, the rule or the save writes its text into the marker of a run not completed (it
+    stays), leaves none of the three files, and is raised: exit 1. A ResourceStop passes as in a static
+    run. Returns the facts of the summary; the caller removes the marker."""
+    from solving import pygccx_builder, solve_runner
+
+    log.stage("--- Solving stage (buckling: one buckle step) ---")
+    jobname = run_layout.jobname(project_dir, run_name)
+    where = {"project": project_dir.name, "run": run_name}
+    solver_log = run_layout.solver_log_file(results_dir, jobname)
+    with pygccx_builder.create_model(
+        ccx_path=cfg.CCX_PATH,
+        cgx_path=cfg.CGX_PATH,
+        jobname=jobname,
+        working_dir=run_layout.raw_dir(run_dir),
+    ) as model:
+        pygccx_builder.load_mesh_into_model(model, mesh_path, required_tags, verbose=verbose)
+        pygccx_builder.build_model(
+            model,
+            material=material,
+            constraints=list(constraints),
+            loads=list(loads),
+            face_centroids=entity_centroids,
+            entity_dims={name.upper(): entry["dim"] for name, entry in manifest["tags"].items()},
+            analysis=analysis_options,
+            gravity=gravity,
+        )
+        try:
+            earlier = ({"previous_elapsed_s": rec["_previous_solve_seconds"]}
+                       if rec.get("_previous_solve_seconds") else {})
+            frd_path = solve_runner.solve(
+                model, results_dir, jobname, verbose=verbose, quiet=quiet,
+                time_limit_s=preflight.time_limit_s,
+                memory_limit_bytes=preflight.budget_bytes,
+                buckle_step=True,
+                **earlier,
+            )
+        except PipelineError as exc:
+            solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
+            raise
+
+    log.stage("--- Buckling result: completion check, factor table, buckled shapes, static answer ---")
+    try:
+        result = buckling_completion(results_dir, jobname, frd_path, solver_log, where)
+        table_path, shapes_path, static_path = save_buckling_result(result, results_dir,
+                                                                    analysis_options.modes, loads)
+    except PipelineError as exc:
+        _remove_buckling_files(results_dir)        # none is left (plan D6), whatever rule failed
+        solve_failed_marker.write_text(str(exc) + "\n", encoding="utf-8")
+        raise
+    return {"asked": int(analysis_options.modes), "found": len(result.table.numbers),
+            "factors_table": str(table_path), "buckled_shapes": str(shapes_path),
+            "buckling_static": str(static_path),
+            "table_in_run": table_path.relative_to(run_dir).as_posix()}
+
+
 def type_not_built_line(project: str, run_name: str, word: str) -> str:
     """G5.2.2.a: the ONE line `fea run` ends with (PipelineError, exit 1) on a run whose analysis type
-    passed its pre-solve checks but has no solve in this version (buckling until G5.2.2.f)."""
+    passed its pre-solve checks but has no solve in this version. Since G5.2.2.f every known type
+    (static, modal, buckling) has one; the line stays for any other word, which the pre-solve checks
+    refuse first."""
     return (f"Run {project}/{run_name} is a {word} analysis (ANALYSIS \"type\": \"{word}\"). Solving a "
             f"{word} run is not built yet in this version, so the run was stopped after its pre-solve "
             f"checks, before any mesh or solver work; it is never solved as a static or a modal run. "
@@ -964,7 +1203,8 @@ def _run_core(
     # The marker of a run not completed (G-H.14.2.b1). run() wrote it at the start of this run; it
     # is NOT removed here. A solve that fails writes its failure text into it (below); it is
     # removed only after the results of a completed solve were saved (below: one place for a static
-    # run, one for a modal run after its mode table and mode shapes were read back), so a run
+    # run, one for a modal run after its mode table and mode shapes were read back, one for a buckling
+    # run after its factor table, buckled shapes and static answer were read back), so a run
     # that is refused before its solve, is ended or is still solving is unmistakable from outside
     # this process (view.py, the marks, the reaction probe).
     solve_failed_marker = run_layout.solve_failed_file(results_dir)
@@ -1033,16 +1273,19 @@ def _run_core(
         tag_dims=_modal_case_tag_dims(run_dir, validation_spec))
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
-    if analysis_options.type not in ("static", "modal"):
-        # G5.2.2.a: a run whose type has no solve of its own yet (buckling until G5.2.2.f) stops here,
-        # after its pre-solve checks and before the analysis label, the mesh test and any solver work:
-        # it is never solved as a static or a modal run. Not a check id.
+    if analysis_options.type not in ("static", "modal", "buckling"):
+        # G5.2.2.a: a run whose type has no solve of its own stops here, after its pre-solve checks and
+        # before the analysis label, the mesh test and any solver work: it is never solved as another
+        # type. Since G5.2.2.f every known type has a solve; the pre-solve checks refuse any other word
+        # first, so this stays as a defence only. Not a check id.
         rec["analysis"] = analysis_options.type
         raise PipelineError(type_not_built_line(project_dir.name, run_name, analysis_options.type))
     # G5.1.2.e: a modal run (accepted by the pre-solve checks: supports, no load, density) shares the
     # start below with a static run (mesh test, resource check) and takes its OWN path after the
     # resource check (_run_modal): no static check is entered and nothing static is written.
+    # G5.2.2.f: a buckling run likewise (_run_buckling).
     modal = analysis_options.type == "modal"
+    buckling = analysis_options.type == "buckling"
 
     required_tags = {str(e["target"]).upper() for e in constraints + loads}
     # The validation block measures displacement over a named entity, which is
@@ -1062,6 +1305,10 @@ def _run_core(
         if _modal_case_of(validation_spec) is not None:
             # G5.1.2.g: replaced by the case's own text once it ran (_run_modal)
             rec["validation"] = f"not reached (modal case {_modal_case_of(validation_spec)})"
+    if buckling:
+        from postprocessing.run_summary import BUCKLING_NOT_APPLICABLE
+        rec["analysis"] = BUCKLING_LABEL
+        rec.update(equilibrium=BUCKLING_NOT_APPLICABLE, validation=BUCKLING_NOT_APPLICABLE)
     rec["material"] = f"{material_name} ({material.get('display_name', material_name)})"
 
     # ------------------------------------------------------- mesh precondition
@@ -1223,6 +1470,24 @@ def _run_core(
             print(f"  EXIT CODE 2 - RESULT NOT TRUSTED: {'; '.join(reasons)}.")
             print()
             return 2
+        return 0
+
+    if buckling:
+        # G5.2.2.f: the buckling path. It returns after the factor table, the buckled shapes and the
+        # static answer were saved and read back, BEFORE parse_frd and every static check and before
+        # the .vtu export: none of them runs, prints or writes; no modal check either.
+        facts = _run_buckling(
+            project_dir, run_name, run_dir, results_dir, mesh_path, required_tags, constraints, loads,
+            material, entity_centroids, manifest, analysis_options, gravity, preflight, verbose, quiet,
+            rec, solve_failed_marker)
+        # The marker of a run not completed goes only now: the three files were written and read back.
+        solve_failed_marker.unlink(missing_ok=True)
+        rec["buckling_result"] = facts
+        log.stage("Run complete (buckling). Outputs in %s", results_dir)
+        from postprocessing.run_summary import buckling_result_line
+        print()
+        print(f"  {buckling_result_line(facts['found'], facts['asked'], facts['table_in_run'])}")
+        print()
         return 0
 
     # ---------------------------------------------------------------- solving

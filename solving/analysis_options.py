@@ -33,8 +33,10 @@ SAME key as a modal run: the number of buckling factors, required, a whole numbe
 MODES_LIMIT) and nothing else of the modal keys; its rules against the rest of the configuration stand
 in buckling_problems (at least one force or pressure; no prescribed displacement, gravity, symmetry
 plane, validation block, free part or material with a plasticity curve). The plasticity-curve rule is
-ONE helper for both eigen types (_plastic_material_problem). No solver input is written for it in this
-version (solving.pygccx_builder refuses it; run.py stops it after the pre-solve checks).
+ONE helper for both eigen types (_plastic_material_problem). Its solver input is built by
+solving.pygccx_builder (G5.2.2.c) and `fea run` solves it (G5.2.2.f, run._run_buckling).
+G5.2.2.f: the guard refuse_unless_static also refuses a run whose results folder holds the files of a
+buckling result (buckling_result_file), whatever its run_config.py says now.
 """
 
 from __future__ import annotations
@@ -337,8 +339,8 @@ def run_analysis_type(run_dir) -> str:
 
     This reads the run_config.py of NOW, not the type the results on disk were made with: a
     solved modal run whose file is edited by hand back to static is read as static here. The
-    guard refuse_unless_static closes that case (G5.1.2.e): it looks first at the result files
-    themselves (modal_result_file)."""
+    guard refuse_unless_static closes that case (G5.1.2.e; for a buckling run G5.2.2.f): it looks
+    first at the result files themselves (modal_result_file, buckling_result_file)."""
     from core import run_layout
     from core.config_loader import load_config_module
 
@@ -413,20 +415,52 @@ def modal_results_line(run_label: str, path, door: str) -> str:
             f"was read, opened or written.")
 
 
+def buckling_result_file(run_dir):
+    """G5.2.2.f: the first of results/buckling_factors.json, results/buckled_shapes.npz and
+    results/buckling_static.npz (core.run_layout.buckling_factors_file, buckled_shapes_file,
+    buckling_static_file) that stands in the run's results folder, or None. Only looked for, never
+    opened: a run that holds one has results that are a buckling result."""
+    from core import run_layout
+
+    results = run_layout.results_dir(run_dir)
+    for path in (run_layout.buckling_factors_file(results), run_layout.buckled_shapes_file(results),
+                 run_layout.buckling_static_file(results)):
+        if path.exists() or path.is_symlink():
+            return path
+    return None
+
+
+def buckling_results_line(run_label: str, path, door: str) -> str:
+    """G5.2.2.f: the ONE line of a door of a static result that refuses a run whose results are a
+    buckling result (buckling_result_file found `path`), whatever its run_config.py says now."""
+    return (f"Run {run_label}: its results are a buckling result ({path} stands), and {door} shows the "
+            f"result of a static analysis only, whatever the run's run_config.py says now: a buckling "
+            f"result is never shown as a static one, and no door of this version shows its buckling "
+            f"factors or buckled shapes yet. For a static result, solve the run again with a static "
+            f"ANALYSIS (fea run). Nothing was read, opened or written.")
+
+
 def refuse_unless_static(run_dir, door: str, run_label: str | None = None) -> None:
     """G5.1.2.d: THE guard of every door that shows a static result. Called BEFORE any result file
     is read. FIRST (G5.1.2.e): a run whose results folder holds results/mode_table.json or
     results/mode_shapes.npz (modal_result_file) is refused as a modal result, whatever its
     run_config.py says now (a solved modal run whose ANALYSIS was edited back to static, removed,
-    or made unreadable): NotStaticRun with the line of modal_results_line. Then the type word of
-    run_config.py: NotStaticRun (the line of not_static_line) for every word other than "static"
-    (so a later buckling run is never shown as static or as modal), and the PipelineError of
+    or made unreadable): NotStaticRun with the line of modal_results_line. SECOND (G5.2.2.f): a run
+    whose results folder holds a file of a buckling result (buckling_result_file) is refused the
+    same way, with the line of buckling_results_line and the type word "buckling" on the refusal
+    (refused_type_word then gives "buckling", whatever run_config.py says now). Then the type word
+    of run_config.py: NotStaticRun (the line of not_static_line) for every word other than "static"
+    (so a buckling run is never shown as static or as modal), and the PipelineError of
     run_analysis_type when the type cannot be read. `door` names the door in plain words;
     `run_label` names the run (default: the run folder's path)."""
     modal_file = modal_result_file(run_dir)
     if modal_file is not None:
         raise NotStaticRun(modal_results_line(run_label or str(run_dir), modal_file, door),
                            run_dir=run_dir)
+    buckling_file = buckling_result_file(run_dir)
+    if buckling_file is not None:
+        raise NotStaticRun(buckling_results_line(run_label or str(run_dir), buckling_file, door),
+                           type_word=BUCKLING, run_dir=run_dir)
     word = run_analysis_type(run_dir)
     if word != STATIC:
         raise NotStaticRun(not_static_line(run_label or str(run_dir), word, door), type_word=word,
@@ -453,8 +487,9 @@ def is_buckling_run(run_dir) -> bool:
     """G5.2.2.e round 2 (R2-2): True when the run's type word, read by THE one reader
     run_analysis_type, is "buckling". A door whose own checks of the results folder, the result
     files or the solver input stand BEFORE its guard asks this first and, on True, calls
-    refuse_unless_static there: a buckling run is never solved in this version, so it never meets
-    "Run the analysis first" or "solve it first (fea run)" (advice `fea run` refuses). False for
+    refuse_unless_static there: no door of this version shows a buckling result, so a buckling run,
+    solved or not (`fea run` solves it since G5.2.2.f), never meets "Run the analysis first" or
+    "solve it first (fea run)" (advice that would not lead to a shown result). False for
     every other word and when the type cannot be read: the door then keeps its own order, and the
     guard names the reader's error at its usual place (static, modal and other words unchanged)."""
     try:
