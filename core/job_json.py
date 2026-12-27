@@ -48,6 +48,8 @@ STATUS_EXIT_CODES = {RUNNING: 4, OK: 0, UNTRUSTED: 2, RESOURCE_STOP: 3, ERROR: 1
                      NO_JOB: 1, OTHER_JOB: 1, UNKNOWN_PROJECT: 1, UNKNOWN_RUN: 1, USAGE_ERROR: 2,
                      SIZE_FAILED: 2, REFUSED: 1, DETERMINISTIC: 0, NOT_COMPARED: 0, NON_DETERMINISTIC: 2}
 """`fea run-status`: 0 = the job has ended and did what was asked (a run whose result is trusted,
+or a BUCKLING run that was solved and whose buckling factors were stored, which no check judges
+yet: the Status phrase of its summary is "COMPLETED - buckling factors not checked yet" (G5.2.2.f);
 a study with every size recorded, a check that reproduced or, `not_compared`, made one solve and
 so established NOTHING). `deterministic`, `not_compared` and `non_deterministic` (2) are the words
 of a job that is a determinism check (GM.20.2.c4). `running` has the

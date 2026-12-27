@@ -18,7 +18,9 @@ Rows (PLAN.md with PLAN_AMENDMENT_A; the rows cut by A9 are not here):
               started (one note), solve() called with buckle_step=True and the resource check's limits.
   pin (D5)    with CCX_EQUATION_SOLVER_THREADS = 4 a buckling solve gets CCX_NPROC_EQUATION_SOLVER=1
               (the solver's own environment and the solver log line), one warning in the summary; a
-              static solve keeps 4.
+              static solve keeps 4. Round 2 (R2-3, CRITIC_WORK C-5): a run that is NOT quiet writes
+              the info lines into its pipeline log: there "Running CalculiX: <n> assembly thread(s),
+              1 equation-solver thread(s)" and the warning stand.
   fails (D6)  a .dat cut inside its table; no factor table; *ERROR in the solver's output; a missing
               factor field; a solver exit status 7; a modal result in place of a buckling one; a
               read-back that differs (A1, C5): exit 1, the marker stays and holds the reason, none of the
@@ -28,6 +30,11 @@ Rows (PLAN.md with PLAN_AMENDMENT_A; the rows cut by A9 are not here):
               word decides; on tet and hex, after a hand edit to static, view --export-vtu, view
               --results --screenshot and view --report --no-open --fields U --json refuse with
               not_static, nothing is converted and the run folder is byte-identical.
+  menu (R2-1) round 2 (CRITIC_WORK C-1 b): after a background job whose run answered ok, the run screen
+              of a run whose results folder holds a file of a buckling result shows "Background run
+              finished: COMPLETED - buckling factors not checked yet.", never "every check passed";
+              any other run keeps its line. The job is the stand-in of tests/test_run_job_gm42b.py
+              through the harness of tests/test_menu_background_run_gm43b1.py (_Menu, IMPORTED).
 
 Run with:
     FEA_NO_GUI=1 python -m unittest tests.test_buckling_run_g522f -v
@@ -42,6 +49,7 @@ from unittest import mock
 
 import numpy as np
 
+import cli
 import run as run_module
 from core import pipeline_config as cfg
 from core import run_layout
@@ -50,6 +58,7 @@ from postprocessing import modal_results, run_summary
 from solving import analysis_options as ao
 
 from tests import test_modal_run_g512e as g512e
+from tests import test_menu_background_run_gm43b1 as menu_bg
 
 FIXTURES = g512e.FIXTURES
 MESHERS = g512e.MESHERS
@@ -64,6 +73,8 @@ FACTORS = {"tet": [(1, -2.5), (2, 0.8), (3, 12.5)], "hex": [(1, 24.0), (2, 24.0)
 STATUS_LINE = "Status      : COMPLETED - buckling factors not checked yet"
 RESULT_LINE = "Buckling factors: 3 found of 3 asked (results/buckling_factors.json)"
 THREE_FILES = ("buckling_factors.json", "buckled_shapes.npz", "buckling_static.npz")
+BUCKLING_ENDED_LINE = "Background run finished: COMPLETED - buckling factors not checked yet."
+STATIC_ENDED_LINE = "Background run finished: every check passed."
 
 
 def buckle_text(mesher: str, suffix: str) -> str:
@@ -254,6 +265,31 @@ class EquationSolverPin(_Buckling):
                 # whose pipeline log holds errors only)
                 self.assertIn(warning, self.summary(run).split("\nWARNINGS\n", 1)[1])
 
+    def test_the_pipeline_log_line_names_one_equation_solver_thread(self):
+        """R2-3 (CRITIC_WORK C-5): with the override 4, a buckling run that is NOT quiet (its pipeline
+        log then holds the info lines) logs exactly one "Running CalculiX" line, which names 1
+        equation-solver thread, and the warning of the ignored override."""
+        for mesher in MESHERS:
+            with self.subTest(mesher=mesher):
+                run = f"b_{mesher}"
+                solver = g512e.script_copying(self.root / f"loud_{mesher}", buckle_text(mesher, "dat"),
+                                              buckle_text(mesher, "frd"))
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.object(cfg, "CCX_EQUATION_SOLVER_THREADS", 4), \
+                        self.buckling_core(run, mesher, solver) as seen, \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code, exc = run_module._handled(
+                        lambda: run_module.run(self.project, run, export_vtu=True, quiet=False, report=False))
+                self.assertEqual((code, exc), (0, None), err.getvalue())
+                self.assertEqual(seen["calls"], [])
+                log_text = run_layout.pipeline_log_file(run_layout.run_root(self.project, run), run).read_text(
+                    encoding="utf-8")
+                lines = [line for line in log_text.splitlines() if "Running CalculiX:" in line]
+                self.assertEqual(len(lines), 1, log_text)
+                self.assertRegex(lines[0], r"Running CalculiX: \d+ assembly thread\(s\), "
+                                           r"1 equation-solver thread\(s\)$")
+                self.assertIn("CCX_EQUATION_SOLVER_THREADS=4 is ignored for this buckling solve", log_text)
+
     def test_a_static_solve_keeps_the_override(self):
         run = "s_tet"
         solver = g512e.static_script(self.root / "static_pin", sta=True)
@@ -433,6 +469,46 @@ class GuardOnBucklingFiles(_Buckling):
                 self.assertNotIn("increment", body)
                 self.assertIn("its results are a buckling result", body["message"])
                 self.assertEqual(run_layout.vtu_files(self.results(run)), [])
+
+
+# --------------------------------------------------------------------------- the run screen after a job (R2-1)
+def ended_job(word: str, message: str = "m") -> dict:
+    """An ended job as `fea run-status` gives it, reduced to the keys job_ended_lines reads."""
+    return {"status": word, "result": {"status": word, "message": message}, "message": ""}
+
+
+class BackgroundJobEndedLine(menu_bg._Menu):
+    """R2-1: the run screen's line after a background job whose run answered ok. The harness of
+    tests/test_menu_background_run_gm43b1.py (hand-made project "proj" with meshed runs run1, run2;
+    the job is a stand-in process, no solver and no mesher)."""
+
+    def test_the_line_of_each_answer_with_and_without_a_buckling_result(self):
+        self.assertEqual(BUCKLING_ENDED_LINE, f"Background run finished: {run_summary.STATUS_BUCKLING}.")
+        self.assertEqual(cli.job_ended_lines(ended_job("ok", ""), buckling=True), [BUCKLING_ENDED_LINE])
+        self.assertEqual(cli.job_ended_lines(ended_job("ok", "")), [STATIC_ENDED_LINE])
+        self.assertEqual(cli.job_ended_lines(ended_job("ok", ""), None, False, False), [STATIC_ENDED_LINE])
+        for word in ("error", "untrusted", "resource_stop"):
+            with self.subTest(word=word):
+                self.assertEqual(cli.job_ended_lines(ended_job(word), buckling=True),
+                                 cli.job_ended_lines(ended_job(word)))
+
+    def test_the_run_screen_after_an_ok_job_of_a_buckling_run(self):
+        self.start(standin="ok")
+        self.assertEqual(self.ended()["status"], "ok")
+        results = run_layout.results_dir(self.run_dir())
+        self.assertFalse(cli.job_is_buckling("proj", "run1"))
+        text = self.run_screen()[0]
+        self.assertIn(f"\n  {STATIC_ENDED_LINE}\n", text)              # no buckling file: as before
+        for path in (run_layout.buckling_factors_file(results), run_layout.buckled_shapes_file(results),
+                     run_layout.buckling_static_file(results)):
+            with self.subTest(file=path.name):
+                run_layout.ensure_parent(path).write_text("stand-in: never opened\n", encoding="utf-8")
+                self.assertTrue(cli.job_is_buckling("proj", "run1"))
+                text = self.run_screen()[0]
+                self.assertIn(f"\n  {BUCKLING_ENDED_LINE}\n", text)
+                self.assertNotIn("every check passed", text)
+                path.unlink()
+        self.assertIn(f"\n  {STATIC_ENDED_LINE}\n", self.run_screen()[0])
 
 
 if __name__ == "__main__":
