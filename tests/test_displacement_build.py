@@ -373,12 +373,14 @@ class RunPyWiringTests(unittest.TestCase):
     def test_the_call_site_passes_the_constraints_by_source(self):
         # O3.1: run.py no longer calls refuse_unsupported itself; it hands the constraints to the named
         # pre-solve check list, which passes them on to the same rule (unsupported_problems).
+        # G5.2.1.b1: since G5.2.2.a check 11 hands None for gravity and constraints on a buckling run
+        # only (the buckling ids refuse both, in buckling words); every other run still hands them.
         from solving import presolve_checks
         source = " ".join(inspect.getsource(run_module._run_core).split())
         self.assertIn("presolve_checks.require_presolve( constraints=constraints,", source)
         rule = " ".join(inspect.getsource(presolve_checks._evaluate).split())
-        self.assertIn("unsupported_problems(analysis, loads, symmetry_plane, parsed.gravity, constraints)",
-                      rule)
+        self.assertIn("unsupported_problems( analysis, loads, symmetry_plane, "
+                      "None if buckling else parsed.gravity, None if buckling else constraints):", rule)
 
     def test_the_temporary_stop_is_gone_a_valued_run_goes_on_to_the_mesh_stage(self):
         # no refusal for a valid valued run: it reaches the mesh-state check (no mesh was built in this
@@ -621,19 +623,85 @@ class CopyMenuValuedTests(_Library):
 
 
 class SourceWiringTests(unittest.TestCase):
-    """Every call of refuse_unsupported outside the tests passes the constraints."""
+    """Every call of refuse_unsupported outside the tests passes the constraints, except the one call
+    inside an `if buckling:` branch (G5.2.2.a: a buckling run hands None, None; its own ids refuse
+    gravity and a prescribed displacement in buckling words), counted apart (G5.2.1.b1)."""
+
+    @staticmethod
+    def _inside_if_buckling(source, at):
+        """True when the line holding source[at] sits, at any depth, inside a block opened by a line
+        that reads exactly `if buckling:` (walking out through the enclosing, less indented lines)."""
+        lines = source[:at].split("\n")
+        indent = len(lines[-1]) - len(lines[-1].lstrip())
+        for line in reversed(lines[:-1]):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            depth = len(line) - len(line.lstrip())
+            if depth < indent:
+                if stripped == "if buckling:":
+                    return True
+                indent = depth
+        return False
 
     def test_every_production_call_passes_constraints(self):
         root = Path(__file__).resolve().parent.parent
         calls = 0
+        buckling_calls = []
         for name in ("solving/pygccx_builder.py", "run.py", "tagging/setup_config.py",
                      "tagging/setup_run.py", "tagging/copy_run.py"):
             source = (root / name).read_text(encoding="utf-8")
-            for piece in source.split("refuse_unsupported(")[1:]:
+            pieces = source.split("refuse_unsupported(")
+            at = len(pieces[0])
+            for piece in pieces[1:]:
                 head = piece.split("\n\n")[0].split("except")[0]
-                calls += 1
-                self.assertIn("constraints", head, f"{name}: {head[:80]!r}")
+                if self._inside_if_buckling(source, at) and "None, None)" in head:
+                    buckling_calls.append(name)
+                else:
+                    calls += 1
+                    self.assertIn("constraints", head, f"{name}: {head[:80]!r}")
+                at += len("refuse_unsupported(") + len(piece)
         self.assertGreaterEqual(calls, 6)
+        self.assertEqual(buckling_calls, ["tagging/setup_config.py"])
+
+
+class StaticDisplacementBehaviourTests(unittest.TestCase):
+    """G5.2.1.b1, B3: a static run with a prescribed displacement is judged by the headless setup check
+    and by the pre-solve check list exactly as at 6b693bc (before the buckling branch): with a load it is
+    refused with the same id and words, alone it is accepted. Config checks only: nothing is meshed or
+    solved (a config check has no tet or hex branch)."""
+
+    REFUSAL = ('A prescribed displacement (constraint "value" on LOAD_FACE) is not supported together '
+               'with a load (LOADS is not empty): the equilibrium reading for a run driven by a '
+               'displacement has been checked without any applied load, so the run is refused rather '
+               'than risk a wrong answer. Remove the loads, or remove the "value".')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.project = beam.make_project(Path(tmp.name), previous_run="base")
+
+    def judged(self, analysis, loads):
+        cfg = {"material": "ss304", "constraints": VALUED, "loads": loads}
+        if analysis is not None:
+            cfg["analysis"] = analysis
+        setup = setup_config.validate_config(self.project, "r1", cfg)
+        from solving import presolve_checks
+        failed = presolve_checks.check_presolve(constraints=VALUED, loads=loads, material_name="ss304",
+                                                analysis_spec=analysis)
+        return setup, [(f.id, f.message) for f in failed]
+
+    def test_a_displacement_with_a_load_is_refused_by_both_with_the_same_id_and_words(self):
+        for analysis in (None, {"type": "static"}):
+            with self.subTest(analysis=analysis):
+                setup, presolve = self.judged(analysis, FORCE)
+                self.assertEqual(setup, [self.REFUSAL])
+                self.assertEqual(presolve, [("DISPLACEMENT_COMBINATION", self.REFUSAL)])
+
+    def test_a_displacement_alone_is_accepted_by_both(self):
+        for analysis in (None, {"type": "static"}):
+            with self.subTest(analysis=analysis):
+                self.assertEqual(self.judged(analysis, []), ([], []))
 
 
 if __name__ == "__main__":
