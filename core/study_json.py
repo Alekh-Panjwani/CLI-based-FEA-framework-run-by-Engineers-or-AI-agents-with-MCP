@@ -50,7 +50,8 @@ NEAR_ZERO = "near_zero"
 WATCH_REASONS = (TOUCHES_CONDITION, NO_VALUE, NEAR_ZERO)
 """Why a watched quantity is not_judged, in the order they are checked (tools.convergence
 .watch_assessment): touches_condition (a stress only: its tag shares a node with a guarded support
-or load), no_value (a value is missing or the guard cannot be decided), near_zero (the old value
+or load, also a clamp that two tags hold on one face, G6.5.2.b1), no_value (a value is missing or
+the guard cannot be decided), near_zero (the old value
 is zero to a millionth of the largest value of its field)."""
 
 STUDY_STATUSES = (OK, SIZE_FAILED, RESOURCE_STOP)
@@ -149,8 +150,18 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               "converged" | "not_settled" | "not_established" | "not_judged" |
                               null (fewer than two sizes); reason null, or with not_judged one of
                               "touches_condition" | "no_value" | "near_zero"; condition null, or
-                              with touches_condition {tag, what}: the support or load whose node
-                              set shares a node with the watched tag; problem null, or with
+                              with touches_condition {tag, what, with, rule}: tag the guarded
+                              support or load whose node set shares a node with the watched tag
+                              (the first in the order of run_config.py), what what it is in plain
+                              words; with (G6.5.2.b1) the sorted names of the OTHER supports that
+                              hold a clamp together with it (the same clamped face, or by the
+                              node rule a clamp node of it), [] when none; rule "face" (decided
+                              by the face ids of that size run's mesh record), "node" (decided by
+                              the nodes, when the record holds no usable face ids; what then
+                              says the faces could not be told apart) or null (a load, a support
+                              on an edge or a tag of unknown dimension, a support whose
+                              directions cannot be read, an entry that names no tag: guarded for
+                              what it is); problem null, or with
                               no_value one line that names the size and the cause. There is no
                               extrapolated value for a watched quantity. The watched verdicts do
                               not change status or exit_code

@@ -339,8 +339,10 @@ class CaseTable(Workspace):
 
     def test_guard_names_what_the_condition_is(self):
         watched = by_name(self.check_study("TET")[0])
+        # with and rule since G6.5.2.b1 (PLAN A3): these stand-ins write no face ids, so the node rule
         self.assertEqual(watched["mises:ROOT"]["condition"],
-                         {"tag": "FIXED", "what": "a support held in x, y and z"})
+                         {"tag": "FIXED", "what": "a support held in x, y and z", "with": [],
+                          "rule": "node"})
         self.assertIn("concentrated force", watched["mises:NEAR_L"]["condition"]["what"])
 
     def test_f1_the_stand_in_value_moves_the_row(self):

@@ -38,8 +38,8 @@ displacement (disp), a signed displacement component (ux, uy, uz) or the largest
 stress (mises) over the node set of the tag, read per size from that size run's own results and
 solver input. Each gets a table and one verdict on the last two sizes, or `not_judged` with a
 reason: a stress at a tag that shares a node with a guarded support or load (its value depends on
-the mesh there), a value that cannot be read, or an old value that is zero (see
-watch_assessment).
+the mesh there; a clamp held by two tags on one face counts, G6.5.2.b1), a value that cannot be
+read, or an old value that is zero (see watch_assessment).
 """
 
 import json
@@ -1978,13 +1978,21 @@ def parse_watch(texts: list[str] | None) -> list[dict[str, str]] | None:
 class WatchPlan:
     """What one study call watches (watch_plan): the quantities in the order typed, each
     {"quantity": "<kind>:<TAG>", "kind", "tag"} with the tag as the base run's tag list spells it;
-    the GUARDED conditions of the base run (for a watched stress), each {"tag", "what", "nset"};
-    the sizes this call recorded (`solved`); and, per size run folder, what was read from it
-    (kept for the call; a size this call solves is read anew after its solve)."""
+    for a watched stress (empty otherwise; _guarded_conditions): `candidates`, every support and
+    every load that is not a judged pressure, in the order of the configuration, each {"tag",
+    "what", "nset", "static", "group"}; `conditions`, those of them GUARDED by themselves
+    (static); `supports`, the supports (all constraint entries of one tag together) that the
+    per-size rules read (G6.5.2.b1: _support_rule); the sizes this call recorded (`solved`); and,
+    per size run folder, what was read from it (kept for the call; a size this call solves is read
+    anew after its solve)."""
 
-    def __init__(self, quantities: list[dict[str, str]], conditions: list[dict[str, Any]]):
+    def __init__(self, quantities: list[dict[str, str]], conditions: list[dict[str, Any]],
+                 candidates: list[dict[str, Any]] | None = None,
+                 supports: list[dict[str, Any]] | None = None):
         self.quantities = quantities
         self.conditions = conditions
+        self.candidates = list(conditions) if candidates is None else candidates
+        self.supports = list(supports or [])
         self.solved: set[float] = set()
         self._readings: dict[str, dict[str, Any]] = {}
 
@@ -2008,7 +2016,11 @@ def watch_plan(base_run_dir: Path, where: str, items: list[dict[str, str]]) -> W
     need not be solved). Each tag is looked up in the base run's tag list (the tags the study
     replicates into every size run), case-insensitively. Refused (StudyRefused): a tag list that
     cannot be read, a tag that is not in it, a tag that names two tags of it when case is
-    ignored, and (only when a stress is watched) a run configuration that cannot be read."""
+    ignored, and (only when a stress is watched) a run configuration that cannot be read.
+
+    Only the refusals and the reading of the configuration happen here. Which supports guard a
+    stress TOGETHER (one face held by two tags, G6.5.2.b1) is decided after the sizes are solved,
+    per size, from that size run's own mesh record and solver input (_support_rule)."""
     from tagging import fingerprint
     base_run_dir = Path(base_run_dir)
     try:
@@ -2026,9 +2038,12 @@ def watch_plan(base_run_dir: Path, where: str, items: list[dict[str, str]]) -> W
                                                      where=where, names=", ".join(named)))
         quantities.append({"quantity": f"{item['kind']}:{named[0]}", "kind": item["kind"],
                            "tag": named[0]})
-    conditions = (_guarded_conditions(base_run_dir, where, tags)
-                  if any(q["kind"] == "mises" for q in quantities) else [])
-    return WatchPlan(quantities, conditions)
+    candidates: list[dict[str, Any]] = []
+    supports: list[dict[str, Any]] = []
+    if any(q["kind"] == "mises" for q in quantities):
+        candidates, supports = _guarded_conditions(base_run_dir, where, tags)
+    conditions = [candidate for candidate in candidates if candidate["static"]]
+    return WatchPlan(quantities, conditions, candidates, supports)
 
 
 def _directions_text(dofs) -> str:
@@ -2038,20 +2053,31 @@ def _directions_text(dofs) -> str:
     return ", ".join(letters[:-1]) + " and " + letters[-1]
 
 
-def _guarded_conditions(base_run_dir: Path, where: str, tags: dict[str, Any]) -> list[dict[str, Any]]:
-    """The GUARDED conditions of the base run (its run_config.py, which every size run copies
-    unchanged), in the order of the configuration: CONSTRAINTS first, then LOADS. A watched stress
-    whose tag shares a node with one of them is not judged (reason touches_condition).
+def _guarded_conditions(base_run_dir: Path, where: str,
+                        tags: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(candidates, supports) of the base run (its run_config.py, which every size run copies
+    unchanged). A watched stress whose tag shares a node with a GUARDED candidate is not judged
+    (reason touches_condition).
 
-    A SUPPORT is ALL constraint entries of one tag (the target compared case-insensitively), held
-    or driven. GUARDED: a support whose entries together hold 2 or 3 directions; every load that
-    is not a pressure (the pipeline's force is a resultant spread over the face by a coupling, so
-    the stress at that face depends on the mesh); and every support or load on a tag whose
-    dimension in the run's tag list is not 2 (an edge), or cannot be read (fail safe), whatever
-    its directions. JUDGED (not listed): a support on a FACE tag whose entries together hold ONE
-    direction (a symmetry plane, a roller), and a pressure on a FACE tag. Gravity has no node set.
-    An entry that names no tag, or whose directions cannot be read, is GUARDED (its node set is
-    then unknown: a stress reads no_value)."""
+    candidates: in the order of the configuration (entries that name no tag where they stand,
+    then the supports in the order their tag first appears, then the loads), each {"tag", "what",
+    "nset", "static", "group"}. A SUPPORT is ALL constraint entries of one tag (the target compared
+    case-insensitively), held or driven. GUARDED BY ITSELF (static True, at every size): a support
+    whose entries together hold 2 or 3 directions (G6.5.2.a A1; never less, whatever a mesh record
+    says); every load that is not a pressure (the pipeline's force is a resultant spread over the
+    face by a coupling, so the stress at that face depends on the mesh); every support or load on a
+    tag whose dimension in the run's tag list is not 2 (an edge), or cannot be read (fail safe),
+    whatever its directions; an entry that names no tag, or a support whose directions cannot be
+    read (its node set or its directions are then unknown). A support on a FACE tag whose entries
+    together hold ONE direction (a symmetry plane, a roller) is a candidate with static False: it
+    is guarded at a size only when the per-size rule (_support_rule, G6.5.2.b1) finds it holds a
+    clamp together with another support there. A pressure on a FACE tag is no candidate (judged).
+    Gravity has no node set.
+
+    supports: every support that names a tag, each {"tag", "target", "nset", "dofs", "readable",
+    "driven", "dim", "face", "held"}: face True for a support on a FACE tag with readable
+    directions; held = the directions it holds for the per-size rules ({1, 2, 3} when its
+    directions cannot be read: an unknown direction is never read as none)."""
     from core.config_loader import load_config_module
     from tagging import fingerprint
     try:
@@ -2075,16 +2101,19 @@ def _guarded_conditions(base_run_dir: Path, where: str, tags: dict[str, Any]) ->
             return " on an edge"
         return " on a tag whose dimension cannot be read"
 
-    guarded: list[dict[str, Any]] = []
+    def candidate(tag, what, nset, static=True, group=None) -> dict[str, Any]:
+        return {"tag": tag, "what": what, "nset": nset, "static": static, "group": group}
+
+    candidates: list[dict[str, Any]] = []
     groups: dict[str, dict[str, Any]] = {}
     for entry in constraints:
         target = entry.get("target") if isinstance(entry, dict) else None
         if not isinstance(target, str) or not target.strip():
-            guarded.append({"tag": None, "nset": None,
-                            "what": "a constraint of the run configuration that names no tag"})
+            candidates.append(candidate(None, "a constraint of the run configuration that names no tag",
+                                        None))
             continue
-        group = groups.setdefault(target.upper(), {"target": target, "dofs": set(),
-                                                   "readable": True, "driven": False})
+        group = groups.setdefault(target.upper(), {"target": target, "nset": target.upper(),
+                                                   "dofs": set(), "readable": True, "driven": False})
         try:
             dofs = {int(d) for d in entry["dof"]}
         except (KeyError, TypeError, ValueError):
@@ -2094,23 +2123,26 @@ def _guarded_conditions(base_run_dir: Path, where: str, tags: dict[str, Any]) ->
         group["dofs"] |= dofs
         if entry.get("value") is not None:
             group["driven"] = True
+    supports: list[dict[str, Any]] = []
     for nset, group in groups.items():
         tag, dim = place(group["target"])
+        group.update(tag=tag, dim=dim, face=group["readable"] and dim == fingerprint.DIM_FACE,
+                     held=set(group["dofs"]) if group["readable"] else {1, 2, 3})
+        supports.append(group)
         held = "held or driven" if group["driven"] else "held"
         if not group["readable"]:
-            what = f"a support whose directions cannot be read{on(dim)}"
+            what, static = f"a support whose directions cannot be read{on(dim)}", True
         elif dim != fingerprint.DIM_FACE:
-            what = f"a support {held} in {_directions_text(group['dofs'])}{on(dim)}"
-        elif len(group["dofs"]) >= 2:
-            what = f"a support {held} in {_directions_text(group['dofs'])}"
+            what, static = f"a support {held} in {_directions_text(group['dofs'])}{on(dim)}", True
         else:
-            continue                 # a face held in ONE direction: judged
-        guarded.append({"tag": tag, "what": what, "nset": nset})
+            # a face held in 2 or 3 directions: guarded by itself; in ONE direction: guarded only
+            # where the per-size rule finds a clamp it holds with another support
+            what, static = f"a support {held} in {_directions_text(group['dofs'])}", len(group["dofs"]) >= 2
+        candidates.append(candidate(tag, what, nset, static, group))
     for entry in loads:
         target = entry.get("target") if isinstance(entry, dict) else None
         if not isinstance(target, str) or not target.strip():
-            guarded.append({"tag": None, "nset": None,
-                            "what": "a load of the run configuration that names no tag"})
+            candidates.append(candidate(None, "a load of the run configuration that names no tag", None))
             continue
         tag, dim = place(target)
         load_type = str(entry.get("type", "force")).lower()
@@ -2122,17 +2154,19 @@ def _guarded_conditions(base_run_dir: Path, where: str, tags: dict[str, Any]) ->
             what = f"a concentrated force (a resultant spread by a coupling){on(dim)}"
         else:
             what = f"a load of type {load_type!r}{on(dim)}"
-        guarded.append({"tag": tag, "what": what, "nset": target.upper()})
-    return guarded
+        candidates.append(candidate(tag, what, target.upper()))
+    return candidates, supports
 
 
 def _read_size_run(child_dir: Path) -> dict[str, Any]:
     """What --watch reads from one size run: the node sets of its ONE solver input (read as
     _node_sets_from_input reads them), the sets written there with GENERATE, and the arrays of its
     parsed results file. A fault is kept as a cause, never raised: what cannot be read gives no
-    value (null), never a guess."""
+    value (null), never a guess. Its mesh record (the face ids of its tags, G6.5.2.b1) is read
+    only when the guard of a watched stress needs it (_entity_ids)."""
     reading: dict[str, Any] = {"sets": None, "generated": set(), "deck_problem": None,
-                               "arrays": {}, "index": {}, "results_problem": None}
+                               "arrays": {}, "index": {}, "results_problem": None,
+                               "dir": Path(child_dir)}
     results = run_layout.results_dir(child_dir)
     decks = run_layout.inp_files(results)
     if len(decks) != 1:
@@ -2261,30 +2295,230 @@ def _near_zero(value: float, peak: float) -> bool:
     return abs(value) <= WATCH_NEAR_ZERO * peak
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _shown(value: Any) -> str:
+    """A short text of a value read from a record, for a line that names it."""
+    try:
+        text = json.dumps(value)
+    except (TypeError, ValueError):
+        text = repr(value)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def _entity_ids(reading: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """(stats.entity_tags of the size run's own mesh record, None, False) or (None, why there is
+    none, True). The record is meshing.mesh_run_state's (<size run>/mesh/mesh_state.json); its
+    stats.entity_tags is {TAG: [dimension, [the Gmsh ids of the entities the tag resolved to]]},
+    written by every mesh build. A record that is missing, cannot be read or holds no entity_tags
+    (an older record) gives no face ids, named, never a guess; solving that size again writes a
+    record that holds them (the last item: True). Read once per reading, only for a watched
+    stress."""
+    if "entity" not in reading:
+        from meshing import mesh_run_state
+        try:
+            state = mesh_run_state.load_state(reading["dir"])
+        except (PipelineError, OSError, ValueError, AttributeError, TypeError) as exc:
+            reading["entity"] = (None, f"its mesh record cannot be read ({exc})", True)
+        else:
+            stats = state.get("stats") if isinstance(state, dict) else None
+            entity = stats.get("entity_tags") if isinstance(stats, dict) else None
+            if isinstance(entity, dict):
+                reading["entity"] = (entity, None, False)
+            elif state is None:
+                reading["entity"] = (None, "it has no mesh record", True)
+            else:
+                reading["entity"] = (None, "its mesh record holds no face ids (no stats.entity_tags)",
+                                     True)
+    return reading["entity"]
+
+
+def _support_faces(reading: dict[str, Any], supports: list[dict[str, Any]]
+                   ) -> tuple[dict[str, set[int]] | None, str | None, bool]:
+    """({nset: the face ids of that support}, None, False) when the size run's mesh record holds a
+    well-formed entry for EVERY support (the face rule), else (None, the cause, whether solving the
+    size again gives the record what it lacks) (the node rule). An entry (found by the tag's name,
+    case ignored) is well formed when it is [2, [one or more integer ids]]: one that is empty,
+    holds no face id (another dimension: an edge support's entry too) or is not
+    [dimension, [ids]] is malformed (PLAN G6.5.2.b1 Amendment A1 (c)) and named."""
+    from tagging import fingerprint
+    entity, why, remedy = _entity_ids(reading)
+    if entity is None:
+        return None, why, remedy
+    faces: dict[str, set[int]] = {}
+    for group in supports:
+        keys = [key for key in entity if str(key).upper() == group["nset"]]
+        if not keys:
+            return None, f"its mesh record has no face ids of {group['tag']}", True
+        if len(keys) > 1:
+            return None, (f"its mesh record has {len(keys)} entries for {group['tag']} when case "
+                          f"is ignored ({', '.join(str(key) for key in keys)})"), False
+        entry = entity[keys[0]]
+        if not (isinstance(entry, (list, tuple)) and len(entry) == 2 and _is_int(entry[0])
+                and isinstance(entry[1], (list, tuple)) and all(_is_int(i) for i in entry[1])):
+            return None, (f"the entry of {group['tag']} in its mesh record, {_shown(entry)}, is not "
+                          f"[dimension, [ids]]"), False
+        if entry[0] != fingerprint.DIM_FACE or not entry[1]:
+            return None, (f"the entry of {group['tag']} in its mesh record, {_shown(entry)}, holds "
+                          f"no face id"), False
+        faces[group["nset"]] = {int(i) for i in entry[1]}
+    return faces, None, False
+
+
+def _support_rule(reading: dict[str, Any], watch: WatchPlan, size: float) -> dict[str, Any]:
+    """The per-size decision of G6.5.2.b1 (PLAN B1, B2, Amendment A1, A2): which supports on a FACE
+    tag hold a clamp at this size run TOGETHER with the other supports of the run. Cached in the
+    reading. {"problem", "rule", "why", "remedy", "sets", "guarded"}:
+      problem: a line naming the size and a support whose node set cannot be read at this size (no
+          solver input, no NSET of that name, a set written with GENERATE): the directions held
+          there are not known (a lost direction is never read as none), so a watched stress reads
+          no_value unless it touches a candidate guarded by itself (A1 (a)); nothing else is decided.
+      rule "face" (B1): the size run's mesh record holds well-formed face ids of EVERY support: a
+          face is clamped when the union of the directions of all supports (held or driven) that
+          hold it is 2 or 3.
+      rule "node" (B2), otherwise (why: the cause, named; remedy: True when solving the size again
+          writes a record with the face ids): a node is a clamp node when the union of the
+          directions of all supports whose node set holds it is 2 or 3. It never judges a clamp; it
+          may leave unjudged two planes held in one direction each that meet at an edge.
+      sets: {nset: node ids} of every support at this size.
+      guarded: {nset: {"with", "count", "directions"}} of each support on a face tag that holds a
+          clamped face (rule face) or a clamp node (rule node), or that holds 2 or 3 directions
+          itself (never less than G6.5.2.a A1: A1 (b)); with = the sorted names of the other
+          supports that hold one of those faces or nodes ([] when none, A2); count = how many
+          clamped faces or clamp nodes it holds; directions = their union of directions."""
+    if "decision" in reading:
+        return reading["decision"]
+    decision: dict[str, Any] = {"problem": None, "rule": None, "why": None, "remedy": False,
+                                "sets": {}, "guarded": {}}
+    reading["decision"] = decision
+    for group in watch.supports:
+        ids, cause = _set_of(reading, group["nset"])
+        if ids is None:
+            decision["problem"] = (f"{size:g} mm: {cause}, so the directions the support "
+                                   f"{group['tag']} holds at that size are not known, and whether "
+                                   f"a watched stress touches a clamp cannot be decided")
+            return decision
+        decision["sets"][group["nset"]] = ids
+    if not watch.supports:
+        return decision
+    faces, why, remedy = _support_faces(reading, watch.supports)
+    if faces is not None:
+        decision["rule"], members = "face", faces
+    else:
+        decision.update(rule="node", why=why, remedy=remedy)
+        members = decision["sets"]
+    held_at: dict[int, set[int]] = {}
+    for group in watch.supports:
+        for member in members[group["nset"]]:
+            held_at.setdefault(member, set()).update(group["held"])
+    for group in watch.supports:
+        if not group["face"]:
+            continue                 # guarded by itself (an edge, unknown dimension or directions)
+        clamped = {member for member in members[group["nset"]] if len(held_at[member]) >= 2}
+        if not clamped and len(group["dofs"]) < 2:
+            continue
+        others = sorted(str(other["tag"]) for other in watch.supports
+                        if other is not group and clamped & members[other["nset"]])
+        directions = (set().union(*(held_at[member] for member in clamped)) if clamped
+                      else set(group["dofs"]))
+        decision["guarded"][group["nset"]] = {"with": others, "count": len(clamped),
+                                              "directions": directions}
+    return decision
+
+
+def _clamp_words(guarded: dict[str, Any], decision: dict[str, Any], size: float) -> str:
+    """The words added to `what` of a support that holds a clamp WITH other supports: their names,
+    the directions held together, and, by the node rule, that the faces could not be told apart at
+    that size (and the remedy, when solving the size again gives the record the face ids)."""
+    names = guarded["with"]
+    together = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    directions, count = _directions_text(guarded["directions"]), guarded["count"]
+    if decision["rule"] == "face":
+        held = "one face" if count == 1 else f"{count} faces"
+        return f", which with {together} holds {held} in {directions}: a clamp"
+    held = "one node" if count == 1 else f"{count} nodes"
+    words = (f", which with {together} holds {held} in {directions}: a clamp at "
+             f"{'that node' if count == 1 else 'those nodes'} by the node rule (at {size:g} mm "
+             f"{decision['why']}, so the faces could not be told apart: two faces held in one "
+             f"direction each that meet at an edge also share such nodes")
+    if decision["remedy"]:
+        words += ("; solving that size again writes a mesh record with face ids, so the faces can "
+                  "then be told apart")
+    return words + ")"
+
+
+def _condition_named(candidate: dict[str, Any], sizes: list[int], records: list[dict[str, Any]],
+                     decisions: list[dict[str, Any]]) -> dict[str, Any]:
+    """{tag, what, with, rule} of a touched candidate. For a support on a face tag, with and rule
+    come from the per-size rule at the first size (coarsest first) at which it touches and that rule
+    decided it: rule "face" or "node", with the sorted other supports that hold the clamp with it
+    ([] when none); `what` then also says which clamp they hold together. A load, a support on an
+    edge or on a tag of unknown dimension, a support whose directions cannot be read and an entry
+    that names no tag are guarded for what they are: with [], rule null (rule null also when no
+    size of the touch had a decision)."""
+    condition = {"tag": candidate["tag"], "what": candidate["what"], "with": [], "rule": None}
+    group = candidate["group"]
+    if group is None or not group["face"]:
+        return condition
+    for at in sizes:
+        decision = decisions[at]
+        guarded = None if decision["problem"] else decision["guarded"].get(candidate["nset"])
+        if guarded is None:
+            continue
+        condition["with"], condition["rule"] = list(guarded["with"]), decision["rule"]
+        if guarded["with"]:
+            condition["what"] += _clamp_words(guarded, decision, records[at]["element_size"])
+        break
+    return condition
+
+
 def _guard(records: list[dict[str, Any]], readings: list[dict[str, Any]], watch: WatchPlan,
            quantity: dict[str, str]) -> tuple[dict[str, Any] | None, str | None]:
-    """(the first GUARDED condition, in the order of the run configuration, whose node set shares
-    at least one node with the watched tag's node set at ANY size of the series; None when none
-    does) and (when none does: the first line of a size at which that cannot be decided, a node
-    set of either side being unknown there; else None)."""
+    """(the condition a watched stress touches, as the entry names it ({tag, what, with, rule},
+    _condition_named); None when none does) and (when none does: the line of the first size at
+    which that cannot be decided; else None).
+
+    A candidate (_guarded_conditions) touches when its node set shares at least one node with the
+    watched tag's node set at a size at which it is guarded: at ANY size for one guarded by itself
+    (static); for a support on a face tag held in one direction, at a size at which the per-size
+    rule (_support_rule) finds it holds a clamp with other supports. The first touching candidate
+    in the order of the configuration is named. When a support's node set cannot be read at some
+    size (Amendment A1 (a)), only a candidate guarded by itself can still be named; otherwise the
+    line of that size is given (no_value), before the line of a size at which a node set of either
+    side of a candidate is unknown."""
     nset = quantity["tag"].upper()
+    decisions = [_support_rule(reading, watch, record["element_size"])
+                 for record, reading in zip(records, readings)]
     undecided = None
-    for condition in watch.conditions:
-        for record, reading in zip(records, readings):
+    touched: list[tuple[dict[str, Any], list[int]]] = []
+    for candidate in watch.candidates:
+        sizes = []
+        for at, (record, reading) in enumerate(zip(records, readings)):
+            if not candidate["static"] and (decisions[at]["problem"]
+                                            or candidate["nset"] not in decisions[at]["guarded"]):
+                continue
             watched, cause = _set_of(reading, nset)
             held = None
             if watched is not None:
-                held, cause = _set_of(reading, condition["nset"])
+                held, cause = _set_of(reading, candidate["nset"])
             if watched is None or held is None:
                 if undecided is None:
                     undecided = (f"{record['element_size']:g} mm: {cause}, so whether the tag "
                                  f"{quantity['tag']} shares a node with "
-                                 f"{condition['tag'] or 'that condition'} ({condition['what']}) "
+                                 f"{candidate['tag'] or 'that condition'} ({candidate['what']}) "
                                  f"cannot be decided")
                 continue
             if watched & held:
-                return condition, None
-    return None, undecided
+                sizes.append(at)
+        if sizes:
+            touched.append((candidate, sizes))
+    problem = next((decision["problem"] for decision in decisions if decision["problem"]), None)
+    named = [touch for touch in touched if touch[0]["static"]] if problem else touched
+    if named:
+        return _condition_named(named[0][0], named[0][1], records, decisions), None
+    return None, problem or undecided
 
 
 def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
@@ -2300,9 +2534,13 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
 
     verdict, from the LAST TWO records (null with fewer than two), checked in this order:
       not_judged, touches_condition (mises only): the tag's node set shares a node, at any size of
-          the series, with the node set of a GUARDED condition (_guarded_conditions); the
-          condition is named. When no condition is found to touch but at some size a node set of
-          either side is unknown, the guard cannot be decided: not_judged, no_value (fail closed).
+          the series, with the node set of a GUARDED condition (_guarded_conditions, _guard): one
+          guarded by itself, or a support on a face held in one direction that holds a clamp with
+          other supports at that size (G6.5.2.b1, _support_rule: by the face ids of the size run's
+          mesh record, else by the nodes). The condition is named as {tag, what, with, rule}.
+          When a support's node set cannot be read at some size, or no condition is found to touch
+          but at some size a node set of either side is unknown, the guard cannot be decided:
+          not_judged, no_value (fail closed).
       not_judged, no_value: a value of the last two records is null, or a record that this call
           did not record (kept from an earlier call) has no value of this quantity; the problem
           names the size and the cause.
@@ -2347,8 +2585,7 @@ def _assess(records, readings, watch: WatchPlan, quantity: dict[str, str]) -> di
     if kind == "mises":
         touched, undecided = _guard(records, readings, watch, quantity)
         if touched is not None:
-            return not_judged(TOUCHES_CONDITION, condition={"tag": touched["tag"],
-                                                            "what": touched["what"]})
+            return not_judged(TOUCHES_CONDITION, condition=touched)
         if undecided is not None:
             return not_judged(NO_VALUE, problem=undecided)
     for index in (len(records) - 2, len(records) - 1):
