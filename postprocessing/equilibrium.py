@@ -34,6 +34,17 @@ from a constraint these are internal forces that cancel against neighbouring
 elements, so summing over the whole model always gives approximately zero and
 tells you nothing. The sum has to be taken over the constrained nodes alone,
 which is where the reactions actually live.
+
+A LOAD HISTORY (G8.2.2.e)
+-------------------------
+check_history_equilibrium checks the balance at EACH output time of a load
+history, with every load at its nominal value times its curve factor at that
+time, by the same rule as check_equilibrium (it calls it once per time, with the
+floors of the history), and checks that the driven nodes of a prescribed
+displacement followed value x factor. Its text has one head, one line per time
+(and one driven-value line per time), and the full block of check_equilibrium
+for the first time that does not balance only. Nothing here is wired into
+`fea run` yet (run.py refuses every history before the mesh; G8.2.2.g).
 """
 
 import math
@@ -312,6 +323,29 @@ def _vector_line(label: str, vec: np.ndarray, unit: str = "N", width: int = 26) 
     return (f"{label:<{width}} ({vec[0]:>12.4g}, {vec[1]:>12.4g}, {vec[2]:>12.4g}) {unit}")
 
 
+def _floor_governs(given_floor: float | None, magnitude: float) -> bool:
+    """True when a floor was GIVEN (a load history, G8.2.2.e) and it is the tolerance: it lies
+    above RELATIVE_TOLERANCE x the applied magnitude. Then a verdict line states the residual and
+    the floor in N (N*mm), never a percentage of the applied load (0 % of a load of 0 says
+    nothing). Without a given floor (every run without a history) always False."""
+    return given_floor is not None and RELATIVE_TOLERANCE * magnitude < given_floor
+
+
+def _checked_floor(value: Any, what: str) -> float | None:
+    """A floor argument of check_equilibrium: None, or a finite number >= 0 (not a bool). Anything
+    else is refused: a NaN floor would drop out of max() in silence."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.floating, np.integer)):
+        raise PipelineError(f"Equilibrium check: the {what} floor must be a number, got {value!r}.")
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise PipelineError(
+            f"Equilibrium check: the {what} floor must be a finite number of at least 0, got {value!r}."
+        )
+    return number
+
+
 def _gravity_force_total(loads: list[dict[str, Any]]) -> tuple[np.ndarray, bool]:
     """Sum of the force loads and whether a pressure load is present. A load of
     any other kind is refused: the gravity path never skips what it cannot read."""
@@ -342,10 +376,15 @@ def _gravity_applied_moment(loads: list[dict[str, Any]], grav: dict[str, Any]) -
 
 
 def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correction,
-                   corrected, other_loads) -> list[str]:
+                   corrected, other_loads, moment_floor=None, facts=None) -> list[str]:
     """The gravity block and the moment check of a gravity run, appended after
     the force report. New line labels do not start with "Applied load" or
-    "Residual" (viewing/report_writer.py parses those by label)."""
+    "Residual" (viewing/report_writer.py parses those by label).
+
+    moment_floor: None = MOMENT_ABSOLUTE_FLOOR (every run without a history: the text is as it
+    always was); a number = the moment floor of a load history (G8.2.2.e); where that floor
+    governs, the verdict line gives the residual and the floor in N*mm, not a percentage.
+    facts: a dict that receives the moment figures (for check_history_equilibrium), or None."""
     if "coordinates" not in parsed:
         raise PipelineError(
             "Gravity run: the result has no node coordinates, so the moment "
@@ -381,11 +420,17 @@ def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correc
     moment_total = applied_moment + reaction_moment
     moment_residual = float(np.linalg.norm(moment_total))
     applied_moment_magnitude = float(np.linalg.norm(applied_moment))
-    moment_tolerance = max(RELATIVE_TOLERANCE * applied_moment_magnitude, MOMENT_ABSOLUTE_FLOOR)
+    floor = MOMENT_ABSOLUTE_FLOOR if moment_floor is None else moment_floor
+    moment_tolerance = max(RELATIVE_TOLERANCE * applied_moment_magnitude, floor)
     moment_balanced = moment_residual <= moment_tolerance
     moment_fraction = (
         moment_residual / applied_moment_magnitude if applied_moment_magnitude else 0.0
     )
+    floor_words = _floor_governs(moment_floor, applied_moment_magnitude)
+    if facts is not None:
+        facts.update(moment_checked=True, applied_moment=applied_moment,
+                     moment_residual=moment_residual, moment_tolerance=moment_tolerance,
+                     moment_balanced=moment_balanced)
 
     any_eccentric = has_eccentric_load(loads)
     lines.append("")
@@ -410,16 +455,27 @@ def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correc
         "The reaction moment is taken from the corrected reaction.",
         "",
     ]
-    if moment_balanced:
+    if moment_balanced and floor_words:
+        lines.append(
+            f"  MOMENT BALANCED - residual is {moment_residual:.4g} N*mm, within the floor "
+            f"{moment_tolerance:.4g} N*mm."
+        )
+    elif moment_balanced:
         lines.append(
             f"  MOMENT BALANCED - residual is {moment_fraction:.2%} of the applied moment."
         )
     else:
         lines.append("  *** MOMENT DOES NOT BALANCE ***")
-        lines.append(
-            f"  Residual is {moment_fraction:.2%} of the applied moment, above the "
-            f"{RELATIVE_TOLERANCE:.1%} threshold."
-        )
+        if floor_words:
+            lines.append(
+                f"  Residual is {moment_residual:.4g} N*mm, above the floor {moment_tolerance:.4g} "
+                f"N*mm (the floor of the load history, PROVISIONAL)."
+            )
+        else:
+            lines.append(
+                f"  Residual is {moment_fraction:.2%} of the applied moment, above the "
+                f"{RELATIVE_TOLERANCE:.1%} threshold."
+            )
         lines.append("")
         lines.append("  The moment of the loads and the weight is not being fully reacted.")
         lines.append("  Usual causes are the same as for a force imbalance: check the tagged")
@@ -633,7 +689,16 @@ def tag_resultant(
     )
 
 
-def _displacement_report(held: ConstrainedReaction) -> str:
+def _reaction_scale(held: ConstrainedReaction) -> float:
+    """The reaction scale of a prescribed-displacement run: the largest reaction of one entry
+    (the norm of each entry's own sum), in N. The ONE rule, read by _displacement_report and by
+    check_history_equilibrium for the peak over the output times."""
+    return max(float(np.linalg.norm(total)) for (_, total, _), _ in
+               zip(held.per_constraint, held.per_constraint_entry))
+
+
+def _displacement_report(held: ConstrainedReaction, zero_time: bool = False,
+                         zero_floor: float | None = None, facts: dict | None = None) -> str:
     """
     The equilibrium text of a run that carries at least one prescribed displacement
     (a constraint entry with a "value"; L2.2). Nothing is applied as a load, so the
@@ -654,17 +719,35 @@ def _displacement_report(held: ConstrainedReaction) -> str:
     contains the word BALANCED and the PASS text never contains DOES NOT BALANCE, because
     the verdict consumers (equilibrium_failed, equilibrium_banner, report_writer, run.py's
     exit code) all test those substrings.
+
+    zero_time (G8.2.2.e, a load history only; False for every other run, whose text is as it
+    always was): at this output time every driven factor is zero, so no reaction is expected.
+    Such a time balances when the reaction scale AND the net force are both at or below
+    zero_floor (None = ABSOLUTE_FLOOR); check_history_equilibrium gives
+    max(ABSOLUTE_FLOOR, HISTORY_FLOOR_FRACTION x the largest reaction scale over the output
+    times), PROVISIONAL. Every other time keeps the rule above. facts: a dict that receives the
+    figures of the verdict, or None.
     """
     from solving.displacement_options import describe_entry
 
     entries = list(zip(held.per_constraint, held.per_constraint_entry))
-    scale = max(float(np.linalg.norm(total)) for (_, total, _), _ in entries)
+    scale = _reaction_scale(held)
     reaction = held.reaction
     residual_magnitude = float(np.linalg.norm(reaction))
-    tolerance = RELATIVE_TOLERANCE * scale
-    scale_usable = scale > ABSOLUTE_FLOOR
-    balanced = scale_usable and residual_magnitude <= tolerance
-    percent = residual_magnitude / scale * 100.0 if scale_usable else float("nan")
+    if zero_time:
+        tolerance = ABSOLUTE_FLOOR if zero_floor is None else zero_floor
+        scale_usable = True
+        balanced = scale <= tolerance and residual_magnitude <= tolerance
+        percent = float("nan")
+    else:
+        tolerance = RELATIVE_TOLERANCE * scale
+        scale_usable = scale > ABSOLUTE_FLOOR
+        balanced = scale_usable and residual_magnitude <= tolerance
+        percent = residual_magnitude / scale * 100.0 if scale_usable else float("nan")
+    if facts is not None:
+        facts.update(checked=True, driven=True, zero_time=zero_time, reaction_scale=scale,
+                     scale_usable=scale_usable, force_residual=residual_magnitude,
+                     force_tolerance=tolerance, force_balanced=balanced)
 
     lines = [
         "",
@@ -694,10 +777,34 @@ def _displacement_report(held: ConstrainedReaction) -> str:
         "",
         _vector_line("Net force, all held DOFs", reaction, "N", 30),
         f"{'Reaction scale':<30} {scale:.6g} N   (the largest reaction of one entry)",
-        f"{'Tolerance':<30} {tolerance:.4g} N   ({RELATIVE_TOLERANCE:.1%} of the reaction scale)",
-        "",
     ]
-    if balanced:
+    if zero_time:
+        lines.append(
+            f"{'Tolerance':<30} {tolerance:.4g} N   (a floor in place of {RELATIVE_TOLERANCE:.1%} "
+            f"of the reaction scale: every driven factor is zero at this time)"
+        )
+    else:
+        lines.append(
+            f"{'Tolerance':<30} {tolerance:.4g} N   ({RELATIVE_TOLERANCE:.1%} of the reaction scale)"
+        )
+    lines.append("")
+    if zero_time and balanced:
+        lines.append(
+            f"  BALANCED - every driven factor is zero at this time and no reaction stands: the "
+            f"reaction scale {scale:.4g} N and the net force {residual_magnitude:.4g} N are within "
+            f"{tolerance:.4g} N."
+        )
+    elif zero_time:
+        lines.append("  *** DOES NOT BALANCE ***")
+        lines.append(
+            f"  Every driven factor is zero at this time, so no reaction is expected, but the "
+            f"reaction scale is {scale:.4g} N and the net force {residual_magnitude:.4g} N, against "
+            f"a floor of {tolerance:.4g} N (the floor of the load history, PROVISIONAL)."
+        )
+        lines.append("  A reaction where none is expected: the result may belong to another output")
+        lines.append("  time, or a constraint carries a load. Check the tagged faces and the time")
+        lines.append("  of this result before trusting any number from this run.")
+    elif balanced:
         lines.append(f"  BALANCED - residual is {percent:.6f}% of the reaction scale.")
         lines.append("  The driven reaction is carried by the supports, as it must be.")
     else:
@@ -726,6 +833,13 @@ def _displacement_report(held: ConstrainedReaction) -> str:
         "  stretched by delta, A E delta / L).",
         "  No moment check is made: with no applied load there is no eccentric load.",
     ]
+    if zero_time:
+        log.info(
+            "Equilibrium (prescribed displacement, every driven factor zero): net force %s N, "
+            "reaction scale %.6g N, floor %.6g N -> %s",
+            np.round(reaction, 4), scale, tolerance, "balanced" if balanced else "IMBALANCED",
+        )
+        return "\n".join(lines)
     log.info(
         "Equilibrium (prescribed displacement): net force %s N, reaction scale %.6g N, "
         "residual %.6f%% of the scale -> %s",
@@ -741,6 +855,11 @@ def check_equilibrium(
     loads: list[dict[str, Any]],
     manifest_tags: dict[str, dict[str, Any]],
     gravity: dict[str, Any] | None = None,
+    *,
+    floor_force: float | None = None,
+    floor_moment: float | None = None,
+    driven_zero_time: bool = False,
+    driven_zero_floor: float | None = None,
 ) -> str:
     """
     Sum the reactions at the constrained nodes and compare to the applied load.
@@ -754,9 +873,62 @@ def check_equilibrium(
     moment is checked about the origin whenever gravity is present. This check
     cannot see a wrong density or g input: they scale W and the reaction alike.
 
+    G8.2.2.e, the inputs of one output time of a load history (check_history_equilibrium sets
+    them; all are off by default, and a call without them gives the text it always gave):
+    floor_force (N) and floor_moment (N*mm) replace ABSOLUTE_FLOOR and MOMENT_ABSOLUTE_FLOOR in
+    the force and the moment tolerance (the moment floor also in the gravity block); where such a
+    floor governs, the verdict line gives the residual and the floor in N or N*mm, not a
+    percentage. driven_zero_time: a prescribed-displacement run at a time where every driven
+    factor is zero (the rule of _displacement_report), with driven_zero_floor as its floor (None
+    = ABSOLUTE_FLOOR); refused on a run without a driven entry. A floor is None or a finite number
+    of at least 0, else refused.
+
     Returns:
         A report for the summary. Empty if reaction data is unavailable.
     """
+    return _equilibrium_state(
+        parsed, node_sets, constraints, loads, manifest_tags, gravity, floor_force=floor_force,
+        floor_moment=floor_moment, driven_zero_time=driven_zero_time,
+        driven_zero_floor=driven_zero_floor,
+    )[0]
+
+
+def _equilibrium_state(
+    parsed: dict[str, Any],
+    node_sets: dict[str, list[int]],
+    constraints: list[dict[str, Any]],
+    loads: list[dict[str, Any]],
+    manifest_tags: dict[str, dict[str, Any]],
+    gravity: dict[str, Any] | None,
+    *,
+    floor_force: float | None,
+    floor_moment: float | None,
+    driven_zero_time: bool,
+    driven_zero_floor: float | None,
+) -> tuple[str, dict[str, Any]]:
+    """
+    check_equilibrium's text and the figures behind its verdicts (G8.2.2.e): the ONE body of the
+    balance rule, called by check_equilibrium (text only) and by check_history_equilibrium (once
+    per output time). facts["checked"] is False when no verdict was given (the text is "", or the
+    reactions are reported without a comparison); otherwise it holds driven, applied, how,
+    gravity_correction, force_residual, force_tolerance, force_balanced, moment_checked and, when
+    the moment is checked, applied_moment, moment_residual, moment_tolerance, moment_balanced
+    (a driven run: zero_time, reaction_scale, scale_usable in place of the applied figures).
+    """
+    floor_force = _checked_floor(floor_force, "force")
+    floor_moment = _checked_floor(floor_moment, "moment")
+    driven_zero_floor = _checked_floor(driven_zero_floor, "driven zero-time")
+    if not isinstance(driven_zero_time, bool):
+        raise PipelineError(
+            f"Equilibrium check: driven_zero_time must be true or false, got {driven_zero_time!r}."
+        )
+    force_floor = ABSOLUTE_FLOOR if floor_force is None else floor_force
+    moment_floor = MOMENT_ABSOLUTE_FLOOR if floor_moment is None else floor_moment
+    facts: dict[str, Any] = {
+        "checked": False, "driven": False, "applied": None, "how": None,
+        "gravity_correction": None, "moment_checked": False, "applied_moment": None,
+        "moment_residual": None, "moment_tolerance": None, "moment_balanced": None,
+    }
     grav = validated_gravity(gravity) if gravity is not None else None
     # L2.2: a run with at least one prescribed displacement (a constraint entry with a
     # "value") is read differently (see _displacement_report). Every other run takes
@@ -767,6 +939,11 @@ def check_equilibrium(
             "Prescribed displacement run: the equilibrium check reads a run driven by the "
             "displacement alone, and this one also has a load or gravity. Refusing to "
             "check it as if it had none."
+        )
+    if driven_zero_time and not displacement_run:
+        raise PipelineError(
+            "Equilibrium check: driven_zero_time is set, but this run has no prescribed "
+            "displacement (no constraint entry with a value). Refusing to guess what it means."
         )
 
     validate_loads(loads)
@@ -782,7 +959,7 @@ def check_equilibrium(
                 "Prescribed displacement run: the result has no nodal forces, so the "
                 "equilibrium check cannot be done. Refusing to skip it."
             )
-        return ""
+        return "", facts
 
     node_ids = parsed["node_ids"]
     forces = parsed["nodal_force"]
@@ -808,10 +985,12 @@ def check_equilibrium(
                 "Gravity run: no constrained node was found in the result, so the "
                 "equilibrium check cannot be done. Refusing to skip it."
             )
-        return ""
+        return "", facts
 
     if displacement_run:
-        return _displacement_report(held)
+        text = _displacement_report(held, zero_time=driven_zero_time,
+                                    zero_floor=driven_zero_floor, facts=facts)
+        return text, facts
 
     reaction = held.reaction
     reaction_for_balance = held.reaction_for_balance
@@ -853,7 +1032,7 @@ def check_equilibrium(
             "cannot be added to the signed body weight. The reactions above are",
             "reported without a comparison.",
         ]
-        return "\n".join(lines)
+        return "\n".join(lines), facts
 
     if applied is None:
         lines += [
@@ -861,7 +1040,7 @@ def check_equilibrium(
             f"The applied resultant could not be determined: {how}.",
             "The reactions above are reported without a comparison.",
         ]
-        return "\n".join(lines)
+        return "\n".join(lines), facts
 
     lines.append(
         f"{'Applied load':<26} "
@@ -869,7 +1048,8 @@ def check_equilibrium(
     )
 
     applied_magnitude = float(np.linalg.norm(applied))
-    tolerance = max(RELATIVE_TOLERANCE * applied_magnitude, ABSOLUTE_FLOOR)
+    tolerance = max(RELATIVE_TOLERANCE * applied_magnitude, force_floor)
+    floor_words = _floor_governs(floor_force, applied_magnitude)
 
     if how == "exact":
         residual = reaction_for_balance + applied
@@ -889,12 +1069,21 @@ def check_equilibrium(
 
     balanced = residual_magnitude <= tolerance
     fraction = residual_magnitude / applied_magnitude if applied_magnitude else 0.0
+    facts.update(checked=True, applied=np.asarray(applied, dtype=float).copy(), how=how,
+                 gravity_correction=gravity_correction, force_residual=residual_magnitude,
+                 force_tolerance=tolerance, force_balanced=balanced)
 
     lines.append("")
     if balanced:
-        lines.append(
-            f"  BALANCED - residual is {fraction:.2%} of the applied load."
-        )
+        if floor_words:
+            lines.append(
+                f"  BALANCED - residual is {residual_magnitude:.4g} N, within the floor "
+                f"{tolerance:.4g} N."
+            )
+        else:
+            lines.append(
+                f"  BALANCED - residual is {fraction:.2%} of the applied load."
+            )
         lines.append(
             "  The load is being reacted where it should be. This is a necessary"
         )
@@ -904,10 +1093,16 @@ def check_equilibrium(
         lines.append("  coarse a mesh or the wrong material.")
     else:
         lines.append(f"  *** DOES NOT BALANCE ***")
-        lines.append(
-            f"  Residual is {fraction:.2%} of the applied load, above the "
-            f"{RELATIVE_TOLERANCE:.1%} threshold."
-        )
+        if floor_words:
+            lines.append(
+                f"  Residual is {residual_magnitude:.4g} N, above the floor {tolerance:.4g} N "
+                f"(the floor of the load history, PROVISIONAL)."
+            )
+        else:
+            lines.append(
+                f"  Residual is {fraction:.2%} of the applied load, above the "
+                f"{RELATIVE_TOLERANCE:.1%} threshold."
+            )
         lines.append("")
         lines.append("  The load is not being fully reacted at the constraints.")
         lines.append("  Usual causes: a load on the wrong face or in the wrong")
@@ -923,8 +1118,9 @@ def check_equilibrium(
 
     if grav is not None:
         lines += _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction,
-                                gravity_correction, reaction_for_balance, applied_force_total)
-        return "\n".join(lines)
+                                gravity_correction, reaction_for_balance, applied_force_total,
+                                moment_floor=floor_moment, facts=facts)
+        return "\n".join(lines), facts
 
     applied_moment, any_eccentric = applied_moment_about_origin(loads)
     if any_eccentric:
@@ -933,12 +1129,16 @@ def check_equilibrium(
         moment_residual = float(np.linalg.norm(moment_total))
         applied_moment_magnitude = float(np.linalg.norm(applied_moment))
         moment_tolerance = max(
-            RELATIVE_TOLERANCE * applied_moment_magnitude, MOMENT_ABSOLUTE_FLOOR
+            RELATIVE_TOLERANCE * applied_moment_magnitude, moment_floor
         )
         moment_balanced = moment_residual <= moment_tolerance
         moment_fraction = (
             moment_residual / applied_moment_magnitude if applied_moment_magnitude else 0.0
         )
+        moment_floor_words = _floor_governs(floor_moment, applied_moment_magnitude)
+        facts.update(moment_checked=True, applied_moment=applied_moment,
+                     moment_residual=moment_residual, moment_tolerance=moment_tolerance,
+                     moment_balanced=moment_balanced)
 
         lines += [
             "",
@@ -957,16 +1157,27 @@ def check_equilibrium(
             f"{moment_total[2]:>12.4g}) N*mm",
             "",
         ]
-        if moment_balanced:
+        if moment_balanced and moment_floor_words:
+            lines.append(
+                f"  MOMENT BALANCED - residual is {moment_residual:.4g} N*mm, within the floor "
+                f"{moment_tolerance:.4g} N*mm."
+            )
+        elif moment_balanced:
             lines.append(
                 f"  MOMENT BALANCED - residual is {moment_fraction:.2%} of the applied moment."
             )
         else:
             lines.append(f"  *** MOMENT DOES NOT BALANCE ***")
-            lines.append(
-                f"  Residual is {moment_fraction:.2%} of the applied moment, above the "
-                f"{RELATIVE_TOLERANCE:.1%} threshold."
-            )
+            if moment_floor_words:
+                lines.append(
+                    f"  Residual is {moment_residual:.4g} N*mm, above the floor "
+                    f"{moment_tolerance:.4g} N*mm (the floor of the load history, PROVISIONAL)."
+                )
+            else:
+                lines.append(
+                    f"  Residual is {moment_fraction:.2%} of the applied moment, above the "
+                    f"{RELATIVE_TOLERANCE:.1%} threshold."
+                )
             lines.append("")
             lines.append("  An eccentric load's moment is not being fully reacted. Usual")
             lines.append("  causes are the same as for a force imbalance: check the tagged")
@@ -978,7 +1189,7 @@ def check_equilibrium(
             moment_fraction * 100.0, "balanced" if moment_balanced else "IMBALANCED",
         )
 
-    return "\n".join(lines)
+    return "\n".join(lines), facts
 
 
 def equilibrium_failed(report: str) -> bool:
@@ -1014,4 +1225,647 @@ def equilibrium_banner(report: str) -> str:
         f"  The applied load is not being fully reacted at the constraints.\n"
         f"  See the EQUILIBRIUM section above before trusting this result.\n"
         f"{rule}"
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# G8.2.2.e: the balance at each output time of a load history
+# ---------------------------------------------------------------------------------------------
+
+HISTORY_FLOOR_FRACTION = 1e-5
+"""PROVISIONAL (G8.2.2.e). The floors of a load history are the fixed floor or this fraction of the
+peak over its output times, whichever is larger: force max(ABSOLUTE_FLOOR, 1e-5 x the largest
+|A(t)|), moment max(MOMENT_ABSOLUTE_FLOOR, 1e-5 x the largest |M(t)|), and at a driven time whose
+factors are all zero max(ABSOLUTE_FLOOR, 1e-5 x the largest reaction scale). Reasons, none
+measured: (i) 1e-5 is the default of CalculiX's own zero-force criterion (*CONTROLS); that
+criterion judges the largest NODAL residual against the time-averaged nodal force, not a reaction
+sum against the total load, so it gives the order of the number only; (ii) the peak, never a time
+average, which depends on increments this check cannot see; (iii) at a time whose factor is 0 the
+reaction is what the earlier steps leave, so its noise scales with the load carried before, never
+with 0 (INFERRED: one step per output time, G8.2.2.f); (iv) the fixed floors stay lower bounds, so
+a history is never judged stricter than a run without one. G8.2.2.j measures the residual of a
+zero time on real tet and hex runs against these floors."""
+
+ZERO_FACTOR_FRACTION = 1e-5
+"""PROVISIONAL (G8.2.2.e): a driven factor counts as zero at a time when |f| is at most this
+fraction of the largest |f| of ITS OWN curve over the output times; a time of a driven history is
+a zero time when every driven factor is zero there."""
+
+DRIVEN_VALUE_FRACTION = 2e-5
+"""PROVISIONAL (G8.2.2.e): the tolerance of the driven-value check, |u - value x f(t)| at most this
+x |value| x the largest |f| of the entry's own curve over the output times, at every driven node
+and dof. Basis: the .frd keeps 6 significant digits (%12.5E, CalculiX src/frd.c, read in the
+public source, not measured), a rounding of at most 5e-6 x |u|; and a sampled factor of at least 6
+significant digits in the solver input (G8.2.2.f must write them so); together about 2.75e-6 x
+|value| x max|f|, a margin of about 3.6."""
+
+DRIVEN_VALUE_WRONG = "*** DRIVEN VALUE WRONG ***"
+"""The marker of a failed driven-value line (driven_value_failed tests it). It never holds "DOES NOT
+BALANCE": equilibrium_failed and equilibrium_banner stay about the reactions."""
+
+DRIVEN_VALUE_REASON = "the driven nodes did not follow the prescribed value times its curve factor"
+"""The cause words of a failed driven-value check, for the run's untrusted reason and its banner
+(wired into `fea run` by G8.2.2.g)."""
+
+HISTORY_REFUSALS = (
+    "history_invalid", "frame_invalid", "frame_count", "load_count", "load_mismatch",
+    "unknown_curve", "gravity_mismatch", "no_displacement", "applied_unknown", "not_checked",
+)
+"""Every branch a HistoryEquilibriumError can carry."""
+
+
+class HistoryEquilibriumError(PipelineError):
+    """A load history whose balance cannot be checked as given: refused, never guessed (no
+    frame paired with a time by position when the counts differ, no factor 1 for an unknown
+    curve, no skipped value check). `branch` is one of HISTORY_REFUSALS."""
+
+    def __init__(self, branch: str, message: str):
+        super().__init__(message)
+        self.branch = branch
+
+
+@dataclass(frozen=True)
+class TimeBalance:
+    """
+    The check at ONE output time of a load history (check_history_equilibrium).
+
+    time: the output time. load_factors: the factor of each LOADS entry, in LOADS order (1.0 for a
+    load without a curve); gravity_factor: the factor of GRAVITY (None without gravity);
+    driven_factors: the factor of each driven CONSTRAINTS entry, in CONSTRAINTS order.
+    applied: A(t), the applied load the check formed from the nominal loads times their factors
+    (N; None for a driven history, which has no applied load); applied_moment: M(t) about the
+    global origin (N*mm), None when no moment is checked; gravity_correction: the gravity load on
+    the held node-DOFs at that time (N), None without gravity.
+    force_residual, force_tolerance (N): |reaction + A(t)| (with a pressure load the difference of
+    the magnitudes; a driven history the net force over all held DOFs) and its tolerance;
+    force_balanced. moment_residual, moment_tolerance (N*mm), moment_balanced: None when no moment
+    is checked. balanced: the force and (when checked) the moment balanced.
+    zero_time: a driven history at a time whose driven factors are all zero; reaction_scale (N):
+    a driven history only. value_ok, value_difference, value_tolerance (mm), value_node,
+    value_dof: the driven-value check of a driven history (None otherwise), reported at the driven
+    node and dof with the largest difference / tolerance. line, value_line: the time's lines of
+    the text (value_line None without a driven entry).
+    """
+
+    time: float
+    load_factors: tuple[float, ...]
+    gravity_factor: float | None
+    driven_factors: tuple[float, ...]
+    applied: np.ndarray | None
+    applied_moment: np.ndarray | None
+    gravity_correction: np.ndarray | None
+    force_residual: float
+    force_tolerance: float
+    force_balanced: bool
+    moment_residual: float | None
+    moment_tolerance: float | None
+    moment_balanced: bool | None
+    balanced: bool
+    zero_time: bool
+    reaction_scale: float | None
+    value_ok: bool | None
+    value_difference: float | None
+    value_tolerance: float | None
+    value_node: int | None
+    value_dof: int | None
+    line: str
+    value_line: str | None
+
+
+@dataclass(frozen=True)
+class HistoryEquilibrium:
+    """
+    The result of check_history_equilibrium: one TimeBalance per output time (rows, in the order of
+    times), the floors used and the text.
+
+    driven: the history has a prescribed displacement. floor_force (N), floor_moment (N*mm),
+    peak_force, peak_moment: the floors of a load history and the peaks they come from (None for a
+    driven history); driven_zero_floor (N) and peak_reaction_scale: a driven history only.
+    balance_failed: some time does not balance (equilibrium_failed(text) says the same);
+    value_failed: some time's driven value is wrong (driven_value_failed(text) says the same).
+    """
+
+    times: tuple[float, ...]
+    rows: tuple[TimeBalance, ...]
+    driven: bool
+    floor_force: float | None
+    floor_moment: float | None
+    peak_force: float | None
+    peak_moment: float | None
+    driven_zero_floor: float | None
+    peak_reaction_scale: float | None
+    balance_failed: bool
+    value_failed: bool
+    text: str
+
+
+def driven_value_failed(report: str) -> bool:
+    """True when a driven-value line of a load history failed (DRIVEN_VALUE_WRONG stands in the
+    text). A predicate of its own, apart from equilibrium_failed: the reactions can balance while
+    the driven nodes did not move value x factor."""
+    return DRIVEN_VALUE_WRONG in report
+
+
+def _t(time: float) -> str:
+    """A time of the text: ten significant digits, so it reads back within 1e-9 of the duration."""
+    return format(float(time) + 0.0, ".10g")
+
+
+def _g(number: float) -> str:
+    return format(float(number) + 0.0, ".6g")
+
+
+def _history_times(curves: Any, history: Any) -> tuple[list[float], dict]:
+    """The output times of the history (core.load_curves.output_times of its duration, output count
+    and the curves of CURVES in their order) and name -> Curve."""
+    from core import load_curves
+
+    if not isinstance(history, dict) or "duration" not in history or "output_count" not in history:
+        raise HistoryEquilibriumError(
+            "history_invalid",
+            f"The load history must be an object with 'duration' and 'output_count', but it is "
+            f"{history!r:.80}.")
+    if not isinstance(curves, dict):
+        raise HistoryEquilibriumError(
+            "history_invalid",
+            f"The curves of a load history must be an object of named curves, but they are "
+            f"{curves!r:.80}.")
+    built = {name: load_curves.curve_from_spec(spec) for name, spec in curves.items()}
+    times = load_curves.output_times(history["duration"], history["output_count"],
+                                     list(built.values()))
+    return [float(time) for time in times], built
+
+
+def _named_curve(entry: Any, built: dict, what: str, curve_key: str):
+    """The Curve an entry names under curve_key, or None when it names none (factor 1). A name
+    that is not a curve of the history is refused: never taken as factor 1."""
+    if not isinstance(entry, dict) or curve_key not in entry:
+        return None
+    name = entry[curve_key]
+    if not isinstance(name, str) or name not in built:
+        raise HistoryEquilibriumError(
+            "unknown_curve",
+            f"{what} names the curve {name!r:.60}, which is not a curve of the history (curves: "
+            f"{', '.join(built) or 'none'}); its factor is never taken as 1.")
+    return built[name]
+
+
+def _factor(curve: Any, time: float) -> float:
+    # + 0.0: a factor of -0.0 (a pulse at its start with a negative value) is 0.0
+    return 1.0 if curve is None else float(curve.factor(time)) + 0.0
+
+
+def _join_loads(loads: list, metadata_loads: list) -> None:
+    """A load's curve joins its build-metadata load by index in LOADS (the builder writes one
+    metadata load per LOADS entry, in order, without the curve key). Refused unless both lists
+    have the same length and, per index, the same kind (_load_kind: "force" when no "type") and
+    target (str(target).upper(), as solving/pygccx_builder.py writes it)."""
+    if len(loads) != len(metadata_loads):
+        raise HistoryEquilibriumError(
+            "load_count",
+            f"The run has {len(loads)} load entries and its build metadata {len(metadata_loads)}: a "
+            f"curve factor joins a metadata load by its index in LOADS, so the two lists must be "
+            f"equally long.")
+    for number, (raw, meta) in enumerate(zip(loads, metadata_loads), 1):
+        if not (isinstance(raw, dict) and isinstance(meta, dict)
+                and "target" in raw and "target" in meta):
+            raise HistoryEquilibriumError(
+                "load_mismatch",
+                f"Load {number}: the run's entry or the build metadata's is not a load with a "
+                f"target, so its curve cannot be joined to it.")
+        raw_kind, meta_kind = _load_kind(raw), _load_kind(meta)
+        raw_target, meta_target = str(raw["target"]).upper(), str(meta["target"]).upper()
+        if (raw_kind, raw_target) != (meta_kind, meta_target):
+            raise HistoryEquilibriumError(
+                "load_mismatch",
+                f"Load {number}: the run's entry is a {raw_kind} on {raw_target} and the build "
+                f"metadata's a {meta_kind} on {meta_target}, so its curve cannot be joined to it.")
+
+
+def _scaled_loads(metadata_loads: list, factors: tuple) -> list[dict]:
+    """The metadata loads at one time: a force's vector and a pressure's magnitude times the
+    factor of its LOADS entry (pilot position and offset unchanged; the builder's
+    "applied_moment", which the check does not read, is left out rather than kept unscaled)."""
+    scaled = []
+    for entry, factor in zip(metadata_loads, factors):
+        copy = {key: value for key, value in entry.items() if key != "applied_moment"}
+        if _load_kind(entry) == "force":
+            copy["vector"] = [float(v) * factor + 0.0 for v in _load_vector3(entry, "vector")]
+        elif "magnitude" in entry:
+            try:
+                magnitude = float(entry["magnitude"])
+            except (TypeError, ValueError) as exc:
+                raise PipelineError(
+                    f"Equilibrium check: the magnitude of a pressure load ({_load_name(entry)}) is "
+                    f"not a number: {entry['magnitude']!r}.") from exc
+            copy["magnitude"] = magnitude * factor + 0.0
+        scaled.append(copy)
+    return scaled
+
+
+def _scaled_gravity(grav: dict, factor: float) -> dict:
+    """build_metadata["gravity"] at one time: weight and constrained node loads times the
+    gravity factor; the centroid unchanged."""
+    return {
+        "weight": [float(v) * factor + 0.0 for v in grav["weight"]],
+        "centroid": [float(v) for v in grav["centroid"]],
+        "constrained_node_loads": {
+            str(node): [float(v) * factor + 0.0 for v in vec] for node, vec in grav["node_loads"].items()
+        },
+    }
+
+
+def _scaled_constraints(constraints: list, driven: list, factors: tuple) -> list:
+    """CONSTRAINTS at one time: each driven entry's value times its factor (the value the full
+    block of that time names); supports unchanged."""
+    scaled = list(constraints)
+    for (index, entry), factor in zip(driven, factors):
+        copy = dict(entry)
+        copy["value"] = _driven_value(entry) * factor + 0.0
+        scaled[index] = copy
+    return scaled
+
+
+def _driven_value(entry: dict) -> float:
+    value = entry["value"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise PipelineError(
+            f"Equilibrium check: the value of the driven entry on {entry.get('target', '?')} is "
+            f"not a finite number: {value!r}.")
+    return float(value)
+
+
+def _applied_and_moment(loads: list, gravity: dict | None, manifest_tags: dict,
+                        time: float) -> tuple[np.ndarray, np.ndarray | None]:
+    """A(t) and M(t) (None when no moment is checked) at one time, by the functions the balance
+    itself uses, so the peaks of the floors are known before any frame is read. A time whose
+    applied load cannot be formed is refused: the floors need it at every time."""
+    validate_loads(loads)
+    if gravity is not None:
+        grav = validated_gravity(gravity)
+        total, has_pressure = _gravity_force_total(loads)
+        if has_pressure:
+            raise HistoryEquilibriumError(
+                "applied_unknown",
+                f"At t = {_t(time)} gravity stands with a pressure load, whose direction cannot be "
+                f"vouched for, so the applied load of the history cannot be formed.")
+        return total + grav["weight"], _gravity_applied_moment(loads, grav)
+    applied, how = applied_resultant(loads, manifest_tags)
+    if applied is None:
+        raise HistoryEquilibriumError(
+            "applied_unknown",
+            f"At t = {_t(time)} the applied load cannot be formed: {how}; the floors of a load "
+            f"history need it at every output time.")
+    moment, eccentric = applied_moment_about_origin(loads)
+    return applied, (moment if eccentric else None)
+
+
+def _driven_value_check(frame: dict, node_sets: dict, driven: list, values: list,
+                        factors: tuple, own_max: list) -> dict:
+    """The driven-value check at one time: at every driven node (of the entry's node set, in the
+    result) and every dof of the entry, |u - value x f| <= DRIVEN_VALUE_FRACTION x |value| x
+    the largest |f| of the entry's own curve. Reported at the node and dof with the largest
+    difference / tolerance (a difference that is not a finite number counts as the largest)."""
+    index_of = {int(n): i for i, n in enumerate(frame["node_ids"])}
+    displacement = np.asarray(frame["displacement"], dtype=float)
+    ok, worst, checked = True, None, 0
+    for (_, entry), value, factor, top in zip(driven, values, factors, own_max):
+        expected = value * factor + 0.0
+        tolerance = DRIVEN_VALUE_FRACTION * abs(value) * top
+        for node in node_sets.get(str(entry["target"]).upper(), []):
+            row = index_of.get(int(node))
+            if row is None:
+                continue
+            for dof in entry["dof"]:
+                moved = float(displacement[row, int(dof) - 1])
+                difference = abs(moved - expected)
+                passed = difference <= tolerance
+                if not math.isfinite(difference):
+                    ratio = math.inf
+                elif tolerance > 0:
+                    ratio = difference / tolerance
+                else:
+                    ratio = 0.0 if difference == 0 else math.inf
+                checked += 1
+                ok = ok and passed
+                if worst is None or ratio > worst["ratio"]:
+                    worst = {"ratio": ratio, "node": int(node), "dof": int(dof), "moved": moved,
+                             "expected": expected, "difference": difference,
+                             "tolerance": tolerance}
+    if not checked:
+        raise HistoryEquilibriumError(
+            "not_checked", "No driven node of the history is in the result, so the driven value "
+                           "cannot be checked. It is never skipped.")
+    worst["ok"] = ok
+    return worst
+
+
+def _time_line(time: float, facts: dict, balanced: bool) -> str:
+    verdict = "BALANCED" if balanced else "*** DOES NOT BALANCE ***"
+    residual, tolerance = facts["force_residual"], facts["force_tolerance"]
+    if facts["driven"]:
+        scale = facts["reaction_scale"]
+        if facts["zero_time"]:
+            detail = (f"every driven factor is zero, so no reaction is expected: reaction scale "
+                      f"{_g(scale)} N, net force {_g(residual)} N, floor {_g(tolerance)} N")
+        elif not facts["scale_usable"]:
+            detail = (f"reaction scale {_g(scale)} N, not above {ABSOLUTE_FLOOR:g} N: the prescribed "
+                      f"displacement drives no reaction")
+        else:
+            detail = (f"net force {_g(residual)} N of tolerance {_g(tolerance)} N, "
+                      f"{RELATIVE_TOLERANCE:.1%} of the reaction scale {_g(scale)} N")
+        return f"t = {_t(time)}: {verdict} ({detail})"
+    what = "force residual" if facts["how"] == "exact" else "magnitude difference"
+    detail = f"{what} {_g(residual)} N of tolerance {_g(tolerance)} N"
+    if facts["moment_checked"]:
+        detail += f"; moment {_g(facts['moment_residual'])} of {_g(facts['moment_tolerance'])} N*mm"
+    if not balanced:
+        failed = [name for name, passed in (("force", facts["force_balanced"]),
+                                            ("moment", facts["moment_balanced"])) if passed is False]
+        detail += f"; failed: {' and '.join(failed)}"
+    return f"t = {_t(time)}: {verdict} ({detail})"
+
+
+def _value_line(time: float, worst: dict) -> str:
+    if worst["ok"]:
+        return (f"Driven value at t = {_t(time)}: every driven node and dof follows value x factor "
+                f"(largest difference {_g(worst['difference'])} mm, tolerance "
+                f"{_g(worst['tolerance'])} mm).")
+    return (f"{DRIVEN_VALUE_WRONG} at t = {_t(time)}: node {worst['node']} dof {worst['dof']} moved "
+            f"{_g(worst['moved'])} mm, expected {_g(worst['expected'])} mm (difference "
+            f"{_g(worst['difference'])} mm, tolerance {_g(worst['tolerance'])} mm).")
+
+
+_FLOOR_BASIS = [
+    f"Basis of the floors (PROVISIONAL, none measured): (i) {HISTORY_FLOOR_FRACTION:g} is the default of",
+    "CalculiX's own zero-force criterion (*CONTROLS), which judges the largest nodal residual against",
+    "the time-averaged nodal force, not a reaction sum against the total load, so it gives the order",
+    "of the number only; (ii) the peak, never a time average, which depends on increments this check",
+    "cannot see; (iii) at a time whose factor is 0 the reaction is what the earlier steps leave, so",
+    "its noise scales with the load carried before (INFERRED); (iv) the fixed floors stay lower",
+    "bounds: a history is never judged stricter than a run without one.",
+]
+
+
+def check_history_equilibrium(
+    frames: list[dict[str, Any]],
+    *,
+    node_sets: dict[str, list[int]],
+    constraints: list[dict[str, Any]],
+    loads: list[dict[str, Any]],
+    metadata_loads: list[dict[str, Any]],
+    curves: dict[str, Any],
+    history: dict[str, Any],
+    manifest_tags: dict[str, dict[str, Any]] | None = None,
+    gravity_spec: dict[str, Any] | None = None,
+    gravity_metadata: dict[str, Any] | None = None,
+) -> HistoryEquilibrium:
+    """
+    The force and moment balance at EACH output time of a load history (G8.2.2.e), and for a
+    prescribed displacement the check that the driven nodes moved value x factor.
+
+    frames: one parse_frd-shaped dict per output time (node_ids, nodal_force, coordinates, and
+    for a driven history displacement), in the order of the output times, which are
+    core.load_curves.output_times(HISTORY duration, output_count, the curves of CURVES in their
+    order). A count that differs is refused (frame_count): a frame is never paired with a time by
+    position in silence. node_sets: the node sets by upper-case tag. constraints, loads: the RAW
+    CONSTRAINTS and LOADS of run_config.py ("curve" keys included). metadata_loads:
+    build_metadata["loads"] (no curve key; joined to LOADS by index after the check of
+    _join_loads). curves, history: CURVES and HISTORY. manifest_tags: the tags of the manifest
+    (for a pressure load's face). gravity_spec: the raw GRAVITY (its "curve"), with
+    gravity_metadata, build_metadata["gravity"]; both or neither.
+
+    At each time t every load is its nominal value times f(t) = Curve.factor(t) of the curve its
+    entry names (no curve: 1), gravity likewise, and check_equilibrium's own rule is applied
+    (_equilibrium_state, one body of the rule) with the floors of the history: force
+    max(ABSOLUTE_FLOOR, HISTORY_FLOOR_FRACTION x the largest |A(t)|), moment
+    max(MOMENT_ABSOLUTE_FLOOR, HISTORY_FLOOR_FRACTION x the largest |M(t)|), both PROVISIONAL and
+    known from the loads alone before any frame is read. A driven history: at a time where every
+    driven factor is zero (ZERO_FACTOR_FRACTION of its own curve's largest |f|) no reaction is
+    expected and the floor is max(ABSOLUTE_FLOOR, HISTORY_FLOOR_FRACTION x the largest reaction
+    scale over the times); every other time keeps the rule of a driven run; and at every time
+    every driven node and dof must follow value x f(t) within DRIVEN_VALUE_FRACTION x |value| x
+    max|f| (a line and a predicate of its own, driven_value_failed).
+
+    Text: ONE head (what is checked, the floors and their basis; a pressure load's magnitude-only
+    comparison once; for a driven history the line that the balance cannot see a wrong prescribed
+    value, followed by the statement of the value check), ONE line per time, "t = <t>: BALANCED
+    (...)" or "t = <t>: *** DOES NOT BALANCE *** (...)", residuals in N and N*mm, plus one
+    driven-value line per time for a driven history ("Driven value at t = <t>: ..." or
+    DRIVEN_VALUE_WRONG + " at t = <t>: node ... dof ..."); and the full block of
+    check_equilibrium for the FIRST time that does not balance only. equilibrium_failed,
+    equilibrium_banner and is_displacement_report read it as they read a text of one state.
+
+    Refused (HistoryEquilibriumError, one of HISTORY_REFUSALS; or the PipelineError of the check or
+    of core.load_curves): a history or curves that are not objects, a frame that is not a result,
+    a frame count that differs from the output times, LOADS and the metadata loads of another
+    length or another kind or target at an index, a curve name that is not in CURVES, gravity_spec
+    without gravity_metadata or the other way, a frame of a driven history without displacements,
+    a time whose applied load cannot be formed, a time whose balance gives no verdict.
+
+    Not done here (named): the pressure sign (by magnitude, as without a history); wiring into
+    `fea run` (G8.2.2.g; run.py refuses every history before the mesh).
+    """
+    from solving.history_options import CURVE_KEY
+
+    times, built = _history_times(curves, history)
+    if not isinstance(frames, (list, tuple)):
+        raise HistoryEquilibriumError(
+            "frame_invalid",
+            f"The results of a load history must be a list of frames, one per output time, but "
+            f"they are a {type(frames).__name__}.")
+    frames = list(frames)
+    for number, frame in enumerate(frames, 1):
+        if not isinstance(frame, dict) or "node_ids" not in frame:
+            raise HistoryEquilibriumError(
+                "frame_invalid", f"Frame {number} of the load history is not a parsed result (no node_ids).")
+    if len(frames) != len(times):
+        raise HistoryEquilibriumError(
+            "frame_count",
+            f"The load history has {len(times)} output times and {len(frames)} result frames were "
+            f"given: a frame is never paired with a time by position when the counts differ.")
+    loads = list(loads or ())
+    metadata_loads = list(metadata_loads or ())
+    constraints = list(constraints or ())
+    tags = manifest_tags if manifest_tags is not None else {}
+    _join_loads(loads, metadata_loads)
+    if (gravity_spec is None) != (gravity_metadata is None):
+        raise HistoryEquilibriumError(
+            "gravity_mismatch",
+            "Gravity is given " + ("without its build metadata (weight, centroid, node loads)"
+                                   if gravity_metadata is None else "in the build metadata but not "
+                                   "in the run (GRAVITY, with its curve)")
+            + ", so its factor cannot be applied.")
+    if gravity_spec is not None and not isinstance(gravity_spec, dict):
+        raise HistoryEquilibriumError(
+            "gravity_mismatch",
+            f"GRAVITY of the run must be an object (with its curve), but it is {gravity_spec!r:.60}.")
+    load_curve = [_named_curve(entry, built, f"Load {number} ({_load_name(entry)})", CURVE_KEY)
+                  for number, entry in enumerate(loads, 1)]
+    gravity_curve = (_named_curve(gravity_spec, built, "Gravity", CURVE_KEY)
+                     if gravity_spec is not None else None)
+    driven = [(index, entry) for index, entry in enumerate(constraints) if _is_driven(entry)]
+    driven_curve = [_named_curve(entry, built, f"Constraint {index + 1} (a driven displacement on "
+                                 f"{str(entry.get('target', '?')).upper()})", CURVE_KEY)
+                    for index, entry in driven]
+    driven_values = [_driven_value(entry) for _, entry in driven]
+    if driven:
+        for time, frame in zip(times, frames):
+            shape = (len(frame["node_ids"]), 3)
+            if "displacement" not in frame or np.shape(frame["displacement"]) != shape:
+                raise HistoryEquilibriumError(
+                    "no_displacement",
+                    f"The result at t = {_t(time)} holds no displacements of every node, so the "
+                    f"driven value of the history cannot be checked; it is never skipped.")
+
+    grav = validated_gravity(gravity_metadata) if gravity_metadata is not None else None
+    validate_loads(metadata_loads)
+    load_factors = [tuple(_factor(curve, time) for curve in load_curve) for time in times]
+    gravity_factors = [_factor(gravity_curve, time) if grav is not None else None for time in times]
+    driven_factors = [tuple(_factor(curve, time) for curve in driven_curve) for time in times]
+    scaled_loads = [_scaled_loads(metadata_loads, factors) for factors in load_factors]
+    scaled_gravity = [_scaled_gravity(grav, factor) if grav is not None else None
+                      for factor in gravity_factors]
+    scaled_constraints = [_scaled_constraints(constraints, driven, factors)
+                          for factors in driven_factors]
+
+    floor_force = floor_moment = peak_force = peak_moment = None
+    zero_floor = peak_scale = None
+    zero = [False] * len(times)
+    own_max: list[float] = []
+    moment_checked = False
+    if driven:
+        own_max = [max(abs(factors[j]) for factors in driven_factors) for j in range(len(driven))]
+        zero = [all(abs(factors[j]) <= ZERO_FACTOR_FRACTION * own_max[j] for j in range(len(driven)))
+                for factors in driven_factors]
+        scales = []
+        for frame, scaled in zip(frames, scaled_constraints):
+            if "nodal_force" not in frame:
+                continue    # the check of that time refuses it
+            held = constrained_reaction(frame, node_sets, scaled)
+            if held.per_constraint and not held.missing_driven:
+                scales.append(_reaction_scale(held))
+        peak_scale = max(scales, default=0.0)
+        zero_floor = max(ABSOLUTE_FLOOR, HISTORY_FLOOR_FRACTION * peak_scale)
+    else:
+        formed = [_applied_and_moment(scaled, gravity, tags, time)
+                  for time, scaled, gravity in zip(times, scaled_loads, scaled_gravity)]
+        peak_force = max(float(np.linalg.norm(applied)) for applied, _ in formed)
+        moments = [float(np.linalg.norm(moment)) for _, moment in formed if moment is not None]
+        moment_checked = bool(moments)
+        peak_moment = max(moments, default=0.0)
+        floor_force = max(ABSOLUTE_FLOOR, HISTORY_FLOOR_FRACTION * peak_force)
+        floor_moment = max(MOMENT_ABSOLUTE_FLOOR, HISTORY_FLOOR_FRACTION * peak_moment)
+
+    rows: list[TimeBalance] = []
+    first_failure = None
+    for k, time in enumerate(times):
+        text, facts = _equilibrium_state(
+            frames[k], node_sets, scaled_constraints[k], scaled_loads[k], tags, scaled_gravity[k],
+            floor_force=floor_force, floor_moment=floor_moment, driven_zero_time=zero[k],
+            driven_zero_floor=zero_floor if zero[k] else None)
+        if not facts["checked"]:
+            raise HistoryEquilibriumError(
+                "not_checked",
+                f"At t = {_t(time)} the balance gives no verdict (the result holds no nodal forces "
+                f"or no held node, or the applied load cannot be compared); a time of a load "
+                f"history is never left out.")
+        balanced = bool(facts["force_balanced"]) and facts["moment_balanced"] is not False
+        if not balanced and first_failure is None:
+            first_failure = (time, text)
+        worst = (_driven_value_check(frames[k], node_sets, driven, driven_values,
+                                     driven_factors[k], own_max) if driven else None)
+        rows.append(TimeBalance(
+            time=time, load_factors=load_factors[k], gravity_factor=gravity_factors[k],
+            driven_factors=driven_factors[k], applied=facts["applied"],
+            applied_moment=facts["applied_moment"], gravity_correction=facts["gravity_correction"],
+            force_residual=facts["force_residual"], force_tolerance=facts["force_tolerance"],
+            force_balanced=bool(facts["force_balanced"]), moment_residual=facts["moment_residual"],
+            moment_tolerance=facts["moment_tolerance"], moment_balanced=facts["moment_balanced"],
+            balanced=balanced, zero_time=zero[k], reaction_scale=facts.get("reaction_scale"),
+            value_ok=None if worst is None else worst["ok"],
+            value_difference=None if worst is None else worst["difference"],
+            value_tolerance=None if worst is None else worst["tolerance"],
+            value_node=None if worst is None else worst["node"],
+            value_dof=None if worst is None else worst["dof"],
+            line=_time_line(time, facts, balanced),
+            value_line=None if worst is None else _value_line(time, worst),
+        ))
+
+    lines = ["", "EQUILIBRIUM OF A LOAD HISTORY", "-" * 60]
+    if driven:
+        lines += [
+            "This run is driven by a prescribed displacement on a load curve and has no applied load,",
+            f"so at each of its {len(times)} output times the reactions at all held node-DOFs, driven",
+            f"entries included, must add up to zero, within {RELATIVE_TOLERANCE:.1%} of the reaction "
+            f"scale (the largest",
+            "reaction of one entry) at that time. Each node contributes only the directions it is held in.",
+            f"At a time where every driven factor is zero (|factor| at most {ZERO_FACTOR_FRACTION:g} x the "
+            f"largest |factor|",
+            "of its own curve) no reaction is expected: the reaction scale and the net force must both be",
+            f"within the floor max({ABSOLUTE_FLOOR:g} N, {HISTORY_FLOOR_FRACTION:g} x the peak reaction "
+            f"scale {_g(peak_scale)} N) = {_g(zero_floor)} N (PROVISIONAL).",
+            *_FLOOR_BASIS,
+            "This check cannot see a wrong prescribed value: the driven reaction and the support",
+            "reactions cancel whatever value was prescribed.",
+            "So the driven value is checked on its own: at every output time every driven node and dof",
+            f"must have moved value x factor, within {DRIVEN_VALUE_FRACTION:g} x |value| x the largest "
+            f"|factor| of its",
+            "own curve (PROVISIONAL: the result file keeps 6 significant digits).",
+            "No moment check is made: with no applied load there is no eccentric load.",
+        ]
+    else:
+        lines += [
+            f"Whatever load goes in must come back out through the constraints, at each of the "
+            f"{len(times)} output",
+            "times: every load at its nominal value times its curve factor at that time (a load without",
+            "a curve at its full value), checked by the rule of a run without a history.",
+            f"Force: the tolerance at each time is the larger of {RELATIVE_TOLERANCE:.1%} of the applied "
+            f"load at that time",
+            f"and the floor max({ABSOLUTE_FLOOR:g} N, {HISTORY_FLOOR_FRACTION:g} x the peak applied load "
+            f"{_g(peak_force)} N) = {_g(floor_force)} N (PROVISIONAL).",
+        ]
+        if moment_checked:
+            lines += [
+                f"Moment, about the global origin: the larger of {RELATIVE_TOLERANCE:.1%} of the applied "
+                f"moment at that time",
+                f"and the floor max({MOMENT_ABSOLUTE_FLOOR:g} N*mm, {HISTORY_FLOOR_FRACTION:g} x the peak "
+                f"applied moment {_g(peak_moment)} N*mm) = {_g(floor_moment)} N*mm (PROVISIONAL).",
+            ]
+        lines += _FLOOR_BASIS
+        if any(_load_kind(entry) == "pressure" for entry in metadata_loads):
+            lines += [
+                "Compared by magnitude only, since a pressure resultant depends on face orientation:",
+                "the sign of a pressure load's factor is not seen.",
+            ]
+        if grav is not None:
+            lines += [
+                "Gravity: the weight and the gravity load on the held node-DOFs are taken at the",
+                "gravity curve's factor at each time; the printed reaction is corrected by that load.",
+            ]
+    lines.append("")
+    for row in rows:
+        lines.append(row.line)
+        if row.value_line is not None:
+            lines.append(row.value_line)
+    if first_failure is not None:
+        lines += ["", f"Full check at the first output time that does not balance, t = "
+                      f"{_t(first_failure[0])}:"]
+        lines += first_failure[1].split("\n")
+    text = "\n".join(lines)
+
+    balance_failed = any(not row.balanced for row in rows)
+    value_failed = any(row.value_ok is False for row in rows)
+    log.info(
+        "Equilibrium of a load history: %d output times, %d do not balance, %d with a wrong "
+        "driven value -> %s",
+        len(rows), sum(not row.balanced for row in rows),
+        sum(row.value_ok is False for row in rows),
+        "IMBALANCED" if balance_failed or value_failed else "balanced",
+    )
+    return HistoryEquilibrium(
+        times=tuple(times), rows=tuple(rows), driven=bool(driven), floor_force=floor_force,
+        floor_moment=floor_moment, peak_force=peak_force, peak_moment=peak_moment,
+        driven_zero_floor=zero_floor, peak_reaction_scale=peak_scale,
+        balance_failed=balance_failed, value_failed=value_failed, text=text,
     )
