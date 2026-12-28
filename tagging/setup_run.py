@@ -14,10 +14,13 @@ typing it, but it is not a different kind of thing - which matters, because a
 run has to stay reproducible from its configuration alone.
 """
 
+import os
+import re
 from pathlib import Path
 from typing import Any
 
 from core import pipeline_config as cfg, run_layout, run_lock
+from core import load_curves
 from core.config_loader import load_config_module
 from core import prompts
 from core.logging_setup import PipelineError, get_logger
@@ -187,6 +190,164 @@ BUCKLING_CASE_LINE = (
     f"factors.")
 """G5.2.3.a2 (the Owner's Eye E-6): printed under the rule lines of the edit of a buckling run whose
 VALIDATION names the case (the words of the case's entry in setup_config.available_cases_text)."""
+
+# ------------------------------------------------------------- load history (G8.2.3.a)
+# The words below are those fixed before the build (AGENTS/runs/designer-20261228-0017/G8.2.3.a/
+# PLAN.md M-1 to M-4 and Amendment A1 to A6, EYE.md). Every refusal is the curve module's own
+# sentence (core.load_curves) or a rule of solving.history_options, the rules `fea setup --config`
+# applies; the one check of the menu's own is that a CSV path is a full path (PLAN M-3: the menu's
+# child runs in fea_pipeline/, so a relative path would be read from there).
+
+HISTORY_TYPE = "static_history"
+"""G8.2.3.a: the key of the fourth answer of ANALYSIS_TYPE_QUESTION. A menu key only: the run is a
+linear static run that holds CURVES and HISTORY (solving.history_options); no ANALYSIS type word is
+written for it."""
+
+HISTORY_TYPE_LABEL = ("load history  -  a static run whose loads change over time (set up and "
+                      "checked now; solving it is not built in this version yet)")
+"""G8.2.3.a (A1): the fourth answer of ANALYSIS_TYPE_QUESTION. It does not start with "s": ask_choice
+takes a typed prefix of a label, and the answers "s" and "static" must keep picking static (the
+existing answer lists, tests/test_new_run_type_g513a.py)."""
+
+HISTORY_SUMMARY_WORDS = "static with a load history"
+"""G8.2.3.a (E-10): the analysis line of the summary of a run with a load history."""
+
+HISTORY_NOT_SOLVED = "This version sets up and checks a load history; fea run does not solve it yet."
+"""G8.2.3.a (A1, the Owner's Eye E-1): the last line of the summary and of the closing lines."""
+
+HISTORY_TIME_NOTE = ("Times have no fixed unit: use one unit (for example seconds) for the duration",
+                     "and every curve time; a frequency is in cycles per that unit.")
+HISTORY_DURATION_QUESTION = "Duration of the load history (in the history's time unit)"
+HISTORY_COUNT_QUESTION = (f"Number of evenly spaced output times, 1 to {load_curves.MAX_OUTPUT_TIMES} "
+                          f"(the curves' corners and peaks are added)")
+HISTORY_FACTOR_LINE = ("A curve gives a FACTOR with no unit: the load you entered is multiplied by it "
+                       "at each time (1 = the full load).")
+HISTORY_HELD = "Held at full value (no curve)"
+HISTORY_NEW = "A new curve"
+HISTORY_NO_CURVE_LINE = "A load history needs at least one load on a curve."
+HISTORY_CHOOSE_AGAIN = "Not written yet: choose again."
+HISTORY_CURVE_AGAIN = "Change that curve's times, or the number of output times."
+HISTORY_RESPONSE_QUESTION = "Place where the response is read"
+HISTORY_RESPONSE_NOTE = ("Optional: a tag of this run where the response is to be read against time.",
+                         "This version stores the response place and checks it; reading the response "
+                         "over time comes later.")
+HISTORY_MATERIAL_NOTE = ("A load history needs an elastic material; materials with a plasticity",
+                         "curve are not listed.")
+HISTORY_TIMES_LINE = "Times are in the history's time unit; factors have no unit."
+HISTORY_CSV_QUESTION = "Full path of the CSV file (you may drag the file into this window)"
+HISTORY_CSV_NOTE = ("The file holds one time,factor pair per line (a first line of two words is a "
+                    "header);", "it is read once, now, and its points are stored in run_config.py.")
+HISTORY_CSV_FULL_PATH = "Give the full path of the file."
+HISTORY_POINTS_NOTE = (
+    'Type the points of the table, one "t, f" pair per answer: a time in the history\'s time unit',
+    "and its factor. Before the first point the first factor holds; after the last point, the last.",
+    "An empty answer ends the table.")
+HISTORY_POINTS_KEEP = ("A point shown in brackets is the earlier one: Enter keeps it, and the word "
+                       "end ends the table there.")
+HISTORY_POINT_WORDS = "Type a time and a factor, as 0.5, 1."
+
+HISTORY_SHAPES = (
+    ("points", "table", "table, typed as points  -  straight lines between the points you type"),
+    ("csv", "table", "table from a CSV file  -  the points of a file, read once now"),
+    ("ramp", "ramp", "ramp  -  rises from 0 to its end factor (straight or S-shaped), then holds it"),
+    ("step", "step", "step  -  0, then its factor from one time on"),
+    ("sine", "sine", "sine  -  swings about a mean factor from its start time on"),
+    ("half_sine", "half_sine", "half-sine pulse  -  one smooth hump, 0 before and after"),
+    ("rectangular", "rectangular", "rectangular pulse  -  its factor for a set time, 0 before and after"),
+    ("triangular", "triangular", "triangular pulse  -  straight up to its peak and back to 0"),
+)
+"""G8.2.3.a (M-2, E-8): the shape question of a new curve: (menu key, core.load_curves shape, words).
+A table is typed as points or read from a CSV file."""
+
+HISTORY_SHAPE_WORDS = {"table": "table", "ramp": "ramp", "step": "step", "sine": "sine",
+                       "half_sine": "half-sine pulse", "rectangular": "rectangular pulse",
+                       "triangular": "triangular pulse"}
+"""G8.2.3.a (E-7): a shape as the curve questions and the summary name it."""
+
+HISTORY_PARAMETERS = {
+    "ramp": (("start", "start (the time the ramp leaves 0)"),
+             ("end", "end (the time the ramp reaches its end factor)"),
+             ("value", "value (the factor at the end of the ramp)"),
+             ("smooth", "smooth (the shape between start and end)")),
+    "step": (("at", "at (the time of the step)"),
+             ("value", "value (the factor from that time on)")),
+    "sine": (("amplitude", "amplitude (the factor the sine swings by)"),
+             ("frequency", "frequency (cycles per time unit)"),
+             ("start", "start (the time the sine begins; the mean factor holds before it)"),
+             ("mean", "mean (the factor the sine swings about)")),
+    "half_sine": (("start", "start (the time the pulse begins)"),
+                  ("duration", "duration (the length of the pulse, in time)"),
+                  ("value", "value (the factor at the peak)")),
+    "rectangular": (("start", "start (the time the pulse begins)"),
+                    ("duration", "duration (the length of the pulse, in time)"),
+                    ("value", "value (the factor during the pulse)")),
+    "triangular": (("start", "start (the time the pulse begins)"),
+                   ("duration", "duration (the length of the pulse, in time)"),
+                   ("value", "value (the factor at the peak)"),
+                   ("peak_at", "peak_at (where the peak is, as a fraction of the pulse length, "
+                               "between 0 and 1)")),
+}
+"""G8.2.3.a (A2): the parameters of each shape but the table, in the order of core.load_curves (so
+a curve is written with its keys in that order), each named as the module names it, with its
+meaning."""
+
+HISTORY_REQUIRED = {"ramp": ("end",), "sine": ("frequency",), "half_sine": ("duration",),
+                    "rectangular": ("duration",), "triangular": ("duration",), "step": ()}
+"""G8.2.3.a: the parameters core.load_curves gives no default (asked with no default). The defaults
+of the others are read from the module itself (history_defaults), never copied."""
+
+
+def history_defaults(shape: str) -> dict:
+    """G8.2.3.a: the defaults core.load_curves fills in for the parameters of `shape` (not a table)
+    that have one: the parameters of a curve built from its required parameters alone (each set to
+    1.0, a value every shape accepts), the required ones left out."""
+    probe = {name: 1.0 for name in HISTORY_REQUIRED[shape]}
+    built = load_curves.curve_from_spec({"shape": shape, **probe})
+    return {name: value for name, value in built.parameters.items() if name not in probe}
+
+
+def history_materials() -> tuple[list[str], list[str]]:
+    """G8.2.3.a: the library materials a load history can take, in library order: those without a
+    plasticity curve (a plastic material is always solved as plastic, and history_options refuses
+    plasticity with a load history: with_plasticity). Returns (accepted, unreadable) as
+    modal_materials does."""
+    accepted: list[str] = []
+    unreadable: list[str] = []
+    for name in material_loader.available_materials():
+        try:
+            is_plastic = material_loader.has_plasticity(material_loader.load_material(name))
+        except PipelineError as exc:
+            unreadable.append(str(exc))
+            continue
+        if not is_plastic:
+            accepted.append(name)
+    return accepted, unreadable
+
+
+# WINDOWS-UNTESTED [W-G823A-1]: a backslash is read as a shell escape only where os.sep is "/" (a path dragged into the macOS or Linux terminal arrives as /a\ b/c.csv); on Windows a backslash is the path separator and is kept, and only surrounding quotes are removed | RISK: LOW | VERIFY: on Windows drag a CSV file whose folder name holds a space into the terminal at "Full path of the CSV file" (cmd and PowerShell): the points of that file must be read
+def csv_path_from_answer(answer: str) -> str:
+    """G8.2.3.a (A5): a path pasted or dragged into a terminal, as the file system names it: one pair
+    of surrounding quotes (' or ") removed; otherwise, where os.sep is "/", each backslash-escaped
+    character unescaped ("\\ " is a space); then a leading "~" expanded. Nothing is checked here."""
+    text = answer.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        text = text[1:-1]
+    elif os.sep == "/":
+        text = re.sub(r"\\(.)", r"\1", text)
+    return os.path.expanduser(text)
+
+
+def parse_point(answer: str) -> list[float] | None:
+    """G8.2.3.a: a typed table point "t, f" (a comma or spaces between the two numbers) as [t, f],
+    or None when the answer is not two numbers. A number that is not finite is returned as it is
+    (core.load_curves refuses it in its own words)."""
+    parts = [part for part in re.split(r"[,\s]+", answer.strip()) if part]
+    if len(parts) != 2:
+        return None
+    try:
+        return [float(parts[0]), float(parts[1])]
+    except ValueError:
+        return None
 
 # ------------------------------------------------- buckling known-answer offer (G5.2.3.c)
 _CASE_BEAM = (f"{analysis_options.BUCKLING_CASE_LENGTH_MM:g} x "
@@ -2083,13 +2244,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
         def analysis_type_step(_state: dict):
             """G5.1.3.a: static (the default; every later question as before) or modal.
-            G5.2.3.a: or buckling (A1), the third answer."""
+            G5.2.3.a: or buckling (A1), the third answer. G8.2.3.a: or a static run with a load
+            history (A1), the fourth answer, after the three that stand (Enter stays static)."""
             options = [
                 (analysis_options.STATIC,
                  "static  -  supports and loads: displacements and stresses (the standard analysis)"),
                 (analysis_options.MODAL,
                  "modal  -  natural frequencies and mode shapes of the supported part (no loads)"),
                 (analysis_options.BUCKLING, BUCKLING_TYPE_LABEL),
+                (HISTORY_TYPE, HISTORY_TYPE_LABEL),
             ]
             keys = [k for k, _ in options]
             previous = state.get("analysis_type")
@@ -2137,6 +2300,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     # G5.2.3.a: a NEW buckling run; G5.2.3.a2: or the edit of a buckling run (the same steps, the
     # run's own answers as the defaults)
     buckling = state.get("analysis_type") == analysis_options.BUCKLING
+    # G8.2.3.a: a NEW static run with a load history (the static roles; no symmetry plane, large
+    # deflection, plastic material or known-answer check; then the history questions)
+    history_run = state.get("analysis_type") == HISTORY_TYPE
     # G5.2.3.a2 (A2): an edited buckling run whose VALIDATION names buckling_euler_column gets the
     # case's rule in place (after the roles, at the factor count), as the modal edit does its case
     buckling_case = (buckling and carried is not None
@@ -2825,6 +2991,480 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         state["factors"] = factors
         state["analysis"] = block
 
+    # ----------------------------------------------------------- load history (G8.2.3.a)
+    # The questions of a NEW static run with a load history, after the static questions it keeps
+    # (roles, gravity, material, strain): the duration (H1), the number of output times (H2), a
+    # curve for each load in the read-back order of solving.history_options (H3: held at full
+    # value, a new curve with its name, shape and parameters, or a curve made earlier in this
+    # set-up), the response place (H4); then the whole history judged by
+    # history_options.history_problems, the rules `fea setup --config` applies. A refusal is printed
+    # in its own words and the question it names is asked again, each earlier answer its default.
+    # Answers are kept in state["history_curves"][<load key>] ("load:<TAG>", "gravity",
+    # "driven:<TAG>"): choice ("held", "new", "use"), name, uses, shape_key, shape, values (per
+    # shape), points, typed_points, csv, source.
+    history_choices: list[str] = []
+
+    def history_material_step(_state: dict):
+        """The materials a load history takes (history_materials), under HISTORY_MATERIAL_NOTE. The
+        default is the earlier answer (stepping back), else none (as on a new modal or buckling
+        run). None in the library: refused, nothing written."""
+        if not history_choices:
+            accepted, unreadable = history_materials()
+            for message in unreadable:
+                print(f"      Not listed: {message}")
+            if not accepted:
+                raise PipelineError(
+                    "No material of the library can be used for a load history: each one has a "
+                    "plasticity curve. Add an elastic material file (without a plasticity curve) to "
+                    "the library. Nothing was written.")
+            history_choices.extend(accepted)
+        previous = state.get("material")
+        default = history_choices.index(previous) + 1 if previous in history_choices else None
+        print()
+        for line in HISTORY_MATERIAL_NOTE:
+            print(f"      {line}")
+        state["material"] = ask_choice(
+            "Which material?", [(m, m) for m in history_choices], default=default)
+
+    def history_duration_step(_state: dict):
+        """H1: no default on a new run (the earlier answer when stepping back); refused in place in
+        the words of core.load_curves (the rule history_problems applies: duration_invalid)."""
+        print()
+        for line in HISTORY_TIME_NOTE:
+            print(f"      {line}")
+        while True:
+            duration = ask_number(HISTORY_DURATION_QUESTION, default=state.get("history_duration"))
+            try:
+                load_curves.output_times(duration, 1, [])
+            except load_curves.LoadCurveError as exc:
+                print(f"      {exc}")
+                continue
+            break
+        state["history_duration"] = duration
+
+    def history_count_step(_state: dict):
+        """H2: a whole number (an int is stored), no default on a new run; refused in place in the
+        words of core.load_curves (output_count_invalid)."""
+        while True:
+            count = ask_number(HISTORY_COUNT_QUESTION, default=state.get("history_count"),
+                               integer=True)
+            try:
+                load_curves.output_times(1.0, count, [])
+            except load_curves.LoadCurveError as exc:
+                print(f"      {exc}")
+                continue
+            break
+        state["history_count"] = count
+
+    def history_items() -> list[tuple[str, str, str]]:
+        """(key, head, words) of each load that can take a curve, in the read-back order of
+        solving.history_options: the loads (in LOADS order), gravity, the prescribed
+        displacements. head: the read-back's name of the load ("force LOAD_FACE")."""
+        constraints, loads = collect()
+        items = []
+        for entry in loads:
+            tag = entry["target"]
+            if entry["type"] == "force":
+                magnitude = next((v for v in entry["vector"] if v), 0.0)
+                axis = next((AXES[i + 1][0] for i, v in enumerate(entry["vector"]) if v), "?")
+                items.append((f"load:{tag}", f"force {tag}",
+                              f"the force on {tag} ({abs(magnitude):g} N along "
+                              f"{'-' if magnitude < 0 else '+'}{axis})"))
+            else:
+                items.append((f"load:{tag}", f"pressure {tag}",
+                              f"the pressure on {tag} ({entry['magnitude']:g} MPa)"))
+        if current_gravity() is not None:
+            items.append(("gravity", "gravity", "gravity (the part's own weight)"))
+        for entry in constraints:
+            if "value" in entry:
+                tag = entry["target"]
+                items.append((f"driven:{tag}", f"driven displacement {tag}",
+                              f"the prescribed displacement of {tag} "
+                              f"({float(entry['value']):g} mm)"))
+        return items
+
+    def curve_answers(key: str) -> dict:
+        return state.setdefault("history_curves", {}).setdefault(key, {})
+
+    def history_item(key: str):
+        return next((item for item in history_items() if item[0] == key), None)
+
+    def asks_new_curve(key: str) -> bool:
+        return history_item(key) is not None and curve_answers(key).get("choice") == "new"
+
+    def curves_made_before(key: str | None) -> list[tuple[str, str]]:
+        """(name, shape) of each new curve answered for the loads before `key` (None: all)."""
+        made = []
+        for item_key, _, _ in history_items():
+            if item_key == key:
+                break
+            record = state.get("history_curves", {}).get(item_key, {})
+            if record.get("choice") == "new" and record.get("name") and record.get("shape"):
+                made.append((record["name"], record["shape"]))
+        return made
+
+    def curve_spec(record: dict) -> dict:
+        """The CURVES entry of a new curve: its shape and its parameters in the order of
+        core.load_curves (a table: its points, typed or read from the CSV file)."""
+        if record["shape_key"] in ("points", "csv"):
+            return {"shape": "table", "points": [list(point) for point in record["points"]]}
+        values = record["values"][record["shape"]]
+        return {"shape": record["shape"],
+                **{name: values[name] for name, _ in HISTORY_PARAMETERS[record["shape"]]}}
+
+    def history_curves_intro_step(_state: dict):
+        print()
+        print(f"      {HISTORY_FACTOR_LINE}")
+        return prompts.SKIP
+
+    def curve_choice_step(key: str):
+        def step(_state: dict):
+            item = history_item(key)
+            if item is None:
+                return prompts.SKIP
+            record = curve_answers(key)
+            options = [("held", HISTORY_HELD), ("new", HISTORY_NEW)]
+            options += [(f"use:{name}", f"Use curve {name} ({HISTORY_SHAPE_WORDS[shape]})")
+                        for name, shape in curves_made_before(key)]
+            keys = [k for k, _ in options]
+            previous = (f"use:{record.get('uses')}" if record.get("choice") == "use"
+                        else record.get("choice"))
+            default = keys.index(previous) + 1 if previous in keys else 1
+            choice = ask_choice(f"Curve for {item[2]}?", options, default=default)
+            if choice.startswith("use:"):
+                record["choice"], record["uses"] = "use", choice[len("use:"):]
+            else:
+                record["choice"] = choice
+        return step
+
+    def curve_name_step(key: str):
+        def step(_state: dict):
+            if not asks_new_curve(key):
+                return prompts.SKIP
+            record = curve_answers(key)
+            taken = [name for name, _ in curves_made_before(key)]
+            default = record.get("name")
+            if not default or default in taken:
+                number = 1
+                while f"curve{number}" in taken:
+                    number += 1
+                default = f"curve{number}"
+            while True:
+                name = ask_text("Name of the new curve", default=default)
+                if not history_options.is_curve_name(name):
+                    print(f"      The curve name {name!r} is refused: {history_options.NAME_RULE}")
+                    continue
+                if name in taken:
+                    print(f"      A curve named {name} was made earlier in this set-up: choose "
+                          f"another name, or use that curve.")
+                    continue
+                break
+            record["name"] = name
+        return step
+
+    def curve_shape_step(key: str):
+        def step(_state: dict):
+            if not asks_new_curve(key):
+                return prompts.SKIP
+            record = curve_answers(key)
+            options = [(menu_key, words) for menu_key, _, words in HISTORY_SHAPES]
+            keys = [k for k, _ in options]
+            previous = record.get("shape_key")
+            default = keys.index(previous) + 1 if previous in keys else None
+            chosen = ask_choice(f"Shape of curve {record['name']}", options, default=default)
+            record["shape_key"] = chosen
+            record["shape"] = next(shape for k, shape, _ in HISTORY_SHAPES if k == chosen)
+        return step
+
+    def curve_parameter_step(key: str, index: int):
+        """The index-th parameter of the curve's shape (not a table), named as core.load_curves
+        names it (A2); the default is the earlier answer, else the module's own default, else none.
+        Each answer is checked at once with the parameters typed before it (a parameter the module
+        still misses is not a problem yet), and refused in place in the module's words."""
+        def step(_state: dict):
+            if not asks_new_curve(key):
+                return prompts.SKIP
+            record = curve_answers(key)
+            shape = record["shape"]
+            if record["shape_key"] in ("points", "csv") or index >= len(HISTORY_PARAMETERS[shape]):
+                return prompts.SKIP
+            parameters = HISTORY_PARAMETERS[shape]
+            name, words = parameters[index]
+            values = record.setdefault("values", {}).setdefault(shape, {})
+            if index == 0:
+                print()
+                print(f"      {HISTORY_TIMES_LINE}")
+            shown = values.get(name, history_defaults(shape).get(name))
+            while True:
+                if name == "smooth":
+                    value = ask_choice(words, [("no", "No - a straight line"),
+                                               ("yes", "Yes - S-shaped, with no kink at its start and end")],
+                                       default=2 if shown else 1) == "yes"
+                else:
+                    value = ask_number(words, default=shown)
+                spec = {"shape": shape, **{n: values[n] for n, _ in parameters[:index] if n in values},
+                        name: value}
+                try:
+                    load_curves.curve_from_spec(spec)
+                except load_curves.LoadCurveError as exc:
+                    if exc.branch != "missing_parameter":
+                        print(f"      {exc}")
+                        continue
+                break
+            values[name] = value
+        return step
+
+    def curve_points_step(key: str):
+        """A table typed as points, one "t, f" per answer; an empty answer (or the word end where
+        an earlier point is shown) ends it. Each point is checked at once by core.load_curves and
+        refused in place in its words; /b takes back the last point (at the first point it steps
+        back to the shape)."""
+        def step(_state: dict):
+            record = curve_answers(key)
+            if not asks_new_curve(key) or record.get("shape_key") != "points":
+                return prompts.SKIP
+            shown_at = dict(enumerate(record.get("typed_points") or []))
+            print()
+            for line in HISTORY_POINTS_NOTE:
+                print(f"      {line}")
+            if shown_at:
+                print(f"      {HISTORY_POINTS_KEEP}")
+            points: list = []
+            while True:
+                shown = shown_at.get(len(points))
+                try:
+                    answer = ask_text(f"Point {len(points) + 1} (t, f)",
+                                      default=f"{shown[0]!r}, {shown[1]!r}" if shown else "")
+                except prompts.GoBack:
+                    if not points:
+                        raise
+                    taken_back = points.pop()
+                    shown_at[len(points)] = taken_back      # asked again, itself the default
+                    continue
+                if answer.strip().lower() in ("", "end"):
+                    try:
+                        load_curves.curve_from_spec({"shape": "table", "points": points})
+                    except load_curves.LoadCurveError as exc:
+                        print(f"      {exc}")
+                        continue
+                    break
+                point = parse_point(answer)
+                if point is None:
+                    print(f"      {HISTORY_POINT_WORDS}")
+                    continue
+                # one point alone is checked as a pair with itself: only "not increasing" can be
+                # said of the second, so any other refusal is about the point typed
+                trial = points + [point] if points else [point, point]
+                try:
+                    load_curves.curve_from_spec({"shape": "table", "points": trial})
+                except load_curves.LoadCurveError as exc:
+                    if points or exc.branch != "not_increasing":
+                        print(f"      {exc}")
+                        continue
+                points.append(point)
+            record["typed_points"] = points
+            record["points"] = points
+        return step
+
+    def curve_csv_step(key: str):
+        """A table read from a CSV file: the path as pasted or dragged (csv_path_from_answer, A5),
+        then it must be a full path (the menu's one rule, PLAN M-3), then the file is read ONCE by
+        history_options.read_csv_curves, refused in place in its words."""
+        def step(_state: dict):
+            record = curve_answers(key)
+            if not asks_new_curve(key) or record.get("shape_key") != "csv":
+                return prompts.SKIP
+            print()
+            for line in HISTORY_CSV_NOTE:
+                print(f"      {line}")
+            name = record["name"]
+            while True:
+                path = csv_path_from_answer(ask_text(HISTORY_CSV_QUESTION, default=record.get("csv", "")))
+                if not path or not os.path.isabs(path):
+                    print(f"      {HISTORY_CSV_FULL_PATH}"
+                          + (f" {path!r} does not start at the top of a disk." if path else ""))
+                    continue
+                read, sources, refused = history_options.read_csv_curves(
+                    {name: {"shape": "table", "csv": path}}, None)
+                if refused:
+                    print(f"      {refused[name][1]}")
+                    continue
+                break
+            record["csv"] = path
+            record["points"] = read[name]["points"]
+            record["source"] = sources[name]
+        return step
+
+    curve_value_steps: dict = {}      # key -> the parameter, points and CSV steps of its new curve
+    curve_shape_steps: dict = {}      # key -> its shape step
+
+    def curve_done_step(key: str):
+        """The whole new curve, checked against the duration (core.load_curves: curve_from_spec,
+        corners_and_peaks); a refusal is printed and the curve's values are asked again in place,
+        each earlier answer its default."""
+        def step(_state: dict):
+            if not asks_new_curve(key):
+                return prompts.SKIP
+            while True:
+                try:
+                    curve = load_curves.curve_from_spec(curve_spec(curve_answers(key)))
+                    curve.corners_and_peaks(state["history_duration"])
+                    return prompts.SKIP
+                except load_curves.LoadCurveError as exc:
+                    print()
+                    print(f"      {exc}")
+                    print(f"      {HISTORY_CURVE_AGAIN}")
+                try:
+                    prompts.run_chain(list(curve_value_steps[key]), state)
+                except prompts.BackAtStart:
+                    raise prompts.GoBack() from None
+        return step
+
+    history_curve_steps: list = [history_curves_intro_step]
+    for history_key in ([f"load:{name}" for name in sorted(entries)] + ["gravity"]
+                        + [f"driven:{name}" for name in sorted(entries)]):
+        curve_value_steps[history_key] = ([curve_parameter_step(history_key, index) for index in range(4)]
+                                          + [curve_points_step(history_key), curve_csv_step(history_key)])
+        curve_shape_steps[history_key] = curve_shape_step(history_key)
+        history_curve_steps += ([curve_choice_step(history_key), curve_name_step(history_key),
+                                 curve_shape_steps[history_key]] + curve_value_steps[history_key]
+                                + [curve_done_step(history_key)])
+
+    def history_any_curve_step(_state: dict):
+        """M-3: a history with no load on a curve is named in place and H3 is asked again."""
+        while True:
+            if any(state.get("history_curves", {}).get(key, {}).get("choice") in ("new", "use")
+                   for key, _, _ in history_items()):
+                return prompts.SKIP
+            print()
+            print(f"      {HISTORY_NO_CURVE_LINE}")
+            try:
+                prompts.run_chain(list(history_curve_steps), state)
+            except prompts.BackAtStart:
+                raise prompts.GoBack() from None
+
+    def history_response_step(_state: dict):
+        """H4 (A4): a numbered list, none (Enter) or a tag of this run."""
+        options = [(None, "None")] + [(name, name) for name in sorted(entries)]
+        keys = [k for k, _ in options]
+        previous = state.get("history_response")
+        default = keys.index(previous) + 1 if previous in keys else 1
+        print()
+        for line in HISTORY_RESPONSE_NOTE:
+            print(f"      {line}")
+        state["history_response"] = ask_choice(HISTORY_RESPONSE_QUESTION, options, default=default)
+
+    def history_now() -> tuple[dict, dict, list, list, Any, dict]:
+        """(curves, history, constraints, loads, gravity, csv sources) of the answers, each load,
+        prescribed displacement and gravity with the "curve" it names; CURVES in the order the
+        curves were made."""
+        constraints, loads = collect()
+        gravity = current_gravity()
+        curves: dict = {}
+        sources: dict = {}
+        named: dict = {}
+        for key, _, _ in history_items():
+            record = state.get("history_curves", {}).get(key, {})
+            if record.get("choice") == "new":
+                curves[record["name"]] = curve_spec(record)
+                if record.get("shape_key") == "csv":
+                    sources[record["name"]] = record["source"]
+                named[key] = record["name"]
+            elif record.get("choice") == "use":
+                named[key] = record["uses"]
+        loads = [dict(entry, curve=named[f"load:{entry['target']}"])
+                 if f"load:{entry['target']}" in named else entry for entry in loads]
+        constraints = [dict(entry, curve=named[f"driven:{entry['target']}"])
+                       if f"driven:{entry['target']}" in named else entry for entry in constraints]
+        if gravity is not None and "gravity" in named:
+            gravity = dict(gravity, curve=named["gravity"])
+        history: dict = {"duration": state["history_duration"], "output_count": state["history_count"]}
+        if state.get("history_response"):
+            history["response"] = str(state["history_response"]).upper()
+        return curves, history, constraints, loads, gravity, sources
+
+    def history_problems_now() -> list[tuple[str, str]]:
+        curves, history, constraints, loads, gravity, _ = history_now()
+        return history_options.history_problems(
+            curves=curves, history=history, loads=loads, constraints=constraints, gravity=gravity,
+            analysis=state["analysis"], validation=None, symmetry_plane=current_symmetry_plane(),
+            tag_names=list(entries))
+
+    def history_check_step(_state: dict):
+        """M-3, A3: after H4 the whole history is judged by history_options.history_problems. A
+        problem is printed with HISTORY_CHOOSE_AGAIN and the questions it names are asked again in
+        place (H1 and H2 for the duration or the output times; the named curve's shape and values
+        for a curve; H3 for a load without its curve). Any other problem is a fault of the
+        questions: refused, nothing written."""
+        while True:
+            problems = history_problems_now()
+            if not problems:
+                return prompts.SKIP
+            branches = [branch for branch, _ in problems]
+            curve_names = [found.group(1) for branch, message in problems if branch == "curve_refused"
+                           for found in [re.match(r"curve '([^']*)'", message)] if found]
+            curve_keys = [key for key, _, _ in history_items()
+                          if curve_answers(key).get("choice") == "new"
+                          and curve_answers(key).get("name") in curve_names]
+            if any(branch in ("duration_invalid", "output_count_invalid", "output_times_refused")
+                   for branch in branches):
+                again = [history_duration_step, history_count_step]
+            elif curve_keys:
+                key = curve_keys[0]
+                again = [curve_shape_steps[key]] + curve_value_steps[key] + [curve_done_step(key)]
+            elif all(branch in ("history_without_curve", "unknown_curve", "unused_curve")
+                     for branch in branches):
+                again = list(history_curve_steps) + [history_any_curve_step]
+            else:
+                raise PipelineError(" ".join(message for _, message in problems)
+                                    + " Nothing was written.")
+            print()
+            for _, message in problems:
+                print(f"      {message}")
+            if curve_keys and again[0] is curve_shape_steps[curve_keys[0]]:
+                print(f"      {HISTORY_CURVE_AGAIN}")
+            print(f"      {HISTORY_CHOOSE_AGAIN}")
+            try:
+                prompts.run_chain(again, state)
+            except prompts.BackAtStart:
+                raise prompts.GoBack() from None
+
+    def _curve_words(name: str, spec: dict, sources: dict) -> str:
+        """A curve as the summary shows it; numbers with ten significant digits (the digits of a
+        time on the cut lines of history_options), so two near times never read as one."""
+        def number(value: float) -> str:
+            return format(value + 0.0, ".10g")
+
+        if spec["shape"] == "table":
+            points = spec["points"]
+            shown = ", ".join(f"({number(t)}, {number(f)})" for t, f in points[:6])
+            more = (f", ... ({len(points)} points in all, the last ({number(points[-1][0])}, "
+                    f"{number(points[-1][1])}))" if len(points) > 6 else "")
+            source = f"; read from {sources[name][0]}" if name in sources else ""
+            return f"table, {len(points)} points: {shown}{more}{source}"
+        words = ", ".join(f"{key} {('yes' if value else 'no') if isinstance(value, bool) else number(value)}"
+                          for key, value in spec.items() if key != "shape")
+        return f"{HISTORY_SHAPE_WORDS[spec['shape']]}: {words}"
+
+    def history_summary_lines() -> list[str]:
+        """E-10, M-4: the summary's lines of the history: the type, duration, output times, each
+        load's curve or "held at full value", each curve's shape and parameters, the response."""
+        curves, history, _, _, _, sources = history_now()
+        lines = [f"  {'analysis':<20} {HISTORY_SUMMARY_WORDS}",
+                 f"  {'duration':<20} {format(history['duration'] + 0.0, '.10g')} "
+                 f"(in the time unit of the curves)",
+                 f"  {'output times':<20} {history['output_count']} asked, evenly spaced "
+                 f"(the curves' corners and peaks are added)"]
+        for key, head, _ in history_items():
+            record = state.get("history_curves", {}).get(key, {})
+            name = (record.get("name") if record.get("choice") == "new"
+                    else record.get("uses") if record.get("choice") == "use" else None)
+            lines.append(f"  {head:<20} " + (f"curve {name}" if name else "held at full value (no curve)"))
+        for name, spec in curves.items():
+            lines.append(f"  {'curve ' + name:<20} {_curve_words(name, spec, sources)}")
+        lines.append(f"  {'response place':<20} {history.get('response', 'none')}")
+        return lines
+
     # ---------------------------------------------------------------- summary
     def summary_step(_state: dict):
         constraints, loads = collect()
@@ -2871,7 +3511,13 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             # G5.2.3.a (A8): "analysis  buckling, 5 factors" (never "modes")
             count = analysis["modes"]
             print(f"  {'analysis':<20} buckling, {count} factor{'' if count == 1 else 's'}")
+        if history_run:
+            # G8.2.3.a (M-4, E-10): the history, then A1's line after "writing to"
+            for line in history_summary_lines():
+                print(line)
         print(f"  {'writing to':<20} {config_path}")
+        if history_run:
+            print(f"  {HISTORY_NOT_SOLVED}")
         print("=" * 66)
 
         if existing_config is not None:
@@ -2939,7 +3585,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def confirm_step(_state: dict):
         options = [("yes", "Yes"), ("no", "No, cancel")]
-        if not edit:
+        # G8.2.3.a (P4): a run with a load history is offered no known-answer check
+        # (history_options refuses a validation case with a history: with_validation)
+        if not edit and not history_run:
             # The trigger of the known-answer step (C2a). It is a THIRD option on this existing
             # question, so an old answer sequence (1, 2, Enter, "yes", "no", "n", ...) is read
             # exactly as before and no input line is added. The label must not start with "y" or
@@ -3405,6 +4053,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         steps += [buckling_roles_step, buckling_material_step, buckling_factors_step,
                   summary_step, overwrite_step, confirm_step,
                   known_answer_step, known_answer_confirm_step]
+    elif history_run:
+        # G8.2.3.a: the static questions a load history keeps (no symmetry plane, large deflection,
+        # plastic material or known-answer check), then H1 to H4, the check of the whole history,
+        # the summary and the confirmation (Yes / No).
+        steps += [gravity_use_step, gravity_direction_step, gravity_g_step, check_roles_step,
+                  history_material_step, gravity_material_step, strain_step,
+                  history_duration_step, history_count_step, *history_curve_steps,
+                  history_any_curve_step, history_response_step, history_check_step,
+                  summary_step, overwrite_step, confirm_step]
     else:
         steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
                   check_roles_step, material_step, gravity_material_step,
@@ -3457,6 +4114,15 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             validation=validation, geometry=entries)
         if problems:
             raise PipelineError(" ".join(problems) + " Nothing was written.")
+    history_parts = None
+    if history_run:
+        # G8.2.3.a: the history about to be written, judged once more by history_problems (the
+        # rule module of `fea setup --config`); a fault of the questions above stops here, loudly.
+        problems = history_problems_now()
+        if problems:
+            raise PipelineError(" ".join(message for _, message in problems) + " Nothing was written.")
+        history_parts = history_now()
+        constraints, loads = history_parts[2], history_parts[3]
 
     if not run_dir.exists() or run_record.is_leftover_run_folder(run_dir):
         problem = check_directory_name(run_name)
@@ -3476,6 +4142,16 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         if not patched.ok:
             raise PipelineError(f"{patched.reason} Nothing was written.")
         rendered = patched.new_text
+    elif history_parts is not None:
+        # G8.2.3.a: the one shared writer, with the curves, the history and the CSV sources (the
+        # call render_from_config makes for `fea setup --config`)
+        curves, history, _, _, gravity, sources = history_parts
+        rendered = render_config(
+            material, constraints, loads, project, run_name,
+            symmetry_plane=symmetry_plane, analysis=analysis,
+            validation_source=(carried[0] if carried else _known_answer_source()),
+            gravity=gravity, curves=curves, history=history, csv_sources=sources or None,
+        )
     else:
         rendered = render_config(
             material, constraints, loads, project, run_name,
@@ -3502,6 +4178,20 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         config_path.write_bytes(rendered.encode("utf-8"))
     _flush_setup_log(run_dir, log_lines)
 
+    if history_run:
+        # G8.2.3.a (M-4, A1): the lines of `fea setup --config` for the written file (the read-back
+        # of history_options), then the next steps: a history is checked, not solved (E-1)
+        from tagging import setup_config
+        print()
+        for line in setup_config.written_message(config_path).splitlines():
+            print(f"  {line}")
+        print()
+        print("  Check the boundary conditions are on the right faces, then check the run:")
+        print(f"      fea view {project} {run_name} --tags")
+        print(f"      fea presolve-check {project} {run_name}")
+        print(f"  {HISTORY_NOT_SOLVED}")
+        print()
+        return config_path
     print()
     print(f"  Written: {config_path}")
     if buckling:

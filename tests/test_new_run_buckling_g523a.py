@@ -150,7 +150,10 @@ class TypeQuestionTests(_Fixture):
         self.assertIn("2. modal  -  ", block)
         self.assertIn("3. buckling  -  supports and loads: the load at which the part buckles "
                       "(critical load) and its buckled shapes\n", block)
-        self.assertNotIn("4.", block)
+        # G8.2.3.a (the moved pin, named in its MENU.md): a fourth type, the load history, after
+        # the three that stand; nothing after it
+        self.assertIn(f"4. {setup_run.HISTORY_TYPE_LABEL}\n", block)
+        self.assertNotIn("5.", block)
         self.assertIn("  > [1] ", self.prompts[1])
 
     def test_the_number_the_word_and_a_prefix_write_the_same_buckling_file(self):
