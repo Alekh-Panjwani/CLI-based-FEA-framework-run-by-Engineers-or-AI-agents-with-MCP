@@ -12,14 +12,18 @@ folder; its one STEP file is found by run.find_step_file (no STEP file or severa
 that function's words). `fea hex-check` resolves a project word itself, as every `fea` command
 does (cli.resolve_project, in the workspace's projects folder), and hands on that folder's full
 path; a word it cannot resolve is refused there (refusal() below), before this module's process.
-Every refusal is ONE line: a file Gmsh cannot read is refused, never a traceback.
+Every refusal is ONE line: a file Gmsh cannot read, or any other failure while the real geometry
+is read, is refused (exit 1), never a traceback.
 
 For each DIRECTION d (an axis whose two extreme planes of the part each hold at least one planar
 face normal to d: the two ENDS) the report gives a verdict:
   not_hexable  the part is not a sweep along d: an end of several faces, a face normal to d
                between the ends (a step), a wall not parallel to d (taper or another wall), a
                wall face that touches neither end (an imprinted patch), or faces of one wall that
-               join other than at a level (a plane normal to d)
+               join along a curve that is neither parallel to d nor at a level (a plane normal
+               to d): neither face spans end to end. Faces joined along a curve PARALLEL to d (a
+               cylinder split in two, the tangent fillets of a rounded end) are two walls that
+               each span end to end: no split.
   swept        a sweep along d, but not a block today: an end that is not a rectangle
                (meshing/rectangular_cross_section.detect_rectangle, imported), a wall of several
                faces, or today's length rule (meshing/hex_mesher._classify_curves_by_direction,
@@ -146,6 +150,22 @@ def _same_direction(a, b, tolerance_deg: float = WALL_TOLERANCE_DEG) -> bool:
     return abs(_dot(a, b)) >= math.cos(math.radians(tolerance_deg))
 
 
+def _parallel_line(points, axis, eps) -> bool:
+    """The curve is a straight segment (every sample within eps of its chord) whose chord is
+    parallel to axis within the wall tolerance (the 1.0 deg walls are judged by)."""
+    chord = [b - a for a, b in zip(points[0], points[-1])]
+    length = math.sqrt(_dot(chord, chord))
+    if length <= eps or not _same_direction([c / length for c in chord], axis):
+        return False
+    unit = [c / length for c in chord]
+    for p in points:
+        rel = [c - a for c, a in zip(p, points[0])]
+        along = _dot(rel, unit)
+        if math.dist(rel, [along * u for u in unit]) > eps:
+            return False
+    return True
+
+
 def _curve_points(gmsh, tag: int) -> list[list[float]]:
     (low,), (high,) = gmsh.model.getParametrizationBounds(1, tag)
     params = [low + (high - low) * i / (CURVE_SAMPLES - 1) for i in range(CURVE_SAMPLES)]
@@ -219,11 +239,14 @@ def judge_direction(gmsh, axis, ends, faces, curves_of, curve_points, planar, ep
                 n1, n2 = _normal_at(gmsh, first, middle), _normal_at(gmsh, second, middle)
                 if n1 is None or n2 is None or not _same_direction(n1, n2):
                     continue                    # a corner between two walls
+                if _parallel_line(points, axis, eps):
+                    continue                    # two walls joined along d: each spans end to end
                 levels = [_dot(p, axis) for p in points]
                 if max(levels) - min(levels) > eps:
                     return _verdict("not_hexable", "wall_not_spanning",
                                     f"faces {first} and {second} of one wall join along curve {curve}, "
-                                    f"which is not at a level of {name}: neither spans end to end")
+                                    f"which is neither parallel to {name} nor at a level of it: "
+                                    f"neither spans end to end")
                 split = True
     if any(touches[face] != (True, True) for face in walls):
         split = True
@@ -382,6 +405,20 @@ def make_report(step_path: Path) -> dict:
             "part": verdict, "tet": tet}
 
 
+def report_of(target: str) -> tuple[dict, str | None]:
+    """(report, project name or None) for the word. Any failure while the real geometry is read
+    becomes ONE PipelineError line (both doors refuse it with exit 1, never a traceback)."""
+    step_path, project = resolve_step(target)
+    try:
+        return make_report(step_path), project
+    except PipelineError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - real geometry may fail anywhere in Gmsh or OCC
+        _end_session()
+        raise PipelineError(f"the report on {step_path.name} could not be made: "
+                            f"{type(exc).__name__}: {one_line(exc)}") from exc
+
+
 def report_lines(report: dict, project: str | None = None) -> list[str]:
     """The human report: one line per direction, today's build, the part, the tet line."""
     lines = []
@@ -409,17 +446,23 @@ def report_lines(report: dict, project: str | None = None) -> list[str]:
 
 def run(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    step_path, project = resolve_step(args.target)
-    report = make_report(step_path)
+    report, project = report_of(args.target)
     print("\n".join(report_lines(report, project)))
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The human door: exit 0 with the report, or exit 1 with ONE stderr line for any refusal or
+    failure (argparse's usage exit 2 and Ctrl-C pass through)."""
     try:
         return run(argv)
     except PipelineError as exc:
         print(f"fea hex-check: {one_line(exc)}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - never a traceback from the human door
+        _end_session()
+        print(f"fea hex-check: the report could not be made: {type(exc).__name__}: {one_line(exc)}",
+              file=sys.stderr)
         return 1
 
 
@@ -432,8 +475,7 @@ def json_body(argv: list[str]) -> dict:
     if args is None:
         return build(hex_check_json.USAGE_ERROR, 2, said)
     try:
-        step_path, project = resolve_step(args.target)
-        report = make_report(step_path)
+        report, project = report_of(args.target)
     except PipelineError as exc:
         print(f"fea hex-check: {one_line(exc)}", file=sys.stderr)
         return build(hex_check_json.ERROR, 1, one_line(exc))

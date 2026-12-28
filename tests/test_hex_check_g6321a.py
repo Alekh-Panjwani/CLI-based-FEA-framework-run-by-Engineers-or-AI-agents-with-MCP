@@ -1,7 +1,8 @@
 """G6.3.2.a: `fea hex-check <project | STEP file> [--json]`, the sweepability report.
 
 Every case of the leaf's case table: R1 (beam_400x20x20.step), R2 (le10_plate.step), R3 (a project
-made from R1 by `fea new --step`), T1 to T5 and F1 to F6 (parts built here with gmsh OCC and written
+made from R1 by `fea new --step`), T1 to T5, F1 to F6, M1 and M2 (walls joined along the direction:
+a rounded rectangle and a cylinder split lengthwise) (parts built here with gmsh OCC and written
 as STEP into the test's own temporary folder; gmsh.write of a .step file is no mesh), and the
 must-fails (a missing path, a file that is not STEP, a text file named .step that Gmsh cannot read,
 a project with no STEP file and one with two, project words that name folders of the pipeline:
@@ -17,14 +18,19 @@ Run with:
 """
 
 import hashlib
+import io
 import json
+import logging
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 import gmsh
 
@@ -80,14 +86,21 @@ def _build(name, occ):
         volume = _prism(occ)
         line = occ.addLine(occ.addPoint(0, 0, 100), occ.addPoint(20, 15, 100))
         occ.fragment([(3, volume)], [(1, line)])
+    elif name == "M1":
+        occ.extrude([(2, occ.addRectangle(0, 0, 0, 40, 20, roundedRadius=5))], 0, 0, 100)
+    elif name == "M2":
+        volume = occ.addCylinder(0, 0, 0, 0, 0, 100, 10)
+        line = occ.addLine(occ.addPoint(-10, 0, 0), occ.addPoint(-10, 0, 100))
+        occ.fragment([(3, volume)], [(1, line)])
     else:
         raise AssertionError(name)
     occ.synchronize()
 
 
-PARTS = ("T1", "T2", "T3", "T4", "T5", "F1", "F2", "F3", "F4", "F5", "F6")
+PARTS = ("T1", "T2", "T3", "T4", "T5", "F1", "F2", "F3", "F4", "F5", "F6", "M1", "M2")
 VOLUMES = {name: 1 for name in PARTS} | {"F3": 2}
-FACES = {"T1": 6, "T2": 6, "T3": 7, "T4": 5, "T5": 6, "F1": 3, "F2": 5, "F3": 12, "F4": 6, "F5": 6, "F6": 6}
+FACES = {"T1": 6, "T2": 6, "T3": 7, "T4": 5, "T5": 6, "F1": 3, "F2": 5, "F3": 12, "F4": 6, "F5": 6, "F6": 6,
+         "M1": 10, "M2": 4}
 IN_PLANE = {"F4": ("y", 0.0, 2), "F5": ("y", 0.0, 2), "F6": ("z", 100.0, 2)}
 
 
@@ -103,6 +116,7 @@ def _read_back(path: Path) -> dict:
     edged = {abs(t) for _d, t in gmsh.model.getBoundary([(2, s) for s in surfaces], combined=False,
                                                         oriented=False)}
     planes = {}
+    kinds = dict(Counter(gmsh.model.getType(2, surface) for surface in surfaces))
     for axis, index in (("x", 0), ("y", 1), ("z", 2)):
         for surface in surfaces:
             box = gmsh.model.getBoundingBox(2, surface)
@@ -110,7 +124,7 @@ def _read_back(path: Path) -> dict:
                 planes.setdefault((axis, round(box[index], 3) + 0.0), []).append(surface)
     gmsh.model.remove()
     return {"volumes": len(volumes), "faces": len(surfaces), "outside_surfaces": sorted(surfaces - bounded),
-            "outside_curves": sorted(curves - edged), "planes": planes}
+            "outside_curves": sorted(curves - edged), "planes": planes, "kinds": kinds}
 
 
 def setUpModule():
@@ -245,7 +259,7 @@ class Directions(unittest.TestCase):
 
     def test_f1_to_f6_not_hexable(self):
         expected = {"F1": ((0, 20), "taper"), "F2": ((0, 30), "step_at_level"),
-                    "F4": ((0, 100), None), "F5": ((0, 100), "imprinted_patch"),
+                    "F4": ((0, 100), "wall_not_spanning"), "F5": ((0, 100), "imprinted_patch"),
                     "F6": ((0, 100), "end_of_several_faces")}
         for name, ((low, high), reason) in expected.items():
             with self.subTest(name):
@@ -256,6 +270,25 @@ class Directions(unittest.TestCase):
                 self.assertEqual(rep["part"]["verdict"], "not_hexable")
                 self.assertTrue(rep["part"]["reason_text"].strip())
         self.assertIn("2 faces", report("F6")["directions"][0]["reason_text"])
+
+    def test_m1_rounded_rectangle_walls_join_along_z(self):
+        """C-1 (a): each tangent fillet meets a flat wall along a line parallel to z: two walls,
+        each spanning end to end, no split; the end is no rectangle."""
+        self.assertEqual(_STATE["fixtures"]["M1"]["kinds"], {"Plane": 6, "Cylinder": 4})
+        rep = report("M1")
+        self.assert_only(rep, "xyz")
+        self.assert_direction(rep, "z", 0, 100, "swept", reason="end_not_rectangular")
+        self.assertEqual((rep["today"]["status"], rep["today"]["axis_name"]), ("builds", "z"))
+        self.assertEqual(rep["part"]["verdict"], "swept")
+
+    def test_m2_cylinder_split_lengthwise(self):
+        """C-1 (b): a cylinder whose lateral face is split in two along z (as CAD exports write it)."""
+        self.assertEqual(_STATE["fixtures"]["M2"]["kinds"], {"Cylinder": 2, "Plane": 2})
+        rep = report("M2")
+        self.assert_only(rep, "z")
+        self.assert_direction(rep, "z", 0, 100, "swept", reason="end_not_rectangular")
+        self.assertEqual((rep["today"]["status"], rep["today"]["axis_name"]), ("builds", "z"))
+        self.assertEqual(rep["part"]["verdict"], "swept")
 
     def test_f3_two_solids(self):
         rep = report("F3")
@@ -308,6 +341,33 @@ class Directions(unittest.TestCase):
         self.assertTrue(str(caught.exception).startswith("Gmsh cannot read broken.step as a STEP file: "),
                         str(caught.exception))
         self.assertEqual(hex_check.one_line("a\n\n  b \n"), "a b")
+
+    def test_any_failure_on_real_geometry_is_one_line(self):
+        """C-4: a failure nobody foresaw while the geometry is read ends both doors with exit 1 and
+        ONE line, never a traceback (here make_report, then report_lines, raise on purpose)."""
+        line = ("fea hex-check: the report on beam_400x20x20.step could not be made: "
+                "RuntimeError: OCC failed here")
+        # The door runs as a fresh child with no log handler; an earlier test in this interpreter
+        # (the MCP server's FastMCP) may have put an INFO handler on stderr, so it is set aside here.
+        fresh = mock.patch.object(logging.getLogger(), "handlers", [])
+        for target, fault in (("make_report", RuntimeError("OCC failed\n here")),
+                              ("report_lines", ValueError("no\nline"))):
+            with self.subTest(target), mock.patch.object(hex_check, target, side_effect=fault), fresh:
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = hex_check.main([str(R1)])
+                self.assertEqual((code, out.getvalue()), (1, ""))
+                self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+                self.assertNotIn("Traceback", err.getvalue())
+                if target == "make_report":
+                    self.assertEqual(err.getvalue().strip(), line)
+                    with redirect_stderr(io.StringIO()):
+                        body = hex_check.json_body([str(R1)])
+                    self.assertEqual((body["status"], body["exit_code"]), ("error", 1))
+                    self.assertEqual("fea hex-check: " + body["message"], line)
+                else:
+                    self.assertEqual(err.getvalue().strip(),
+                                     "fea hex-check: the report could not be made: ValueError: no line")
 
 
 class TheDoor(unittest.TestCase):
