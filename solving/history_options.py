@@ -94,12 +94,13 @@ CURVES and passed its pre-solve checks; given before the mesh is looked at."""
 
 EDIT_REFUSAL = ("This run has a load history; copy-run and edit-run cannot change its values, so "
                 "nothing was changed. Change them with fea setup <project> <run> --edit in a "
-                "terminal, or write a run with fea setup <project> <run> --config FILE.json "
-                "(MCP: setup_run).")
+                "terminal, or write a new run with fea setup <project> <new run> --config "
+                "FILE.json (MCP: setup_run).")
 """The ONE line of copy-run and edit-run with --force, --axis, --material or --nlgeom (and of the
 MCP tool edit_run, which passes these words) on a run that holds HISTORY or CURVES: given before
 anything is written. G8.2.3.b1 (PLAN.md A6): the guided edit (`fea setup <project> <run> --edit`,
-the menu's "Edit this run's values") changes such a run since that leaf; this line names it."""
+the menu's "Edit this run's values") changes such a run since that leaf; this line names it.
+Round 2 (R2-3, CRITIC_WORK C-5): --config writes a NEW run (setup_run refuses a name in use)."""
 
 EDIT_REFUSAL_MENU = ("This run has a load history; its values are changed by Edit this run's "
                      "values. Choose Done to copy it as it is, then on the copy: Edit setup > Edit "

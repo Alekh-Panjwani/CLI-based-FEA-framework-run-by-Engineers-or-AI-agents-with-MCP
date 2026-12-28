@@ -2219,6 +2219,25 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             if problem:
                 raise PipelineError(f"The load history in {existing_path} is not valid ({problem}) - "
                                     f"fix it by hand before editing this run. Nothing was written.")
+        elif history_options.uses_history(None, None, getattr(existing_config, "LOADS", None),
+                                          getattr(existing_config, "CONSTRAINTS", None),
+                                          getattr(existing_config, "GRAVITY", None)):
+            # G8.2.3.b1 round 2 (ROUND2.md R2-1, CRITIC_WORK C-1): a load, support or gravity that
+            # names a "curve" while the run holds no CURVES and no HISTORY is refused HERE, before
+            # the first question, in one line, in the rule module's own words: the static, modal
+            # and buckling questions carry no curve, so their write would drop it in silence.
+            found = history_options.history_problems(
+                curves=None, history=None, loads=getattr(existing_config, "LOADS", None),
+                constraints=getattr(existing_config, "CONSTRAINTS", None),
+                gravity=getattr(existing_config, "GRAVITY", None),
+                analysis=getattr(existing_config, "ANALYSIS", None),
+                validation=getattr(existing_config, "VALIDATION", None),
+                symmetry_plane=getattr(existing_config, "SYMMETRY_PLANE", None),
+                tag_names=list(fingerprint.load_manifest(
+                    run_layout.require_manifest(tags_run_dir))["tags"]))
+            problem = " ".join(message for _, message in found)
+            raise PipelineError(f"The load history in {existing_path} is not valid ({problem}) - "
+                                f"fix it by hand before editing this run. Nothing was written.")
         # G5.1.3.c: a modal run is edited with the questions of a new modal run (its supports,
         # material, modes and range, each with the run's current answer as the default); its block
         # is read once, here, and a block the rules refuse stops the edit before any question.
@@ -3260,10 +3279,14 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         return {key: (float(value) if isinstance(value, (int, float)) and not isinstance(value, bool)
                       else value) for key, value in spec.items()}
 
-    def run_curve_final(name: str) -> tuple[dict, Any, bool]:
+    def run_curve_final(name: str, label: bool = False) -> tuple[dict, Any, bool]:
         """(spec, CSV source or None, kept) of a run curve as it is to be written: its own spec
         (kept True) unless a load now asks "Change curve" for it and the answers differ BY VALUE
-        (config_patch.same_curve: 3 equals 3.0, a left-out parameter equals its default)."""
+        (config_patch.same_curve: 3 equals 3.0, a left-out parameter equals its default).
+        G8.2.3.b1 round 2 (R2-2 a, CRITIC_WORK C-4): a "Change" record that gives no spec ends the
+        edit with one "Internal error ... Nothing was written." line (never the run's own curve in
+        silence); only a list label (label=True, in the middle of the questions, nothing written)
+        shows the run's own curve then."""
         from tagging import config_patch
         original = run_curves[name]
         kept_source = run_sources.get(name)
@@ -3274,15 +3297,18 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         record = state["run_curve_edits"][name]
         try:
             spec = float_spec(curve_spec(record))
-        except (KeyError, TypeError, ValueError):
-            return original, kept_source, True
+        except (KeyError, TypeError, ValueError) as exc:
+            if label:
+                return original, kept_source, True
+            raise PipelineError(f"Internal error: the answers for curve {name} give no curve "
+                                f"({type(exc).__name__}: {exc}). Nothing was written.") from exc
         if config_patch.same_curve(spec, original):
             return original, kept_source, True
         return spec, (record.get("source") if record.get("shape_key") == "csv" else None), False
 
     def run_curve_words(name: str) -> str:
         """A run curve in a list label (E-10: a file table by its file name, never its path)."""
-        spec, source, _ = run_curve_final(name)
+        spec, source, _ = run_curve_final(name, label=True)
         if spec.get("shape") == "table":
             count = len(spec.get("points") or [])
             return f"table, {count} points" + (f" from {Path(source[0]).name}" if source else "")
@@ -3763,7 +3789,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 again = [curve_shape_steps[key]] + curve_value_steps[key] + [curve_done_step(key)]
             elif all(branch in ("history_without_curve", "unknown_curve", "unused_curve")
                      for branch in branches):
-                again = list(history_curve_steps) + [history_any_curve_step]
+                # G8.2.3.b1 round 2 (R2-2 b, CRITIC_WORK C-4): a run curve no load names after
+                # these questions is said in place here too (A1), never only in CHANGES
+                again = list(history_curve_steps) + [history_any_curve_step, history_unused_step]
             else:
                 raise PipelineError(" ".join(message for _, message in problems)
                                     + " Nothing was written.")

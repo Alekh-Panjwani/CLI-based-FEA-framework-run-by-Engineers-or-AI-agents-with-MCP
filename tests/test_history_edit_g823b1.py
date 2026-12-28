@@ -26,6 +26,11 @@ it changes (and "Overwrite it?" answered 2, A9).
   P5  the menu's Run screen > Edit setup > Edit this run's values starts `tagging.setup_run
       <project> <run> --edit` (cli._run_action); that child, given the same answers on stdin,
       writes the same file as the in-process edit for P2 (i).
+  R2  round 2 (ROUND2.md), on a tet and a hex mesh record: R2-1 a static run whose GRAVITY, LOADS
+      or CONSTRAINTS name a curve with no CURVES and no HISTORY is refused before the first
+      question (input never read, nothing written); R2-2 (b) a run curve left unused on the
+      re-ask path of the history check is said in place; R2-3 EDIT_REFUSAL word for word, as
+      edit-run prints it.
 
 Run with:
     python -m unittest tests.test_history_edit_g823b1 -v
@@ -462,6 +467,92 @@ class MustFailTests(_EditFixture):
                 self.assertTrue(message.endswith("Nothing was written."), message)
                 if name != "two on one tag":
                     self.assertIn("fix it by hand before editing this run", message)
+                self.assertEqual(path.read_bytes(), before)
+
+
+# ------------------------------------------------------------------------- R2: round 2
+class Round2Tests(_EditFixture):
+    STATIC_WITH_CURVE = (
+        ("gravity", 'GRAVITY = {"direction": [0, -1, 0], "g": 9810.0, "curve": "x"}'),
+        ("load", 'LOADS = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -500.0, 0.0], '
+                 '"curve": "pulse"}]'),
+        ("support", 'CONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3], "curve": "pulse"}]'))
+    WORDS = ("This run has a load history; copy-run and edit-run cannot change its values, so nothing "
+             "was changed. Change them with fea setup <project> <run> --edit in a terminal, or write a "
+             "new run with fea setup <project> <new run> --config FILE.json (MCP: setup_run).")
+
+    def test_r2_1_a_curve_key_without_curves_or_history_is_refused_before_any_question(self):
+        def no_question(*args, **kwargs):
+            raise AssertionError("a question was asked")
+
+        static = config_a()
+        del static["curves"], static["history"]
+        for load in static["loads"]:
+            del load["curve"]
+        for mesher in ("tet", "hex"):
+            for name, line in self.STATIC_WITH_CURVE:
+                with self.subTest(mesher=mesher, case=name):
+                    project = self.project(mesher)
+                    path = self.headless(project, copy.deepcopy(static))
+                    path.write_text(path.read_text(encoding="utf-8") + line + "\n", encoding="utf-8")
+                    before = path.read_bytes()
+                    with mock.patch("builtins.input", no_question), \
+                            contextlib.redirect_stdout(io.StringIO()), \
+                            self.assertRaises(PipelineError) as raised:
+                        setup_run.setup_run(project, "my_run", edit=True)
+                    message = str(raised.exception)
+                    self.assertTrue(message.startswith(f"The load history in {path} is not valid ("),
+                                    message)
+                    self.assertIn("a curve needs a history with its duration and output_count", message)
+                    self.assertTrue(message.endswith(
+                        ") - fix it by hand before editing this run. Nothing was written."), message)
+                    self.assertNotIn("\n", message)
+                    self.assertEqual(path.read_bytes(), before)
+
+    def test_r2_2_b_a_curve_left_unused_on_the_re_ask_path_is_said_in_place(self):
+        fake = "FAKE R2-2: a load names a curve that is not defined."
+        removed = "      Curve pulse is now used by no load; it is removed from the run.\n"
+        real = history_options.history_problems
+        faked = []
+
+        def once(**kwargs):
+            found = real(**kwargs)
+            if not faked and sys._getframe(1).f_code.co_name == "history_problems_now":
+                faked.append(True)
+                return [("unknown_curve", fake)]
+            return found
+
+        for mesher in ("tet", "hex"):
+            with self.subTest(mesher=mesher):
+                faked.clear()
+                project, _ = self.made("a", mesher)
+                with mock.patch.object(history_options, "history_problems", once):
+                    edited, text = self.edit(project, [(fake, "held")])
+                self.assertEqual(faked, [True])
+                again = text.split(setup_run.HISTORY_CHOOSE_AGAIN, 1)
+                self.assertEqual(len(again), 2, text)
+                self.assertNotIn(removed, again[0])
+                self.assertEqual(again[1].count(removed), 1, again[1])
+                self.assertLess(again[1].index(removed), again[1].index("  CHANGES\n"))
+                config = config_a()
+                del config["loads"][0]["curve"]
+                del config["curves"]["pulse"]
+                self.assertEqual(edited.read_bytes(), self.reference(config, mesher))
+                self.assert_written_well(edited, text)
+                self.assertIn("  curve pulse          removed (no load uses it)\n", self.changes(text))
+
+    def test_r2_3_edit_refusal_word_for_word_as_edit_run_prints_it(self):
+        self.assertEqual(history_options.EDIT_REFUSAL, self.WORDS)
+        for mesher in ("tet", "hex"):
+            with self.subTest(mesher=mesher):
+                project, path = self.made("a", mesher)
+                before = path.read_bytes()
+                out = io.StringIO()
+                with mock.patch.object(cli, "PROJECTS_DIR", project.parent), \
+                        contextlib.redirect_stdout(out):
+                    code = cli.main(["edit-run", project.name, "my_run", "--force", "LOAD_FACE=-600"])
+                self.assertEqual(code, 1, out.getvalue())
+                self.assertIn(f"\n  {self.WORDS}\n  Nothing was written.\n", out.getvalue())
                 self.assertEqual(path.read_bytes(), before)
 
 
