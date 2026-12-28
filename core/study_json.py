@@ -51,7 +51,8 @@ WATCH_REASONS = (TOUCHES_CONDITION, NO_VALUE, NEAR_ZERO)
 """Why a watched quantity is not_judged, in the order they are checked (tools.convergence
 .watch_assessment): touches_condition (a stress only: its tag shares a node with a guarded support
 or load, also a clamp that two tags hold on one face, G6.5.2.b1), no_value (a value is missing or
-the guard cannot be decided), near_zero (the old value
+the guard cannot be decided; for a watched reaction also a size run the reaction probe refuses or
+a reaction that is not a finite number, G6.5.2.b), near_zero (the old value
 is zero to a millionth of the largest value of its field)."""
 
 STUDY_STATUSES = (OK, SIZE_FAILED, RESOURCE_STOP)
@@ -95,7 +96,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         refused          (1)  the pipeline refused the study BEFORE anything was built or written
                               (no size run, no manifest change); message is the reason line, the
                               same text the command without --json prints in its PIPELINE ERROR
-                              block
+                              block. A watched reaction that the reaction probe's rules refuse on
+                              the base run's run_config.py (G6.5.2.b) has no key of its own: its
+                              reason word (gravity_run, nonlinear_run, loaded_tag, no_held_dof)
+                              stands in message ("..., reason <word>: <the probe's text>")
         locked           (1)  the BASE run is in use: another live process writes into it and
                               holds its lock (a solve, a mesh build, a report, a background job,
                               another study), or the lock could not be checked. Nothing was read
@@ -139,14 +143,27 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               rows, verdict, reason, condition, problem}, the same list the study
                               manifest holds under `watched` (tools.convergence.watch_assessment).
                               quantity "<kind>:<TAG>" with the tag as the base run's tag list
-                              spells it; kind disp | ux | uy | uz | mises; unit "mm" or "MPa";
-                              limit the fraction the last change is held against (0.02 for the
-                              displacement kinds, 0.05 for mises); rows one object per size of the
-                              study, coarsest first, {element_size, nodes, value, change}: value
-                              null when it cannot be read (the record's `watched_problems` says
-                              why), change |v - v_before| / |v_before| as a fraction, null for the
-                              first size, beside a null value, and when v_before is zero to a
-                              millionth of the largest value of its field at that size; verdict
+                              spells it; kind disp | ux | uy | uz | mises | reaction; unit "mm",
+                              "MPa" or "N" (reaction); limit the fraction the last change is held
+                              against (0.02 for the displacement kinds and reaction, 0.05 for
+                              mises); rows one object per size of the study, coarsest first,
+                              {element_size, nodes, value, change}: value null when it cannot be
+                              read (the record's `watched_problems` says why), change
+                              |v - v_before| / |v_before| as a fraction, null for the first size,
+                              beside a null value, and when v_before is zero to a millionth of the
+                              largest value of its field at that size (for reaction the largest
+                              nodal force magnitude). REACTION (G6.5.2.b): value is the magnitude
+                              of the resultant reaction force of the tag (N), by the arithmetic of
+                              `fea reaction` (tools.reaction_probe.probe on that size run); each
+                              row of a reaction, and only of a reaction, also holds components
+                              [Fx, Fy, Fz] (N), the sum of the printed nodal force at the
+                              directions the tag's own constraint entries hold, with its sign
+                              (the force the support exerts on the body), null beside a null
+                              value; a record solved by a call that watched a reaction holds
+                              `watched_components` {quantity: [Fx, Fy, Fz] or null} for the
+                              watched reactions; a value is null when the probe refuses that size
+                              run (the problem names its reason word) or the reaction is not a
+                              finite number; verdict
                               "converged" | "not_settled" | "not_established" | "not_judged" |
                               null (fewer than two sizes); reason null, or with not_judged one of
                               "touches_condition" | "no_value" | "near_zero"; condition null, or

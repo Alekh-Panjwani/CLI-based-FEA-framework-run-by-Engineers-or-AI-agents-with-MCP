@@ -48,6 +48,14 @@ Coupling (R7): the config is read with core.config_loader.load_config_module, th
 with this module's own small reader from the run's .inp, the arrays from parsed_results.npz;
 nothing is imported from run.py or tools/convergence.py. The arithmetic is
 postprocessing.equilibrium.tag_resultant, which reuses constrained_reaction's mask.
+
+The four refusals that need ONLY run_config.py (gravity_run, nonlinear_run, loaded_tag,
+no_held_dof) are made by run_refusal and tag_refusal, from the one reading read_config_terms;
+probe() calls them where those checks have always stood (run_refusal after no_results and the
+reading, tag_refusal after no_input and unknown_tag), so its answers and their order are as
+before. config_refusal gives the same four from run_config.py alone, in the same order, for a
+caller that must refuse before anything is solved: the convergence study's `--watch reaction:TAG`
+(G6.5.2.b), which then calls probe() on each size run.
 """
 
 from __future__ import annotations
@@ -148,6 +156,66 @@ def _refused(reason: str, message: str, **fields: Any) -> dict[str, Any]:
     return {"status": "refused", "reason": reason, "message": message, **fields}
 
 
+# ---------------------------------------------------------------------------------- the config rules
+def read_config_terms(config_path: Path) -> dict[str, Any]:
+    """THE reading of a run's run_config.py for the probe: {"constraints", "loads", "gravity",
+    "analysis"} (CONSTRAINTS and LOADS as lists, GRAVITY or None, ANALYSIS through
+    solving.analysis_options.parse_analysis). Raises whatever the reading raises; each caller
+    answers that as no_config (a config that cannot be read is never read as "no condition")."""
+    config = load_config_module(config_path, "run_config")
+    return {"constraints": list(getattr(config, "CONSTRAINTS", []) or []),
+            "loads": list(getattr(config, "LOADS", []) or []),
+            "gravity": getattr(config, "GRAVITY", None),
+            "analysis": parse_analysis(getattr(config, "ANALYSIS", None))}
+
+
+def run_refusal(terms: dict[str, Any]) -> tuple[str, str] | None:
+    """(reason, message) of the refusals of the whole run, in this order: gravity_run (GRAVITY is
+    not None), nonlinear_run (nlgeom or plasticity); None when neither holds. `terms`:
+    read_config_terms."""
+    if terms["gravity"] is not None:
+        return ("gravity_run",
+                "This run has GRAVITY. The per-node gravity loads (build_metadata) are not saved with a "
+                "run, so the gravity correction of the reaction cannot be applied after the solve; the "
+                "probe would print a number that looks right and is wrong. Refused.")
+    if terms["analysis"].nlgeom or terms["analysis"].plasticity:
+        return ("nonlinear_run", "The probe is for linear static runs: with large deflection or "
+                "plasticity the undeformed coordinates are not the lever arm. Refused.")
+    return None
+
+
+def tag_refusal(tag_name: str, terms: dict[str, Any]) -> tuple[str, str] | None:
+    """(reason, message) of the refusals of the tag, in this order: loaded_tag (the tag, in upper
+    case, is the target of a load), no_held_dof (no constraint entry targets it); None when neither
+    holds. `tag_name` in upper case; `terms`: read_config_terms."""
+    loaded = {str(e.get("target", "")).upper() for e in terms["loads"]}
+    if tag_name in loaded:
+        return ("loaded_tag", f"Tag {tag_name} carries a load. The nodal force at a loaded face is the "
+                "load passing through its coupling, not a support reaction (it sums to the applied "
+                "force although the face holds nothing). Probe a tag that holds DOFs instead.")
+    if not any(str(e.get("target", "")).upper() == tag_name for e in terms["constraints"]):
+        return ("no_held_dof", f"Tag {tag_name} holds no DOF (it carries no boundary condition). Its "
+                "nodal force is an internal-force sum, not a reaction. Probe a tag that has a "
+                "constraint.")
+    return None
+
+
+def config_refusal(config_path: Path, tag: str) -> tuple[str, str] | None:
+    """(reason, message) of the first refusal of the probe that needs ONLY run_config.py, in the
+    probe's own order: gravity_run, nonlinear_run, loaded_tag, no_held_dof; None when none holds.
+    ("no_config", the reader's text) when the file cannot be read. Nothing else is read: no result
+    file, no solver input, so a tag that is no node set of the run is not told apart here from a
+    tag that carries no condition (both give no_held_dof): the caller checks the tag first
+    (tools.convergence.watch_plan against the base run's tag list; probe() against the node sets of
+    the deck, unknown_tag). Called by watch_plan on the BASE run of a study before anything is
+    built (G6.5.2.b)."""
+    try:
+        terms = read_config_terms(config_path)
+    except Exception as exc:  # noqa: BLE001  (a config that cannot be read is a loud refusal, not a guess)
+        return ("no_config", f"run_config.py cannot be read: {exc}")
+    return run_refusal(terms) or tag_refusal(str(tag).upper(), terms)
+
+
 def _vec(v: Any) -> list[float]:
     return [float(x) for x in v]
 
@@ -239,26 +307,15 @@ def probe(project_dir: Path, run: str, tag: str, about: list[float] | None = Non
     config_path = run_layout.config_file(run_dir)
     sources = {"parsed_results": str(npz_path), "run_config": str(config_path)}
     try:
-        config = load_config_module(config_path, "run_config")
-        constraints = list(getattr(config, "CONSTRAINTS", []) or [])
-        loads = list(getattr(config, "LOADS", []) or [])
-        gravity = getattr(config, "GRAVITY", None)
-        analysis = parse_analysis(getattr(config, "ANALYSIS", None))
+        terms = read_config_terms(config_path)
     except Exception as exc:  # noqa: BLE001  (a config that cannot be read is a loud refusal, not a guess)
         return _refused("no_config", f"run_config.py of {run_id} cannot be read: {exc}", **base,
                         source_files=sources)
+    constraints, loads = terms["constraints"], terms["loads"]
 
-    if gravity is not None:
-        return _refused(
-            "gravity_run",
-            "This run has GRAVITY. The per-node gravity loads (build_metadata) are not saved with a "
-            "run, so the gravity correction of the reaction cannot be applied after the solve; the "
-            "probe would print a number that looks right and is wrong. Refused.", **base,
-            source_files=sources)
-    if analysis.nlgeom or analysis.plasticity:
-        return _refused("nonlinear_run", "The probe is for linear static runs: with large deflection or "
-                        "plasticity the undeformed coordinates are not the lever arm. Refused.", **base,
-                        source_files=sources)
+    refusal = run_refusal(terms)               # gravity_run, nonlinear_run: where they always stood
+    if refusal is not None:
+        return _refused(*refusal, **base, source_files=sources)
 
     inp_files = run_layout.inp_files(results)
     if len(inp_files) != 1:
@@ -270,18 +327,9 @@ def probe(project_dir: Path, run: str, tag: str, about: list[float] | None = Non
     if tag_name not in node_sets:
         return _refused("unknown_tag", f"Tag {tag_name} is not in run {run_id}. Tags of this run: "
                         f"{', '.join(sorted(node_sets)) or 'none'}.", **base, source_files=sources)
-    loaded = {str(e.get("target", "")).upper() for e in loads}
-    if tag_name in loaded:
-        return _refused(
-            "loaded_tag", f"Tag {tag_name} carries a load. The nodal force at a loaded face is the load "
-            "passing through its coupling, not a support reaction (it sums to the applied force "
-            "although the face holds nothing). Probe a tag that holds DOFs instead.", **base,
-            source_files=sources)
-    if not any(str(e.get("target", "")).upper() == tag_name for e in constraints):
-        return _refused(
-            "no_held_dof", f"Tag {tag_name} holds no DOF (it carries no boundary condition). Its nodal "
-            "force is an internal-force sum, not a reaction. Probe a tag that has a constraint.",
-            **base, source_files=sources)
+    refusal = tag_refusal(tag_name, terms)     # loaded_tag, no_held_dof: after unknown_tag, as always
+    if refusal is not None:
+        return _refused(*refusal, **base, source_files=sources)
 
     twice = _doubly_held(tag_name, node_sets, constraints)
     if twice:

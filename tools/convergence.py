@@ -39,7 +39,9 @@ stress (mises) over the node set of the tag, read per size from that size run's 
 solver input. Each gets a table and one verdict on the last two sizes, or `not_judged` with a
 reason: a stress at a tag that shares a node with a guarded support or load (its value depends on
 the mesh there; a clamp held by two tags on one face counts, G6.5.2.b1), a value that cannot be
-read, or an old value that is zero (see watch_assessment).
+read, or an old value that is zero (see watch_assessment). The kind `reaction` (G6.5.2.b) watches
+the resultant reaction force of a support tag, by the arithmetic of `fea reaction`: the study calls
+tools.reaction_probe.probe on each size run and records the magnitude (N) and the three components.
 """
 
 import json
@@ -1061,7 +1063,8 @@ def run_convergence_study(
     background job give none). With items, after the analysis-type refusal and BEFORE the lock of
     the base run is taken, each tag is checked against the base run's tag list and, for a watched
     stress, the run's supports and loads are read (watch_plan): a tag that is not in the list is
-    refused there (StudyRefused), before anything is built or written."""
+    refused there (StudyRefused), before anything is built or written; so is a watched reaction
+    that the reaction probe's rules refuse on the base run's run_config.py (G6.5.2.b)."""
     project_dir = Path(project_dir).resolve()
     base_run_dir = run_layout.require_existing_run(project_dir, run_name)
     adopted = hold = plan = None
@@ -1145,7 +1148,7 @@ def _study(
             the record's historical finest) looks unreasonably large.
         watch: the watched quantities (watch_plan, G6.5.2.a), or None. With one, each size
             recorded by this call gets `watched_values` (and `watched_problems` when a value is
-            null), every write of the record holds `watched`, the report ends with one block per
+            null; `watched_components` when a reaction is watched, G6.5.2.b), every write of the record holds `watched`, the report ends with one block per
             quantity (watch_report) and the outcome holds `watched`. Without one nothing of this.
 
     Returns:
@@ -1560,8 +1563,12 @@ def _study(
             # G6.5.2.a: the watched values of THIS size, from its own results and solver input
             # (read anew: the folder was made by this call).
             watch.solved.add(size)
-            values, problems = watched_record_values(watch, size, target_dir)
+            values, problems, components = watched_record_values(watch, size, target_dir,
+                                                                 project_dir, persisted_name)
             record["watched_values"] = values
+            if components:
+                # G6.5.2.b: only when a reaction is watched, the components beside the magnitude
+                record["watched_components"] = components
             if problems:
                 record["watched_problems"] = problems
 
@@ -1903,31 +1910,43 @@ def stress_verdict(records: list[dict[str, Any]]) -> str | None:
 # Watched quantities: `--watch KIND:TAG[,KIND:TAG...]` (G6.5.2.a)
 # --------------------------------------------------------------------------- #
 
-WATCH_KINDS = ("disp", "ux", "uy", "uz", "mises")
+WATCH_KINDS = ("disp", "ux", "uy", "uz", "mises", "reaction")
 """The kind words of --watch (read case-insensitively): disp = the largest displacement magnitude
 over the nodes of the tag's node set (mm); ux, uy, uz = the component of largest size over those
-nodes, with its sign (mm); mises = the largest nodal von Mises stress over those nodes (MPa)."""
+nodes, with its sign (mm); mises = the largest nodal von Mises stress over those nodes (MPa);
+reaction (G6.5.2.b) = the magnitude of the resultant reaction force of the tag, a support (N),
+by the arithmetic of `fea reaction` (tools.reaction_probe.probe, which sums the printed nodal
+force over the tag's nodes at the directions the tag's OWN constraint entries hold, through
+postprocessing.equilibrium.tag_resultant); its three components are recorded beside it, with the
+sign of the printed nodal force (the force the support exerts on the body)."""
 
 WATCH_FIELDS = {"disp": "disp_magnitude", "ux": "displacement", "uy": "displacement",
-                "uz": "displacement", "mises": "mises"}
-"""The array of the parsed results file (postprocessing/frd_parser.py) each kind reads."""
+                "uz": "displacement", "mises": "mises", "reaction": "nodal_force"}
+"""The array of the parsed results file (postprocessing/frd_parser.py) each kind reads. The
+reaction kind reads it through tools.reaction_probe.probe (with the node ids and coordinates),
+never through _watched_value."""
 
 WATCH_PEAK_FIELDS = {"disp": "disp_magnitude", "ux": "disp_magnitude", "uy": "disp_magnitude",
-                     "uz": "disp_magnitude", "mises": "mises"}
-"""The array whose largest value over ALL nodes of a size is the scale of the zero rule."""
+                     "uz": "disp_magnitude", "mises": "mises", "reaction": "nodal_force"}
+"""The array whose largest value over ALL nodes of a size is the scale of the zero rule. For an
+array of three components per node (nodal_force) the value of a node is its magnitude."""
+
+WATCH_VECTOR_FIELDS = ("displacement", "nodal_force")
+"""The arrays of the parsed results file with three components per node (n, 3)."""
 
 WATCH_COMPONENTS = {"ux": 0, "uy": 1, "uz": 2}
 
-WATCH_UNITS = {"disp": "mm", "ux": "mm", "uy": "mm", "uz": "mm", "mises": "MPa"}
+WATCH_UNITS = {"disp": "mm", "ux": "mm", "uy": "mm", "uz": "mm", "mises": "MPa", "reaction": "N"}
 
 WATCH_NEAR_ZERO = 1e-6
 """PROVISIONAL (no physical basis beyond "a millionth of the peak is noise"): an OLD value whose
 size is at most this fraction of the largest value of the same field over ALL nodes of that size
 (the displacement kinds: the largest displacement magnitude; mises: the largest nodal von Mises
-stress) is read as zero, and no relative change is taken from it: the change of that step is
-null (printed '-', never 0 %), and on the last step the verdict is not_judged, reason near_zero.
-It catches a value that is zero to a millionth of the model's peak; a component that is zero by
-symmetry, read on a mesh that is not symmetric, may lie above it and is judged as any value."""
+stress; reaction: the largest nodal force magnitude, G6.5.2.b) is read as zero, and no relative
+change is taken from it: the change of that step is null (printed '-', never 0 %), and on the
+last step the verdict is not_judged, reason near_zero. It catches a value that is zero to a
+millionth of the model's peak; a component that is zero by symmetry, read on a mesh that is not
+symmetric, may lie above it and is judged as any value."""
 
 WATCH_MALFORMED = ("No size run was built: the --watch item {item!r} is not KIND:TAG (one ':' "
                    "between a kind word and a tag name, items joined by commas).")
@@ -1941,7 +1960,15 @@ WATCH_TWO_TAGS = ("No size run was built: the --watch tag {tag!r} (in {item!r}) 
                   "tag of {where} when case is ignored ({names}); the study does not choose.")
 WATCH_NO_TAGS = "No size run was built: the tags of {where} cannot be read for --watch: {why}"
 WATCH_NO_CONFIG = ("No size run was built: the run configuration of {where} cannot be read to find "
-                   "the supports and loads a watched stress is judged against: {why}")
+                   "the supports and loads a watched stress is judged against or a watched reaction "
+                   "is read at: {why}")
+WATCH_REACTION_REFUSED = ("No size run was built: the --watch quantity {quantity} (in {item!r}) is "
+                          "refused by the rules of the reaction probe (fea reaction), reason "
+                          "{reason}: {message}")
+"""G6.5.2.b: a watched reaction that the reaction probe would refuse on every size run, read from
+the base run's run_config.py alone (tools.reaction_probe.config_refusal): reason gravity_run,
+nonlinear_run, loaded_tag or no_held_dof, the probe's own word and text. With --json the line is
+the body's `message` (status refused)."""
 
 
 def parse_watch(texts: list[str] | None) -> list[dict[str, str]] | None:
@@ -1984,7 +2011,8 @@ class WatchPlan:
     (static); `supports`, the supports (all constraint entries of one tag together) that the
     per-size rules read (G6.5.2.b1: _support_rule); the sizes this call recorded (`solved`); and,
     per size run folder, what was read from it (kept for the call; a size this call solves is read
-    anew after its solve)."""
+    anew after its solve). `forces` (G6.5.2.b): a reaction is watched, so each reading also loads
+    the nodal forces (the scale of its zero rule)."""
 
     def __init__(self, quantities: list[dict[str, str]], conditions: list[dict[str, Any]],
                  candidates: list[dict[str, Any]] | None = None,
@@ -1993,13 +2021,14 @@ class WatchPlan:
         self.conditions = conditions
         self.candidates = list(conditions) if candidates is None else candidates
         self.supports = list(supports or [])
+        self.forces = any(quantity["kind"] == "reaction" for quantity in quantities)
         self.solved: set[float] = set()
         self._readings: dict[str, dict[str, Any]] = {}
 
     def reading(self, child_dir: Path, fresh: bool = False) -> dict[str, Any]:
         key = str(Path(child_dir))
         if fresh or key not in self._readings:
-            self._readings[key] = _read_size_run(Path(child_dir))
+            self._readings[key] = _read_size_run(Path(child_dir), forces=self.forces)
         return self._readings[key]
 
     def forget(self, child_dir: Path) -> None:
@@ -2016,7 +2045,15 @@ def watch_plan(base_run_dir: Path, where: str, items: list[dict[str, str]]) -> W
     need not be solved). Each tag is looked up in the base run's tag list (the tags the study
     replicates into every size run), case-insensitively. Refused (StudyRefused): a tag list that
     cannot be read, a tag that is not in it, a tag that names two tags of it when case is
-    ignored, and (only when a stress is watched) a run configuration that cannot be read.
+    ignored, and (only when a stress or a reaction is watched) a run configuration that cannot be
+    read.
+
+    A watched reaction (G6.5.2.b), after every tag is found in the list: the base run's
+    run_config.py is read by tools.reaction_probe.config_refusal, the probe's own rules (which
+    every size run, a copy of that file, would meet): refused (WATCH_REACTION_REFUSED, the probe's
+    reason word and text in the line) when it gives gravity_run, nonlinear_run, loaded_tag or
+    no_held_dof; WATCH_NO_CONFIG when the file cannot be read. The quantities are checked in the
+    order typed; the first refusal is given.
 
     Only the refusals and the reading of the configuration happen here. Which supports guard a
     stress TOGETHER (one face held by two tags, G6.5.2.b1) is decided after the sizes are solved,
@@ -2038,12 +2075,30 @@ def watch_plan(base_run_dir: Path, where: str, items: list[dict[str, str]]) -> W
                                                      where=where, names=", ".join(named)))
         quantities.append({"quantity": f"{item['kind']}:{named[0]}", "kind": item["kind"],
                            "tag": named[0]})
+    for item, quantity in zip(items, quantities):
+        if quantity["kind"] == "reaction":
+            _refuse_reaction(base_run_dir, where, item, quantity)
     candidates: list[dict[str, Any]] = []
     supports: list[dict[str, Any]] = []
     if any(q["kind"] == "mises" for q in quantities):
         candidates, supports = _guarded_conditions(base_run_dir, where, tags)
     conditions = [candidate for candidate in candidates if candidate["static"]]
     return WatchPlan(quantities, conditions, candidates, supports)
+
+
+def _refuse_reaction(base_run_dir: Path, where: str, item: dict[str, str],
+                     quantity: dict[str, str]) -> None:
+    """StudyRefused when the reaction probe's rules that need only run_config.py refuse the
+    watched reaction on the base run (tools.reaction_probe.config_refusal, G6.5.2.b)."""
+    from tools import reaction_probe
+    refusal = reaction_probe.config_refusal(run_layout.config_file(base_run_dir), quantity["tag"])
+    if refusal is None:
+        return
+    reason, message = refusal
+    if reason == "no_config":
+        raise StudyRefused(WATCH_NO_CONFIG.format(where=where, why=message))
+    raise StudyRefused(WATCH_REACTION_REFUSED.format(quantity=quantity["quantity"], item=item["item"],
+                                                     reason=reason, message=message))
 
 
 def _directions_text(dofs) -> str:
@@ -2158,12 +2213,14 @@ def _guarded_conditions(base_run_dir: Path, where: str,
     return candidates, supports
 
 
-def _read_size_run(child_dir: Path) -> dict[str, Any]:
+def _read_size_run(child_dir: Path, forces: bool = False) -> dict[str, Any]:
     """What --watch reads from one size run: the node sets of its ONE solver input (read as
     _node_sets_from_input reads them), the sets written there with GENERATE, and the arrays of its
-    parsed results file. A fault is kept as a cause, never raised: what cannot be read gives no
-    value (null), never a guess. Its mesh record (the face ids of its tags, G6.5.2.b1) is read
-    only when the guard of a watched stress needs it (_entity_ids)."""
+    parsed results file (node_ids, displacement, disp_magnitude, mises, and nodal_force only with
+    `forces`: a reaction is watched, G6.5.2.b). A fault is kept as a cause, never raised: what
+    cannot be read gives no value (null), never a guess. Its mesh record (the face ids of its tags,
+    G6.5.2.b1) is read only when the guard of a watched stress needs it (_entity_ids). The value
+    of a watched reaction is not read here: tools.reaction_probe.probe reads it (_reaction_value)."""
     reading: dict[str, Any] = {"sets": None, "generated": set(), "deck_problem": None,
                                "arrays": {}, "index": {}, "results_problem": None,
                                "dir": Path(child_dir)}
@@ -2178,11 +2235,10 @@ def _read_size_run(child_dir: Path) -> dict[str, Any]:
             reading["generated"] = _generated_node_sets(decks[0])
         except (OSError, UnicodeDecodeError) as exc:
             reading["deck_problem"] = f"its solver input cannot be read ({exc})"
+    keys = ("node_ids", "displacement", "disp_magnitude", "mises") + (("nodal_force",) if forces else ())
     try:
         with np.load(run_layout.parsed_results_file(results)) as data:
-            reading["arrays"] = {key: np.asarray(data[key]) for key in
-                                 ("node_ids", "displacement", "disp_magnitude", "mises")
-                                 if key in data.files}
+            reading["arrays"] = {key: np.asarray(data[key]) for key in keys if key in data.files}
     except (OSError, ValueError, KeyError) as exc:
         reading["results_problem"] = f"its results cannot be read ({exc})"
         return reading
@@ -2217,7 +2273,7 @@ def _field(reading: dict[str, Any], field: str) -> tuple[Any, str | None]:
     if values is None:
         return None, f"its results hold no {field} field"
     count = len(reading["index"])
-    shape_ok = (values.ndim == 2 and values.shape == (count, 3)) if field == "displacement" \
+    shape_ok = (values.ndim == 2 and values.shape == (count, 3)) if field in WATCH_VECTOR_FIELDS \
         else (values.ndim == 1 and values.shape[0] == count)
     if not shape_ok or count == 0:
         return None, f"its {field} field does not hold one value per node"
@@ -2260,27 +2316,71 @@ def _watched_value(reading: dict[str, Any], quantity: dict[str, str]) -> tuple[f
 
 def _field_peak(reading: dict[str, Any], kind: str) -> tuple[float | None, str | None]:
     """(the largest value of the field of the zero rule over ALL nodes of a size run, None) or
-    (None, the cause)."""
+    (None, the cause). For a field of three components per node (nodal_force) the value of a node
+    is its magnitude."""
     values, cause = _field(reading, WATCH_PEAK_FIELDS[kind])
     if values is None:
         return None, cause
     if not np.all(np.isfinite(values)):
         return None, f"a value of its {WATCH_PEAK_FIELDS[kind]} field is not a finite number"
+    if values.ndim == 2:
+        return float(np.max(np.linalg.norm(values, axis=1))), None
     return float(np.max(np.abs(values))), None
 
 
-def watched_record_values(watch: WatchPlan, size: float, child_dir: Path) -> tuple[dict, dict]:
+def _reaction_value(project_dir: Path | None, child_ref: str | None,
+                    quantity: dict[str, str]) -> tuple[float | None, list[float] | None, str | None]:
+    """(magnitude N, [Fx, Fy, Fz] N, None) of a watched reaction at one size run, or (None, None,
+    the cause). THE arithmetic of `fea reaction`: tools.reaction_probe.probe on that size run (its
+    own run_config.py, solver input and parsed results), which sums with
+    postprocessing.equilibrium.tag_resultant and makes every refusal of its own (dof_held_twice,
+    unknown_tag, no_results, results_incomplete, no_nodes_in_result among them); a refusal gives
+    no value, the cause naming the probe's reason word. A force or magnitude that is not finite
+    (NaN, inf) gives no value either (G6.5.2.b Amendment A1): no change and no verdict is taken
+    from it."""
+    from tools import reaction_probe
+    tag = quantity["tag"].upper()
+    if project_dir is None or child_ref is None:
+        return None, None, "the size run of the reaction probe is not known"
+    try:
+        result = reaction_probe.probe(Path(project_dir), child_ref, tag)
+    except (OSError, ValueError, KeyError, PipelineError) as exc:
+        return None, None, f"the reaction probe could not read it ({type(exc).__name__}: {exc})"
+    if result.get("status") != "ok":
+        message = str(result.get("message", "")).rstrip(". ")
+        return None, None, (f"the reaction probe refused the tag {tag} ({result.get('reason')}): "
+                            f"{message}")
+    force = [float(value) for value in result["force"]]
+    magnitude = float(result["force_magnitude"])
+    if not (all(math.isfinite(value) for value in force) and math.isfinite(magnitude)):
+        shown = ", ".join(f"{value:g}" for value in force)
+        return None, None, (f"the reaction of the tag {tag} is not finite (force ({shown}) N, "
+                            f"magnitude {magnitude:g} N), so no value is taken from it")
+    return magnitude, force, None
+
+
+def watched_record_values(watch: WatchPlan, size: float, child_dir: Path,
+                          project_dir: Path | None = None,
+                          child_ref: str | None = None) -> tuple[dict, dict, dict]:
     """({quantity: value or None}, {quantity: one line naming the size and the cause} for each
-    None) of one size run that this call solved, read anew from its own files."""
+    None, {reaction quantity: [Fx, Fy, Fz] or None}) of one size run that this call solved, read
+    anew from its own files. A watched reaction (G6.5.2.b) is read by the reaction probe on the
+    size run `child_ref` of `project_dir` (_reaction_value); the third map holds only the watched
+    reactions."""
     reading = watch.reading(child_dir, fresh=True)
     values: dict[str, float | None] = {}
     problems: dict[str, str] = {}
+    components: dict[str, list[float] | None] = {}
     for quantity in watch.quantities:
-        value, cause = _watched_value(reading, quantity)
+        if quantity["kind"] == "reaction":
+            value, vector, cause = _reaction_value(project_dir, child_ref, quantity)
+            components[quantity["quantity"]] = vector
+        else:
+            value, cause = _watched_value(reading, quantity)
         values[quantity["quantity"]] = value
         if value is None:
             problems[quantity["quantity"]] = f"{size:g} mm: {cause}"
-    return values, problems
+    return values, problems, components
 
 
 def _record_value(record: dict[str, Any], name: str) -> float | None:
@@ -2289,6 +2389,19 @@ def _record_value(record: dict[str, Any], name: str) -> float | None:
         return None
     value = values.get(name)
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _record_components(record: dict[str, Any], name: str) -> list[float] | None:
+    """The three components of a watched reaction as the record keeps them (`watched_components`,
+    G6.5.2.b), or None when the record has no three finite numbers for it."""
+    vectors = record.get("watched_components")
+    vector = vectors.get(name) if isinstance(vectors, dict) else None
+    if not isinstance(vector, list) or len(vector) != 3:
+        return None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+               for v in vector):
+        return None
+    return [float(v) for v in vector]
 
 
 def _near_zero(value: float, peak: float) -> bool:
@@ -2543,7 +2656,11 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
     rows: one per record (coarsest first), {element_size, nodes, value, change}; value from the
     record's `watched_values` (null when the record has none for this quantity); change
     |v - v_before| / |v_before|, null for the first record, beside a null value, and when v_before
-    is near zero (WATCH_NEAR_ZERO; the scale is read from the size run of v_before).
+    is near zero (WATCH_NEAR_ZERO; the scale is read from the size run of v_before). A watched
+    reaction (G6.5.2.b): value = the magnitude (N), and each of its rows also holds `components`,
+    [Fx, Fy, Fz] (N) from the record's `watched_components`, null beside a null value; the rows of
+    the other kinds hold no such key. Its limit is DISPLACEMENT_TOLERANCE (an integral quantity),
+    and no guard is applied (a resultant is not a peak).
 
     verdict, from the LAST TWO records (null with fewer than two), checked in this order:
       not_judged, touches_condition (mises only): the tag's node set shares a node, at any size of
@@ -2559,7 +2676,7 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
           names the size and the cause.
       not_judged, near_zero: the old value is near zero (WATCH_NEAR_ZERO).
       not_settled: the change of the last step is above the limit (DISPLACEMENT_TOLERANCE for the
-          displacement kinds, STRESS_TOLERANCE for mises);
+          displacement kinds and reaction, STRESS_TOLERANCE for mises);
       not_established: within it, on a hex study whose last refinement did not raise all three
           division counts (refined_all_directions False);
       converged: otherwise.
@@ -2583,8 +2700,13 @@ def _assess(records, readings, watch: WatchPlan, quantity: dict[str, str]) -> di
             peak, _ = _field_peak(readings[index - 1], kind)
             if peak is not None and not _near_zero(values[index - 1], peak):
                 change = abs(values[index] - values[index - 1]) / abs(values[index - 1])
-        rows.append({"element_size": record["element_size"], "nodes": record["nodes"],
-                     "value": values[index], "change": change})
+        row = {"element_size": record["element_size"], "nodes": record["nodes"],
+               "value": values[index], "change": change}
+        if kind == "reaction":
+            # G6.5.2.b: only the rows of a watched reaction carry its components
+            row["components"] = (_record_components(record, name) if values[index] is not None
+                                 else None)
+        rows.append(row)
     entry = {"quantity": name, "kind": kind, "tag": quantity["tag"], "unit": WATCH_UNITS[kind],
              "limit": limit, "rows": rows, "verdict": None, "reason": None, "condition": None,
              "problem": None}
@@ -2638,8 +2760,11 @@ def _missing_line(record: dict[str, Any], name: str, watch: WatchPlan) -> str:
 
 _WATCH_KIND_WORDS = {"disp": "largest displacement magnitude", "ux": "x displacement of largest size",
                      "uy": "y displacement of largest size", "uz": "z displacement of largest size",
-                     "mises": "largest nodal von Mises stress"}
-_WATCH_PEAK_WORDS = {"disp_magnitude": "displacement magnitude", "mises": "nodal von Mises stress"}
+                     "mises": "largest nodal von Mises stress",
+                     "reaction": "magnitude of the resultant reaction force (the directions the "
+                                 "tag holds)"}
+_WATCH_PEAK_WORDS = {"disp_magnitude": "displacement magnitude", "mises": "nodal von Mises stress",
+                     "nodal_force": "nodal force magnitude"}
 
 
 def watch_verdict_line(entry: dict[str, Any]) -> str:
@@ -2928,7 +3053,8 @@ def _build_parser():
                         help="Write ONE JSON object to stdout (schema: core/study_json.py, "
                              "build_body); progress and the report go to stderr.")
     parser.add_argument("--watch", action="append", metavar="KIND:TAG[,KIND:TAG...]",
-                        help="Watch chosen quantities at a tag (kinds: disp, ux, uy, uz, mises; "
+                        help="Watch chosen quantities at a tag (kinds: disp, ux, uy, uz, mises, "
+                             "reaction; "
                              "the tag as in the run's tag list). May be given more than once; "
                              "every item is kept. Each gets a table and one verdict.")
     return parser

@@ -6165,7 +6165,7 @@ fea - FEA pipeline
   fea converge <project> [run] --sizes 5,4,3,2.5 [--watch KIND:TAG,...] [--json]
                                solve at custom mesh sizes; --watch adds a table and one
                                verdict for each quantity named at a tag (kinds disp,
-                               ux, uy, uz, mises)
+                               ux, uy, uz, mises, reaction)
   fea check <project> [run]    solver determinism self-test
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
                                Summary shows); exit 0 = shown, 1 = none / unknown
