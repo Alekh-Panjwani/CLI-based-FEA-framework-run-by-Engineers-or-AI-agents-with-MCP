@@ -906,8 +906,8 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     """
     from tools.convergence import (
         DISPLACEMENT_TOLERANCE, HEX_ELEMENT_WORDS, HEX_NO_ESTIMATE_LINE, HEX_NULL_REASON,
-        REPLACED_NOT_COMPLETED, derived_withheld, hex_refinement, is_hex_study, manifest_limits,
-        read_study_record, refined_all_directions, replaced_line)
+        NOT_SETTLED, REPLACED_NOT_COMPLETED, derived_withheld, hex_refinement, is_hex_study,
+        manifest_limits, read_study_record, refined_all_directions, replaced_line, stress_verdict)
 
     manifest = read_study_record(run_dir)
     if manifest is None:
@@ -984,6 +984,13 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     # reason (e.g. fewer than 3 sizes tested, or a non-monotonic ratio that
     # is not simply noise-level flat). Computed here, once, as a real,
     # named field - never left for a reader to infer from a bare null.
+    # G6.5.2.c round 2: "already_flat" (and its "already converged" sentence) is never given when
+    # the study's own stress verdict under the manifest's stress limit (stress_limit, written only
+    # by --allow stress, else STRESS_TOLERANCE) is not_settled: such a study reads
+    # "insufficient_trend" like any study that is not flat. With the default 5 % a spread of 2 % or
+    # less can never be not_settled (last change <= 0.02 / 0.98), so a study without stress_limit
+    # reads exactly as before.
+    _, stress_limit = manifest_limits(manifest)
     stress_extrapolation_null_reason: str | None = None
     if hex_study:
         # In place of the reasons below: they speak of a trend that a hex study never fits.
@@ -996,7 +1003,8 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         if is_singularity:
             stress_extrapolation_null_reason = "boundary_singularity"
         elif peak_on_boundaries == []:
-            if stress_percent_spread is not None and stress_percent_spread <= FLAT_SPREAD_THRESHOLD:
+            if (stress_percent_spread is not None and stress_percent_spread <= FLAT_SPREAD_THRESHOLD
+                    and stress_verdict(records, stress_limit) != NOT_SETTLED):
                 stress_extrapolation_null_reason = "already_flat"
             else:
                 stress_extrapolation_null_reason = "insufficient_trend"

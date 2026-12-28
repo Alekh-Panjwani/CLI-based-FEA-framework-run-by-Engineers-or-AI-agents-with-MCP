@@ -373,6 +373,107 @@ class Refusals(Workspace):
         self.assertEqual(doors.calls, [])
 
 
+# Round 2 (ROUND2.md M2, M2b, M2c, R2-2): the TET stand-in study at sizes 10, 5 whose peak stress
+# away from constraints (k15, 200 mm from every support) goes 200 -> 203 MPa (1.5 %).
+M2_SIZES = (10.0, 5.0)
+M2_VM = {**VM, 15: (200, 203, 203)}
+FLAT_TEXT = "it means the stress has already converged"
+
+
+def m2_study(root: Path, allow: list[str]):
+    """(--json body, report_writer._data_convergence of the same manifest) of the M2 study."""
+    project = make_base(Path(root) / f"m2_{len(os.listdir(root))}", R_TET)
+    doors = Doors(M2_SIZES, "tet", M2_VM)
+    body = g652a.json_door(project, R_TET, words_of(M2_SIZES, [], allow), doors)
+    section = report_writer._data_convergence(run_layout.run_root(project, R_TET))
+    return body, section, doors
+
+
+class Round2Rows(Workspace):
+    """R2-1 (M2, M2b, M2c) and R2-2: the HTML report's narrative and data never call a quantity
+    converged when the study's verdict under the manifest's limit is not converged."""
+
+    def run_m2(self, allow):
+        body, section, doors = m2_study(self.root, allow)
+        self.assertEqual((body["status"], body["exit_code"]), ("ok", 0))
+        self.assertEqual((len(doors.builds()), len(doors.solves())), (2, 2))
+        self.assertEqual([r["peak_mises"] for r in body["manifest"]["records"]], [200.0, 203.0])
+        self.assertEqual(body["manifest"]["records"][-1]["peak_on_boundaries"], [])
+        return body, section
+
+    def test_m2_stress_allow_1_no_flat_claim(self):
+        """M2: --allow stress=1: not_settled in --json; the report gives no already_flat reason and
+        no "already converged" text (both stood at cda7137, the must-fail of the parent)."""
+        body, section = self.run_m2(["stress=1"])
+        self.assertEqual(body["stress_verdict"], N)
+        close(self, body["stress_limit"], 0.01, "stress_limit")
+        self.assertNotEqual(section["data"]["stress_extrapolation_null_reason"], "already_flat")
+        html_text = report_writer._html_convergence(section)
+        for text in (section["narrative"]["headline"], section["narrative"]["detail"], html_text):
+            self.assertNotIn("already converged", text)
+
+    def test_m2b_stress_allow_2_may_say_converged(self):
+        """M2b: --allow stress=2: converged in --json; the report's flat claim agrees with it."""
+        body, section = self.run_m2(["stress=2"])
+        self.assertEqual(body["stress_verdict"], C)
+        self.assertEqual(section["data"]["stress_extrapolation_null_reason"], "already_flat")
+        self.assertIn(FLAT_TEXT, section["narrative"]["detail"])
+
+    def test_m2c_no_allow_report_as_at_cda7137(self):
+        """M2c: no --allow: the report section equals the one cda7137 gave (M2C_AT_CDA7137, taken
+        at cda7137 with this study; created_at is the manifest's own stamp)."""
+        body, section = self.run_m2([])
+        self.assertEqual(body["stress_verdict"], C)
+        self.assertNotIn("stress_limit", body["manifest"])
+        data = dict(section["data"])
+        self.assertEqual(data.pop("created_at"), body["manifest"]["created_at"])
+        self.assertEqual({"data": data, "narrative": section["narrative"]}, M2C_AT_CDA7137)
+
+    def test_r2_2_displacement_narrative_follows_the_limit(self):
+        """R2-2: the displacement change is 0.2 / 4.8 = 4.17 %: --allow disp=4 is not_settled and
+        disp=5 converged; report_writer's decision and headline give the same word."""
+        for pct, word, headline in ((4, N, "Displacement has not settled"),
+                                    (5, C, "Displacement has converged")):
+            with self.subTest(pct=pct):
+                body, section = self.run_m2([f"disp={pct}"])
+                self.assertEqual(body["displacement_verdict"], word)
+                self.assertEqual(section["data"]["displacement_converged"], word == C)
+                self.assertEqual(section["narrative"]["headline"], headline)
+                if word == N:
+                    self.assertNotIn("isplacement has converged",
+                                     section["narrative"]["detail"])
+
+
+# The M2c section as cda7137 gave it (MEASURED at cda7137 by the Builder, round 2; created_at removed).
+M2C_AT_CDA7137 = {
+    "data": {
+        "base_element_size_mm": 8.0, "displacement_apparent_order": None,
+        "displacement_apparent_order_reasonable": None, "displacement_converged": False,
+        "displacement_extrapolated_mm": None, "displacement_percent_from_estimate": None,
+        "displacement_percent_spread": 0.040816326530612276,
+        "displacement_plot_path": "../studies/convergence/convergence_displacement.png",
+        "max_displacement_mm": [4.8, 5.0], "nodes": [16, 17], "peak_boundary_names": [],
+        "peak_mises_mpa": [200.0, 203.0], "peak_on_boundary": False, "sizes_mm": [10.0, 5.0],
+        "stress_apparent_order": None, "stress_apparent_order_reasonable": None,
+        "stress_extrapolated_mpa": None, "stress_extrapolation_null_reason": "already_flat",
+        "stress_percent_from_estimate": None, "stress_percent_spread": 0.01488833746898263,
+        "stress_plot_path": "../studies/convergence/convergence_stress.png"},
+    "narrative": {
+        "detail": (
+            "Solving the same problem at a set of user-chosen mesh sizes and comparing the answer. "
+            "Displacement is expected to settle to a stable value; peak stress often does not, "
+            "because a stress singularity at a sharp corner under a load or constraint has no true "
+            "finite value for any mesh to converge toward. Displacement varied by 4.08% in total "
+            "across every mesh size tested. Peak stress (away from constraints) varied by 1.49% in "
+            "total across every mesh size tested. Peak stress has not been extrapolated: it is "
+            "already essentially flat across the study (1.49% total spread), so there is no real "
+            "trend to fit toward a finer-mesh estimate. This is not a boundary artefact - it means "
+            "the stress has already converged, and that is a good outcome, not missing "
+            "information."),
+        "headline": "Displacement has not settled"},
+}
+
+
 class Units(unittest.TestCase):
     """Units of G5, G6 and A2."""
 
