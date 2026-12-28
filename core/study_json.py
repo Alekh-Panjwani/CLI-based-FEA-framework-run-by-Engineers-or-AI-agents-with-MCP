@@ -93,9 +93,11 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         run          the base run name; null when no existing run was established
 
     Status words (exit code)
-        ok               (0)  every asked size was solved and RECORDED in the study. It does NOT
-                              say that the study has converged: displacement_verdict and
-                              stress_verdict say that.
+        ok               (0)  every asked size was solved and RECORDED in the study; for an add
+                              call (--watch without --sizes, added_from_stored true) no size was
+                              asked or solved, and ok says the watched quantities were added from
+                              the stored results. It does NOT say that the study has converged:
+                              displacement_verdict and stress_verdict say that.
         size_failed      (2)  at least one asked size was not recorded (its solve ended non-zero),
                               none of them by a resource stop; the other sizes are recorded
         resource_stop    (3)  the resource policy refused or stopped at least one size (two shapes,
@@ -168,7 +170,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               THIRD verdict (the plastic strain away from boundaries); the body
                               does not carry it: it stands in the report text only
         watched               ONLY when the command was given --watch: the watched quantities in
-                              the order typed, a list of objects {quantity, kind, tag, unit, limit,
+                              the order typed (an add call: the stored quantities in their stored
+                              order, then the typed ones), a list of objects {quantity, kind, tag, unit, limit,
                               rows, verdict, reason, condition, problem, extrapolation,
                               extrapolation_reason}, the same list the study
                               manifest holds under `watched` (tools.convergence.watch_assessment).

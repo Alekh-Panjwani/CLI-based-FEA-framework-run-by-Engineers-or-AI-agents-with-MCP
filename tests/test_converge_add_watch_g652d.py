@@ -245,7 +245,10 @@ class U2StoredSizeUnusable(AddCase):
             held["folder"] = self.child(project, run, size)
 
         def refuse(folder):
-            if Path(folder) == held.get("folder"):
+            # Both paths resolved: the system's temporary folder can be reached through a link
+            # (/var -> /private/var on macOS), so the two spellings of one folder must compare equal.
+            target = held.get("folder")
+            if target is not None and Path(folder).resolve() == Path(target).resolve():
                 raise run_lock.RunLocked("The run is in use by another process (pid 1).")
             return real(folder)
 

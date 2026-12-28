@@ -434,7 +434,9 @@ def _relay_check_json(command: list[str], printable: str) -> int:
 
 
 def converge_json_command(words: list[str]) -> int:
-    """`fea converge <project> [run] --sizes a,b[,c] [--force] --json` (GM.20.2.b): words = what
+    """`fea converge <project> [run] --sizes a,b[,c] [--force] --json` (GM.20.2.b), and the add
+    form `fea converge <project> <run> --watch KIND:TAG,... --json` without --sizes (G6.5.2.d),
+    each with the further words of the command: words = what
     stands after `converge` with the exact word --json taken out (it may stand anywhere). ONE JSON
     object on stdout on every path, in the body of core/study_json.build_body (command "converge"),
     with the exit codes of the form without --json.

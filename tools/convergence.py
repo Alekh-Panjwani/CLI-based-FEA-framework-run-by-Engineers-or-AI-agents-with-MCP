@@ -1249,8 +1249,8 @@ ADD_NO_STUDY = ("refused (no_study): the run {where} holds no convergence study 
 
 ADD_UNUSABLE = ("refused (stored_size_unusable, cause {cause}): the {size:g} mm size run of the study "
                 "of {where} {why}, so no watched quantity is added from its stored results; nothing "
-                "was added or written. Solve that size again with --sizes {size:g} (it is built and "
-                "solved anew), or delete the study.")
+                "was added or written. Solve that size again with --sizes {size:g} and the same "
+                "--watch (it is built and solved anew), or delete the study.")
 
 ADD_CAUSES = ("no_folder", "locked", "solve_failed", "no_results", "no_input", "remade",
               "config_changed")
