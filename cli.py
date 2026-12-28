@@ -6154,6 +6154,14 @@ fea - FEA pipeline
   fea mesh <project> <run> [--hex] [--target-nodes N] [--size S]
                                headless mesh of a run (sizing procedure, tet by
                                default); prints one line; exit 3 = resource stop
+  fea hex-check <project | STEP file> [--json]
+                               can this part get a hex mesh, along which directions,
+                               and if not why: each direction block, swept or not
+                               hexable with its reason, the direction today's
+                               `fea mesh --hex` takes, the part's verdict, and
+                               whether a tet mesh stays available. Read-only: no
+                               mesh, no file written. Exit 0 = report made
+                               (whatever the verdicts), 1 = input refused, 2 = usage
   fea converge <project> [run] --sizes 5,4,3,2.5 [--json]   solve at custom mesh sizes
   fea check <project> [run]    solver determinism self-test
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
@@ -6487,6 +6495,34 @@ def main(argv: list[str]) -> int:
         # Answered here, above every line that prints: nothing may reach standard output
         # before the server's own guard is installed (mcp_command).
         return mcp_command(rest)
+
+    if command == "hex-check":
+        # `fea hex-check <project | STEP file> [--json]` (G6.3.2.a): read-only. Answered here, above
+        # the tuple: the word may be a STEP file. A word that ends in .step/.stp or names an
+        # existing file, seen from the current folder, is handed on as its full path. Any other
+        # word is a project word, resolved by resolve_project as every command resolves it (the
+        # projects folder of the workspace, never a folder of PROJECT_ROOT, where the child
+        # starts); the child gets the project's folder. A word that resolves to no project is
+        # refused here in ONE line (with --json also one body: tools.hex_check.refusal); every
+        # other refusal is the child's, one line too. No banner is printed.
+        from tools import hex_check
+        words = list(rest)
+        at = next((i for i, word in enumerate(words) if not word.startswith("-")), None)
+        if at is not None:
+            word = words[at]
+            if word.lower().endswith(hex_check.STEP_SUFFIXES) or Path(word).expanduser().is_file():
+                words[at] = str(Path(word).expanduser().resolve())
+            else:
+                try:
+                    words[at] = project_path(resolve_project(word))
+                except SystemExit as exc:
+                    code, data = hex_check.refusal(rest, str(exc.code))
+                    if data:
+                        _write_stdout(data)
+                    return code
+        # WINDOWS-UNTESTED [W-087]: a relative STEP path is made absolute here, and a project word becomes its folder in the projects folder, before the child starts in PROJECT_ROOT; the child's stdout (one JSON object with --json) reaches the caller unchanged | RISK: LOW | VERIFY: a Windows run of `fea hex-check <relative path>.step --json` from another folder gives status ok and the same directions as on macOS, and `fea hex-check tools --json` in a workspace with no such project gives status error
+        return subprocess.run([sys.executable, "-m", "tools.hex_check", *words],
+                              cwd=str(PROJECT_ROOT)).returncode
 
     if command not in ("run", "view", "tag", "untag", "setup",
                        "converge", "check", "mesh", "reaction",

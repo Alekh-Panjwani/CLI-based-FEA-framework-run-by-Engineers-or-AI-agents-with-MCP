@@ -64,6 +64,7 @@ SETUP_RUN = "tagging/setup_run.py"
 VIEW = "view.py"
 CONVERGENCE = "tools/convergence.py"       # GM.20.2.b: `fea converge --json`
 PICTURE = "core/picture_json.py"           # GM.20.2.c1: the word --picture of the picture door
+HEX_CHECK = "tools/hex_check.py"           # G6.3.2.a: `fea hex-check --json` (core.json_stdout, the helper)
 P, H, T = "parsed", "handed_on", "text"
 
 # Table W: the 66 pairs (file, function, word) in 7 files, each with its class and, for the class
@@ -233,11 +234,13 @@ NEED_REASON = {("start-check", "--sweep"), ("start-check", "--unpinned"),       
 # the done_test names; and the form of the seven entries (the names of `for`, or None: a reason).
 TABLE_J = {CLI: ["own"], HELPER: ["own"], RUN: ["own"], CHECK: ["own"], CONVERGENCE: ["own"],
            PICK: ["helper"], RESOLVE: ["helper"], MESH_CLI: ["helper"], SETUP_RUN: ["helper"],
-           VIEW: ["helper"]}
+           VIEW: ["helper"],
+           HEX_CHECK: ["helper"]}                                                 # G6.3.2.a
 FOUR_FILES = (MESH_CLI, PICK, RESOLVE, CHECK)
 TAKERS = {MESH_CLI: ("mesh",), PICK: ("tag",), RESOLVE: ("tagging.resolve",), CHECK: ("check",),
           RUN: ("run",), CLI: None, HELPER: None, SETUP_RUN: ("setup",), VIEW: ("view", "view-picture"),
-          CONVERGENCE: ("converge",)}
+          CONVERGENCE: ("converge",),
+          HEX_CHECK: ("hex-check",)}                                              # G6.3.2.a
 
 TOP_LEVEL_KEYS = ("schema", "note", "runner", "manifest_commands", "manifest_parser_options",
                   "manifest_run_config", "manifest_hand_options", "manifest_status")
@@ -476,7 +479,7 @@ class OnTheTree(_Rows):
         self.assertEqual(len({name for name, _ in TABLE_H}), 31)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
         self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (42, 12))     # (39, 10) before GM.20.2.c (the five pairs of start-check);37 before GM.20.2.c1 (the two pairs of view-picture); 34 before GM.20.2.b3 (the three pairs of start-study)
-        self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (10, 4))
+        self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (11, 4))     # 10 before G6.3.2.a (tools/hex_check.py)
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))
 
@@ -488,7 +491,7 @@ class OnTheTree(_Rows):
         self.assertEqual(len(pairs), 79)
         self.assertEqual({file: sum(1 for pair in pairs if pair[0] == file) for file in {pair[0] for pair in pairs}},
                          PAIRS_OF_FILE)
-        self.assertEqual(len(self.files()), 118)     # 117 before G8.2.2.b (solving/history_options.py); 116 before G8.2.2.a (core/load_curves.py); 115 before G5.2.2.j (postprocessing/buckling_validation.py); 114 before G5.1.2.g (postprocessing/modal_validation.py); 113 before G5.1.2.c (postprocessing/modal_results.py); 112 before GM.20.2.c3 (core/check_json.py); 111 before GM.20.2.c1 (core/picture_json.py); 110 before GM.20.2.b (core/study_json.py);     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py); 109 before GM.6.2.a (mcp_server/manual.py)
+        self.assertEqual(len(self.files()), 120)     # 118 before G6.3.2.a (tools/hex_check.py, core/hex_check_json.py); 117 before G8.2.2.b (solving/history_options.py); 116 before G8.2.2.a (core/load_curves.py); 115 before G5.2.2.j (postprocessing/buckling_validation.py); 114 before G5.1.2.g (postprocessing/modal_validation.py); 113 before G5.1.2.c (postprocessing/modal_results.py); 112 before GM.20.2.c3 (core/check_json.py); 111 before GM.20.2.c1 (core/picture_json.py); 110 before GM.20.2.b (core/study_json.py);     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py); 109 before GM.6.2.a (mcp_server/manual.py)
 
     def test_e2(self):
         """Table J by literal: 7 files, 4 by a literal of their own, 3 through the helper; the four
@@ -497,7 +500,7 @@ class OnTheTree(_Rows):
         self.assertEqual(takers, TABLE_J)
         self.assertEqual(sorted(file for file, ways in takers.items() if ways == ["own"]),
                          sorted([CLI, HELPER, RUN, CHECK, CONVERGENCE]))
-        self.assertEqual(sorted(file for file, ways in takers.items() if ways == ["helper"]), sorted([PICK, RESOLVE, MESH_CLI, SETUP_RUN, VIEW]))
+        self.assertEqual(sorted(file for file, ways in takers.items() if ways == ["helper"]), sorted([PICK, RESOLVE, MESH_CLI, SETUP_RUN, VIEW, HEX_CHECK]))     # HEX_CHECK: G6.3.2.a
         for file in FOUR_FILES:
             self.assertIn(file, takers)
 

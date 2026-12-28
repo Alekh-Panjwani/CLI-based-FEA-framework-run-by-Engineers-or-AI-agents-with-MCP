@@ -635,7 +635,8 @@
       "delete-project": "It can remove a whole project folder.",
       "mcp": "It can start the MCP server.",
       "python -m mcp_server": "It can start the MCP server.",
-      "(no word)": "It can start the interactive menu."
+      "(no word)": "It can start the interactive menu.",
+      "hex-check": "no MCP tool yet: the G6.3 mcp leaf"
     },
     "excluded_routes": {
       "tag": {
@@ -748,6 +749,10 @@
     },
     "tools/sweep_classifier.py": {
       "reason": "fea run can start it as a child process with the STEP path as its only word."
+    },
+    "tools/hex_check.py": {
+      "command": "hex-check",
+      "words": []
     }
   },
   "manifest_run_config": {
@@ -997,7 +1002,8 @@
       "tools/convergence.py": {"for": ["converge"]},
       "run.py": {"for": ["run"]},
       "cli.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."},
-      "core/json_stdout.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."}
+      "core/json_stdout.py": {"reason": "The commands this file takes the word out for are named by its pairs in `pairs`."},
+      "tools/hex_check.py": {"for": ["hex-check"]}
     },
     "reasons": {
       "run": {
@@ -1049,7 +1055,8 @@
       "cli.py:RENAME_RUN_EXIT_CODES": {"id": "rename-run"},
       "cli.py:RENAME_PROJECT_EXIT_CODES": {"id": "rename-project"},
       "cli.py:EDIT_RUN_EXIT_CODES": {"id": "edit-run"},
-      "cli.py:UNTAG_EXIT_CODES": {"id": "untag"}
+      "cli.py:UNTAG_EXIT_CODES": {"id": "untag"},
+      "core/hex_check_json.py:EXIT_CODES": {"reason": "The command hex-check has no tool yet (the G6.3 mcp leaf), so no id of the runner carries these status words: the table is the status table of `fea hex-check --json` (ok 0, error 1, usage_error 2)."}
     },
     "no_table": {
       "list": "The status words and the exit code of this command are written in cli.py, in the function list_json. Since G5.1.2.d3 each run of `fea list --json` and of `fea status --json` carries the two keys analysis_type and analysis_type_error (cli.run_type_keys); no status word or exit code changed.",

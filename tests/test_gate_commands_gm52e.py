@@ -48,7 +48,8 @@ ABOVE_THE_TUPLE = ("new", "list", "status", "materials", "start-run", "run-statu
                    "mcp",                                                                       # GM.6.2.b
                    "start-study",                                                               # GM.20.2.b2
                    "start-check",                                                               # GM.20.2.c4
-                   "view-picture")                                                              # GM.20.2.c1
+                   "view-picture",                                                              # GM.20.2.c1
+                   "hex-check")                                                                 # G6.3.2.a
 TUPLE_WORDS = ("run", "view", "tag", "untag", "setup", "converge", "check", "mesh", "reaction",
                "presolve-check", "summary", "open-report", "copy-run", "edit-run", "delete-run",
                "delete-study", "delete-project", "rename-run", "rename-project")
@@ -75,7 +76,8 @@ TOOL_WORDS = ("list", "summary", "tag", "reaction", "presolve-check", "status", 
 SECTION_ITEMS = ("run", "converge", "check", "open-report",
                  "delete-run", "delete-study", "delete-project",
                  "help", "python -m mcp_server", "(no word)",
-                 "mcp")                                       # GM.6.2.b: the word that starts the server; `start-study` stood here from GM.20.2.b2 until its tool came (GM.20.2.b3)
+                 "mcp",
+                 "hex-check")                                 # G6.3.2.a: no MCP tool yet (the G6.3 mcp leaf); GM.6.2.b: the word that starts the server; `start-study` stood here from GM.20.2.b2 until its tool came (GM.20.2.b3)
 SECTION_ROUTES = {"tag": ["click"], "new": ["picker"], "setup": ["guided"], "view": ["window"]}
 
 FIVE_SECTIONS = ("manifest_commands", "manifest_parser_options", "manifest_hand_options",
@@ -223,7 +225,7 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_e1(self):
         """On the tree the reader gives exactly the 26 texts of Table W."""
-        self.assertEqual(len(set(TABLE_W)), 33)     # 32 before GM.20.2.c4 (`start-check`); 31 before GM.20.2.c1 (`view-picture`); 29 before GM.6.2.b (`mcp`); 30 before GM.20.2.b2 (`start-study`)
+        self.assertEqual(len(set(TABLE_W)), 34)     # 33 before G6.3.2.a (`hex-check`); 32 before GM.20.2.c4 (`start-check`); 31 before GM.20.2.c1 (`view-picture`); 29 before GM.6.2.b (`mcp`); 30 before GM.20.2.b2 (`start-study`)
         words = self.words(ROOT)
         self.assertEqual(words, sorted(TABLE_W))
         records = surface.command_compares(ROOT)
@@ -241,7 +243,7 @@ class OnTheTree(_Rows):
         from tests import test_operator_manual_g312a as manual_guard
         items = {SPELLINGS.get(word, word) for word in self.words(ROOT)}
         self.assertEqual(items, manual_guard.dispatched_words())
-        self.assertEqual(len(items), 31)     # 30 before GM.20.2.c4; 29 before GM.20.2.c1 (`view-picture`); 27 before GM.6.2.b (`mcp`); 28 before GM.20.2.b2 (`start-study`)
+        self.assertEqual(len(items), 32)     # 31 before G6.3.2.a (`hex-check`); 30 before GM.20.2.c4; 29 before GM.20.2.c1 (`view-picture`); 27 before GM.6.2.b (`mcp`); 28 before GM.20.2.b2 (`start-study`)
 
     def test_e3(self):
         """The gate on the tree is green: no problem; the section stands at the top level and holds
@@ -253,7 +255,7 @@ class OnTheTree(_Rows):
         self.assertNotIn("manifest_commands", document["runner"])
         section = document["manifest_commands"]
         self.assertEqual(sorted(section), ["excluded", "excluded_routes"])
-        self.assertEqual(len(set(SECTION_ITEMS)), 11)     # 12 before GM.20.2.c (`start-check` now carries a tool);11 before GM.20.2.c4; 10 before GM.6.2.b (`mcp`); 12 from GM.20.2.b2 to GM.20.2.b3 (`start-study`, which now carries a tool)
+        self.assertEqual(len(set(SECTION_ITEMS)), 12)     # 11 before G6.3.2.a (`hex-check`, no tool yet); 12 before GM.20.2.c (`start-check` now carries a tool);11 before GM.20.2.c4; 10 before GM.6.2.b (`mcp`); 12 from GM.20.2.b2 to GM.20.2.b3 (`start-study`, which now carries a tool)
         self.assertEqual(sorted(section["excluded"]), sorted(SECTION_ITEMS))
         self.assertEqual({word: sorted(routes) for word, routes in section["excluded_routes"].items()}, SECTION_ROUTES)
         items = {SPELLINGS.get(word, word) for word in words}
@@ -317,7 +319,7 @@ class PlaceAndForm(_Rows):
             f"problems = surface.check_commands(words, document, {EXEMPT!r}, {NEVER_WORDS!r}, {NEVER_ROUTES!r},\n"
             f"                                  {SPELLINGS!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = (len(words) != 33 or problems or 'cli.py' not in files\n"
+            "wrong = (len(words) != 34 or problems or 'cli.py' not in files\n"
             "         or 'mcp_server/surface.py' not in files)\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )

@@ -74,6 +74,7 @@ TABLE_A = {
     "tools/hex_transfinite_proof.py": ("--step", "--open-in-gmsh"),
     "tools/make_plastic_ld_benchmark.py": ("--cells", "--project", "--mesh", "--only", "--list"),
     "tools/sweep_classifier.py": ("--tolerance-deg",),
+    "tools/hex_check.py": (),                                          # G6.3.2.a: one positional word only
 }
 PAIRS_A = sorted((name, word) for name, words in TABLE_A.items() for word in words)
 
@@ -103,7 +104,8 @@ REASON = (("run.py", "--no-vtu"), ("run.py", "--verbose"), ("run.py", "--no-repo
           ("view.py", "--field"), ("view.py", "--screenshot"), ("view.py", "--report-only"),
           ("view.py", "--picture"))     # GM.20.2.c1: a word of the template of the id view-picture, not of view
 COMMAND_OF = {"tools/convergence.py": "converge",
-              "tools/check_solver_determinism.py": "check"}
+              "tools/check_solver_determinism.py": "check",
+              "tools/hex_check.py": "hex-check"}                  # G6.3.2.a
 ONE_REASON = ("fixtures/make_le10_plate.py", "fixtures/make_symmetric_plate.py", "fixtures/make_test_beam.py",
               "tools/hex_solve_benchmark.py", "tools/hex_transfinite_proof.py",
               "tools/make_plastic_ld_benchmark.py", "tools/sweep_classifier.py")
@@ -327,7 +329,7 @@ class OnTheTree(_Rows):
 
     def test_e1(self):
         """On the tree the reader gives exactly Table A: the 18 files, and for each its words."""
-        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (18, 68, 68))     # 67 before GM.20.2.c1 (`--picture` of view.py)
+        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (19, 68, 68))     # 18 files before G6.3.2.a (tools/hex_check.py, no option word); 67 before GM.20.2.c1 (`--picture` of view.py)
         options = self.options(ROOT)
         self.assertEqual(sorted(options), sorted(TABLE_A))
         self.assertNotIn("mcp_server/surface.py", options)
@@ -440,7 +442,7 @@ class OnTheTree(_Rows):
             f"problems = surface.check_parser_options(options, document, {NEVER_PARAMETERS!r},\n"
             f"                                        {TEMPLATE_WORDS_NO_PARSER!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = len(options) != 18 or sum(len(records) for records in options.values()) != 68 or problems\n"
+            "wrong = len(options) != 19 or sum(len(records) for records in options.values()) != 68 or problems\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )
         done = self.child(code)
