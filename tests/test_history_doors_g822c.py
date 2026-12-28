@@ -34,8 +34,9 @@ Rows:
       no_summary; the K-6 stop leaves the marker (PLAN A8)
   D11 the menu entries View results, Generate report, Open a saved report, Reaction, Run Summary
   C   menu Copy a run on hf: force, axis, material and large deflection each refused with
-      history_options.EDIT_REFUSAL before their own question, "Done" copies byte for byte (A3);
-      copy-run --validation-force as at the parent
+      history_options.EDIT_REFUSAL_MENU (G8.2.3.b1 A6: the menu's own line, naming Edit this run's
+      values) before their own question, "Done" copies byte for byte (A3); copy-run
+      --validation-force as at the parent
   MCP render_report, render_picture, reaction and run_summary through mcp_server.runner (real
       children of cli.py, no solve)
 
@@ -596,13 +597,13 @@ class CopyTests(unittest.TestCase):
         with typed("my_copy", "5", "1") as (_scripted, out):
             cli.copy_run_menu(PROJECT)
         self.assertEqual(self.config("my_copy"), self.config("hf"))
-        self.assertNotIn(ho.EDIT_REFUSAL, out.getvalue())
+        self.assertNotIn(ho.EDIT_REFUSAL_MENU, out.getvalue())
 
     def test_c2_each_edit_is_refused_before_its_question(self):
         before = self.config("hf")
         with typed("my_copy", "1", "2", "3", "4", "5", "1") as (scripted, out):
             cli.copy_run_menu(PROJECT)
-        self.assertEqual(out.getvalue().count(ho.EDIT_REFUSAL), 4)
+        self.assertEqual(out.getvalue().count(ho.EDIT_REFUSAL_MENU), 4)
         for prompt in scripted.prompts:
             for question in ("New value", "New axis", "Which material", "Large deflection?", "Max increments"):
                 self.assertNotIn(question, prompt)

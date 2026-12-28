@@ -4490,8 +4490,9 @@ def _copy_run_menu(project: str) -> None:
 
     G8.2.2.c: on a source run with a load history the source, name and mesh questions are asked as
     always; at "What would you like to change?" picking force, axis, material or large deflection
-    prints history_options.EDIT_REFUSAL before that edit's own question and offers the same list
-    again (nothing written); "Done" copies the run byte for byte.
+    prints history_options.EDIT_REFUSAL_MENU (G8.2.3.b1: it names Edit this run's values, which
+    changes such a run) before that edit's own question and offers the same list again (nothing
+    written); "Done" copies the run byte for byte.
     """
     from solving import analysis_options, history_options
     from tagging import config_patch, copy_run
@@ -4591,8 +4592,8 @@ def _copy_run_menu(project: str) -> None:
                 # G8.2.2.c (PLAN A3): the source run has a load history; these questions would
                 # rewrite entries whose curves they cannot show. Refused before the edit's own
                 # question; the same list is offered again and nothing is written ("Done" copies the
-                # run byte for byte).
-                print(f"\n  {history_options.EDIT_REFUSAL}\n")
+                # run byte for byte). G8.2.3.b1 (A6): the menu's own words, naming the menu path.
+                print(f"\n  {history_options.EDIT_REFUSAL_MENU}\n")
                 continue
             saved_text, saved_changes = current_text, list(changes)
             try:

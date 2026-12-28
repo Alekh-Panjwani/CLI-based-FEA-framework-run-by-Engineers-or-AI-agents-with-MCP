@@ -49,7 +49,7 @@ PUBLIC NAMES
                                             (the one source of the set-up read-back and of the note
                                             of `fea presolve-check`)
     NAME_MAX_CHARS, CURVE_KEY, HISTORY_KEYS, REQUIRED_HISTORY_KEYS, BRANCHES, NOT_BUILT_TEXT,
-    EDIT_REFUSAL, CUT_REL_MARGIN, WHERE_AFTER, WHERE_ZERO, WHERE_MERGED
+    EDIT_REFUSAL, EDIT_REFUSAL_MENU, CUT_REL_MARGIN, WHERE_AFTER, WHERE_ZERO, WHERE_MERGED
 """
 
 from __future__ import annotations
@@ -92,11 +92,21 @@ NOT_BUILT_TEXT = ("This run has a load history (HISTORY/CURVES): solving a load 
 """The ONE line `fea run` ends with (exit 1, --json status error) on a run that holds HISTORY or
 CURVES and passed its pre-solve checks; given before the mesh is looked at."""
 
-EDIT_REFUSAL = ("This run has a load history; changing it by these questions is not built yet, so "
-                "nothing was changed. Edit run_config.py by hand.")
-"""The ONE line of copy-run and edit-run with --force, --axis, --material or --nlgeom, and of the
-guided edit (`fea setup <project> <run> --edit`, the menu's "Edit this run's values"), on a run
-that holds HISTORY or CURVES: given before anything is written or asked."""
+EDIT_REFUSAL = ("This run has a load history; copy-run and edit-run cannot change its values, so "
+                "nothing was changed. Change them with fea setup <project> <run> --edit in a "
+                "terminal, or write a run with fea setup <project> <run> --config FILE.json "
+                "(MCP: setup_run).")
+"""The ONE line of copy-run and edit-run with --force, --axis, --material or --nlgeom (and of the
+MCP tool edit_run, which passes these words) on a run that holds HISTORY or CURVES: given before
+anything is written. G8.2.3.b1 (PLAN.md A6): the guided edit (`fea setup <project> <run> --edit`,
+the menu's "Edit this run's values") changes such a run since that leaf; this line names it."""
+
+EDIT_REFUSAL_MENU = ("This run has a load history; its values are changed by Edit this run's "
+                     "values. Choose Done to copy it as it is, then on the copy: Edit setup > Edit "
+                     "this run's values.")
+"""G8.2.3.b1 (PLAN.md A6): the line of the menu's "Copy a run" at its entries force, axis, material
+and large deflection on a source run that holds HISTORY or CURVES (printed before that entry's own
+question; the same list is offered again and nothing is written)."""
 
 # PROVISIONAL (G8.2.2.b1, PLAN.md D-2): a curve is named as cut when its largest factor exceeds the
 # largest solved factor by more than this fraction of the largest factor. Basis: the read-back
@@ -158,7 +168,7 @@ def _items(loads: Any, constraints: Any, gravity: Any) -> list[tuple[str, str | 
 
 def has_history(curves: Any, history: Any) -> bool:
     """True when the run holds CURVES or HISTORY (the test of `fea run`'s refusal and of the edit
-    routes' refusal)."""
+    routes' refusal; G8.2.3.b1: of the guided edit's load-history questions)."""
     return curves is not None or history is not None
 
 

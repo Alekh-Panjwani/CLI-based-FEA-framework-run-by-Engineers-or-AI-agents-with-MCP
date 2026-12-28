@@ -654,7 +654,9 @@ def _ensure_analysis_trailer_comment(source: str, analysis: dict | None = None) 
 def _insert_analysis_block(source: str, tree: ast.Module, analysis: dict) -> PatchResult:
     """Insert a brand-new ANALYSIS block where render_config() would put
     one for a run that previously had none - immediately after LOADS'
-    own closing bracket, before the VALIDATION preamble comment."""
+    own closing bracket, before the VALIDATION preamble comment.
+    G8.2.3.b1 (PLAN.md A8): on a run with a load history, after HISTORY (and its docstring), where
+    render_config() writes ANALYSIS on such a run."""
     loads_node = _find_assignment(tree, "LOADS")
     if loads_node is None:
         return PatchResult(
@@ -664,6 +666,11 @@ def _insert_analysis_block(source: str, tree: ast.Module, analysis: dict) -> Pat
     block = ["", *setup_run.analysis_block_lines(analysis)]
     lines = source.splitlines(keepends=True)
     insert_at = loads_node.end_lineno  # 0-indexed slice point = after this line
+    for name in ("CURVES", "HISTORY"):
+        node = _find_assignment(tree, name)
+        if node is not None:
+            doc_start, doc_end = _find_following_docstring(tree, node)
+            insert_at = max(insert_at, doc_end if doc_start is not None else node.end_lineno)
     new_lines = [line + "\n" for line in block]
     lines[insert_at:insert_at] = new_lines
     new_source = "".join(lines)
@@ -808,12 +815,109 @@ def same_gravity(a: Any, b: Any) -> bool:
     """True when two raw GRAVITY values (dict or None) mean the same gravity: both absent, or
     the same direction (compared as unit vectors) and the same g, each read through
     parse_gravity - so a block with no "g" equals one with g = 9810, and [0, -2, 0] equals
-    [0, -1, 0]. A malformed value raises PipelineError."""
+    [0, -1, 0]. A malformed value raises PipelineError. The "curve" of a load history is not read
+    here (G8.2.3.b1: patch_setup_values compares it beside this, _gravity_curve)."""
     from solving.gravity_options import parse_gravity
     first, second = parse_gravity(a), parse_gravity(b)
     if first is None or second is None:
         return first is None and second is None
     return first.unit_direction == second.unit_direction and first.g == second.g
+
+
+def _gravity_curve(gravity: Any) -> Any:
+    """G8.2.3.b1: the "curve" a raw GRAVITY value names (None for none or no gravity)."""
+    return gravity.get("curve") if isinstance(gravity, dict) else None
+
+
+def _plain_value(value: Any) -> Any:
+    """`value` with every tuple made a list, so (0.0, 1.0) equals [0, 1] by value."""
+    if isinstance(value, dict):
+        return {key: _plain_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_value(item) for item in value]
+    return value
+
+
+def same_curve(a: Any, b: Any) -> bool:
+    """G8.2.3.b1 (PLAN.md E5): two CURVES entries mean the same curve BY VALUE: each built by
+    core.load_curves.curve_from_spec, the same shape and the same parameters, so 3 equals 3.0 and a
+    parameter left out equals the module's default for it. A spec the module refuses is compared
+    as written (_same_value)."""
+    from core import load_curves
+    try:
+        first, second = load_curves.curve_from_spec(a), load_curves.curve_from_spec(b)
+    except (load_curves.LoadCurveError, TypeError, ValueError, AttributeError):
+        return _same_value(a, b)
+    return (first.shape == second.shape
+            and _same_value(_plain_value(first.parameters), _plain_value(second.parameters)))
+
+
+def same_curves(a: Any, b: Any) -> bool:
+    """G8.2.3.b1: two raw CURVES values hold the same names, each the same curve (same_curve);
+    the order of the names is not compared. None equals only None."""
+    if not (isinstance(a, dict) and isinstance(b, dict)):
+        return _same_value(a, b)
+    return a.keys() == b.keys() and all(same_curve(a[name], b[name]) for name in a)
+
+
+_CSV_COMMENT = "# curve "
+_CSV_COMMENT_WORDS = ": points read at setup from "
+
+
+def csv_comment_span(text: str) -> tuple[int, int, list[str]] | None:
+    """G8.2.3.b1: (first line, CURVES' last line, the comment lines) of the CURVES assignment and
+    the comment lines render_config writes right above it for curves read from a CSV file
+    ("# curve <name>: points read at setup from ..."), lines 1-indexed as ast gives them; None
+    when the file has no CURVES assignment."""
+    tree = ast.parse(text)
+    node = _find_assignment(tree, "CURVES")
+    if node is None:
+        return None
+    lines = text.splitlines()
+    start = node.lineno
+    while (start >= 2 and lines[start - 2].startswith(_CSV_COMMENT)
+           and _CSV_COMMENT_WORDS in lines[start - 2]):
+        start -= 1
+    return start, node.end_lineno, lines[start - 1:node.lineno - 1]
+
+
+def _patch_history_blocks(text: str, curves: Any, history: Any,
+                          curve_comments: list[str] | None) -> PatchResult:
+    """G8.2.3.b1 (PLAN.md E5): CURVES (with the CSV comment lines above it) and HISTORY replaced in
+    place, each ONLY when it differs by value from the file's (same_curves; HISTORY by _same_value,
+    3 == 3.0), or for CURVES when its comment lines differ: the assignment only, by the lines
+    render_config writes (setup_run.history_block_lines); the docstrings stay. A block absent from
+    the file is refused (a load history is never added or removed here)."""
+    from tagging import setup_run
+
+    module_values = {}
+    tree = ast.parse(text)
+    for name in ("CURVES", "HISTORY"):
+        node = _find_assignment(tree, name)
+        if node is None or not isinstance(node.value, ast.Dict):
+            return PatchResult(False, reason=f"{name} is not a plain dictionary literal - edit it "
+                                             f"by hand.")
+        try:
+            module_values[name] = ast.literal_eval(node.value)
+        except ValueError:
+            return PatchResult(False, reason=f"{name} is not a plain dictionary literal - edit it "
+                                             f"by hand.")
+    if curves is not _HISTORY_UNCHANGED:
+        span = csv_comment_span(text)
+        comments = list(curve_comments or [])
+        if not same_curves(module_values["CURVES"], curves) or span[2] != comments:
+            body = setup_run.history_block_lines(curves, None)
+            body = body[:body.index("}") + 1]
+            text = _splice(text, span[0], span[1], comments + body)
+    if history is not _HISTORY_UNCHANGED and not _same_value(module_values["HISTORY"], history):
+        node = _find_assignment(ast.parse(text), "HISTORY")
+        text = _splice(text, node.lineno, node.end_lineno,
+                       setup_run.history_block_lines(None, history)[:1])
+    return PatchResult(True, new_text=text)
+
+
+_HISTORY_UNCHANGED = object()
+"""patch_setup_values default for `curves` and `history`: the block is not part of this patch."""
 
 
 def _patch_gravity(text: str, gravity: dict | None) -> PatchResult:
@@ -860,7 +964,9 @@ def _patch_gravity(text: str, gravity: dict | None) -> PatchResult:
 
 def patch_setup_values(source: str, material: str, constraints: list[dict], loads: list[dict],
                        symmetry_plane: str | None, analysis: dict | None,
-                       gravity: Any = _GRAVITY_UNCHANGED) -> PatchResult:
+                       gravity: Any = _GRAVITY_UNCHANGED, *, curves: Any = _HISTORY_UNCHANGED,
+                       history: Any = _HISTORY_UNCHANGED,
+                       curve_comments: list[str] | None = None) -> PatchResult:
     """
     The guided "Edit this run's values" writes through this: only the top-level assignments
     whose VALUE changed are replaced, each by the exact text render_config() would write for it;
@@ -877,6 +983,13 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
     assignment: its docstring and comments stay) or removed together with its docstring when
     that is the usual generated one. Compared through parse_gravity, so a block without "g" or
     with another way of writing the same direction counts as unchanged. Left alone when not given.
+    G8.2.3.b1: its "curve" (a load history) is compared beside that, and a change of it alone
+    replaces the assignment.
+
+    curves, history, curve_comments (G8.2.3.b1, the guided edit of a run with a load history): the
+    new CURVES and HISTORY, each patched in place only when it differs BY VALUE (same_curves; a
+    HISTORY of 3 equals one of 3.0), and the CSV comment lines above CURVES (curve_comments, as
+    they are to stand; CURVES is rewritten when they differ too). Left alone when not given.
     """
     import tempfile
     from tagging import setup_run
@@ -952,7 +1065,8 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
 
     if gravity is not _GRAVITY_UNCHANGED:
         try:
-            gravity_changed = not same_gravity(getattr(old, "GRAVITY", None), gravity)
+            gravity_changed = (not same_gravity(getattr(old, "GRAVITY", None), gravity)
+                               or _gravity_curve(getattr(old, "GRAVITY", None)) != _gravity_curve(gravity))
             if gravity is not None:
                 from solving.gravity_options import parse_gravity
                 parse_gravity(gravity)
@@ -963,6 +1077,12 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
             if not result.ok:
                 return result
             text = result.new_text
+
+    if curves is not _HISTORY_UNCHANGED or history is not _HISTORY_UNCHANGED:
+        result = _patch_history_blocks(text, curves, history, curve_comments)
+        if not result.ok:
+            return result
+        text = result.new_text
 
     if not _same_value(old_analysis, new_analysis):
         result = patch_analysis(text, analysis)
@@ -978,16 +1098,23 @@ def patch_setup_values(source: str, material: str, constraints: list[dict], load
                 "SYMMETRY_PLANE": symmetry_plane or None, "ANALYSIS": new_analysis}
     if gravity is not _GRAVITY_UNCHANGED:
         intended["GRAVITY"] = gravity
+    if curves is not _HISTORY_UNCHANGED:
+        intended["CURVES"] = curves
+    if history is not _HISTORY_UNCHANGED:
+        intended["HISTORY"] = history
     for name, value in intended.items():
         got = getattr(patched, name, None)
         if name in ("CONSTRAINTS", "LOADS"):
             same = _same_entries(got, value)
         elif name == "GRAVITY":
             try:
-                same = same_gravity(got, value)         # through parse_gravity, never ==
+                same = (same_gravity(got, value)        # through parse_gravity, never ==
+                        and _gravity_curve(got) == _gravity_curve(value))
             except PipelineError:
                 same = False
-        elif name == "ANALYSIS":
+        elif name == "CURVES":
+            same = same_curves(got, value)
+        elif name in ("ANALYSIS", "HISTORY"):
             same = _same_value(got, value)
         else:
             same = got == value

@@ -296,6 +296,95 @@ HISTORY_REQUIRED = {"ramp": ("end",), "sine": ("frequency",), "half_sine": ("dur
 """G8.2.3.a: the parameters core.load_curves gives no default (asked with no default). The defaults
 of the others are read from the module itself (history_defaults), never copied."""
 
+# ------------------------------------------------------- load-history edit (G8.2.3.b1)
+# The words below are those fixed before the build (AGENTS/runs/designer-20261228-1534/G8.2.3.b1/
+# PLAN.md E1-E7 and Amendment A1-A9, EYE.md E-1 to E-10).
+
+HISTORY_EDIT_LINE = ("This run has a load history: after the material come its duration, output "
+                     "times, each load's curve and the response place.")
+"""G8.2.3.b1 (A7, the Owner's Eye E-6): printed under "Current values are shown as defaults" on the
+edit of a run with a load history."""
+
+HISTORY_EDIT_CONSTANT = "For constant loads, set up a new run (analysis type 1)."
+"""G8.2.3.b1 (A7, E-7): printed after HISTORY_NO_CURVE_LINE on an edit."""
+
+HISTORY_EDIT_ASKED_BRANCHES = ("duration_invalid", "output_count_invalid", "output_times_refused",
+                               "curve_refused", "unused_curve", "unknown_curve",
+                               "history_without_curve")
+"""G8.2.3.b1 (A5): the branches of history_options.history_problems, found in an edited run's own
+file, that the questions of the edit ask again (the duration, the output times, a curve's shape
+and parameters, the curve of each load; a curve no load names is removed, A1). Every other branch
+refuses the edit before the first question, in one line, nothing written."""
+
+_CSV_LINE = re.compile(r"# curve ([A-Za-z0-9_-]+): points read at setup from (.*) "
+                       r"\(sha256 ([0-9a-f]+)\)")
+
+
+def csv_comment_line(name: str, path: str, digest: str) -> str:
+    """G8.2.2.b: the comment line above CURVES of a curve whose points were read from a CSV file
+    (history_block_lines; G8.2.3.b1: the edit writes it for a CSV file read again)."""
+    shown = path if path.isprintable() else ascii(path)
+    return f"# curve {name}: points read at setup from {shown} (sha256 {digest})"
+
+
+def _curve_shown(spec: Any) -> bool:
+    """G8.2.3.b1 (A5): True when the questions can show a CURVES entry as their default answers:
+    a table of [time, factor] points, or a shape of HISTORY_PARAMETERS with no key but its own
+    parameters (numbers; smooth true or false). Its values are judged by the rules, not here."""
+    def number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    if not isinstance(spec, dict):
+        return False
+    shape = spec.get("shape")
+    if shape == "table":
+        points = spec.get("points")
+        return (set(spec) == {"shape", "points"} and isinstance(points, (list, tuple))
+                and all(isinstance(point, (list, tuple)) and len(point) == 2
+                        and all(number(value) for value in point) for point in points))
+    if shape not in HISTORY_PARAMETERS:
+        return False
+    names = {name for name, _ in HISTORY_PARAMETERS[shape]}
+    return set(spec) - {"shape"} <= names and all(
+        isinstance(value, bool) if key == "smooth" else number(value)
+        for key, value in spec.items() if key != "shape")
+
+
+def _history_edit_problem(config: Any, tag_names: list[str] | None) -> str | None:
+    """
+    G8.2.3.b1 (A5): the check, made before the first question of the guided edit of a run that
+    holds CURVES or HISTORY, of what its questions cannot change: every problem of
+    history_options.history_problems on the run's own file whose branch is not one of
+    HISTORY_EDIT_ASKED_BRANCHES (a validation block, plasticity on, nlgeom, a symmetry plane, a
+    modal or buckling type, a csv key, an unknown or missing HISTORY key, a curve on a support, a
+    response place that is not a tag, ...), a type word other than "static", a run that holds
+    HISTORY but no CURVES (the edit never adds the block), and a curve the questions cannot show
+    (_curve_shown). None when there is none, else the messages in one text.
+    """
+    from tagging import config_patch
+    curves = getattr(config, "CURVES", None)
+    history = getattr(config, "HISTORY", None)
+    analysis = getattr(config, "ANALYSIS", None)
+    found = history_options.history_problems(
+        curves=curves, history=history, loads=getattr(config, "LOADS", None),
+        constraints=getattr(config, "CONSTRAINTS", None), gravity=getattr(config, "GRAVITY", None),
+        analysis=analysis, validation=getattr(config, "VALIDATION", None),
+        symmetry_plane=getattr(config, "SYMMETRY_PLANE", None), tag_names=tag_names)
+    messages = [message for branch, message in found if branch not in HISTORY_EDIT_ASKED_BRANCHES]
+    if not (analysis_options.is_modal(analysis) or analysis_options.is_buckling(analysis)):
+        refusal = config_patch.analysis_type_refusal(analysis)
+        if refusal:
+            messages.append(refusal)
+    if curves is None and isinstance(history, dict):
+        messages.append("The run holds HISTORY but no CURVES; the questions change the curves of a "
+                        "load history, they never add the CURVES block.")
+    for name, spec in (curves.items() if isinstance(curves, dict) else ()):
+        if history_options.is_curve_name(name) and not _curve_shown(spec):
+            messages.append(f"curve {name!r} holds {spec!r}, which the questions cannot show (a "
+                            f"shape of core/load_curves.py with only its own parameters, or a "
+                            f"table of [time, factor] points).")
+    return " ".join(messages) or None
+
 
 def history_defaults(shape: str) -> dict:
     """G8.2.3.a: the defaults core.load_curves fills in for the parameters of `shape` (not a table)
@@ -571,7 +660,7 @@ def _entries_text(entries: list[dict]) -> str:
 
 
 def _guided_edit_problem(config: Any, analysis_type: str, validation: Any = None,
-                         tags: dict[str, Any] | None = None) -> str | None:
+                         tags: dict[str, Any] | None = None, history: bool = False) -> str | None:
     """
     G5.2.2.b3 (B1, PLAN_AMENDMENT_A A1-A3): THE one check, made before the first question of every
     guided edit (`fea setup <project> <run> --edit`, the menu's "Edit this run's values") of a
@@ -602,6 +691,9 @@ def _guided_edit_problem(config: Any, analysis_type: str, validation: Any = None
          differs (a tag that is not one of the run's tags; a role the questions of this analysis
          type do not offer, such as a load or a prescribed displacement on a modal run; any value
          they would write back otherwise).
+    G8.2.3.b1 (C2): `history` True on a static run with a load history: the "curve" of an entry is
+    left out of the round trip (the curve questions of the edit ask it, with the run's own curve as
+    the default), so a tag whose load names a curve is not refused for it.
     """
     from tagging import config_patch
     if analysis_type not in (analysis_options.STATIC, analysis_options.MODAL,
@@ -646,7 +738,8 @@ def _guided_edit_problem(config: Any, analysis_type: str, validation: Any = None
             else:
                 kind = "a prescribed displacement" if "value" in entry else "a support"
             per_tag.setdefault(tag, []).append(kind)
-            own.setdefault(tag, []).append({k: v for k, v in entry.items() if k != "target"})
+            own.setdefault(tag, []).append({k: v for k, v in entry.items()
+                                            if k != "target" and not (history and k == "curve")})
     shapes: list[str] = []
     named: set[str] = set()
 
@@ -1851,9 +1944,7 @@ def history_block_lines(curves: dict | None, history: dict | None,
     if curves is not None:
         for name in curves:
             if csv_sources and name in csv_sources:
-                path, digest = csv_sources[name]
-                shown = path if path.isprintable() else ascii(path)
-                lines.append(f"# curve {name}: points read at setup from {shown} (sha256 {digest})")
+                lines.append(csv_comment_line(name, *csv_sources[name]))
         lines.append("CURVES = {")
         for name, spec in curves.items():
             head = ", ".join(f"{_literal(key)}: {_literal(item)}" for key, item in spec.items()
@@ -2096,6 +2187,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     existing_config = None
     existing_modal = None     # G5.1.3.c: the parsed ANALYSIS of a modal run being edited
     existing_buckling = None  # G5.2.3.a2: the parsed ANALYSIS of a buckling run being edited
+    history_edit = False      # G8.2.3.b1: the edit of a run that holds CURVES or HISTORY
     carried = None
     tags_run_dir = None       # the run folder whose manifest is read for the tag questions
     tags_choice = None        # "replicate", "new", "own" (an existing run) or None (edit)
@@ -2114,12 +2206,19 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         run_lock.refuse_if_locked(tags_run_dir)
         existing_path = run_layout.config_file(tags_run_dir)
         existing_config = load_config_module(existing_path, "existing_run_config")
-        # G8.2.2.b (PLAN A5): the questions keep no load history (CURVES, HISTORY and the "curve" of
-        # each load would be lost), so a run that holds one is refused HERE, before any other check
-        # and before the first question, in one line; nothing is written.
-        if history_options.has_history(getattr(existing_config, "CURVES", None),
-                                       getattr(existing_config, "HISTORY", None)):
-            raise PipelineError(history_options.EDIT_REFUSAL)
+        # G8.2.3.b1 (E1, A5): a run that holds a load history (CURVES or HISTORY) is edited with the
+        # questions of a new load-history run (G8.2.3.a), the run's answers as the defaults; what
+        # those questions cannot change (history_problems' other branches: a validation block,
+        # plasticity, nlgeom, a symmetry plane, a modal or buckling type, ...) is refused HERE,
+        # before any other check and before the first question, in one line; nothing is written.
+        history_edit = history_options.has_history(getattr(existing_config, "CURVES", None),
+                                                   getattr(existing_config, "HISTORY", None))
+        if history_edit:
+            problem = _history_edit_problem(existing_config, list(fingerprint.load_manifest(
+                run_layout.require_manifest(tags_run_dir))["tags"]))
+            if problem:
+                raise PipelineError(f"The load history in {existing_path} is not valid ({problem}) - "
+                                    f"fix it by hand before editing this run. Nothing was written.")
         # G5.1.3.c: a modal run is edited with the questions of a new modal run (its supports,
         # material, modes and range, each with the run's current answer as the default); its block
         # is read once, here, and a block the rules refuse stops the edit before any question.
@@ -2169,7 +2268,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                      else analysis_options.STATIC)
         problem = _guided_edit_problem(
             existing_config, edit_type, carried[1] if carried is not None else None,
-            fingerprint.load_manifest(run_layout.require_manifest(tags_run_dir))["tags"])
+            fingerprint.load_manifest(run_layout.require_manifest(tags_run_dir))["tags"],
+            history=history_edit)
         if problem:
             raise PipelineError(f"Run '{run_name}': {problem}")
 
@@ -2302,7 +2402,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     buckling = state.get("analysis_type") == analysis_options.BUCKLING
     # G8.2.3.a: a NEW static run with a load history (the static roles; no symmetry plane, large
     # deflection, plastic material or known-answer check; then the history questions)
-    history_run = state.get("analysis_type") == HISTORY_TYPE
+    # G8.2.3.b1: or the edit of a run that holds one (the same steps, the run's answers as defaults)
+    history_run = state.get("analysis_type") == HISTORY_TYPE or history_edit
     # G5.2.3.a2 (A2): an edited buckling run whose VALIDATION names buckling_euler_column gets the
     # case's rule in place (after the roles, at the factor count), as the modal edit does its case
     buckling_case = (buckling and carried is not None
@@ -2321,6 +2422,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             if buckling_case:
                 for line in BUCKLING_CASE_LINE:   # G5.2.3.a2 (the Owner's Eye E-6)
                     print(f"  {line}")
+        if history_edit:
+            print(f"  {HISTORY_EDIT_LINE}")       # G8.2.3.b1 (A7, E-6)
     else:
         print(f"  {len(entries)} tagged entities. For each one, say what it does.")
         if modal:
@@ -3003,11 +3106,44 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     # "driven:<TAG>"): choice ("held", "new", "use"), name, uses, shape_key, shape, values (per
     # shape), points, typed_points, csv, source.
     history_choices: list[str] = []
+    # G8.2.3.b1: on the edit of a run with a load history, its own curves (CURVES, in the file's
+    # order), the CSV file of each curve read from one (the comment line above CURVES: path,
+    # sha256, the line itself) and the curve each of its loads names (history key -> name). A run
+    # curve is offered to every load ("Use curve"); "Change curve" asks its shape and parameters
+    # with its values as the defaults (state["run_curve_edits"][name]) and applies to every load
+    # on it; a run curve no load names is removed (A1).
+    run_curves: dict = {}
+    run_sources: dict = {}
+    old_named: dict = {}
+    if history_edit:
+        from tagging import config_patch
+        run_curves.update(getattr(existing_config, "CURVES", None) or {})
+        span = config_patch.csv_comment_span(
+            run_layout.config_file(tags_run_dir).read_bytes().decode("utf-8"))
+        for line in (span[2] if span else []):
+            found = _CSV_LINE.fullmatch(line)
+            if found:
+                run_sources[found.group(1)] = (found.group(2), found.group(3), line)
+        by_upper = {str(name).upper(): name for name in entries}
+
+        def tag_of(entry: dict) -> str:
+            return by_upper.get(str(entry.get("target")).upper(), str(entry.get("target")))
+
+        for entry in getattr(existing_config, "LOADS", None) or []:
+            if "curve" in entry:
+                old_named[f"load:{tag_of(entry)}"] = entry["curve"]
+        old_gravity_curve = (existing_gravity or {}).get("curve") if existing_gravity else None
+        if old_gravity_curve is not None:
+            old_named["gravity"] = old_gravity_curve
+        for entry in getattr(existing_config, "CONSTRAINTS", None) or []:
+            if "value" in entry and "curve" in entry:
+                old_named[f"driven:{tag_of(entry)}"] = entry["curve"]
 
     def history_material_step(_state: dict):
         """The materials a load history takes (history_materials), under HISTORY_MATERIAL_NOTE. The
         default is the earlier answer (stepping back), else none (as on a new modal or buckling
-        run). None in the library: refused, nothing written."""
+        run). None in the library: refused, nothing written. G8.2.3.b1 (E-8): on an edit the run's
+        own material is the default; one the list leaves out is named, and there is no default."""
         if not history_choices:
             accepted, unreadable = history_materials()
             for message in unreadable:
@@ -3021,6 +3157,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         previous = state.get("material")
         default = history_choices.index(previous) + 1 if previous in history_choices else None
         print()
+        if history_edit and previous is not None and previous not in history_choices:
+            print(f"      This run's material {previous} is not listed: a load history needs an "
+                  f"elastic material.")
         for line in HISTORY_MATERIAL_NOTE:
             print(f"      {line}")
         state["material"] = ask_choice(
@@ -3092,6 +3231,80 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     def asks_new_curve(key: str) -> bool:
         return history_item(key) is not None and curve_answers(key).get("choice") == "new"
 
+    def asks_curve_values(key: str) -> bool:
+        """G8.2.3.b1: the shape and parameter questions are asked for this load: a new curve, or
+        "Change curve" of a run curve (its answers are the run curve's, curve_record)."""
+        return history_item(key) is not None and curve_answers(key).get("choice") in ("new", "change")
+
+    def curve_record(key: str) -> dict:
+        """The answers the shape and parameter questions of this load fill: its own (a new curve)
+        or, for "Change curve", those of the run curve it changes (G8.2.3.b1)."""
+        record = curve_answers(key)
+        if record.get("choice") == "change":
+            return state["run_curve_edits"][record["uses"]]
+        return record
+
+    def current_curve(key: str) -> str | None:
+        """The curve this load names now (None: held at full value)."""
+        record = state.get("history_curves", {}).get(key, {})
+        if record.get("choice") == "new":
+            return record.get("name")
+        if record.get("choice") in ("use", "change"):
+            return record.get("uses")
+        return None
+
+    def float_spec(spec: dict) -> dict:
+        """A changed run curve as the edit writes it: every number a float (A9)."""
+        if spec["shape"] == "table":
+            return {"shape": "table", "points": [[float(t), float(f)] for t, f in spec["points"]]}
+        return {key: (float(value) if isinstance(value, (int, float)) and not isinstance(value, bool)
+                      else value) for key, value in spec.items()}
+
+    def run_curve_final(name: str) -> tuple[dict, Any, bool]:
+        """(spec, CSV source or None, kept) of a run curve as it is to be written: its own spec
+        (kept True) unless a load now asks "Change curve" for it and the answers differ BY VALUE
+        (config_patch.same_curve: 3 equals 3.0, a left-out parameter equals its default)."""
+        from tagging import config_patch
+        original = run_curves[name]
+        kept_source = run_sources.get(name)
+        changing = any(curve_answers(key).get("choice") == "change"
+                       and curve_answers(key).get("uses") == name for key, _, _ in history_items())
+        if not changing:
+            return original, kept_source, True
+        record = state["run_curve_edits"][name]
+        try:
+            spec = float_spec(curve_spec(record))
+        except (KeyError, TypeError, ValueError):
+            return original, kept_source, True
+        if config_patch.same_curve(spec, original):
+            return original, kept_source, True
+        return spec, (record.get("source") if record.get("shape_key") == "csv" else None), False
+
+    def run_curve_words(name: str) -> str:
+        """A run curve in a list label (E-10: a file table by its file name, never its path)."""
+        spec, source, _ = run_curve_final(name)
+        if spec.get("shape") == "table":
+            count = len(spec.get("points") or [])
+            return f"table, {count} points" + (f" from {Path(source[0]).name}" if source else "")
+        return HISTORY_SHAPE_WORDS.get(spec.get("shape"), str(spec.get("shape")))
+
+    def seed_run_curve(name: str, spec: dict) -> dict:
+        """The answers of "Change curve" seeded from a run curve: its shape and parameters (a
+        parameter it leaves out takes the module's default at its question), a table's points, and
+        for a curve read from a CSV file that file as the path's default (A3)."""
+        shape = spec["shape"]
+        record: dict[str, Any] = {"name": name, "shape": shape}
+        if shape == "table":
+            record["shape_key"] = "csv" if name in run_sources else "points"
+            record["points"] = [list(point) for point in spec["points"]]
+            record["typed_points"] = [list(point) for point in spec["points"]]
+            if name in run_sources:
+                record["csv"] = run_sources[name][0]
+        else:
+            record["shape_key"] = shape
+            record["values"] = {shape: {key: value for key, value in spec.items() if key != "shape"}}
+        return record
+
     def curves_made_before(key: str | None) -> list[tuple[str, str]]:
         """(name, shape) of each new curve answered for the loads before `key` (None: all)."""
         made = []
@@ -3124,15 +3337,31 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 return prompts.SKIP
             record = curve_answers(key)
             options = [("held", HISTORY_HELD), ("new", HISTORY_NEW)]
+            # G8.2.3.b1 (A2): the run's own curves first, then those made earlier in this edit;
+            # on a load whose curve is a run curve, "Change curve" last
+            options += [(f"use:{name}", f"Use curve {name} ({run_curve_words(name)})")
+                        for name in run_curves]
             options += [(f"use:{name}", f"Use curve {name} ({HISTORY_SHAPE_WORDS[shape]})")
                         for name, shape in curves_made_before(key)]
+            mine = record.get("uses") if record.get("choice") in ("use", "change") else None
+            if mine in run_curves:
+                others = [head for other, head, _ in history_items()
+                          if other != key and current_curve(other) == mine]
+                options.append((f"change:{mine}", f"Change curve {mine}"
+                                + (f" (also used by: {', '.join(others)})" if others else "")))
             keys = [k for k, _ in options]
-            previous = (f"use:{record.get('uses')}" if record.get("choice") == "use"
+            previous = (f"{record['choice']}:{record.get('uses')}" if record.get("choice") in ("use", "change")
                         else record.get("choice"))
             default = keys.index(previous) + 1 if previous in keys else 1
+            if record.get("unknown") and previous not in keys:
+                # G8.2.3.b1 (A5): the run names a curve it does not define: no default
+                print()
+                print(f"      This load names the curve '{record['unknown']}', which the run does not "
+                      f"define: choose its curve.")
+                default = None
             choice = ask_choice(f"Curve for {item[2]}?", options, default=default)
-            if choice.startswith("use:"):
-                record["choice"], record["uses"] = "use", choice[len("use:"):]
+            if choice.startswith(("use:", "change:")):
+                record["choice"], record["uses"] = choice.split(":", 1)
             else:
                 record["choice"] = choice
         return step
@@ -3142,7 +3371,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             if not asks_new_curve(key):
                 return prompts.SKIP
             record = curve_answers(key)
-            taken = [name for name, _ in curves_made_before(key)]
+            taken = list(run_curves) + [name for name, _ in curves_made_before(key)]
             default = record.get("name")
             if not default or default in taken:
                 number = 1
@@ -3155,8 +3384,12 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                     print(f"      The curve name {name!r} is refused: {history_options.NAME_RULE}")
                     continue
                 if name in taken:
-                    print(f"      A curve named {name} was made earlier in this set-up: choose "
-                          f"another name, or use that curve.")
+                    if name in run_curves:          # G8.2.3.b1 (A1, E-9)
+                        print(f"      A curve named {name} is already in this run: choose another "
+                              f"name, or use that curve.")
+                    else:
+                        print(f"      A curve named {name} was made earlier in this set-up: choose "
+                              f"another name, or use that curve.")
                     continue
                 break
             record["name"] = name
@@ -3164,9 +3397,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
 
     def curve_shape_step(key: str):
         def step(_state: dict):
-            if not asks_new_curve(key):
+            if not asks_curve_values(key):
                 return prompts.SKIP
-            record = curve_answers(key)
+            record = curve_record(key)
             options = [(menu_key, words) for menu_key, _, words in HISTORY_SHAPES]
             keys = [k for k, _ in options]
             previous = record.get("shape_key")
@@ -3182,9 +3415,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         Each answer is checked at once with the parameters typed before it (a parameter the module
         still misses is not a problem yet), and refused in place in the module's words."""
         def step(_state: dict):
-            if not asks_new_curve(key):
+            if not asks_curve_values(key):
                 return prompts.SKIP
-            record = curve_answers(key)
+            record = curve_record(key)
             shape = record["shape"]
             if record["shape_key"] in ("points", "csv") or index >= len(HISTORY_PARAMETERS[shape]):
                 return prompts.SKIP
@@ -3220,9 +3453,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         refused in place in its words; /b takes back the last point (at the first point it steps
         back to the shape)."""
         def step(_state: dict):
-            record = curve_answers(key)
-            if not asks_new_curve(key) or record.get("shape_key") != "points":
+            if not asks_curve_values(key) or curve_record(key).get("shape_key") != "points":
                 return prompts.SKIP
+            record = curve_record(key)
             shown_at = dict(enumerate(record.get("typed_points") or []))
             print()
             for line in HISTORY_POINTS_NOTE:
@@ -3271,9 +3504,9 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         then it must be a full path (the menu's one rule, PLAN M-3), then the file is read ONCE by
         history_options.read_csv_curves, refused in place in its words."""
         def step(_state: dict):
-            record = curve_answers(key)
-            if not asks_new_curve(key) or record.get("shape_key") != "csv":
+            if not asks_curve_values(key) or curve_record(key).get("shape_key") != "csv":
                 return prompts.SKIP
+            record = curve_record(key)
             print()
             for line in HISTORY_CSV_NOTE:
                 print(f"      {line}")
@@ -3303,11 +3536,11 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         corners_and_peaks); a refusal is printed and the curve's values are asked again in place,
         each earlier answer its default."""
         def step(_state: dict):
-            if not asks_new_curve(key):
+            if not asks_curve_values(key):
                 return prompts.SKIP
             while True:
                 try:
-                    curve = load_curves.curve_from_spec(curve_spec(curve_answers(key)))
+                    curve = load_curves.curve_from_spec(curve_spec(curve_record(key)))
                     curve.corners_and_peaks(state["history_duration"])
                     return prompts.SKIP
                 except load_curves.LoadCurveError as exc:
@@ -3333,15 +3566,28 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     def history_any_curve_step(_state: dict):
         """M-3: a history with no load on a curve is named in place and H3 is asked again."""
         while True:
-            if any(state.get("history_curves", {}).get(key, {}).get("choice") in ("new", "use")
-                   for key, _, _ in history_items()):
+            if any(current_curve(key) is not None for key, _, _ in history_items()):
                 return prompts.SKIP
             print()
             print(f"      {HISTORY_NO_CURVE_LINE}")
+            if history_edit:
+                print(f"      {HISTORY_EDIT_CONSTANT}")      # G8.2.3.b1 (A7, E-7)
             try:
                 prompts.run_chain(list(history_curve_steps), state)
             except prompts.BackAtStart:
                 raise prompts.GoBack() from None
+
+    def history_unused_step(_state: dict):
+        """G8.2.3.b1 (A1): after the last curve question, each run curve no load names now is said
+        in one line; it is removed from the run (never written unused). /b, or No at "Write this
+        configuration?", is the way back."""
+        named = {current_curve(key) for key, _, _ in history_items()}
+        unused = [name for name in run_curves if name not in named]
+        if unused:
+            print()
+            for name in unused:
+                print(f"      Curve {name} is now used by no load; it is removed from the run.")
+        return prompts.SKIP
 
     def history_response_step(_state: dict):
         """H4 (A4): a numbered list, none (Enter) or a tag of this run."""
@@ -3357,21 +3603,28 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     def history_now() -> tuple[dict, dict, list, list, Any, dict]:
         """(curves, history, constraints, loads, gravity, csv sources) of the answers, each load,
         prescribed displacement and gravity with the "curve" it names; CURVES in the order the
-        curves were made."""
+        curves were made. G8.2.3.b1: on an edit the run's own curves that a load still names come
+        first, in the file's order (run_curve_final), then the curves made in the edit."""
         constraints, loads = collect()
         gravity = current_gravity()
         curves: dict = {}
         sources: dict = {}
         named: dict = {}
         for key, _, _ in history_items():
+            if current_curve(key) is not None:
+                named[key] = current_curve(key)
+        for name in run_curves:
+            if name in named.values():
+                spec, source, _ = run_curve_final(name)
+                curves[name] = spec
+                if source:
+                    sources[name] = tuple(source[:2])
+        for key, _, _ in history_items():
             record = state.get("history_curves", {}).get(key, {})
             if record.get("choice") == "new":
                 curves[record["name"]] = curve_spec(record)
                 if record.get("shape_key") == "csv":
                     sources[record["name"]] = record["source"]
-                named[key] = record["name"]
-            elif record.get("choice") == "use":
-                named[key] = record["uses"]
         loads = [dict(entry, curve=named[f"load:{entry['target']}"])
                  if f"load:{entry['target']}" in named else entry for entry in loads]
         constraints = [dict(entry, curve=named[f"driven:{entry['target']}"])
@@ -3379,9 +3632,100 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         if gravity is not None and "gravity" in named:
             gravity = dict(gravity, curve=named["gravity"])
         history: dict = {"duration": state["history_duration"], "output_count": state["history_count"]}
+        if history_edit:
+            # G8.2.3.b1 (A9): a number answered with Enter equals the run's own by value; the run's
+            # own is kept as written (2 stays 2, never 2.0), so HISTORY is rewritten only when a
+            # value changes and then from the run's own JSON with only that value replaced
+            old_history = getattr(existing_config, "HISTORY", None) or {}
+            for key in ("duration", "output_count"):
+                if key in old_history and old_history[key] == history[key] \
+                        and not isinstance(old_history[key], bool):
+                    history[key] = old_history[key]
         if state.get("history_response"):
             history["response"] = str(state["history_response"]).upper()
         return curves, history, constraints, loads, gravity, sources
+
+    def history_comment_lines(curves: dict, sources: dict) -> list[str]:
+        """G8.2.3.b1 (A3): the CSV comment lines above CURVES of an edit: a run curve kept as it was
+        keeps its line, the same bytes; a curve whose points were read from a CSV file in the edit
+        gets render_config's line for that file; any other curve none."""
+        lines = []
+        for name in curves:
+            if name in run_curves and run_curve_final(name)[2]:
+                if name in run_sources:
+                    lines.append(run_sources[name][2])
+                continue
+            if name in sources:
+                lines.append(csv_comment_line(name, *sources[name]))
+        return lines
+
+    def history_change_lines() -> list[str]:
+        """G8.2.3.b1 (E6, A7): the CHANGES lines of a load history, in the summary's names and its
+        20-character column: the duration, the output times, each load whose curve changed, each run
+        curve changed (old -> new, and the loads on it) or removed, each new curve, the response."""
+        curves, history, _, _, _, sources = history_now()
+        old = getattr(existing_config, "HISTORY", None) or {}
+        lines = []
+
+        def number(value: Any) -> str:
+            return format(value + 0.0, ".10g") if isinstance(value, (int, float)) else str(value)
+
+        if old.get("duration") != history["duration"]:
+            lines.append(f"  {'duration':<20} {number(old.get('duration'))} -> {number(history['duration'])}")
+        if old.get("output_count") != history["output_count"]:
+            lines.append(f"  {'output times':<20} {old.get('output_count')} -> {history['output_count']}")
+        users: dict = {}
+        for key, head, _ in history_items():
+            now = current_curve(key)
+            if now is not None:
+                users.setdefault(now, []).append(head)
+            before = old_named.get(key)
+            if before != now:
+                lines.append(f"  {head:<20} "
+                             + " -> ".join(f"curve {name}" if name else "held at full value (no curve)"
+                                           for name in (before, now)))
+        for name in run_curves:
+            if name not in curves:
+                lines.append(f"  {'curve ' + name:<20} removed (no load uses it)")
+                continue
+            spec, _, kept = run_curve_final(name)
+            if not kept:
+                lines.append(f"  {'curve ' + name:<20} {_curve_change_words(run_curves[name], spec)}"
+                             f" ({', '.join(users.get(name, []))})")
+        for name, spec in curves.items():
+            if name not in run_curves:
+                lines.append(f"  {'curve ' + name:<20} new: {_curve_words(name, spec, sources)}")
+        old_response = old.get("response")
+        old_response = old_response.strip().upper() if isinstance(old_response, str) else None
+        if old_response != history.get("response"):
+            lines.append(f"  {'response place':<20} {old_response or 'none'} -> "
+                         f"{history.get('response') or 'none'}")
+        return lines
+
+    def _curve_change_words(before: dict, after: dict) -> str:
+        """A run curve's change in one phrase: the parameters that changed ("value 3 -> 4"; a
+        parameter left out read as the module's default), or the two curves in the summary's
+        words when the shape changed."""
+        def number(value: Any) -> str:
+            if isinstance(value, bool):
+                return "yes" if value else "no"
+            return format(value + 0.0, ".10g")
+
+        try:
+            first, second = load_curves.curve_from_spec(before), load_curves.curve_from_spec(after)
+        except (load_curves.LoadCurveError, TypeError, ValueError):
+            first = second = None
+        if first is not None and first.shape == second.shape and first.shape != "table":
+            return ", ".join(f"{name} {number(first.parameters[name])} -> {number(value)}"
+                             for name, value in second.parameters.items()
+                             if first.parameters.get(name) != value)
+        if first is not None and first.shape == second.shape == "table":
+            return (f"table, {len(before['points'])} points -> table, {len(after['points'])} "
+                    f"points")
+        try:
+            return f"{_curve_words('', before, {})} -> {_curve_words('', after, {})}"
+        except (KeyError, TypeError, ValueError):
+            return "changed"
 
     def history_problems_now() -> list[tuple[str, str]]:
         curves, history, constraints, loads, gravity, _ = history_now()
@@ -3404,13 +3748,18 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
             curve_names = [found.group(1) for branch, message in problems if branch == "curve_refused"
                            for found in [re.match(r"curve '([^']*)'", message)] if found]
             curve_keys = [key for key, _, _ in history_items()
-                          if curve_answers(key).get("choice") == "new"
-                          and curve_answers(key).get("name") in curve_names]
+                          if (curve_answers(key).get("choice") == "new"
+                              and curve_answers(key).get("name") in curve_names)
+                          or (curve_answers(key).get("choice") in ("use", "change")
+                              and curve_answers(key).get("uses") in run_curves
+                              and curve_answers(key).get("uses") in curve_names)]
             if any(branch in ("duration_invalid", "output_count_invalid", "output_times_refused")
                    for branch in branches):
                 again = [history_duration_step, history_count_step]
             elif curve_keys:
                 key = curve_keys[0]
+                if curve_answers(key).get("choice") == "use":
+                    curve_answers(key)["choice"] = "change"     # G8.2.3.b1: a run curve refused
                 again = [curve_shape_steps[key]] + curve_value_steps[key] + [curve_done_step(key)]
             elif all(branch in ("history_without_curve", "unknown_curve", "unused_curve")
                      for branch in branches):
@@ -3456,9 +3805,7 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                  f"  {'output times':<20} {history['output_count']} asked, evenly spaced "
                  f"(the curves' corners and peaks are added)"]
         for key, head, _ in history_items():
-            record = state.get("history_curves", {}).get(key, {})
-            name = (record.get("name") if record.get("choice") == "new"
-                    else record.get("uses") if record.get("choice") == "use" else None)
+            name = current_curve(key)
             lines.append(f"  {head:<20} " + (f"curve {name}" if name else "held at full value (no curve)"))
         for name, spec in curves.items():
             lines.append(f"  {'curve ' + name:<20} {_curve_words(name, spec, sources)}")
@@ -3541,6 +3888,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
                 old_analysis=getattr(existing_config, "ANALYSIS", None),
                 new_analysis=analysis,
             )
+            if history_edit:
+                change_lines += history_change_lines()      # G8.2.3.b1 (E6, A7)
             print()
             if change_lines:
                 print("  CHANGES")
@@ -4060,8 +4409,8 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         steps += [gravity_use_step, gravity_direction_step, gravity_g_step, check_roles_step,
                   history_material_step, gravity_material_step, strain_step,
                   history_duration_step, history_count_step, *history_curve_steps,
-                  history_any_curve_step, history_response_step, history_check_step,
-                  summary_step, overwrite_step, confirm_step]
+                  history_any_curve_step, history_unused_step, history_response_step,
+                  history_check_step, summary_step, overwrite_step, confirm_step]
     else:
         steps += [gravity_use_step, gravity_direction_step, gravity_g_step, gravity_validation_step,
                   check_roles_step, material_step, gravity_material_step,
@@ -4071,6 +4420,26 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
     # the modal path's modes and range steps set the modal block; the buckling path's factor step
     # sets the buckling block (G5.2.3.a).
     state["analysis"] = None
+    if history_edit:
+        # G8.2.3.b1 (E1): the run's own answers seeded as the defaults of the history questions
+        old_history = getattr(existing_config, "HISTORY", None) or {}
+        state["material"] = getattr(existing_config, "MATERIAL", None)
+        if "duration" in old_history:
+            state["history_duration"] = old_history["duration"]
+        if "output_count" in old_history:
+            state["history_count"] = old_history["output_count"]
+        response = old_history.get("response")
+        state["history_response"] = next((name for name in entries if isinstance(response, str)
+                                          and str(name).upper() == response.strip().upper()), None)
+        for key, name in old_named.items():
+            record = curve_answers(key)
+            if name in run_curves:
+                record["choice"], record["uses"] = "use", name
+            else:
+                record["unknown"] = name
+        state["run_curve_edits"] = {name: seed_run_curve(name, spec) for name, spec in run_curves.items()}
+        if isinstance(getattr(existing_config, "ANALYSIS", None), dict):
+            state["analysis"] = existing_raw_analysis if existing_raw_analysis else None
     prompts.run_chain(steps, state)
 
     constraints, loads = collect()
@@ -4136,12 +4505,34 @@ def _setup_run(project_dir: Path, run_name: str | None, edit: bool, verbose: boo
         # byte for byte, and answering every question with its default changes nothing.
         from tagging import config_patch
         existing_text = config_path.read_bytes().decode("utf-8")
+        history_patch: dict = {}
+        gravity_now = current_gravity()
+        if history_parts is not None:
+            # G8.2.3.b1 (A4): the constraints, loads AND gravity history_check_step judged, with
+            # their curves; CURVES and HISTORY patched in place, each only when it differs by value
+            curves, history, _, _, gravity_now, sources = history_parts
+            history_patch = {"curves": curves, "history": history,
+                             "curve_comments": history_comment_lines(curves, sources)}
         patched = config_patch.patch_setup_values(
             existing_text, material, constraints, loads, symmetry_plane, analysis,
-            gravity=current_gravity())
+            gravity=gravity_now, **history_patch)
         if not patched.ok:
             raise PipelineError(f"{patched.reason} Nothing was written.")
         rendered = patched.new_text
+        if history_parts is not None:
+            # G8.2.3.b1 (A4): the patched text read back (parsed, never executed) and judged by the
+            # rule module once more before it is written
+            from tagging import copy_run
+            snapshot = copy_run.read_snapshot_from_text(rendered)
+            problems = history_options.history_problems(
+                curves=snapshot.curves, history=snapshot.history, loads=snapshot.loads,
+                constraints=snapshot.constraints, gravity=snapshot.gravity,
+                analysis=snapshot.analysis, validation=snapshot.validation,
+                symmetry_plane=snapshot.symmetry_plane, tag_names=list(entries))
+            if problems:
+                raise PipelineError("Internal error: the edited run_config.py breaks the rules of a "
+                                    "load history (" + " ".join(message for _, message in problems)
+                                    + "). Nothing was written.")
     elif history_parts is not None:
         # G8.2.3.a: the one shared writer, with the curves, the history and the CSV sources (the
         # call render_from_config makes for `fea setup --config`)

@@ -21,7 +21,9 @@ Rows (PLAN.md K-1..K-7, R-1..R-15 and Amendment A; PLAN_CASES.md):
   A3     a relative csv path is taken from the folder of the configuration file; refused on stdin
   A4     a default of a curve parameter is filled in under --no-physical-defaults
   A5     plain copy-run keeps run_config.py byte for byte; copy-run and edit-run with --force,
-         --axis, --material or --nlgeom and the guided edit refuse a history run in one line
+         --axis, --material or --nlgeom refuse a history run in one line; G8.2.3.b1: the guided
+         edit asks its questions on a history run with one entry per tag, and still refuses two
+         entries on one tag before any question
 
 Run with:
     python -m unittest tests.test_history_settings_g822b -v
@@ -704,7 +706,26 @@ class RouteTests(_Fixture):
         self.assertNotIn(ho.EDIT_REFUSAL, out)
         self.assertIn("-600", self.config_bytes("p1").decode("utf-8"))
 
-    def test_the_guided_edit_is_refused_before_any_question(self):
+    def test_the_guided_edit_of_a_history_run_is_asked(self):
+        """G8.2.3.b1 (PLAN.md P6): replaces the refusal of the guided edit (EDIT_REFUSAL): on a
+        history run with one entry per tag the first question is asked; the end of the input then
+        cancels, nothing written."""
+        self.write("h1one", h1(loads=[FORCE_PULSE, dict(PRESSURE_SIDES, curve="wave")]))
+        before = self.config_bytes("h1one")
+        asked: list = []
+
+        def first_question(prompt=""):
+            asked.append(prompt)
+            raise EOFError
+
+        with mock.patch("builtins.input", first_question), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(PipelineError) as raised:
+                setup_run.setup_run(self.project, "h1one", edit=True)
+        self.assertEqual(str(raised.exception), "Cancelled. Nothing was written.")
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(self.config_bytes("h1one"), before)
+
+    def test_two_entries_on_one_tag_are_still_refused_before_any_question(self):
         def no_question(*args, **kwargs):
             raise AssertionError("a question was asked")
 
@@ -712,7 +733,10 @@ class RouteTests(_Fixture):
         with mock.patch("builtins.input", no_question), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(PipelineError) as raised:
                 setup_run.setup_run(self.project, "h1", edit=True)
-        self.assertEqual(str(raised.exception), ho.EDIT_REFUSAL)
+        self.assertIn("LOAD_FACE carries 2 loads (a force and a pressure), and the questions give each "
+                      "tag one role.", str(raised.exception))
+        self.assertTrue(str(raised.exception).endswith(setup_run.EDIT_WOULD_LOSE))
+        self.assertNotIn("\n", str(raised.exception))
         self.assertEqual(self.config_bytes("h1"), before)
 
 
