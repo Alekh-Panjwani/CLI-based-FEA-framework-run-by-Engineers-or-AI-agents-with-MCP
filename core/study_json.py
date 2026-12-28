@@ -1,4 +1,5 @@
-"""The ONE JSON body of `fea converge <project> [run] --sizes a,b[,c] [--force] --json` (GM.20.2.b).
+"""The ONE JSON body of `fea converge <project> [run] --sizes a,b[,c] [--force]
+[--watch KIND:TAG,...] --json` (GM.20.2.b; the key `watched`: G6.5.2.a).
 
 tools/convergence.py (the process that runs the study) and cli.py (the refusals it makes before a
 child exists, and the safety net around the child) all build their body with build_body() below.
@@ -37,6 +38,21 @@ VERDICT_WORDS = (CONVERGED, NOT_SETTLED, NOT_ESTABLISHED)
 """The three verdict words of a study (displacement_verdict, stress_verdict). The human report of
 tools/convergence.py takes its headline from the same word (ONE decision)."""
 
+NOT_JUDGED = "not_judged"
+WATCH_VERDICT_WORDS = VERDICT_WORDS + (NOT_JUDGED,)
+"""The verdict words of a WATCHED quantity (`fea converge ... --watch KIND:TAG`, G6.5.2.a): the three
+words above, and not_judged, which always comes with one of WATCH_REASONS. The two verdicts of the
+study (displacement_verdict, stress_verdict) keep VERDICT_WORDS."""
+
+TOUCHES_CONDITION = "touches_condition"
+NO_VALUE = "no_value"
+NEAR_ZERO = "near_zero"
+WATCH_REASONS = (TOUCHES_CONDITION, NO_VALUE, NEAR_ZERO)
+"""Why a watched quantity is not_judged, in the order they are checked (tools.convergence
+.watch_assessment): touches_condition (a stress only: its tag shares a node with a guarded support
+or load), no_value (a value is missing or the guard cannot be decided), near_zero (the old value
+is zero to a millionth of the largest value of its field)."""
+
 STUDY_STATUSES = (OK, SIZE_FAILED, RESOURCE_STOP)
 """The statuses of a study that was started: only these carry the study keys."""
 
@@ -46,9 +62,9 @@ _UNSET = object()
 def build_body(status: str, exit_code: int, message: str, *, project: str | None = None,
                run: str | None = None, sizes=_UNSET, failed=_UNSET, manifest_path=_UNSET,
                manifest=_UNSET, displacement_verdict=_UNSET, stress_verdict=_UNSET,
-               hex_plan=_UNSET, child_exit_code: int | None = None) -> dict:
-    """The body of `fea converge <project> [run] --sizes a,b[,c] [--force] --json` for one outcome.
-    This docstring is the schema.
+               watched=_UNSET, hex_plan=_UNSET, child_exit_code: int | None = None) -> dict:
+    """The body of `fea converge <project> [run] --sizes a,b[,c] [--force] [--watch KIND:TAG,...]
+    --json` for one outcome. This docstring is the schema.
 
     The command (also `python -m tools.convergence <project_dir> <run> --sizes ... --json`) writes
     ONE JSON object and one newline to stdout and nothing else. Every other byte (progress, the
@@ -117,6 +133,27 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         stress_verdict        the same four values, for the peak stress. A plastic study has a
                               THIRD verdict (the plastic strain away from boundaries); the body
                               does not carry it: it stands in the report text only
+        watched               ONLY when the command was given --watch: the watched quantities in
+                              the order typed, a list of objects {quantity, kind, tag, unit, limit,
+                              rows, verdict, reason, condition, problem}, the same list the study
+                              manifest holds under `watched` (tools.convergence.watch_assessment).
+                              quantity "<kind>:<TAG>" with the tag as the base run's tag list
+                              spells it; kind disp | ux | uy | uz | mises; unit "mm" or "MPa";
+                              limit the fraction the last change is held against (0.02 for the
+                              displacement kinds, 0.05 for mises); rows one object per size of the
+                              study, coarsest first, {element_size, nodes, value, change}: value
+                              null when it cannot be read (the record's `watched_problems` says
+                              why), change |v - v_before| / |v_before| as a fraction, null for the
+                              first size, beside a null value, and when v_before is zero to a
+                              millionth of the largest value of its field at that size; verdict
+                              "converged" | "not_settled" | "not_established" | "not_judged" |
+                              null (fewer than two sizes); reason null, or with not_judged one of
+                              "touches_condition" | "no_value" | "near_zero"; condition null, or
+                              with touches_condition {tag, what}: the support or load whose node
+                              set shares a node with the watched tag; problem null, or with
+                              no_value one line that names the size and the cause. There is no
+                              extrapolated value for a watched quantity. The watched verdicts do
+                              not change status or exit_code
         hex_plan              only for a hex base run: the plan of the size runs, a list of
                               {size, divisions [along, across a, across b], nodes}
 
@@ -125,7 +162,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
              key as above; failed holds that size with exit_code 3. failed is never [] here.
         (ii) a resource stop left the study with NO outcome: sizes as asked; failed,
              manifest_path, manifest and both verdicts are null (null = not known, NOT "none");
-             message is the stop's own text; no hex_plan key.
+             watched is null when --watch was given (absent otherwise); message is the stop's own
+             text; no hex_plan key.
 
     Extra key
         child_exit_code   with error, only in a body written by the safety net in cli.py: the
@@ -158,8 +196,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
             "project": project, "run": run}
     if status not in STUDY_STATUSES:
         given = [key for key, value in study_keys.items() if value is not _UNSET]
-        if given or hex_plan is not _UNSET:
-            raise ValueError(f"study keys {given or ['hex_plan']} do not belong to status {status!r}")
+        given += [key for key, value in (("watched", watched), ("hex_plan", hex_plan))
+                  if value is not _UNSET]
+        if given:
+            raise ValueError(f"study keys {given} do not belong to status {status!r}")
     else:
         missing = [key for key, value in study_keys.items() if value is _UNSET]
         if missing:
@@ -181,17 +221,43 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
             raise ValueError("manifest and manifest_path are null together or not at all")
         if status == OK and manifest is None:
             raise ValueError("status ok without the manifest this call wrote")
+        if watched is not _UNSET:
+            _check_watched(watched, failed)
         body["sizes"] = [float(size) for size in sizes]
         body["failed"] = None if failed is None else [dict(entry) for entry in failed]
         body["manifest_path"] = manifest_path
         body["manifest"] = manifest
         body["displacement_verdict"] = displacement_verdict
         body["stress_verdict"] = stress_verdict
+        if watched is not _UNSET:
+            body["watched"] = None if watched is None else [dict(entry) for entry in watched]
         if hex_plan is not _UNSET:
             body["hex_plan"] = hex_plan
     if child_exit_code is not None:
         body["child_exit_code"] = child_exit_code
     return body
+
+
+def _check_watched(watched, failed) -> None:
+    """ValueError unless `watched` is a list of watched entries with known words, or null in the
+    second shape of resource_stop (failed null)."""
+    if watched is None:
+        if failed is not None:
+            raise ValueError("watched is null only in the second shape of resource_stop")
+        return
+    if not isinstance(watched, (list, tuple)):
+        raise ValueError(f"watched must be a list or null, not {watched!r}")
+    for entry in watched:
+        if not isinstance(entry, dict):
+            raise ValueError(f"a watched entry must be an object, not {entry!r}")
+        verdict, reason = entry.get("verdict"), entry.get("reason")
+        if verdict is not None and verdict not in WATCH_VERDICT_WORDS:
+            raise ValueError(f"watched verdict {verdict!r} is not one of {WATCH_VERDICT_WORDS} or null")
+        if (verdict == NOT_JUDGED) != (reason is not None):
+            raise ValueError(f"watched reason {reason!r} with verdict {verdict!r}: a reason belongs "
+                             f"to not_judged and only to it")
+        if reason is not None and reason not in WATCH_REASONS:
+            raise ValueError(f"watched reason {reason!r} is not one of {WATCH_REASONS}")
 
 
 def dumps(body: dict) -> str:

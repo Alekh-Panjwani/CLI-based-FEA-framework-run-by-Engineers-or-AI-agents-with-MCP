@@ -30,6 +30,16 @@ peak sits on a constrained or loaded face the report says plainly that no amount
 of refinement will settle it and that the value should not be quoted.
 
 Stress away from boundary conditions converges normally and is judged normally.
+
+WATCHED QUANTITIES (`--watch KIND:TAG[,KIND:TAG...]`, G6.5.2.a)
+-------------------------------------------------------------
+Beside the two verdicts above, a study can watch chosen quantities at a tag: the largest
+displacement (disp), a signed displacement component (ux, uy, uz) or the largest nodal von Mises
+stress (mises) over the node set of the tag, read per size from that size run's own results and
+solver input. Each gets a table and one verdict on the last two sizes, or `not_judged` with a
+reason: a stress at a tag that shares a node with a guarded support or load (its value depends on
+the mesh there), a value that cannot be read, or an old value that is zero (see
+watch_assessment).
 """
 
 import json
@@ -45,7 +55,8 @@ import numpy as np
 from core import run_layout, run_lock
 from core.fs_safety import remove_file, remove_tree
 from core.logging_setup import PipelineError, get_logger
-from core.study_json import CONVERGED, NOT_ESTABLISHED, NOT_SETTLED
+from core.study_json import (CONVERGED, NEAR_ZERO, NO_VALUE, NOT_ESTABLISHED, NOT_JUDGED,
+                             NOT_SETTLED, TOUCHES_CONDITION)
 
 log = get_logger(__name__)
 
@@ -299,8 +310,9 @@ def read_study_record(base_run_dir: Path) -> dict[str, Any] | None:
     REPLACED_NOT_COMPLETED (absent when no size is named). Only when THIS function dropped a
     point, the stored values that were made with it are withheld: `plots`,
     `displacement_extrapolation`, `stress_extrapolation` and, where the manifest holds them,
-    `peeq_extrapolation`, its null reason (kept in a hex study) and `refinement_note` are null
-    (`derived_withheld`). Nothing is computed and nothing is written."""
+    `peeq_extrapolation`, its null reason (kept in a hex study), `refinement_note` and `watched`
+    (the watched quantities, G6.5.2.a) are null (`derived_withheld`). Nothing is computed and
+    nothing is written."""
     base_run_dir = Path(base_run_dir)
     manifest_path = run_layout.study_manifest_file(base_run_dir)
     if not manifest_path.is_file():
@@ -315,7 +327,7 @@ def read_study_record(base_run_dir: Path) -> dict[str, Any] | None:
                              if entry["size"] not in dropped]
         manifest["plots"] = None
         for key in ("displacement_extrapolation", "stress_extrapolation", "peeq_extrapolation",
-                    "refinement_note"):
+                    "refinement_note", "watched"):
             if key in manifest:
                 manifest[key] = None
         if "peeq_extrapolation_null_reason" in manifest and not is_hex_study(manifest["records"]):
@@ -336,10 +348,13 @@ def derived_withheld(record: dict[str, Any]) -> bool:
 
 def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
                        records: list[dict[str, Any]], persisted: list[tuple[float, str]],
-                       created_at: str, replaced: list[float]) -> tuple[Path, dict[str, Path]]:
+                       created_at: str, replaced: list[float],
+                       watch: "WatchPlan | None" = None) -> tuple[Path, dict[str, Path]]:
     """THE one write side of the study record (GM.20.2.b4): the WHOLE manifest from a list of
     points. Plots, both extrapolations, the plastic estimate and the refinement note are made
     anew from exactly these points; REPLACED_NOT_COMPLETED is written only when it is not empty.
+    With a watch (G6.5.2.a) the key `watched` is made anew from the same points
+    (watch_assessment); without one the manifest holds no such key.
     The plots are written first and the manifest last, through a temporary file in the same
     folder and os.replace, so that a stop or a kill inside a write leaves the earlier whole file.
     `records` and `persisted` are in study order (coarsest first). Returns the manifest path and
@@ -401,6 +416,8 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
         manifest["refinement_note"] = refinement["note"] if refinement else None
     if replaced:
         manifest[REPLACED_NOT_COMPLETED] = sorted((float(size) for size in replaced), reverse=True)
+    if watch is not None:
+        manifest["watched"] = watch_assessment(base_run_dir, records, watch)
     # WINDOWS-UNTESTED [W-084]: the manifest is written to <name>.tmp in the study folder and put in place with os.replace, which replaces an existing file in one step on POSIX; on Windows os.replace raises PermissionError when another program holds the manifest open | RISK: MEDIUM | VERIFY: on Windows run a study of two sizes while the report of the base run is read in a loop and confirm that the study ends and the manifest is whole
     temporary = manifest_path.with_name(manifest_path.name + ".tmp")
     run_layout.ensure_parent(temporary).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -556,6 +573,26 @@ def _node_sets_from_input(inp_path: Path) -> dict[str, set[int]]:
                 sets[current].add(int(piece))
 
     return sets
+
+
+def _generated_node_sets(inp_path: Path) -> set[str]:
+    """The names (uppercased, as _node_sets_from_input names them) of the node sets that a
+    CalculiX input file writes with GENERATE (`*NSET,NSET=A,GENERATE` and then first, last, step).
+    _node_sets_from_input reads such a line as three node ids, so a watched quantity (G6.5.2.a)
+    reads no value from such a set: it fails closed on it (A4). The clean-stress use of
+    _node_sets_from_input is unchanged."""
+    generated: set[str] = set()
+    # WINDOWS-UNTESTED [W-088]: the solver input is read as UTF-8 with universal newlines, as _node_sets_from_input reads it, while pygccx writes it in the platform's default encoding with CRLF on Windows (W-029); the deck is ASCII, so the NSET lines and the GENERATE word are assumed to read the same | RISK: LOW | VERIFY: on Windows a study with --watch on a tag of a solved run gives the same watched values as on macOS
+    for line in Path(inp_path).read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped.upper().startswith("*NSET"):
+            continue
+        parts = [part.strip() for part in stripped.split(",")]
+        names = [part.split("=", 1)[1].strip().upper() for part in parts
+                 if part.upper().startswith("NSET=")]
+        if names and any(part.upper() == "GENERATE" for part in parts[1:]):
+            generated.update(names)
+    return generated
 
 
 def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | None:
@@ -999,6 +1036,7 @@ def run_convergence_study(
     run_name: str,
     sizes: list[float],
     force: bool = False,
+    watch: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The ONE door of a convergence study (terminal, menu and background job): `_study` below,
     under the lock of the BASE run (GM.20.2.b2). A study writes under `studies/` of its base run,
@@ -1017,10 +1055,16 @@ def run_convergence_study(
     the base run is held (what = "study") until the study has ended on any way out,
     KeyboardInterrupt included. A base run held by another live process, or a lock that cannot
     be checked: StudyLocked with the lock's own line, nothing read or written. Args and result:
-    see `_study`."""
+    see `_study`.
+
+    watch (G6.5.2.a): the items of --watch as parse_watch gives them, or None (the menu and a
+    background job give none). With items, after the analysis-type refusal and BEFORE the lock of
+    the base run is taken, each tag is checked against the base run's tag list and, for a watched
+    stress, the run's supports and loads are read (watch_plan): a tag that is not in the list is
+    refused there (StudyRefused), before anything is built or written."""
     project_dir = Path(project_dir).resolve()
     base_run_dir = run_layout.require_existing_run(project_dir, run_name)
-    adopted = hold = None
+    adopted = hold = plan = None
     try:
         try:
             adopted = run_lock.adopt_job(base_run_dir)
@@ -1028,10 +1072,12 @@ def run_convergence_study(
                 if not math.isfinite(size):
                     raise StudyRefused(NOT_FINITE_SIZE.format(size=size))
             _refuse_unless_static(base_run_dir, project_dir, run_name)
+            if watch is not None:
+                plan = watch_plan(base_run_dir, f"{project_dir.name}/{run_name}", watch)
             hold = run_lock.take(base_run_dir, run_lock.WHAT_STUDY)
         except run_lock.RunLocked as locked:
             raise StudyLocked(str(locked)) from None
-        return _study(project_dir, run_name, sizes, force)
+        return _study(project_dir, run_name, sizes, force, plan)
     finally:
         if hold is not None:
             run_lock.release(hold)
@@ -1059,6 +1105,7 @@ def _study(
     run_name: str,
     sizes: list[float],
     force: bool = False,
+    watch: "WatchPlan | None" = None,
 ) -> dict[str, Any]:
     """
     Solve a set of user-supplied mesh sizes and MERGE them into the run's
@@ -1096,6 +1143,10 @@ def _study(
             deduplicated internally regardless of input order.
         force: Attempt the study even if the finest NEWLY SOLVED mesh (not
             the record's historical finest) looks unreasonably large.
+        watch: the watched quantities (watch_plan, G6.5.2.a), or None. With one, each size
+            recorded by this call gets `watched_values` (and `watched_problems` when a value is
+            null), every write of the record holds `watched`, the report ends with one block per
+            quantity (watch_report) and the outcome holds `watched`. Without one nothing of this.
 
     Returns:
         A dictionary of the FULL, merged record's results - not just this
@@ -1332,7 +1383,7 @@ def _study(
         records_now = sorted(points.values(), key=lambda r: r["element_size"], reverse=True)
         persisted_now = sorted(persisted_names.items(), key=lambda p: p[0], reverse=True)
         _, plots_now = write_study_record(base_run_dir, run_name, base_size, records_now,
-                                          persisted_now, study_created_at, replaced)
+                                          persisted_now, study_created_at, replaced, watch)
         return records_now, plots_now
 
     def take_off_record(size: float) -> None:
@@ -1342,6 +1393,8 @@ def _study(
             return
         points.pop(size, None)
         persisted_names.pop(size, None)
+        if watch is not None:
+            watch.forget(_size_run_dir(base_run_dir, size))
         if size not in replaced:
             replaced.append(size)
         write_record()
@@ -1503,6 +1556,15 @@ def _study(
             record["peak_node"] = None
             record["peak_on_boundaries"] = None
 
+        if watch is not None:
+            # G6.5.2.a: the watched values of THIS size, from its own results and solver input
+            # (read anew: the folder was made by this call).
+            watch.solved.add(size)
+            values, problems = watched_record_values(watch, size, target_dir)
+            record["watched_values"] = values
+            if problems:
+                record["watched_problems"] = problems
+
         # (b): the point is made; the record is written with it, and the size is no longer named
         # as replaced and not completed.
         points[size] = record
@@ -1542,6 +1604,8 @@ def _study(
                    "manifest_path": None}
         if hex_base:
             outcome["hex_plan"] = hex_plan
+        if watch is not None:
+            outcome["watched"] = watch_assessment(base_run_dir, [], watch)
         return outcome
 
     # (c): the end of the study. The same write as (a) and (b), from the points held now.
@@ -1552,6 +1616,12 @@ def _study(
     if replaced:
         # The one line for a size that was on record and is no longer a point of the study.
         report += "\n\n  " + replaced_line(sorted(replaced, reverse=True)) + "\n"
+    watched = None
+    if watch is not None:
+        # G6.5.2.a: after today's text, one block per watched quantity; the same entries as the
+        # manifest's `watched` (the same function, the same points).
+        watched = watch_assessment(base_run_dir, records, watch)
+        report += watch_report(watched)
     # "manifest_path": the manifest file THIS call wrote (None when it wrote none); the --json
     # door reads the file itself (through read_study_record), so the body holds the content on
     # disk and no second copy.
@@ -1559,6 +1629,8 @@ def _study(
                "failed": failed, "manifest_path": manifest_path}
     if hex_base:
         outcome["hex_plan"] = hex_plan
+    if watch is not None:
+        outcome["watched"] = watched
     return outcome
 
 
@@ -1827,6 +1899,553 @@ def stress_verdict(records: list[dict[str, Any]]) -> str | None:
     return NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED
 
 
+# --------------------------------------------------------------------------- #
+# Watched quantities: `--watch KIND:TAG[,KIND:TAG...]` (G6.5.2.a)
+# --------------------------------------------------------------------------- #
+
+WATCH_KINDS = ("disp", "ux", "uy", "uz", "mises")
+"""The kind words of --watch (read case-insensitively): disp = the largest displacement magnitude
+over the nodes of the tag's node set (mm); ux, uy, uz = the component of largest size over those
+nodes, with its sign (mm); mises = the largest nodal von Mises stress over those nodes (MPa)."""
+
+WATCH_FIELDS = {"disp": "disp_magnitude", "ux": "displacement", "uy": "displacement",
+                "uz": "displacement", "mises": "mises"}
+"""The array of the parsed results file (postprocessing/frd_parser.py) each kind reads."""
+
+WATCH_PEAK_FIELDS = {"disp": "disp_magnitude", "ux": "disp_magnitude", "uy": "disp_magnitude",
+                     "uz": "disp_magnitude", "mises": "mises"}
+"""The array whose largest value over ALL nodes of a size is the scale of the zero rule."""
+
+WATCH_COMPONENTS = {"ux": 0, "uy": 1, "uz": 2}
+
+WATCH_UNITS = {"disp": "mm", "ux": "mm", "uy": "mm", "uz": "mm", "mises": "MPa"}
+
+WATCH_NEAR_ZERO = 1e-6
+"""PROVISIONAL (no physical basis beyond "a millionth of the peak is noise"): an OLD value whose
+size is at most this fraction of the largest value of the same field over ALL nodes of that size
+(the displacement kinds: the largest displacement magnitude; mises: the largest nodal von Mises
+stress) is read as zero, and no relative change is taken from it: the change of that step is
+null (printed '-', never 0 %), and on the last step the verdict is not_judged, reason near_zero.
+It catches a value that is zero to a millionth of the model's peak; a component that is zero by
+symmetry, read on a mesh that is not symmetric, may lie above it and is judged as any value."""
+
+WATCH_MALFORMED = ("No size run was built: the --watch item {item!r} is not KIND:TAG (one ':' "
+                   "between a kind word and a tag name, items joined by commas).")
+WATCH_UNKNOWN_KIND = ("No size run was built: the --watch kind {kind!r} (in {item!r}) is not one of "
+                      "{kinds}.")
+WATCH_TWICE = ("No size run was built: the --watch quantity {quantity} is named twice ({first!r} and "
+               "{item!r}); name each quantity once.")
+WATCH_UNKNOWN_TAG = ("No size run was built: the --watch tag {tag!r} (in {item!r}) is not a tag of "
+                     "{where} (its tags: {tags}).")
+WATCH_TWO_TAGS = ("No size run was built: the --watch tag {tag!r} (in {item!r}) names more than one "
+                  "tag of {where} when case is ignored ({names}); the study does not choose.")
+WATCH_NO_TAGS = "No size run was built: the tags of {where} cannot be read for --watch: {why}"
+WATCH_NO_CONFIG = ("No size run was built: the run configuration of {where} cannot be read to find "
+                   "the supports and loads a watched stress is judged against: {why}")
+
+
+def parse_watch(texts: list[str] | None) -> list[dict[str, str]] | None:
+    """The items of every --watch word in the order typed, or None when --watch was not given.
+    The option may be given more than once: all its words are joined, none is dropped. Each item
+    is {"kind": the kind word, "typed_tag": the tag as typed, "item": the item as typed}.
+
+    Refused (StudyRefused, before anything is read, built or written): an item without exactly
+    one ':' or with an empty kind or tag (an empty item too), a kind that is not one of
+    WATCH_KINDS, and the same quantity twice (kind and tag compared case-insensitively). A tag
+    that is not in the base run's tag list is refused by watch_plan."""
+    if texts is None:
+        return None
+    items: list[dict[str, str]] = []
+    seen: dict[tuple[str, str], str] = {}
+    for text in texts:
+        for item in text.split(","):
+            pieces = item.split(":")
+            if len(pieces) != 2 or not pieces[0].strip() or not pieces[1].strip():
+                raise StudyRefused(WATCH_MALFORMED.format(item=item))
+            kind, tag = pieces[0].strip().lower(), pieces[1].strip()
+            if kind not in WATCH_KINDS:
+                raise StudyRefused(WATCH_UNKNOWN_KIND.format(kind=pieces[0].strip(), item=item,
+                                                             kinds=", ".join(WATCH_KINDS)))
+            key = (kind, tag.upper())
+            if key in seen:
+                raise StudyRefused(WATCH_TWICE.format(quantity=f"{kind}:{tag}", first=seen[key],
+                                                      item=item))
+            seen[key] = item
+            items.append({"kind": kind, "typed_tag": tag, "item": item})
+    return items
+
+
+class WatchPlan:
+    """What one study call watches (watch_plan): the quantities in the order typed, each
+    {"quantity": "<kind>:<TAG>", "kind", "tag"} with the tag as the base run's tag list spells it;
+    the GUARDED conditions of the base run (for a watched stress), each {"tag", "what", "nset"};
+    the sizes this call recorded (`solved`); and, per size run folder, what was read from it
+    (kept for the call; a size this call solves is read anew after its solve)."""
+
+    def __init__(self, quantities: list[dict[str, str]], conditions: list[dict[str, Any]]):
+        self.quantities = quantities
+        self.conditions = conditions
+        self.solved: set[float] = set()
+        self._readings: dict[str, dict[str, Any]] = {}
+
+    def reading(self, child_dir: Path, fresh: bool = False) -> dict[str, Any]:
+        key = str(Path(child_dir))
+        if fresh or key not in self._readings:
+            self._readings[key] = _read_size_run(Path(child_dir))
+        return self._readings[key]
+
+    def forget(self, child_dir: Path) -> None:
+        self._readings.pop(str(Path(child_dir)), None)
+
+
+def _tags_named(tags: dict[str, Any], word: str) -> list[str]:
+    """The names of the tag list that equal `word` when case is ignored."""
+    return [name for name in tags if str(name).upper() == str(word).upper()]
+
+
+def watch_plan(base_run_dir: Path, where: str, items: list[dict[str, str]]) -> WatchPlan:
+    """The plan of the watched quantities of a study, made BEFORE anything is built (the base run
+    need not be solved). Each tag is looked up in the base run's tag list (the tags the study
+    replicates into every size run), case-insensitively. Refused (StudyRefused): a tag list that
+    cannot be read, a tag that is not in it, a tag that names two tags of it when case is
+    ignored, and (only when a stress is watched) a run configuration that cannot be read."""
+    from tagging import fingerprint
+    base_run_dir = Path(base_run_dir)
+    try:
+        tags = fingerprint.load_manifest(run_layout.manifest_file(base_run_dir))["tags"]
+    except PipelineError as exc:
+        raise StudyRefused(WATCH_NO_TAGS.format(where=where, why=exc)) from None
+    quantities = []
+    for item in items:
+        named = _tags_named(tags, item["typed_tag"])
+        if not named:
+            raise StudyRefused(WATCH_UNKNOWN_TAG.format(tag=item["typed_tag"], item=item["item"],
+                                                        where=where, tags=", ".join(tags)))
+        if len(named) > 1:
+            raise StudyRefused(WATCH_TWO_TAGS.format(tag=item["typed_tag"], item=item["item"],
+                                                     where=where, names=", ".join(named)))
+        quantities.append({"quantity": f"{item['kind']}:{named[0]}", "kind": item["kind"],
+                           "tag": named[0]})
+    conditions = (_guarded_conditions(base_run_dir, where, tags)
+                  if any(q["kind"] == "mises" for q in quantities) else [])
+    return WatchPlan(quantities, conditions)
+
+
+def _directions_text(dofs) -> str:
+    letters = ["xyz"[d - 1] for d in sorted(dofs) if d in (1, 2, 3)]
+    if len(letters) < 2:
+        return "".join(letters)
+    return ", ".join(letters[:-1]) + " and " + letters[-1]
+
+
+def _guarded_conditions(base_run_dir: Path, where: str, tags: dict[str, Any]) -> list[dict[str, Any]]:
+    """The GUARDED conditions of the base run (its run_config.py, which every size run copies
+    unchanged), in the order of the configuration: CONSTRAINTS first, then LOADS. A watched stress
+    whose tag shares a node with one of them is not judged (reason touches_condition).
+
+    A SUPPORT is ALL constraint entries of one tag (the target compared case-insensitively), held
+    or driven. GUARDED: a support whose entries together hold 2 or 3 directions; every load that
+    is not a pressure (the pipeline's force is a resultant spread over the face by a coupling, so
+    the stress at that face depends on the mesh); and every support or load on a tag whose
+    dimension in the run's tag list is not 2 (an edge), or cannot be read (fail safe), whatever
+    its directions. JUDGED (not listed): a support on a FACE tag whose entries together hold ONE
+    direction (a symmetry plane, a roller), and a pressure on a FACE tag. Gravity has no node set.
+    An entry that names no tag, or whose directions cannot be read, is GUARDED (its node set is
+    then unknown: a stress reads no_value)."""
+    from core.config_loader import load_config_module
+    from tagging import fingerprint
+    try:
+        module = load_config_module(run_layout.config_file(base_run_dir), "_convergence_watch_config")
+        constraints = list(getattr(module, "CONSTRAINTS", None) or [])
+        loads = list(getattr(module, "LOADS", None) or [])
+    except Exception as exc:         # any fault of the file: refused, never read as "no condition"
+        raise StudyRefused(WATCH_NO_CONFIG.format(where=where, why=f"{type(exc).__name__}: {exc}")) \
+            from None
+
+    def place(target: str) -> tuple[str, Any]:
+        named = _tags_named(tags, target)
+        if len(named) != 1:
+            return target, None
+        return named[0], tags[named[0]].get("dim")
+
+    def on(dim) -> str:
+        if dim == fingerprint.DIM_FACE:
+            return ""
+        if dim == fingerprint.DIM_EDGE:
+            return " on an edge"
+        return " on a tag whose dimension cannot be read"
+
+    guarded: list[dict[str, Any]] = []
+    groups: dict[str, dict[str, Any]] = {}
+    for entry in constraints:
+        target = entry.get("target") if isinstance(entry, dict) else None
+        if not isinstance(target, str) or not target.strip():
+            guarded.append({"tag": None, "nset": None,
+                            "what": "a constraint of the run configuration that names no tag"})
+            continue
+        group = groups.setdefault(target.upper(), {"target": target, "dofs": set(),
+                                                   "readable": True, "driven": False})
+        try:
+            dofs = {int(d) for d in entry["dof"]}
+        except (KeyError, TypeError, ValueError):
+            dofs = set()
+        if not dofs or not dofs <= {1, 2, 3}:
+            group["readable"] = False
+        group["dofs"] |= dofs
+        if entry.get("value") is not None:
+            group["driven"] = True
+    for nset, group in groups.items():
+        tag, dim = place(group["target"])
+        held = "held or driven" if group["driven"] else "held"
+        if not group["readable"]:
+            what = f"a support whose directions cannot be read{on(dim)}"
+        elif dim != fingerprint.DIM_FACE:
+            what = f"a support {held} in {_directions_text(group['dofs'])}{on(dim)}"
+        elif len(group["dofs"]) >= 2:
+            what = f"a support {held} in {_directions_text(group['dofs'])}"
+        else:
+            continue                 # a face held in ONE direction: judged
+        guarded.append({"tag": tag, "what": what, "nset": nset})
+    for entry in loads:
+        target = entry.get("target") if isinstance(entry, dict) else None
+        if not isinstance(target, str) or not target.strip():
+            guarded.append({"tag": None, "nset": None,
+                            "what": "a load of the run configuration that names no tag"})
+            continue
+        tag, dim = place(target)
+        load_type = str(entry.get("type", "force")).lower()
+        if load_type == "pressure":
+            if dim == fingerprint.DIM_FACE:
+                continue             # a pressure on a face: judged
+            what = f"a pressure{on(dim)}"
+        elif load_type == "force":
+            what = f"a concentrated force (a resultant spread by a coupling){on(dim)}"
+        else:
+            what = f"a load of type {load_type!r}{on(dim)}"
+        guarded.append({"tag": tag, "what": what, "nset": target.upper()})
+    return guarded
+
+
+def _read_size_run(child_dir: Path) -> dict[str, Any]:
+    """What --watch reads from one size run: the node sets of its ONE solver input (read as
+    _node_sets_from_input reads them), the sets written there with GENERATE, and the arrays of its
+    parsed results file. A fault is kept as a cause, never raised: what cannot be read gives no
+    value (null), never a guess."""
+    reading: dict[str, Any] = {"sets": None, "generated": set(), "deck_problem": None,
+                               "arrays": {}, "index": {}, "results_problem": None}
+    results = run_layout.results_dir(child_dir)
+    decks = run_layout.inp_files(results)
+    if len(decks) != 1:
+        reading["deck_problem"] = ("it has no solver input" if not decks else
+                                   f"it has {len(decks)} solver inputs and none is chosen")
+    else:
+        try:
+            reading["sets"] = _node_sets_from_input(decks[0])
+            reading["generated"] = _generated_node_sets(decks[0])
+        except (OSError, UnicodeDecodeError) as exc:
+            reading["deck_problem"] = f"its solver input cannot be read ({exc})"
+    try:
+        with np.load(run_layout.parsed_results_file(results)) as data:
+            reading["arrays"] = {key: np.asarray(data[key]) for key in
+                                 ("node_ids", "displacement", "disp_magnitude", "mises")
+                                 if key in data.files}
+    except (OSError, ValueError, KeyError) as exc:
+        reading["results_problem"] = f"its results cannot be read ({exc})"
+        return reading
+    node_ids = reading["arrays"].get("node_ids")
+    if node_ids is None or node_ids.ndim != 1:
+        reading["results_problem"] = "its results hold no list of node ids"
+        return reading
+    reading["index"] = {int(node): row for row, node in enumerate(node_ids)}
+    return reading
+
+
+def _set_of(reading: dict[str, Any], nset: str | None) -> tuple[set[int] | None, str | None]:
+    """(the node ids of a node set of a size run, None) or (None, the cause)."""
+    if nset is None:
+        return None, "a condition of the run configuration names no tag"
+    if reading["deck_problem"]:
+        return None, reading["deck_problem"]
+    if nset in reading["generated"]:
+        return None, (f"its node set {nset} is written with GENERATE, which the study's reader of "
+                      f"node sets does not read")
+    ids = reading["sets"].get(nset)
+    if ids is None:
+        return None, f"its solver input has no node set {nset}"
+    return ids, None
+
+
+def _field(reading: dict[str, Any], field: str) -> tuple[Any, str | None]:
+    """(one array of the results with one entry per node, None) or (None, the cause)."""
+    if reading["results_problem"]:
+        return None, reading["results_problem"]
+    values = reading["arrays"].get(field)
+    if values is None:
+        return None, f"its results hold no {field} field"
+    count = len(reading["index"])
+    shape_ok = (values.ndim == 2 and values.shape == (count, 3)) if field == "displacement" \
+        else (values.ndim == 1 and values.shape[0] == count)
+    if not shape_ok or count == 0:
+        return None, f"its {field} field does not hold one value per node"
+    return values, None
+
+
+def _watched_value(reading: dict[str, Any], quantity: dict[str, str]) -> tuple[float | None, str | None]:
+    """(the value of a watched quantity at one size run, None) or (None, the cause)."""
+    kind, nset = quantity["kind"], quantity["tag"].upper()
+    ids, cause = _set_of(reading, nset)
+    if ids is None:
+        return None, cause
+    if not ids:
+        return None, f"its node set {nset} is empty"
+    values, cause = _field(reading, WATCH_FIELDS[kind])
+    if values is None:
+        return None, cause
+    rows = []
+    for node in sorted(ids):
+        row = reading["index"].get(node)
+        if row is None:
+            return None, f"node {node} of the set {nset} is not in its results"
+        rows.append(row)
+    picked = values[rows]
+    if kind in WATCH_COMPONENTS:
+        picked = picked[:, WATCH_COMPONENTS[kind]]
+    if not np.all(np.isfinite(picked)):
+        return None, f"a value of its {WATCH_FIELDS[kind]} field on the set {nset} is not a finite number"
+    if kind not in WATCH_COMPONENTS:
+        return float(np.max(picked)), None
+    largest = float(np.max(np.abs(picked)))
+    if largest == 0.0:
+        return 0.0, None
+    up, down = bool(np.any(picked == largest)), bool(np.any(picked == -largest))
+    if up and down:
+        return None, (f"the largest |{kind}| on the set {nset}, {largest:g} mm, is reached with both "
+                      f"signs (a tie: no sign is chosen)")
+    return (largest if up else -largest), None
+
+
+def _field_peak(reading: dict[str, Any], kind: str) -> tuple[float | None, str | None]:
+    """(the largest value of the field of the zero rule over ALL nodes of a size run, None) or
+    (None, the cause)."""
+    values, cause = _field(reading, WATCH_PEAK_FIELDS[kind])
+    if values is None:
+        return None, cause
+    if not np.all(np.isfinite(values)):
+        return None, f"a value of its {WATCH_PEAK_FIELDS[kind]} field is not a finite number"
+    return float(np.max(np.abs(values))), None
+
+
+def watched_record_values(watch: WatchPlan, size: float, child_dir: Path) -> tuple[dict, dict]:
+    """({quantity: value or None}, {quantity: one line naming the size and the cause} for each
+    None) of one size run that this call solved, read anew from its own files."""
+    reading = watch.reading(child_dir, fresh=True)
+    values: dict[str, float | None] = {}
+    problems: dict[str, str] = {}
+    for quantity in watch.quantities:
+        value, cause = _watched_value(reading, quantity)
+        values[quantity["quantity"]] = value
+        if value is None:
+            problems[quantity["quantity"]] = f"{size:g} mm: {cause}"
+    return values, problems
+
+
+def _record_value(record: dict[str, Any], name: str) -> float | None:
+    values = record.get("watched_values")
+    if not isinstance(values, dict):
+        return None
+    value = values.get(name)
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _near_zero(value: float, peak: float) -> bool:
+    return abs(value) <= WATCH_NEAR_ZERO * peak
+
+
+def _guard(records: list[dict[str, Any]], readings: list[dict[str, Any]], watch: WatchPlan,
+           quantity: dict[str, str]) -> tuple[dict[str, Any] | None, str | None]:
+    """(the first GUARDED condition, in the order of the run configuration, whose node set shares
+    at least one node with the watched tag's node set at ANY size of the series; None when none
+    does) and (when none does: the first line of a size at which that cannot be decided, a node
+    set of either side being unknown there; else None)."""
+    nset = quantity["tag"].upper()
+    undecided = None
+    for condition in watch.conditions:
+        for record, reading in zip(records, readings):
+            watched, cause = _set_of(reading, nset)
+            held = None
+            if watched is not None:
+                held, cause = _set_of(reading, condition["nset"])
+            if watched is None or held is None:
+                if undecided is None:
+                    undecided = (f"{record['element_size']:g} mm: {cause}, so whether the tag "
+                                 f"{quantity['tag']} shares a node with "
+                                 f"{condition['tag'] or 'that condition'} ({condition['what']}) "
+                                 f"cannot be decided")
+                continue
+            if watched & held:
+                return condition, None
+    return None, undecided
+
+
+def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
+                     watch: WatchPlan) -> list[dict[str, Any]]:
+    """THE one decision on every watched quantity (G6.5.2.a), for the manifest, the --json body
+    and the human report alike: a list in the order typed of {quantity, kind, tag, unit, limit,
+    rows, verdict, reason, condition, problem} (the schema: core.study_json.build_body).
+
+    rows: one per record (coarsest first), {element_size, nodes, value, change}; value from the
+    record's `watched_values` (null when the record has none for this quantity); change
+    |v - v_before| / |v_before|, null for the first record, beside a null value, and when v_before
+    is near zero (WATCH_NEAR_ZERO; the scale is read from the size run of v_before).
+
+    verdict, from the LAST TWO records (null with fewer than two), checked in this order:
+      not_judged, touches_condition (mises only): the tag's node set shares a node, at any size of
+          the series, with the node set of a GUARDED condition (_guarded_conditions); the
+          condition is named. When no condition is found to touch but at some size a node set of
+          either side is unknown, the guard cannot be decided: not_judged, no_value (fail closed).
+      not_judged, no_value: a value of the last two records is null, or a record that this call
+          did not record (kept from an earlier call) has no value of this quantity; the problem
+          names the size and the cause.
+      not_judged, near_zero: the old value is near zero (WATCH_NEAR_ZERO).
+      not_settled: the change of the last step is above the limit (DISPLACEMENT_TOLERANCE for the
+          displacement kinds, STRESS_TOLERANCE for mises);
+      not_established: within it, on a hex study whose last refinement did not raise all three
+          division counts (refined_all_directions False);
+      converged: otherwise.
+    No extrapolated value is given for a watched quantity."""
+    entries = []
+    for quantity in watch.quantities:
+        readings = [watch.reading(_size_run_dir(base_run_dir, record["element_size"]))
+                    for record in records]
+        entries.append(_assess(records, readings, watch, quantity))
+    return entries
+
+
+def _assess(records, readings, watch: WatchPlan, quantity: dict[str, str]) -> dict[str, Any]:
+    name, kind = quantity["quantity"], quantity["kind"]
+    limit = STRESS_TOLERANCE if kind == "mises" else DISPLACEMENT_TOLERANCE
+    values = [_record_value(record, name) for record in records]
+    rows = []
+    for index, record in enumerate(records):
+        change = None
+        if index > 0 and values[index] is not None and values[index - 1] is not None:
+            peak, _ = _field_peak(readings[index - 1], kind)
+            if peak is not None and not _near_zero(values[index - 1], peak):
+                change = abs(values[index] - values[index - 1]) / abs(values[index - 1])
+        rows.append({"element_size": record["element_size"], "nodes": record["nodes"],
+                     "value": values[index], "change": change})
+    entry = {"quantity": name, "kind": kind, "tag": quantity["tag"], "unit": WATCH_UNITS[kind],
+             "limit": limit, "rows": rows, "verdict": None, "reason": None, "condition": None,
+             "problem": None}
+    if len(records) < 2:
+        return entry
+
+    def not_judged(reason: str, condition=None, problem=None) -> dict[str, Any]:
+        entry.update(verdict=NOT_JUDGED, reason=reason, condition=condition, problem=problem)
+        return entry
+
+    if kind == "mises":
+        touched, undecided = _guard(records, readings, watch, quantity)
+        if touched is not None:
+            return not_judged(TOUCHES_CONDITION, condition={"tag": touched["tag"],
+                                                            "what": touched["what"]})
+        if undecided is not None:
+            return not_judged(NO_VALUE, problem=undecided)
+    for index in (len(records) - 2, len(records) - 1):
+        if values[index] is None:
+            return not_judged(NO_VALUE, problem=_missing_line(records[index], name, watch))
+    for index, record in enumerate(records):
+        if values[index] is None and record["element_size"] not in watch.solved:
+            return not_judged(NO_VALUE, problem=_missing_line(record, name, watch))
+    old_size = records[-2]["element_size"]
+    peak, cause = _field_peak(readings[-2], kind)
+    if peak is None:
+        return not_judged(NO_VALUE, problem=(f"{old_size:g} mm: {cause}, so whether its value is "
+                                             f"zero cannot be decided"))
+    if _near_zero(values[-2], peak):
+        return not_judged(NEAR_ZERO)
+    change = rows[-1]["change"]
+    if change > limit:
+        entry["verdict"] = NOT_SETTLED
+    elif refined_all_directions(records) is False:
+        entry["verdict"] = NOT_ESTABLISHED
+    else:
+        entry["verdict"] = CONVERGED
+    return entry
+
+
+def _missing_line(record: dict[str, Any], name: str, watch: WatchPlan) -> str:
+    """The one line for a record that has no value of a watched quantity."""
+    size = record["element_size"]
+    problems = record.get("watched_problems")
+    if isinstance(problems, dict) and isinstance(problems.get(name), str):
+        return problems[name]
+    if size not in watch.solved:
+        return (f"{size:g} mm: this size was recorded by an earlier call of the study without a "
+                f"value of {name}; solve it again with this --watch to give it one")
+    return f"{size:g} mm: no value of {name} was recorded"
+
+
+_WATCH_KIND_WORDS = {"disp": "largest displacement magnitude", "ux": "x displacement of largest size",
+                     "uy": "y displacement of largest size", "uz": "z displacement of largest size",
+                     "mises": "largest nodal von Mises stress"}
+_WATCH_PEAK_WORDS = {"disp_magnitude": "displacement magnitude", "mises": "nodal von Mises stress"}
+
+
+def watch_verdict_line(entry: dict[str, Any]) -> str:
+    """The ONE plain line of a watched entry's verdict (its word is entry["verdict"])."""
+    name, limit, rows = entry["quantity"], entry["limit"], entry["rows"]
+    verdict = entry["verdict"]
+    if verdict is None:
+        return f"{name}: no verdict: fewer than two sizes are points of the study."
+    span = f"{rows[-2]['element_size']:g} -> {rows[-1]['element_size']:g} mm"
+    if verdict == NOT_JUDGED:
+        if entry["reason"] == TOUCHES_CONDITION:
+            condition = entry["condition"]
+            return (f"{name}: NOT JUDGED: the tag {entry['tag']} shares a node with "
+                    f"{condition['tag']}, {condition['what']}; a stress there depends on the mesh, "
+                    f"so no verdict on the {limit:.0%} limit and no extrapolated value are given.")
+        if entry["reason"] == NEAR_ZERO:
+            field = _WATCH_PEAK_WORDS[WATCH_PEAK_FIELDS[entry["kind"]]]
+            return (f"{name}: NOT JUDGED: its value at {rows[-2]['element_size']:g} mm "
+                    f"({rows[-2]['value']:.6g} {entry['unit']}) is zero to a millionth of the "
+                    f"largest {field} of that size, so no relative change is taken from it "
+                    f"(limit {limit:.0%}).")
+        return f"{name}: NOT JUDGED: no value: {entry['problem']}."
+    change = rows[-1]["change"]
+    if verdict == NOT_SETTLED:
+        return (f"{name}: NOT SETTLED: the last refinement ({span}) moved it by {change:.2%}, "
+                f"above the {limit:.0%} limit. Refine further and repeat.")
+    if verdict == NOT_ESTABLISHED:
+        return (f"{name}: CONVERGENCE NOT ESTABLISHED: the last refinement ({span}) moved it by "
+                f"{change:.2%}, within the {limit:.0%} limit, but did not refine all three "
+                f"directions.")
+    return (f"{name}: CONVERGED: the last refinement ({span}) moved it by {change:.2%}, within the "
+            f"{limit:.0%} limit.")
+
+
+def watch_report(watched: list[dict[str, Any]]) -> str:
+    """The human block of the watched quantities, added after the report of the study: per
+    quantity a table (size, nodes, value, change from the size before in %) and its verdict line."""
+    lines = ["", "", "=" * 70, "  WATCHED QUANTITIES", "=" * 70]
+    for entry in watched:
+        unit = entry["unit"]
+        lines += [
+            "",
+            f"  {entry['quantity']}: the {_WATCH_KIND_WORDS[entry['kind']]} on the tag "
+            f"{entry['tag']}, {unit}",
+            f"  {'element size':>14}  {'nodes':>9}  {'value':>15}  {'change':>9}",
+            "  " + "-" * 54,
+        ]
+        for row in entry["rows"]:
+            value = (f"{row['value']:>11.6g} {unit:<3}" if row["value"] is not None
+                     else f"{'n/a':>15}")
+            change = f"{row['change']:8.2%}" if row["change"] is not None else "     -"
+            lines.append(f"  {row['element_size']:>11g} mm  {row['nodes']:>9}  {value}  {change:>9}")
+        lines += ["", f"  {watch_verdict_line(entry)}"]
+    return "\n".join(lines) + "\n"
+
+
 def build_report(records: list[dict[str, Any]]) -> str:
     """Render the comparison and a verdict."""
     lines = [
@@ -2058,6 +2677,10 @@ def _build_parser():
     parser.add_argument("--json", action="store_true",
                         help="Write ONE JSON object to stdout (schema: core/study_json.py, "
                              "build_body); progress and the report go to stderr.")
+    parser.add_argument("--watch", action="append", metavar="KIND:TAG[,KIND:TAG...]",
+                        help="Watch chosen quantities at a tag (kinds: disp, ux, uy, uz, mises; "
+                             "the tag as in the run's tag list). May be given more than once; "
+                             "every item is kept. Each gets a table and one verdict.")
     return parser
 
 
@@ -2116,11 +2739,15 @@ def _study_body(words: list[str]) -> dict:
         return build(study_json.UNKNOWN_RUN, 1, str(exc), project=project)
 
     sizes: list[float] = []
+    watch = None
     try:
         sizes = _parse_sizes(args.sizes)
+        watch = parse_watch(args.watch)
         setup_logging()
+        # --watch (G6.5.2.a) is handed on only when it was given: without it the call is as before.
         outcome = run_convergence_study(project_dir=project_dir, run_name=run, sizes=sizes,
-                                        force=args.force)
+                                        force=args.force,
+                                        **({"watch": watch} if watch is not None else {}))
     except StudyRefused as exc:
         block("PIPELINE ERROR", exc)
         return build(study_json.REFUSED, 1, str(exc), project=project, run=run)
@@ -2133,7 +2760,8 @@ def _study_body(words: list[str]) -> dict:
         block("RESOURCE STOP", exc)
         return build(study_json.RESOURCE_STOP, 3, str(exc), project=project, run=run,
                      sizes=sizes, failed=None, manifest_path=None, manifest=None,
-                     displacement_verdict=None, stress_verdict=None)
+                     displacement_verdict=None, stress_verdict=None,
+                     **({"watched": None} if watch is not None else {}))
     except PipelineError as exc:
         block("PIPELINE ERROR", exc)
         return build(study_json.ERROR, 1, str(exc), project=project, run=run)
@@ -2154,6 +2782,8 @@ def _study_body(words: list[str]) -> dict:
         relative = Path(manifest_file).relative_to(project_dir).as_posix()
     records = outcome["records"]
     extra = {"hex_plan": outcome["hex_plan"]} if "hex_plan" in outcome else {}
+    if watch is not None:
+        extra["watched"] = outcome["watched"]
     if not failed:
         status, code, message = study_json.OK, 0, ""
     elif any(entry["exit_code"] == resource_policy.EXIT_CODE_RESOURCE_STOP for entry in failed):
@@ -2218,6 +2848,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("write the word --json in full")
 
     sizes = _parse_sizes(args.sizes)
+    watch = parse_watch(args.watch)
 
     setup_logging()
     from core import resource_policy
@@ -2226,6 +2857,7 @@ def main(argv: list[str] | None = None) -> int:
         run_name=args.run_name,
         sizes=sizes,
         force=args.force,
+        **({"watch": watch} if watch is not None else {}),
     )
     print(outcome["report"])
     if outcome["failed"]:

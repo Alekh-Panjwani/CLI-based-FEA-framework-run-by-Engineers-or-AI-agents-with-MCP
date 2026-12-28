@@ -786,7 +786,9 @@ class HumanGoldenTests(unittest.TestCase):
     had got `[--json]` in GM.20.2.b and the case was red. Set a seventh time in GM.20.2.b2, as text:
     the entry `fea start-study` joined USAGE (stdout and stdout_sha256). Set an eighth time in
     G8.2.2.c, as text: the status lists of `fea view ... --report --json` and `fea view-picture`
-    gained load_history (stdout and stdout_sha256)."""
+    gained load_history (stdout and stdout_sha256). Set a ninth time in G6.5.2.a, as text: the
+    entry `fea converge` of USAGE gained `[--watch KIND:TAG,...]` and three lines under it (stdout
+    and stdout_sha256); the live compare of this case meshes and was not run then."""
 
     maxDiff = None
 
