@@ -47,6 +47,7 @@ tools.reaction_probe.probe on each size run and records the magnitude (N) and th
 import json
 import math
 import os
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -89,10 +90,17 @@ class StudyLocked(PipelineError):
 
 
 DISPLACEMENT_TOLERANCE = 0.02
-"""Change below 2% between successive refinements counts as converged."""
+"""PROVISIONAL (no source found: G6.5.2.c). The default allowable change of the largest
+displacement, of the watched displacement kinds and of a watched reaction: a change of at most 2%
+on the last refinement counts as converged. `fea converge --allow disp=PCT` sets another value for
+the study's displacement; a watched quantity takes its own as KIND:TAG@PCT."""
 
 STRESS_TOLERANCE = 0.05
-"""Stress converges more slowly than displacement, so it gets more room."""
+"""PROVISIONAL (no source found: G6.5.2.c). The default allowable change of the peak stress and
+of a watched mises: a change of at most 5% on the last refinement counts as converged (stress
+converges more slowly than displacement, so it gets more room). `fea converge --allow stress=PCT`
+sets another value for the study's peak stress; a watched quantity takes its own as
+KIND:TAG@PCT."""
 
 PEEQ_TOLERANCE = 0.05
 """PROVISIONAL. Change below 5% between the last two refinements counts as settled
@@ -351,12 +359,17 @@ def derived_withheld(record: dict[str, Any]) -> bool:
 def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
                        records: list[dict[str, Any]], persisted: list[tuple[float, str]],
                        created_at: str, replaced: list[float],
-                       watch: "WatchPlan | None" = None) -> tuple[Path, dict[str, Path]]:
+                       watch: "WatchPlan | None" = None,
+                       allow: dict[str, float] | None = None) -> tuple[Path, dict[str, Path]]:
     """THE one write side of the study record (GM.20.2.b4): the WHOLE manifest from a list of
     points. Plots, both extrapolations, the plastic estimate and the refinement note are made
     anew from exactly these points; REPLACED_NOT_COMPLETED is written only when it is not empty.
     With a watch (G6.5.2.a) the key `watched` is made anew from the same points
     (watch_assessment); without one the manifest holds no such key.
+    With `allow` (G6.5.2.c, the items of --allow as parse_allow gives them) the manifest holds
+    `displacement_limit` and `stress_limit`, the fractions the study's two verdicts are held
+    against (a key not given in --allow holds its default); without it neither key is written, and
+    a reader takes the defaults (study_limits, manifest_limits).
     The plots are written first and the manifest last, through a temporary file in the same
     folder and os.replace, so that a stop or a kill inside a write leaves the earlier whole file.
     `records` and `persisted` are in study order (coarsest first). Returns the manifest path and
@@ -420,6 +433,8 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
         manifest[REPLACED_NOT_COMPLETED] = sorted((float(size) for size in replaced), reverse=True)
     if watch is not None:
         manifest["watched"] = watch_assessment(base_run_dir, records, watch)
+    if allow is not None:
+        manifest["displacement_limit"], manifest["stress_limit"] = study_limits(allow)
     # WINDOWS-UNTESTED [W-084]: the manifest is written to <name>.tmp in the study folder and put in place with os.replace, which replaces an existing file in one step on POSIX; on Windows os.replace raises PermissionError when another program holds the manifest open | RISK: MEDIUM | VERIFY: on Windows run a study of two sizes while the report of the base run is read in a loop and confirm that the study ends and the manifest is whole
     temporary = manifest_path.with_name(manifest_path.name + ".tmp")
     run_layout.ensure_parent(temporary).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -1039,6 +1054,7 @@ def run_convergence_study(
     sizes: list[float],
     force: bool = False,
     watch: list[dict[str, str]] | None = None,
+    allow: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """The ONE door of a convergence study (terminal, menu and background job): `_study` below,
     under the lock of the BASE run (GM.20.2.b2). A study writes under `studies/` of its base run,
@@ -1064,7 +1080,11 @@ def run_convergence_study(
     the base run is taken, each tag is checked against the base run's tag list and, for a watched
     stress, the run's supports and loads are read (watch_plan): a tag that is not in the list is
     refused there (StudyRefused), before anything is built or written; so is a watched reaction
-    that the reaction probe's rules refuse on the base run's run_config.py (G6.5.2.b)."""
+    that the reaction probe's rules refuse on the base run's run_config.py (G6.5.2.b).
+
+    allow (G6.5.2.c): the items of --allow as parse_allow gives them ({"disp": fraction,
+    "stress": fraction}, either key or both), or None (the menu and a background job give none:
+    the defaults). It sets the limit of the study's two verdicts and is written in the manifest."""
     project_dir = Path(project_dir).resolve()
     base_run_dir = run_layout.require_existing_run(project_dir, run_name)
     adopted = hold = plan = None
@@ -1080,7 +1100,7 @@ def run_convergence_study(
             hold = run_lock.take(base_run_dir, run_lock.WHAT_STUDY)
         except run_lock.RunLocked as locked:
             raise StudyLocked(str(locked)) from None
-        return _study(project_dir, run_name, sizes, force, plan)
+        return _study(project_dir, run_name, sizes, force, plan, allow)
     finally:
         if hold is not None:
             run_lock.release(hold)
@@ -1109,6 +1129,7 @@ def _study(
     sizes: list[float],
     force: bool = False,
     watch: "WatchPlan | None" = None,
+    allow: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """
     Solve a set of user-supplied mesh sizes and MERGE them into the run's
@@ -1386,7 +1407,8 @@ def _study(
         records_now = sorted(points.values(), key=lambda r: r["element_size"], reverse=True)
         persisted_now = sorted(persisted_names.items(), key=lambda p: p[0], reverse=True)
         _, plots_now = write_study_record(base_run_dir, run_name, base_size, records_now,
-                                          persisted_now, study_created_at, replaced, watch)
+                                          persisted_now, study_created_at, replaced, watch,
+                                          allow)
         return records_now, plots_now
 
     def take_off_record(size: float) -> None:
@@ -1618,7 +1640,7 @@ def _study(
     # (c): the end of the study. The same write as (a) and (b), from the points held now.
     records, plot_paths = write_record()
 
-    report = (build_report(records) if len(records) >= 2 else
+    report = (build_report(records, allow) if len(records) >= 2 else
               "  Fewer than two sizes were recorded, so there is no convergence verdict.")
     if replaced:
         # The one line for a size that was on record and is no longer a point of the study.
@@ -1872,26 +1894,31 @@ def _peeq_report_lines(records: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def displacement_verdict(records: list[dict[str, Any]]) -> str | None:
+def displacement_verdict(records: list[dict[str, Any]],
+                         limit: float = DISPLACEMENT_TOLERANCE) -> str | None:
     """The verdict word for displacement (core/study_json.py: converged, not_settled,
     not_established), or None with fewer than two records. build_report takes its DISPLACEMENT
-    headline from this word: ONE decision for the report and for `fea converge --json`."""
+    headline from this word: ONE decision for the report and for `fea converge --json`.
+    limit (G6.5.2.c): the allowable change, a fraction (--allow disp=PCT; default
+    DISPLACEMENT_TOLERANCE). A change above it is not_settled, whatever the mesh type."""
     if len(records) < 2:
         return None
     final_change = abs(
         (records[-1]["max_displacement"] - records[-2]["max_displacement"])
         / records[-2]["max_displacement"]
     ) if records[-2]["max_displacement"] else 0.0
-    if final_change > DISPLACEMENT_TOLERANCE:
+    if final_change > limit:
         return NOT_SETTLED
     # Hex: "converged" only when the last refinement raised all three counts.
     return NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED
 
 
-def stress_verdict(records: list[dict[str, Any]]) -> str | None:
+def stress_verdict(records: list[dict[str, Any]],
+                   limit: float = STRESS_TOLERANCE) -> str | None:
     """The verdict word for the peak stress, or None when the report gives no PEAK STRESS
     headline (fewer than two records with a stress value, or none on the finest record).
-    build_report takes its PEAK STRESS headline from this word."""
+    build_report takes its PEAK STRESS headline from this word. limit (G6.5.2.c): the allowable
+    change, a fraction (--allow stress=PCT; default STRESS_TOLERANCE)."""
     if len(records) < 2:
         return None
     stress_records = [r for r in records if r.get("peak_mises") is not None]
@@ -1901,9 +1928,119 @@ def stress_verdict(records: list[dict[str, Any]]) -> str | None:
     stress_change = abs(
         (records[-1]["peak_mises"] - previous_stress) / previous_stress
     ) if previous_stress else 0.0
-    if stress_change > STRESS_TOLERANCE:
+    if stress_change > limit:
         return NOT_SETTLED
     return NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED
+
+
+# --------------------------------------------------------------------------- #
+# The allowable change: `--allow disp=PCT,stress=PCT` and KIND:TAG@PCT (G6.5.2.c)
+# --------------------------------------------------------------------------- #
+
+ALLOW_KEYS = ("disp", "stress")
+"""The keys of --allow: disp sets the limit of the study's displacement verdict (the largest
+displacement), stress that of its peak stress verdict. --allow sets ONLY these two; a watched
+quantity takes its own allowable change as KIND:TAG@PCT, or its kind's default."""
+
+ALLOW_BAD_PERCENT = ("No size run was built: the allowable change {text!r} in {slot} {item!r} is "
+                     "{why}; give a percent above 0 and below 100 as a plain decimal (for example "
+                     "1.5 for 1.5 %).")
+ALLOW_MALFORMED = ("No size run was built: the --allow item {item!r} is not KEY=PCT (one '=' "
+                   "between disp or stress and a percent, items joined by commas).")
+ALLOW_UNKNOWN_KEY = ("No size run was built: the --allow key {key!r} (in {item!r}) is not one of "
+                     "disp, stress; a watched quantity takes its own allowable change as "
+                     "KIND:TAG@PCT.")
+ALLOW_TWICE = ("No size run was built: the --allow key {key} is given twice ({first!r} and "
+               "{item!r}); give each key once.")
+
+_PLAIN_DECIMAL = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
+
+
+def allowable_change(text: str, slot: str, item: str) -> float:
+    """The allowable change typed as a percent (`text`, as typed) as a FRACTION (PCT / 100).
+    Refused (StudyRefused, the item and the text as typed in the line): empty, not a number, not
+    finite (nan, inf), not a plain decimal (such as 1e1), 0 or less, 100 or more. `slot` names
+    where it was typed ("the --watch item" or "the --allow item"; never a bare option word, the
+    hand-pair rule of mcp_server/surface.py)."""
+    typed = text.strip()
+
+    def refuse(why: str) -> StudyRefused:
+        return StudyRefused(ALLOW_BAD_PERCENT.format(text=text, slot=slot, item=item, why=why))
+
+    if not typed:
+        raise refuse("empty")
+    try:
+        value = float(typed)
+    except ValueError:
+        raise refuse("not a number") from None
+    if not math.isfinite(value):
+        raise refuse("not finite")
+    if not _PLAIN_DECIMAL.fullmatch(typed):
+        raise refuse("not a plain decimal")
+    if value <= 0:
+        raise refuse("0 or less")
+    if value >= 100:
+        raise refuse("100 or more")
+    return value / 100.0
+
+
+def parse_allow(texts: list[str] | None) -> dict[str, float] | None:
+    """The items of every --allow word, or None when --allow was not given: {"disp": fraction,
+    "stress": fraction}, either key or both. The option may be given more than once: all its
+    words are joined, none is dropped. Refused (StudyRefused, before anything is read, built or
+    written): an item that is not KEY=PCT (an empty item too), a key that is not one of
+    ALLOW_KEYS, a key given twice (across words too), a percent allowable_change refuses."""
+    if texts is None:
+        return None
+    allow: dict[str, float] = {}
+    seen: dict[str, str] = {}
+    for text in texts:
+        for item in text.split(","):
+            pieces = item.split("=")
+            if len(pieces) != 2 or not pieces[0].strip():
+                raise StudyRefused(ALLOW_MALFORMED.format(item=item))
+            key = pieces[0].strip().lower()
+            if key not in ALLOW_KEYS:
+                raise StudyRefused(ALLOW_UNKNOWN_KEY.format(key=pieces[0].strip(), item=item))
+            if key in seen:
+                raise StudyRefused(ALLOW_TWICE.format(key=key, first=seen[key], item=item))
+            seen[key] = item
+            allow[key] = allowable_change(pieces[1], "the --allow item", item)
+    return allow
+
+
+def study_limits(allow: dict[str, float] | None) -> tuple[float, float]:
+    """(displacement limit, stress limit) of the study's two verdicts: the --allow value where
+    given, else DISPLACEMENT_TOLERANCE and STRESS_TOLERANCE."""
+    allow = allow or {}
+    return (allow.get("disp", DISPLACEMENT_TOLERANCE), allow.get("stress", STRESS_TOLERANCE))
+
+
+def manifest_limits(manifest: dict[str, Any]) -> tuple[float, float]:
+    """(displacement limit, stress limit) a study manifest was judged with: its keys
+    displacement_limit and stress_limit (written only by a study given --allow), else the
+    defaults. A key that is present and not a finite number above 0 and below 1 is a PipelineError
+    (never a quiet default)."""
+    limits = []
+    for key, default in (("displacement_limit", DISPLACEMENT_TOLERANCE),
+                         ("stress_limit", STRESS_TOLERANCE)):
+        if key not in manifest:
+            limits.append(default)
+            continue
+        value = manifest[key]
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not 0 < value < 1):
+            raise PipelineError(f"The study manifest holds {key} {value!r}, which is not a "
+                                f"fraction above 0 and below 1; the verdict cannot be given.")
+        limits.append(float(value))
+    return limits[0], limits[1]
+
+
+def percent_text(limit: float) -> str:
+    """A limit (a fraction) as printed: its percent with up to six significant digits and no
+    trailing zeros ('2%', '5%', '1.5%'), so the default lines print as `{limit:.0%}` did and a
+    typed limit of up to six significant digits is printed as typed."""
+    return f"{limit * 100:g}%"
 
 
 # --------------------------------------------------------------------------- #
@@ -1974,12 +2111,15 @@ the body's `message` (status refused)."""
 def parse_watch(texts: list[str] | None) -> list[dict[str, str]] | None:
     """The items of every --watch word in the order typed, or None when --watch was not given.
     The option may be given more than once: all its words are joined, none is dropped. Each item
-    is {"kind": the kind word, "typed_tag": the tag as typed, "item": the item as typed}.
+    is {"kind": the kind word, "typed_tag": the tag as typed, "item": the item as typed}, and,
+    only when the item ends in @PCT (G6.5.2.c, KIND:TAG@PCT), "limit": its allowable change as a
+    fraction (allowable_change). The tag and the quantity are the text before '@'.
 
     Refused (StudyRefused, before anything is read, built or written): an item without exactly
     one ':' or with an empty kind or tag (an empty item too), a kind that is not one of
-    WATCH_KINDS, and the same quantity twice (kind and tag compared case-insensitively). A tag
-    that is not in the base run's tag list is refused by watch_plan."""
+    WATCH_KINDS, the same quantity twice (kind and tag compared case-insensitively, without the
+    @PCT part), and a percent after '@' that allowable_change refuses ('@' with nothing after it
+    too). A tag that is not in the base run's tag list is refused by watch_plan."""
     if texts is None:
         return None
     items: list[dict[str, str]] = []
@@ -1989,16 +2129,23 @@ def parse_watch(texts: list[str] | None) -> list[dict[str, str]] | None:
             pieces = item.split(":")
             if len(pieces) != 2 or not pieces[0].strip() or not pieces[1].strip():
                 raise StudyRefused(WATCH_MALFORMED.format(item=item))
-            kind, tag = pieces[0].strip().lower(), pieces[1].strip()
+            tag_text, at, percent = pieces[1].partition("@")
+            if not tag_text.strip():
+                raise StudyRefused(WATCH_MALFORMED.format(item=item))
+            kind, tag = pieces[0].strip().lower(), tag_text.strip()
             if kind not in WATCH_KINDS:
                 raise StudyRefused(WATCH_UNKNOWN_KIND.format(kind=pieces[0].strip(), item=item,
                                                              kinds=", ".join(WATCH_KINDS)))
+            limit = allowable_change(percent, "the --watch item", item) if at else None
             key = (kind, tag.upper())
             if key in seen:
                 raise StudyRefused(WATCH_TWICE.format(quantity=f"{kind}:{tag}", first=seen[key],
                                                       item=item))
             seen[key] = item
-            items.append({"kind": kind, "typed_tag": tag, "item": item})
+            parsed: dict[str, Any] = {"kind": kind, "typed_tag": tag, "item": item}
+            if limit is not None:
+                parsed["limit"] = limit
+            items.append(parsed)
     return items
 
 
@@ -2073,8 +2220,12 @@ def watch_plan(base_run_dir: Path, where: str, items: list[dict[str, str]]) -> W
         if len(named) > 1:
             raise StudyRefused(WATCH_TWO_TAGS.format(tag=item["typed_tag"], item=item["item"],
                                                      where=where, names=", ".join(named)))
-        quantities.append({"quantity": f"{item['kind']}:{named[0]}", "kind": item["kind"],
-                           "tag": named[0]})
+        quantity = {"quantity": f"{item['kind']}:{named[0]}", "kind": item["kind"],
+                    "tag": named[0]}
+        if "limit" in item:
+            # G6.5.2.c: the quantity's own allowable change (KIND:TAG@PCT), a fraction
+            quantity["limit"] = item["limit"]
+        quantities.append(quantity)
     for item, quantity in zip(items, quantities):
         if quantity["kind"] == "reaction":
             _refuse_reaction(base_run_dir, where, item, quantity)
@@ -2691,7 +2842,10 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
 
 def _assess(records, readings, watch: WatchPlan, quantity: dict[str, str]) -> dict[str, Any]:
     name, kind = quantity["quantity"], quantity["kind"]
-    limit = STRESS_TOLERANCE if kind == "mises" else DISPLACEMENT_TOLERANCE
+    # G6.5.2.c: the quantity's own allowable change (KIND:TAG@PCT), else its kind's default.
+    # --allow never reaches a watched quantity.
+    limit = quantity.get("limit",
+                         STRESS_TOLERANCE if kind == "mises" else DISPLACEMENT_TOLERANCE)
     values = [_record_value(record, name) for record in records]
     rows = []
     for index, record in enumerate(records):
@@ -2768,8 +2922,10 @@ _WATCH_PEAK_WORDS = {"disp_magnitude": "displacement magnitude", "mises": "nodal
 
 
 def watch_verdict_line(entry: dict[str, Any]) -> str:
-    """The ONE plain line of a watched entry's verdict (its word is entry["verdict"])."""
+    """The ONE plain line of a watched entry's verdict (its word is entry["verdict"]). The limit
+    is printed by percent_text (G6.5.2.c: '1.5%' for 1.5, '2%' for the default)."""
     name, limit, rows = entry["quantity"], entry["limit"], entry["rows"]
+    limit_text = percent_text(limit)
     verdict = entry["verdict"]
     if verdict is None:
         return f"{name}: no verdict: fewer than two sizes are points of the study."
@@ -2779,24 +2935,24 @@ def watch_verdict_line(entry: dict[str, Any]) -> str:
             condition = entry["condition"]
             return (f"{name}: NOT JUDGED: the tag {entry['tag']} shares a node with "
                     f"{condition['tag']}, {condition['what']}; a stress there depends on the mesh, "
-                    f"so no verdict on the {limit:.0%} limit and no extrapolated value are given.")
+                    f"so no verdict on the {limit_text} limit and no extrapolated value are given.")
         if entry["reason"] == NEAR_ZERO:
             field = _WATCH_PEAK_WORDS[WATCH_PEAK_FIELDS[entry["kind"]]]
             return (f"{name}: NOT JUDGED: its value at {rows[-2]['element_size']:g} mm "
                     f"({rows[-2]['value']:.6g} {entry['unit']}) is zero to a millionth of the "
                     f"largest {field} of that size, so no relative change is taken from it "
-                    f"(limit {limit:.0%}).")
+                    f"(limit {limit_text}).")
         return f"{name}: NOT JUDGED: no value: {entry['problem']}."
     change = rows[-1]["change"]
     if verdict == NOT_SETTLED:
         return (f"{name}: NOT SETTLED: the last refinement ({span}) moved it by {change:.2%}, "
-                f"above the {limit:.0%} limit. Refine further and repeat.")
+                f"above the {limit_text} limit. Refine further and repeat.")
     if verdict == NOT_ESTABLISHED:
         return (f"{name}: CONVERGENCE NOT ESTABLISHED: the last refinement ({span}) moved it by "
-                f"{change:.2%}, within the {limit:.0%} limit, but did not refine all three "
+                f"{change:.2%}, within the {limit_text} limit, but did not refine all three "
                 f"directions.")
     return (f"{name}: CONVERGED: the last refinement ({span}) moved it by {change:.2%}, within the "
-            f"{limit:.0%} limit.")
+            f"{limit_text} limit.")
 
 
 def watch_report(watched: list[dict[str, Any]]) -> str:
@@ -2821,8 +2977,13 @@ def watch_report(watched: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_report(records: list[dict[str, Any]]) -> str:
-    """Render the comparison and a verdict."""
+def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None = None) -> str:
+    """Render the comparison and a verdict. allow (G6.5.2.c): the items of --allow (parse_allow)
+    or None. The verdicts are held against study_limits(allow). The DISPLACEMENT lines print the
+    limit used; the PEAK STRESS line gains "(limit X%)" only when --allow gives stress, so a study
+    without --allow prints exactly as before."""
+    displacement_limit, stress_limit = study_limits(allow)
+    stress_given = allow is not None and "stress" in allow
     lines = [
         "",
         "=" * 70,
@@ -2895,20 +3056,20 @@ def build_report(records: list[dict[str, Any]]) -> str:
     ) if records[-2]["max_displacement"] else 0.0
 
     refinement = hex_refinement(records)
-    displacement_word = displacement_verdict(records)
+    displacement_word = displacement_verdict(records, displacement_limit)
     if displacement_word == NOT_ESTABLISHED:
         # Hex: "converged" and the sentence that the coarsest mesh is adequate are printed only
         # when the last refinement raised all three counts.
         lines += [
             f"  DISPLACEMENT: CONVERGENCE NOT ESTABLISHED. The last refinement moved it by "
-            f"{final_change:.2%}, within the {DISPLACEMENT_TOLERANCE:.0%} threshold, but did "
+            f"{final_change:.2%}, within the {percent_text(displacement_limit)} threshold, but did "
             f"not refine all three directions.",
         ]
     elif displacement_word == CONVERGED:
         lines += [
             f"  DISPLACEMENT HAS CONVERGED. The last refinement moved it by "
             f"{final_change:.2%},",
-            f"  within the {DISPLACEMENT_TOLERANCE:.0%} threshold. The coarsest mesh in "
+            f"  within the {percent_text(displacement_limit)} threshold. The coarsest mesh in "
             f"this study is",
             "  adequate for displacement.",
         ]
@@ -2916,7 +3077,7 @@ def build_report(records: list[dict[str, Any]]) -> str:
         lines += [
             f"  DISPLACEMENT HAS NOT SETTLED. The last refinement moved it by "
             f"{final_change:.2%},",
-            f"  above the {DISPLACEMENT_TOLERANCE:.0%} threshold. The mesh is still too "
+            f"  above the {percent_text(displacement_limit)} threshold. The mesh is still too "
             f"coarse - refine",
             "  further and repeat before relying on this result.",
         ]
@@ -2950,21 +3111,24 @@ def build_report(records: list[dict[str, Any]]) -> str:
         on_boundaries = records[-1].get("peak_on_boundaries")
 
         lines.append("")
-        stress_word = stress_verdict(records)
+        stress_word = stress_verdict(records, stress_limit)
+        # G6.5.2.c (A1): the limit is named only when --allow gave it.
+        stress_limit_text = f"limit {percent_text(stress_limit)}" if stress_given else ""
         if stress_word == NOT_ESTABLISHED:
+            inside = (f"{stress_limit_text}; " if stress_given else "")
             lines.append(
                 f"  PEAK STRESS: CONVERGENCE NOT ESTABLISHED, moving {stress_change:.2%} on the "
-                f"last refinement (not all three directions were refined)."
+                f"last refinement ({inside}not all three directions were refined)."
             )
         elif stress_word == CONVERGED:
             lines.append(
                 f"  PEAK STRESS HAS CONVERGED, moving {stress_change:.2%} on the last "
-                f"refinement."
+                f"refinement{f' ({stress_limit_text})' if stress_given else ''}."
             )
         else:
             lines.append(
                 f"  PEAK STRESS HAS NOT SETTLED, moving {stress_change:.2%} on the last "
-                f"refinement."
+                f"refinement{f' ({stress_limit_text})' if stress_given else ''}."
             )
             lines.append("")
             if on_boundaries:
@@ -3056,7 +3220,14 @@ def _build_parser():
                         help="Watch chosen quantities at a tag (kinds: disp, ux, uy, uz, mises, "
                              "reaction; "
                              "the tag as in the run's tag list). May be given more than once; "
-                             "every item is kept. Each gets a table and one verdict.")
+                             "every item is kept. Each gets a table and one verdict. KIND:TAG@PCT "
+                             "sets that quantity's allowable change in percent (default 2, 5 for "
+                             "mises).")
+    parser.add_argument("--allow", action="append", metavar="disp=PCT,stress=PCT",
+                        help="The allowable change of the study's displacement and peak stress "
+                             "verdicts, in percent (above 0, below 100; defaults 2 and 5, "
+                             "PROVISIONAL). Either key or both; may be given more than once, a "
+                             "key once. Watched quantities take KIND:TAG@PCT instead.")
     return parser
 
 
@@ -3116,14 +3287,18 @@ def _study_body(words: list[str]) -> dict:
 
     sizes: list[float] = []
     watch = None
+    allow = None
     try:
         sizes = _parse_sizes(args.sizes)
         watch = parse_watch(args.watch)
+        allow = parse_allow(args.allow)
         setup_logging()
-        # --watch (G6.5.2.a) is handed on only when it was given: without it the call is as before.
+        # --watch (G6.5.2.a) and --allow (G6.5.2.c) are handed on only when given: without them
+        # the call is as before.
         outcome = run_convergence_study(project_dir=project_dir, run_name=run, sizes=sizes,
                                         force=args.force,
-                                        **({"watch": watch} if watch is not None else {}))
+                                        **({"watch": watch} if watch is not None else {}),
+                                        **({"allow": allow} if allow is not None else {}))
     except StudyRefused as exc:
         block("PIPELINE ERROR", exc)
         return build(study_json.REFUSED, 1, str(exc), project=project, run=run)
@@ -3133,11 +3308,13 @@ def _study_body(words: list[str]) -> dict:
         return build(study_json.LOCKED, 1, str(exc), project=project, run=run)
     except resource_policy.ResourceStop as exc:
         # The second shape of resource_stop: the study has no outcome (null = not known).
+        # The limits of --allow are known from the command line, so they are carried as given.
         block("RESOURCE STOP", exc)
         return build(study_json.RESOURCE_STOP, 3, str(exc), project=project, run=run,
                      sizes=sizes, failed=None, manifest_path=None, manifest=None,
                      displacement_verdict=None, stress_verdict=None,
-                     **({"watched": None} if watch is not None else {}))
+                     **({"watched": None} if watch is not None else {}),
+                     **_limit_keys(allow))
     except PipelineError as exc:
         block("PIPELINE ERROR", exc)
         return build(study_json.ERROR, 1, str(exc), project=project, run=run)
@@ -3160,6 +3337,8 @@ def _study_body(words: list[str]) -> dict:
     extra = {"hex_plan": outcome["hex_plan"]} if "hex_plan" in outcome else {}
     if watch is not None:
         extra["watched"] = outcome["watched"]
+    extra.update(_limit_keys(allow))
+    displacement_limit, stress_limit = study_limits(allow)
     if not failed:
         status, code, message = study_json.OK, 0, ""
     elif any(entry["exit_code"] == resource_policy.EXIT_CODE_RESOURCE_STOP for entry in failed):
@@ -3169,8 +3348,17 @@ def _study_body(words: list[str]) -> dict:
         status, code, message = study_json.SIZE_FAILED, 2, failure_summary(failed).strip()
     return build(status, code, message, project=project, run=run, sizes=sizes, failed=failed,
                  manifest_path=relative, manifest=manifest,
-                 displacement_verdict=displacement_verdict(records),
-                 stress_verdict=stress_verdict(records), **extra)
+                 displacement_verdict=displacement_verdict(records, displacement_limit),
+                 stress_verdict=stress_verdict(records, stress_limit), **extra)
+
+
+def _limit_keys(allow: dict[str, float] | None) -> dict[str, float]:
+    """The body keys displacement_limit and stress_limit (G6.5.2.c): only when --allow was given,
+    each the fraction its verdict is held against (a key not given holds its default)."""
+    if allow is None:
+        return {}
+    displacement_limit, stress_limit = study_limits(allow)
+    return {"displacement_limit": displacement_limit, "stress_limit": stress_limit}
 
 
 def _main_json(words: list[str]) -> int:
@@ -3225,6 +3413,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sizes = _parse_sizes(args.sizes)
     watch = parse_watch(args.watch)
+    allow = parse_allow(args.allow)
 
     setup_logging()
     from core import resource_policy
@@ -3234,6 +3423,7 @@ def main(argv: list[str] | None = None) -> int:
         sizes=sizes,
         force=args.force,
         **({"watch": watch} if watch is not None else {}),
+        **({"allow": allow} if allow is not None else {}),
     )
     print(outcome["report"])
     if outcome["failed"]:

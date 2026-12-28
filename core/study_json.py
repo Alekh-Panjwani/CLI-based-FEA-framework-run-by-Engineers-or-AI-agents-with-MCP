@@ -64,9 +64,10 @@ _UNSET = object()
 def build_body(status: str, exit_code: int, message: str, *, project: str | None = None,
                run: str | None = None, sizes=_UNSET, failed=_UNSET, manifest_path=_UNSET,
                manifest=_UNSET, displacement_verdict=_UNSET, stress_verdict=_UNSET,
-               watched=_UNSET, hex_plan=_UNSET, child_exit_code: int | None = None) -> dict:
+               watched=_UNSET, hex_plan=_UNSET, displacement_limit=_UNSET,
+               stress_limit=_UNSET, child_exit_code: int | None = None) -> dict:
     """The body of `fea converge <project> [run] --sizes a,b[,c] [--force] [--watch KIND:TAG,...]
-    --json` for one outcome. This docstring is the schema.
+    [--allow disp=PCT,stress=PCT] --json` for one outcome. This docstring is the schema.
 
     The command (also `python -m tools.convergence <project_dir> <run> --sizes ... --json`) writes
     ONE JSON object and one newline to stdout and nothing else. Every other byte (progress, the
@@ -145,8 +146,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               quantity "<kind>:<TAG>" with the tag as the base run's tag list
                               spells it; kind disp | ux | uy | uz | mises | reaction; unit "mm",
                               "MPa" or "N" (reaction); limit the fraction the last change is held
-                              against (0.02 for the displacement kinds and reaction, 0.05 for
-                              mises); rows one object per size of the study, coarsest first,
+                              against: the quantity's own KIND:TAG@PCT as PCT/100 (G6.5.2.c),
+                              else the default, 0.02 for the displacement kinds and reaction,
+                              0.05 for mises (PROVISIONAL; --allow never sets it); rows one
+                              object per size of the study, coarsest first,
                               {element_size, nodes, value, change}: value null when it cannot be
                               read (the record's `watched_problems` says why), change
                               |v - v_before| / |v_before| as a fraction, null for the first size,
@@ -184,6 +187,15 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               not change status or exit_code
         hex_plan              only for a hex base run: the plan of the size runs, a list of
                               {size, divisions [along, across a, across b], nodes}
+        displacement_limit    ONLY when the command was given --allow (G6.5.2.c): the fraction
+        stress_limit          the last change of displacement_verdict, and of stress_verdict, is
+                              held against: the --allow value as PCT/100, or the default (0.02,
+                              0.05; PROVISIONAL) for a key --allow did not give. The study
+                              manifest holds the same two keys. Without --allow neither key is
+                              in the body or the manifest, and the defaults apply. A change above
+                              the limit is not_settled whatever the mesh type; a hex study whose
+                              last refinement did not raise all three counts never reads
+                              converged, at any limit.
 
     The two shapes of resource_stop
         (i)  a size was refused or stopped and the study still returned its outcome: every study
@@ -191,7 +203,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         (ii) a resource stop left the study with NO outcome: sizes as asked; failed,
              manifest_path, manifest and both verdicts are null (null = not known, NOT "none");
              watched is null when --watch was given (absent otherwise); message is the stop's own
-             text; no hex_plan key.
+             text; no hex_plan key; displacement_limit and stress_limit, when --allow was given,
+             hold the limits as in shape (i) (they come from the command line, not the study).
 
     Extra key
         child_exit_code   with error, only in a body written by the safety net in cli.py: the
@@ -224,7 +237,9 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
             "project": project, "run": run}
     if status not in STUDY_STATUSES:
         given = [key for key, value in study_keys.items() if value is not _UNSET]
-        given += [key for key, value in (("watched", watched), ("hex_plan", hex_plan))
+        given += [key for key, value in (("watched", watched), ("hex_plan", hex_plan),
+                                         ("displacement_limit", displacement_limit),
+                                         ("stress_limit", stress_limit))
                   if value is not _UNSET]
         if given:
             raise ValueError(f"study keys {given} do not belong to status {status!r}")
@@ -251,6 +266,14 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
             raise ValueError("status ok without the manifest this call wrote")
         if watched is not _UNSET:
             _check_watched(watched, failed)
+        if (displacement_limit is _UNSET) != (stress_limit is _UNSET):
+            raise ValueError("displacement_limit and stress_limit are given together or not at all")
+        for key, value in (("displacement_limit", displacement_limit),
+                           ("stress_limit", stress_limit)):
+            if value is not _UNSET and (isinstance(value, bool)
+                                        or not isinstance(value, (int, float))
+                                        or not 0 < value < 1):
+                raise ValueError(f"{key} {value!r} is not a fraction above 0 and below 1")
         body["sizes"] = [float(size) for size in sizes]
         body["failed"] = None if failed is None else [dict(entry) for entry in failed]
         body["manifest_path"] = manifest_path
@@ -261,6 +284,9 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
             body["watched"] = None if watched is None else [dict(entry) for entry in watched]
         if hex_plan is not _UNSET:
             body["hex_plan"] = hex_plan
+        if displacement_limit is not _UNSET:
+            body["displacement_limit"] = float(displacement_limit)
+            body["stress_limit"] = float(stress_limit)
     if child_exit_code is not None:
         body["child_exit_code"] = child_exit_code
     return body

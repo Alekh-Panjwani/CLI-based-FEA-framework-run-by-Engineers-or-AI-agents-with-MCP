@@ -49,9 +49,10 @@ LIMIT = 60.0        # PROVISIONAL (no measured basis; generous on purpose): seco
 
 SECTION = "manifest_parser_options"
 
-# Table A: every file with an `.add_argument(` call and its option words (19 files, 69 pairs;
+# Table A: every file with an `.add_argument(` call and its option words (19 files, 70 pairs;
 # 66 before GM.20.2.b gave tools/convergence.py the word --json; 67 before GM.20.2.c1 gave view.py
-# the word --picture; 68 before G6.5.2.a gave tools/convergence.py the word --watch).
+# the word --picture; 68 before G6.5.2.a gave tools/convergence.py the word --watch; 69 before
+# G6.5.2.c gave it the word --allow).
 TABLE_A = {
     "run.py": ("--no-vtu", "--verbose", "--no-report", "--accept-resource-risk", "--json"),
     "view.py": ("--geometry", "--tags", "--mesh", "--results", "--report", "--paraview", "--export-vtu",
@@ -66,7 +67,7 @@ TABLE_A = {
     "tools/presolve_check.py": ("--json", "--project-error"),
     "tools/reaction_probe.py": ("--about", "--json"),
     "tools/check_solver_determinism.py": ("--threads", "--trials", "--sweep", "--unpinned"),
-    "tools/convergence.py": ("--sizes", "--force", "--json", "--watch"),        # --watch: G6.5.2.a
+    "tools/convergence.py": ("--sizes", "--force", "--json", "--watch", "--allow"),   # --watch: G6.5.2.a; --allow: G6.5.2.c
     "fixtures/make_le10_plate.py": ("--output",),
     "fixtures/make_symmetric_plate.py": ("--length", "--height", "--width", "--output"),
     "fixtures/make_test_beam.py": ("--length", "--height", "--width", "--output"),
@@ -329,7 +330,7 @@ class OnTheTree(_Rows):
 
     def test_e1(self):
         """On the tree the reader gives exactly Table A: the 18 files, and for each its words."""
-        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (19, 69, 69))     # 18 files before G6.3.2.a (tools/hex_check.py, no option word); 67 before GM.20.2.c1 (`--picture` of view.py); 68 before G6.5.2.a (`--watch` of tools/convergence.py)
+        self.assertEqual((len(TABLE_A), len(PAIRS_A), len(set(PAIRS_A))), (19, 70, 70))     # 18 files before G6.3.2.a (tools/hex_check.py, no option word); 67 before GM.20.2.c1 (`--picture` of view.py); 68 before G6.5.2.a (`--watch` of tools/convergence.py); 69 before G6.5.2.c (`--allow` of tools/convergence.py)
         options = self.options(ROOT)
         self.assertEqual(sorted(options), sorted(TABLE_A))
         self.assertNotIn("mcp_server/surface.py", options)
@@ -412,7 +413,7 @@ class OnTheTree(_Rows):
                 self.assertNotIn(command, commands)
                 self.assertEqual(sorted(entry["words"]), sorted(TABLE_A[name]))
                 covered += len(entry["words"])
-        self.assertEqual(covered, 8)     # 6 before GM.20.2.b (`--json` of converge); 7 before G6.5.2.a (`--watch` of converge)
+        self.assertEqual(covered, 9)     # 6 before GM.20.2.b (`--json` of converge); 7 before G6.5.2.a (`--watch` of converge); 8 before G6.5.2.c (`--allow` of converge)
         for name in ONE_REASON:
             with self.subTest(file=name):
                 self.assertEqual(sorted(section[name]), ["reason"])
@@ -442,7 +443,7 @@ class OnTheTree(_Rows):
             f"problems = surface.check_parser_options(options, document, {NEVER_PARAMETERS!r},\n"
             f"                                        {TEMPLATE_WORDS_NO_PARSER!r})\n"
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
-            "wrong = len(options) != 19 or sum(len(records) for records in options.values()) != 69 or problems\n"
+            "wrong = len(options) != 19 or sum(len(records) for records in options.values()) != 70 or problems\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )
         done = self.child(code)
@@ -850,12 +851,12 @@ class StaysGreen(_Rows):
 
     def test_g8(self):
         """The limit of the form `reason`: an option added to a file that has one reason and no
-        word list is read (69 pairs) and leaves the gate green."""
+        word list is read (70 pairs) and leaves the gate green."""
         name = "fixtures/make_test_beam.py"
         text = self.above_line(self.text(name), PARSE, FOO)
         options = self.options(self.copy({name: text}))
         self.assertEqual(pairs(options), sorted(PAIRS_A + [(name, "--foo")]))
-        self.assertEqual(len(pairs(options)), 70)     # Table A (69) and the one option this test adds
+        self.assertEqual(len(pairs(options)), 71)     # Table A (70) and the one option this test adds
         self.assertEqual(self.problems(options), [])
 
     def test_n2d(self):

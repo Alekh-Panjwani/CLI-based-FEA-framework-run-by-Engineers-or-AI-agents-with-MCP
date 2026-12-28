@@ -906,7 +906,7 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     """
     from tools.convergence import (
         DISPLACEMENT_TOLERANCE, HEX_ELEMENT_WORDS, HEX_NO_ESTIMATE_LINE, HEX_NULL_REASON,
-        REPLACED_NOT_COMPLETED, derived_withheld, hex_refinement, is_hex_study,
+        REPLACED_NOT_COMPLETED, derived_withheld, hex_refinement, is_hex_study, manifest_limits,
         read_study_record, refined_all_directions, replaced_line)
 
     manifest = read_study_record(run_dir)
@@ -1137,8 +1137,11 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         previous = records[-2]["max_displacement"]
         current = records[-1]["max_displacement"]
         final_disp_change = abs((current - previous) / previous) if previous else None
+    # G6.5.2.c: the limit the study was judged with: the manifest's displacement_limit (written
+    # only by a study given --allow), else DISPLACEMENT_TOLERANCE (manifest_limits).
+    displacement_limit, _ = manifest_limits(manifest)
     inside_threshold = (
-        final_disp_change is not None and final_disp_change <= DISPLACEMENT_TOLERANCE
+        final_disp_change is not None and final_disp_change <= displacement_limit
     )
     # Hex: a change inside the threshold is "converged" only when the last refinement raised
     # all three counts (tools.convergence.refined_all_directions; None for a tet study).
