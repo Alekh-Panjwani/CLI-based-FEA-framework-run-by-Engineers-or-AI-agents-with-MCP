@@ -2337,18 +2337,30 @@ def _entity_ids(reading: dict[str, Any]) -> tuple[dict[str, Any] | None, str | N
 
 def _support_faces(reading: dict[str, Any], supports: list[dict[str, Any]]
                    ) -> tuple[dict[str, set[int]] | None, str | None, bool]:
-    """({nset: the face ids of that support}, None, False) when the size run's mesh record holds a
-    well-formed entry for EVERY support (the face rule), else (None, the cause, whether solving the
-    size again gives the record what it lacks) (the node rule). An entry (found by the tag's name,
-    case ignored) is well formed when it is [2, [one or more integer ids]]: one that is empty,
-    holds no face id (another dimension: an edge support's entry too) or is not
-    [dimension, [ids]] is malformed (PLAN G6.5.2.b1 Amendment A1 (c)) and named."""
+    """({nset: the face ids of that support}, None, False) for the supports on FACE tags when the
+    size run's mesh record holds a well-formed entry for EVERY support on a face tag (the face
+    rule), else (None, the cause, whether solving the size again gives the record what it lacks)
+    (the node rule). Only the supports on FACE tags (dimension 2 in the run's tag list) decide
+    which rule a size takes (ROUND2 G6.5.2.b1, R2-1): the entry of a support on an EDGE tag is not
+    read, well formed, malformed or missing, and is no member of the face union; that support is
+    guarded by itself (_guarded_conditions). A support on a tag whose dimension cannot be read
+    gives the node rule (fail safe), named, before the record is read (solving again would not
+    mend it). An entry of a face support (found by the tag's name, case ignored) is well formed
+    when it is [2, [one or more integer ids]]: one that is empty, holds no face id (another
+    dimension) or is not [dimension, [ids]] is malformed (PLAN G6.5.2.b1 Amendment A1 (c)) and
+    named. The tag list holds no point (fingerprint.load_manifest takes dimensions 1 and 2 only)."""
     from tagging import fingerprint
+    for group in supports:
+        if group["dim"] not in (fingerprint.DIM_FACE, fingerprint.DIM_EDGE):
+            return None, (f"the dimension of {group['tag']} in the run's tag list cannot be "
+                          f"read"), False
     entity, why, remedy = _entity_ids(reading)
     if entity is None:
         return None, why, remedy
     faces: dict[str, set[int]] = {}
     for group in supports:
+        if group["dim"] != fingerprint.DIM_FACE:
+            continue                 # an edge support: left out of the face rule (R2-1)
         keys = [key for key in entity if str(key).upper() == group["nset"]]
         if not keys:
             return None, f"its mesh record has no face ids of {group['tag']}", True
@@ -2375,9 +2387,10 @@ def _support_rule(reading: dict[str, Any], watch: WatchPlan, size: float) -> dic
           solver input, no NSET of that name, a set written with GENERATE): the directions held
           there are not known (a lost direction is never read as none), so a watched stress reads
           no_value unless it touches a candidate guarded by itself (A1 (a)); nothing else is decided.
-      rule "face" (B1): the size run's mesh record holds well-formed face ids of EVERY support: a
-          face is clamped when the union of the directions of all supports (held or driven) that
-          hold it is 2 or 3.
+      rule "face" (B1): the size run's mesh record holds well-formed face ids of EVERY support on
+          a face tag (_support_faces; a support on an edge tag is left out, ROUND2 R2-1): a face is
+          clamped when the union of the directions of all supports on face tags (held or driven)
+          that hold it is 2 or 3.
       rule "node" (B2), otherwise (why: the cause, named; remedy: True when solving the size again
           writes a record with the face ids): a node is a clamp node when the union of the
           directions of all supports whose node set holds it is 2 or 3. It never judges a clamp; it
@@ -2411,7 +2424,7 @@ def _support_rule(reading: dict[str, Any], watch: WatchPlan, size: float) -> dic
         members = decision["sets"]
     held_at: dict[int, set[int]] = {}
     for group in watch.supports:
-        for member in members[group["nset"]]:
+        for member in members.get(group["nset"], ()):    # rule face: no edge support (R2-1)
             held_at.setdefault(member, set()).update(group["held"])
     for group in watch.supports:
         if not group["face"]:
@@ -2420,7 +2433,7 @@ def _support_rule(reading: dict[str, Any], watch: WatchPlan, size: float) -> dic
         if not clamped and len(group["dofs"]) < 2:
             continue
         others = sorted(str(other["tag"]) for other in watch.supports
-                        if other is not group and clamped & members[other["nset"]])
+                        if other is not group and clamped & members.get(other["nset"], set()))
         directions = (set().union(*(held_at[member] for member in clamped)) if clamped
                       else set(group["dofs"]))
         decision["guarded"][group["nset"]] = {"with": others, "count": len(clamped),

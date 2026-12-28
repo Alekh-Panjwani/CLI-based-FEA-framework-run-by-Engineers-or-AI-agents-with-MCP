@@ -7,7 +7,9 @@ NO mesher and NO solver: the fail-closed stand-ins of tests/test_converge_watch_
 node values: the beam 400 x 20 x 20 mm, node id = 100 s + k at the s-th size, coarsest first), with
 ONE addition: the mesh record of each size run (meshing.mesh_run_state.load_state) is a stand-in
 that holds stats.entity_tags (the face ids of the tags) only for the sizes a case names, and raises
-for a size run the case does not plan. Rows K1-K6 of PLAN.md (G6.5.2.b1), Amendment A.
+for a size run the case does not plan. Rows K1-K6 of PLAN.md (G6.5.2.b1), Amendment A; rows K7,
+K7b, K7c of ROUND2.md (R2-1: only the supports on FACE tags decide the face rule; an edge
+support's entry is not read).
 
 Run with:
     python -m unittest tests.test_converge_watch_g652b1 -v
@@ -21,6 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from core.logging_setup import PipelineError
+from tagging import fingerprint
 from tests import test_converge_watch_g652a as g652a
 from tools import convergence
 
@@ -53,6 +56,17 @@ FACES_K3 = {"FIXED": [2, [1]], "ROOT": [2, [2]], "LOAD": [2, [3]], "SYMA": [2, [
 # K5: the tags of G6.5.2.a, each its own face
 FACES_A = {"FIXED": [2, [1]], "ROOT": [2, [2]], "LOAD": [2, [3]], "NEAR_L": [2, [4]],
            "SYM": [2, [5]], "PRESS": [2, [6]]}
+
+# K7 (ROUND2 R2-1): K3 plus a support on an EDGE tag, EDGE1 = (k17) held in y, tag dimension 1,
+# its entity entry [1, [5]] (K7b: malformed, [1, []]; K7c: no entity_tags at all).
+SETS_K7 = dict(SETS_K3, EDGE1=(17,))
+CONFIG_K7 = ('MATERIAL = "ss304"\n'
+             'CONSTRAINTS = [{"target": "FIXED", "dof": [1, 2, 3]}, {"target": "SYMA", "dof": [3]},\n'
+             '               {"target": "SYMB", "dof": [2]}, {"target": "EDGE1", "dof": [2]}]\n'
+             'LOADS = [{"target": "LOAD", "type": "force", "vector": [0.0, -500.0, 0.0]},\n'
+             '         {"target": "PRESS", "type": "pressure", "magnitude": 1.0}]\n')
+FACES_K7 = dict(FACES_K3, EDGE1=[1, [5]])
+DIMS_K7 = {"EDGE1": fingerprint.DIM_EDGE}
 
 NODE_RULE = "by the node rule (at {size} mm "
 NOT_TOLD = "so the faces could not be told apart"
@@ -100,10 +114,10 @@ def verdict_line(text: str, quantity: str) -> str:
 
 class Cases(g652a.Workspace):
 
-    def study(self, name, config, sets, watch, faces=None, sets_by_s=None):
+    def study(self, name, config, sets, watch, faces=None, sets_by_s=None, dims=None):
         run, mesher, sizes = g652a.STUDIES[name]
         project = g652a.make_base(self.root / f"{name}_{len(os.listdir(self.root))}", run, config,
-                                  None, sets)
+                                  dims, sets)
         doors = Doors(sizes, mesher, faces=faces, sets=sets_by_s or every(sets))
         body = g652a.json_door(project, run, ["--sizes", g652a.sizes_word(sizes), "--watch", watch],
                                doors)
@@ -299,15 +313,61 @@ class Cases(g652a.Workspace):
         self.assertEqual((watched["mises:SYM"]["verdict"], watched["mises:SYM"]["condition"]),
                          ("converged", None))
 
+    # K7 (ROUND2 R2-1) ---------------------------------------------------------------------------
+
+    def test_k7_an_edge_support_leaves_the_two_planes_judged(self):
+        """K7 (entry [1, [5]]) and K7b (entry [1, []]): the edge support is left out of the face
+        rule, well formed or not, so SYMA reads converged on TET and HEX-A, as K3."""
+        for edge_entry in ([1, [5]], [1, []]):
+            for name in ("TET", "HEX-A"):
+                with self.subTest(edge_entry=edge_entry, study=name):
+                    watched, doors = self.study(name, CONFIG_K7, SETS_K7, "mises:SYMA",
+                                                faces=every(dict(FACES_K7, EDGE1=edge_entry)),
+                                                dims=DIMS_K7)
+                    self.assertTrue([c for c in doors.calls if c[0] == "state"])
+                    entry = watched["mises:SYMA"]
+                    self.values(entry, (48.0, 50.0, 50.5))
+                    self.assertAlmostEqual(entry["rows"][2]["change"], 0.01, delta=1e-8)
+                    self.assertEqual((entry["verdict"], entry["reason"], entry["condition"],
+                                      entry["problem"]), ("converged", None, None, None))
+
+    def test_k7c_without_face_ids_the_node_rule_as_k4(self):
+        for name in ("TET", "HEX-A"):
+            with self.subTest(study=name):
+                watched, _ = self.study(name, CONFIG_K7, SETS_K7, "mises:SYMA", dims=DIMS_K7)
+                entry = watched["mises:SYMA"]
+                self.assertEqual((entry["verdict"], entry["reason"]), (NJ, TC))
+                condition = entry["condition"]
+                self.assertEqual((condition["tag"], condition["with"], condition["rule"]),
+                                 ("SYMA", ["SYMB"], "node"))
+                self.assertIn("which with SYMB holds one node in y and z: a clamp at that node",
+                              condition["what"])
+                self.assertIn(NODE_RULE.format(size="10") + "its mesh record holds no face ids",
+                              condition["what"])
+                self.assertIn(REMEDY, condition["what"])
+
+    def test_k7_the_edge_support_stays_guarded_by_itself(self):
+        """B3 unchanged: a watched tag that shares the edge support's node is not judged, with the
+        edge support named for what it is (with [], rule null), also when its entry is not read."""
+        sets = dict(SETS_K7, NEAR_E=(17,))
+        watched, _ = self.study("TET", CONFIG_K7, sets, "mises:SYMA,mises:NEAR_E",
+                                faces=every(FACES_K7), dims=DIMS_K7)
+        self.assertEqual(watched["mises:SYMA"]["verdict"], "converged")
+        near = watched["mises:NEAR_E"]
+        self.assertEqual((near["verdict"], near["reason"], near["condition"]),
+                         (NJ, TC, {"tag": "EDGE1", "what": "a support held in y on an edge",
+                                   "with": [], "rule": None}))
+
 
 class SupportFaces(unittest.TestCase):
     """_support_faces and _entity_ids on records made by hand (no study)."""
 
-    SUPPORTS = [{"tag": "CLAMP_X", "nset": "CLAMP_X"}, {"tag": "CLAMP_Z", "nset": "CLAMP_Z"}]
+    SUPPORTS = [{"tag": "CLAMP_X", "nset": "CLAMP_X", "dim": 2},
+                {"tag": "CLAMP_Z", "nset": "CLAMP_Z", "dim": 2}]
 
-    def faces(self, entity):
+    def faces(self, entity, supports=None):
         return convergence._support_faces({"dir": Path("nowhere"), "entity": (entity, None, False)},
-                                          self.SUPPORTS)
+                                          self.SUPPORTS if supports is None else supports)
 
     def test_well_formed_entries(self):
         self.assertEqual(self.faces({"CLAMP_X": [2, [7]], "clamp_z": [2, [7, 8]], "ROOT": "x"}),
@@ -333,6 +393,27 @@ class SupportFaces(unittest.TestCase):
         faces, why, again = self.faces({"CLAMP_X": [2, [7]], "CLAMP_Z": [2, [7]], "clamp_z": [2, [7]]})
         self.assertEqual((faces, again), (None, False))
         self.assertIn("2 entries for CLAMP_Z", why)
+
+    def test_an_edge_support_entry_is_not_read(self):
+        """R2-1: well formed, malformed or missing, the entry of a support on an edge tag decides
+        nothing; the face supports alone give the face rule."""
+        supports = self.SUPPORTS + [{"tag": "EDGE1", "nset": "EDGE1", "dim": 1}]
+        for entry in ([1, [5]], [1, []], [2, [7]], "seven", None):
+            with self.subTest(entry=entry):
+                entity = {"CLAMP_X": [2, [7]], "CLAMP_Z": [2, [8]]}
+                if entry is not None:
+                    entity["EDGE1"] = entry
+                self.assertEqual(self.faces(entity, supports),
+                                 ({"CLAMP_X": {7}, "CLAMP_Z": {8}}, None, False))
+
+    def test_a_support_whose_dimension_cannot_be_read_gives_the_node_rule(self):
+        """R2-1: fail safe, named, no remedy, and the mesh record is not read."""
+        supports = self.SUPPORTS + [{"tag": "LOST", "nset": "LOST", "dim": None}]
+        with mock.patch("meshing.mesh_run_state.load_state") as load:
+            faces, why, again = convergence._support_faces({"dir": Path("size_run")}, supports)
+        load.assert_not_called()
+        self.assertEqual((faces, again), (None, False))
+        self.assertEqual(why, "the dimension of LOST in the run's tag list cannot be read")
 
     def test_mesh_records_without_face_ids(self):
         for loaded, words in (({"element_size": 5.0, "mesher_type": "tet"}, "holds no face ids"),
