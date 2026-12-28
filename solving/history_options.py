@@ -44,8 +44,12 @@ PUBLIC NAMES
     has_history(curves, history)                                 CURVES or HISTORY present
     read_csv_curves(curves, base_dir) -> (curves, sources, refused)   set-up only
     readback(...) -> dict, readback_lines(readback) -> [str]      what `fea setup` reads back
+    cut_curves(built, times) -> [dict]      G8.2.2.b1: each curve whose largest factor is never solved
+    curve_statements(readback) -> [str]     G8.2.2.b1: the read-back's lines on curves not solved whole
+                                            (the one source of the set-up read-back and of the note
+                                            of `fea presolve-check`)
     NAME_MAX_CHARS, CURVE_KEY, HISTORY_KEYS, REQUIRED_HISTORY_KEYS, BRANCHES, NOT_BUILT_TEXT,
-    EDIT_REFUSAL
+    EDIT_REFUSAL, CUT_REL_MARGIN, WHERE_AFTER, WHERE_ZERO, WHERE_MERGED
 """
 
 from __future__ import annotations
@@ -93,6 +97,20 @@ EDIT_REFUSAL = ("This run has a load history; changing it by these questions is 
 """The ONE line of copy-run and edit-run with --force, --axis, --material or --nlgeom, and of the
 guided edit (`fea setup <project> <run> --edit`, the menu's "Edit this run's values"), on a run
 that holds HISTORY or CURVES: given before anything is written or asked."""
+
+# PROVISIONAL (G8.2.2.b1, PLAN.md D-2): a curve is named as cut when its largest factor exceeds the
+# largest solved factor by more than this fraction of the largest factor. Basis: the read-back
+# prints six significant digits, so a smaller gap would print two equal numbers; not measured.
+CUT_REL_MARGIN = 1e-6
+
+WHERE_AFTER = "after the duration"
+"""cut_curves "where": the largest factor is first reached after the duration."""
+WHERE_ZERO = "time 0"
+"""cut_curves "where": the largest factor stands at time 0 (a table whose first factor is the
+largest), and 0 is never an output time."""
+WHERE_MERGED = "not an output time"
+"""cut_curves "where": the largest factor is first reached at a time 0 < t <= duration that the
+merge of the output times joined with a nearby time (core.load_curves.output_times)."""
 
 _SHOWN = reprlib.Repr(maxstring=60, maxother=60, maxlist=6, maxdict=6, maxlevel=3)
 
@@ -430,6 +448,7 @@ def readback(*, curves: Any, history: dict, loads: Any, constraints: Any, gravit
         points_after_duration    per table curve with points after the duration: curve, count,
                                  largest_after (the largest |factor| of those points),
                                  largest_inside (the largest |factor| at the output times)
+        cut_curves               G8.2.2.b1: cut_curves() of the same curves and output times
         response                 the response place, upper case, or None
 
     Raises LoadCurveError for a history that history_problems refuses: never call it on one.
@@ -464,18 +483,142 @@ def readback(*, curves: Any, history: dict, loads: Any, constraints: Any, gravit
                           "largest_inside": max(abs(curve.factor(time)) for time in times)})
     response = history.get("response")
     return {"duration": duration, "output_count": count, "steps": len(times), "output_times": times,
-            "loads": rows, "points_after_duration": after,
+            "loads": rows, "points_after_duration": after, "cut_curves": cut_curves(built, times),
             "response": response.strip().upper() if isinstance(response, str) else None}
+
+
+def _largest(curve: load_curves.Curve) -> tuple[float, list, float]:
+    """(OWN, its signed factors, the first time it is reached) of one curve, from its public shape
+    and parameters only: OWN is the largest |factor| the curve reaches at any time >= 0; the signed
+    factors of that size are listed largest first ([a, -a] when both are reached). A table holds
+    its first factor from time 0 on, so its first point gives the time 0."""
+    shape, given = curve.shape, curve.parameters
+    if shape == "table":
+        points = given["points"]
+        own = max(abs(factor) for _, factor in points)
+        first = next(index for index, (_, factor) in enumerate(points) if abs(factor) == own)
+        values = sorted({factor + 0.0 for _, factor in points if abs(factor) == own}, reverse=True)
+        return own, values, 0.0 if first == 0 else points[first][0]
+    if shape == "sine":
+        amplitude, frequency, start, mean = (given["amplitude"], given["frequency"], given["start"],
+                                             given["mean"])
+        if amplitude == 0:      # the mean at every time
+            return abs(mean), [mean + 0.0], 0.0
+        quarter = 4.0 * frequency
+        # sin = 1 first at start + 1 / (4 f), sin = -1 first at start + 3 / (4 f): the peak and
+        # trough times of core.load_curves, start + (2k + 1) / (4 f), for k = 0 and k = 1
+        extremes = ((mean + amplitude, start + 1 / quarter), (mean - amplitude, start + 3 / quarter))
+        own = max(abs(value) for value, _ in extremes)
+        reached = [(value, time) for value, time in extremes if abs(value) == own]
+        return (own, sorted({value + 0.0 for value, _ in reached}, reverse=True),
+                min(time for _, time in reached))
+    value = given.get("value")
+    if shape == "ramp":
+        reached_at = given["end"]
+    elif shape == "step":
+        reached_at = given["at"]
+    elif shape == "rectangular":
+        reached_at = given["start"]
+    elif shape == "half_sine":
+        reached_at = given["start"] + given["duration"] / 2
+    elif shape == "triangular":
+        reached_at = given["start"] + given["peak_at"] * given["duration"]
+    else:
+        raise LoadCurveError("unknown_shape",
+                             f"The largest factor of the {shape} load curve has no rule in "
+                             f"solving.history_options (a shape added to core.load_curves needs one).")
+    return abs(value), [value + 0.0], reached_at + 0.0
+
+
+def cut_curves(built: dict, times: list) -> list[dict]:
+    """
+    G8.2.2.b1: every curve whose largest factor is never solved, in the order of `built`.
+
+    built: name -> core.load_curves.Curve (curve_from_spec of each CURVES entry); times: the
+    output times of the history (core.load_curves.output_times; the last is the duration). Call
+    it only on a history that history_problems passed (readback does).
+
+    OWN = the largest |factor| the curve reaches at any time >= 0 (a table: over EVERY point; a
+    sine: max(|mean + amplitude|, |mean - amplitude|); another shape: |value|). SOLVED = the
+    largest |factor| at the output times (0 is never one). A curve is listed when
+    OWN - SOLVED > CUT_REL_MARGIN x OWN (a curve with OWN 0 never is), with "where" from the first
+    time OWN is reached: WHERE_ZERO at 0, WHERE_AFTER after the duration, else WHERE_MERGED.
+    EXCEPT a table whose OWN is first reached after the duration: its line of
+    points_after_duration is its one statement, and it is not listed here.
+
+    Each item: curve (its name), shape, own (OWN), own_values (the signed factors of that size,
+    largest first), where, reached_at (the first time OWN is reached; 0.0 for WHERE_ZERO), solved
+    (SOLVED), solved_values (the signed factors of that size at the output times, largest first).
+    """
+    end_time = times[-1]
+    found = []
+    for name, curve in built.items():
+        own, own_values, reached_at = _largest(curve)
+        # + 0.0: a factor of -0.0 is read as 0.0 (as readback does)
+        factors = [curve.factor(time) + 0.0 for time in times]
+        solved = max(abs(factor) for factor in factors)
+        if not own - solved > CUT_REL_MARGIN * own:
+            continue
+        if reached_at == 0:
+            where = WHERE_ZERO
+        elif reached_at > end_time:
+            where = WHERE_AFTER
+        else:
+            where = WHERE_MERGED
+        if curve.shape == "table" and where == WHERE_AFTER:
+            continue    # its points line is its one statement (never two lines for one cause)
+        found.append({"curve": name, "shape": curve.shape, "own": own, "own_values": own_values,
+                      "where": where, "reached_at": reached_at, "solved": solved,
+                      "solved_values": sorted({factor for factor in factors if abs(factor) == solved},
+                                              reverse=True)})
+    return found
 
 
 def _g(number: float) -> str:
     return format(number + 0.0, ".6g")
 
 
+def _t(number: float) -> str:
+    """A time of a cut line, with ten significant digits (G8.2.2.b1 PLAN.md A4)."""
+    return format(number + 0.0, ".10g")
+
+
+def _cut_line(item: dict, duration: Any) -> str:
+    own = " and ".join(_g(value) for value in item["own_values"])
+    solved = " and ".join(_g(value) for value in item["solved_values"])
+    head = f"Curve {item['curve']}: its largest factor {own}"
+    tail = f"so it is never solved; the largest solved factor is {solved}."
+    if item["where"] == WHERE_ZERO:
+        return f"{head} stands at time 0, which is never an output time, {tail}"
+    if item["where"] == WHERE_AFTER:
+        return f"{head} is reached at time {_t(item['reached_at'])}, after the duration {_g(duration)}, {tail}"
+    return (f"{head} is reached at time {_t(item['reached_at'])}, which is not an output time (it was "
+            f"merged with a nearby time), {tail}")
+
+
+def curve_statements(found: dict) -> list[str]:
+    """G8.2.2.b1: the lines of a readback() on curves that are not solved whole, in the order of
+    the read-back: one line per table curve with points after the duration (points_after_duration),
+    then one line per curve of cut_curves (its largest factor is never solved). [] when there is
+    none. The ONE source of these lines for the set-up read-back (readback_lines) and for the note
+    of `fea presolve-check` (tools/presolve_check.py)."""
+    lines = []
+    for item in found["points_after_duration"]:
+        many = item["count"] != 1
+        lines.append(f"Curve {item['curve']}: {item['count']} point{'s' if many else ''} after the duration "
+                     f"{_g(found['duration'])} {'are' if many else 'is'} not solved (largest |factor| among "
+                     f"them {_g(item['largest_after'])}); largest |factor| inside the duration "
+                     f"{_g(item['largest_inside'])}.")
+    for item in found["cut_curves"]:
+        lines.append(_cut_line(item, found["duration"]))
+    return lines
+
+
 def readback_lines(found: dict) -> list[str]:
     """The lines of a readback() for a person (the extra lines of the message of a written run;
     numbers with six significant digits): the step count, one line per load, one line per table
-    curve with points after the duration, and the response place."""
+    curve with points after the duration, one line per curve whose largest factor is never solved
+    (G8.2.2.b1; these two kinds are curve_statements), and the response place."""
     count, steps = found["output_count"], found["steps"]
     lines = [f"Load history: duration {_g(found['duration'])}, {count} output time{'' if count == 1 else 's'} "
              f"asked -> {steps} step{'' if steps == 1 else 's'} to be solved (one per output time; corners "
@@ -487,11 +630,6 @@ def readback_lines(found: dict) -> list[str]:
         else:
             lines.append(f"{head}: curve {row['curve']} ({row['shape']}), peak "
                          f"{' and '.join(_g(peak) for peak in row['peak'])}, end {_g(row['end'])}")
-    for item in found["points_after_duration"]:
-        many = item["count"] != 1
-        lines.append(f"Curve {item['curve']}: {item['count']} point{'s' if many else ''} after the duration "
-                     f"{_g(found['duration'])} {'are' if many else 'is'} not solved (largest |factor| among "
-                     f"them {_g(item['largest_after'])}); largest |factor| inside the duration "
-                     f"{_g(item['largest_inside'])}.")
+    lines.extend(curve_statements(found))
     lines.append(f"Response place: {found['response'] or 'none'}")
     return lines

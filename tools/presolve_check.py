@@ -22,6 +22,13 @@ solved by `fea run` in this version (solving.history_options.NOT_BUILT_TEXT).
 G8.2.2.c: when VALIDATION names a run for its validator to read (control_run, twin_run), it reads that
 run's CURVES and HISTORY as run.py does (solving.analysis_options.validation_sibling_history) and hands
 the lines to check_presolve (VALIDATION_CONTROL_RUN_HAS_HISTORY). Every other run reads nothing more.
+G8.2.2.b1: on a PASSED run that holds HISTORY, the note also carries the lines of
+solving.history_options.curve_statements (the lines of the set-up read-back on curves that are not
+solved whole: a table's points after the duration, a curve whose largest factor is never solved): the
+PASSED note, then one space and the lines joined by one space. The text form prints them after the
+PASSED line, one per line (handed over in process by check_run_with_statements, never split out of the
+note). A NOTE only: no status word, no exit code and no key is added; they are computed inside the
+guard that gives INTERNAL_ERROR, and a run without HISTORY never computes them.
 
 This is NOT `fea check` (that is the solver determinism check and is unchanged).
 
@@ -45,7 +52,8 @@ STATUS and EXIT CODE (four distinct outcomes; 2 is argparse's usage exit, as in 
 --json prints ONE JSON object on stdout and nothing else (no banner; cli.py suppresses its banner for this
 command when --json is given). Fields: command, project, run, status, exit_code,
 failed_checks (list of {id, message, owner_feature}, in the order check_presolve returns them), note
-(a sentence; the trace for INTERNAL_ERROR, the reason for CONFIG_LOAD_ERROR).
+(a sentence; the trace for INTERNAL_ERROR, the reason for CONFIG_LOAD_ERROR; on PASSED with a load
+history the statements of G8.2.2.b1 after it).
 
 A passing result is evidence only about what the checks cover (rulebook 5.2); it never says "OK" or "valid".
 """
@@ -90,6 +98,12 @@ def _result(project_dir: Path, run: str, status: str, failed: list[dict[str, str
 def check_run(project_dir: Path, run: str) -> dict[str, Any]:
     """The result dict for one run. Never raises (an unexpected exception becomes INTERNAL_ERROR).
     Writes nothing."""
+    return check_run_with_statements(project_dir, run)[0]
+
+
+def check_run_with_statements(project_dir: Path, run: str) -> tuple[dict[str, Any], list[str]]:
+    """(the result dict of check_run, the statements of G8.2.2.b1 its note carries: [] unless the
+    status is PASSED and the run holds HISTORY). Never raises. Writes nothing."""
     project_dir = Path(project_dir)
     try:
         run_layout.require_existing_run(project_dir, run)
@@ -109,7 +123,7 @@ def check_run(project_dir: Path, run: str) -> dict[str, Any]:
     except (Exception, SystemExit) as exc:  # noqa: BLE001  (anything the config's own code does)
         return _result(project_dir, run, CONFIG_LOAD_ERROR, [],
                        f"run_config.py of {project_dir.name}/{run} could not be loaded: "
-                       f"{type(exc).__name__}: {exc}")
+                       f"{type(exc).__name__}: {exc}"), []
 
     try:
         failed = presolve_checks.check_presolve(
@@ -120,8 +134,11 @@ def check_run(project_dir: Path, run: str) -> dict[str, Any]:
             curves_spec=curves_spec, history_spec=history_spec,
             tag_names=_history_tag_names(run_dir, history_spec),
             sibling_history=_validation_sibling_history(project_dir, validation_spec))
+        # G8.2.2.b1: only when no check failed (so history_problems gave none) and HISTORY is there
+        statements = ([] if failed or history_spec is None else
+                      _curve_statements(curves_spec, history_spec, loads, constraints, gravity_spec))
     except Exception:  # noqa: BLE001  (never a failed check: stop loudly with the trace)
-        return _result(project_dir, run, INTERNAL_ERROR, [], traceback.format_exc())
+        return _result(project_dir, run, INTERNAL_ERROR, [], traceback.format_exc()), []
 
     genuine = [{"id": f.id, "message": f.message, "owner_feature": f.owner_feature}
                for f in failed if f.id != presolve_checks.INTERNAL_ERROR_ID]
@@ -129,12 +146,21 @@ def check_run(project_dir: Path, run: str) -> dict[str, Any]:
     if crashed:
         return _result(project_dir, run, INTERNAL_ERROR, genuine,
                        "a check crashed after an earlier failure (listed in failed_checks, if any): "
-                       + "; ".join(f.message for f in crashed))
+                       + "; ".join(f.message for f in crashed)), []
     if genuine:
         return _result(project_dir, run, FAILED, genuine,
                        f"{len(genuine)} pre-solve check(s) failed; mesh, tags, element types and solver "
-                       f"were NOT checked")
-    return _result(project_dir, run, PASSED, [], PASSED_NOTE)
+                       f"were NOT checked"), []
+    return _result(project_dir, run, PASSED, [], " ".join([PASSED_NOTE, *statements])), statements
+
+
+def _curve_statements(curves_spec: Any, history_spec: Any, loads: list, constraints: list,
+                      gravity_spec: Any) -> list[str]:
+    """G8.2.2.b1: solving.history_options.curve_statements of the run's read-back (the same lines the
+    set-up prints for these values). Called only for a run with HISTORY whose checks all passed."""
+    from solving import history_options
+    return history_options.curve_statements(history_options.readback(
+        curves=curves_spec, history=history_spec, loads=loads, constraints=constraints, gravity=gravity_spec))
 
 
 def _buckling_case_tags(run_dir: Path, validation_spec: Any) -> dict[str, Any] | None:
@@ -172,12 +198,15 @@ def _validation_sibling_history(project_dir: Path, validation_spec: Any) -> list
     return analysis_options.validation_sibling_history(project_dir, validation_spec)
 
 
-def format_text(result: dict[str, Any]) -> str:
+def format_text(result: dict[str, Any], statements: list[str] | tuple = ()) -> str:
+    """The text form of a result; on PASSED the statements of G8.2.2.b1 (check_run_with_statements)
+    follow the PASSED line, one per line."""
     lines = [f"fea presolve-check  {result['project']}/{result['run']}", f"status: {result['status']}"]
     for check in result["failed_checks"]:
         lines.append(f"  FAILED {check['id']}: {check['message']}")
     if result["status"] == PASSED:
         lines.append(PASSED_NOTE)
+        lines.extend(statements)
     else:
         lines.append(result["note"])
     return "\n".join(lines)
@@ -199,11 +228,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)  # exit code 2 on bad usage (argparse)
     if args.project_error is not None:
-        result = _result(args.project_dir, args.run_name, CONFIG_LOAD_ERROR, [],
-                         f"project could not be resolved: {args.project_error}")
+        result, statements = _result(args.project_dir, args.run_name, CONFIG_LOAD_ERROR, [],
+                                     f"project could not be resolved: {args.project_error}"), []
     else:
-        result = check_run(args.project_dir, args.run_name)
-    print(json.dumps(result, indent=2) if args.json else format_text(result))
+        result, statements = check_run_with_statements(args.project_dir, args.run_name)
+    print(json.dumps(result, indent=2) if args.json else format_text(result, statements))
     return result["exit_code"]
 
 

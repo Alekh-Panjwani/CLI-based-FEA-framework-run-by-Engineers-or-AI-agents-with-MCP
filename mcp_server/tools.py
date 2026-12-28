@@ -237,7 +237,11 @@ DESCRIPTIONS = {
         "data.failed_checks lists each failed check), CONFIG_LOAD_ERROR or INTERNAL_ERROR (both status "
         "'error'). Passed "
         "means only that the configuration passed: mesh, tags, element types and solver are NOT "
-        "checked." + _RUN_WORD + _ENVELOPE),
+        "checked. On a passed run with a load history (HISTORY in its run_config.py) data.note also "
+        "carries, after that sentence, each statement of the set-up read-back on a curve that is not "
+        "solved whole (a table's points after the duration; a curve whose largest factor is never "
+        "solved), one sentence each: read data.note whole, since the summary holds only the first "
+        "300 characters of data.note." + _RUN_WORD + _ENVELOPE),
     "run_summary": (
         "Read the summary text of a run that was solved (command `fea summary <project> [run] "
         "--json`). Arguments: project, run (optional only when the project has exactly one run). "
@@ -383,7 +387,8 @@ DESCRIPTIONS = {
         "without a curve is held at its full value); a history is refused with a modal or buckling "
         "analysis, a validation case, plasticity, nlgeom or a symmetry_plane, and data.message of a "
         "written run carries its read-back (the steps to be solved, each load's peak and end "
-        "factor). "
+        "factor, and one line for each curve that is not solved whole: a table's points after the "
+        "duration, a curve whose largest factor is never solved). "
         "Physical "
         "inputs are required and none is defaulted: material, constraints and loads must be given "
         "(loads may be left out only with gravity or on a modal run), and the tool always passes "
