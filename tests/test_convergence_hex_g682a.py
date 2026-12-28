@@ -119,9 +119,11 @@ class T1HexBaseBuildsHexChildren(ProjectCase):
         outcome = doors.study(self.project, [10.0, 5.0])
         manifest = json.loads(_manifest_file(self.project).read_text())
         self.assertEqual(sorted(manifest), ["base_element_size", "created_at",
-                                            "displacement_extrapolation", "plots", "records",
+                                            "displacement_extrapolation",
+                                            "displacement_extrapolation_reason", "plots", "records",
                                             "refinement_note", "run_name", "sizes",
-                                            "stress_extrapolation", "updated_at"])
+                                            "stress_extrapolation", "stress_extrapolation_reason",
+                                            "updated_at"])
         self.assertEqual([sorted(r) for r in manifest["records"]], [
             ["divisions", "element_size", "max_displacement", "mesher_type", "nodes", "peak_mises",
              "peak_node", "peak_on_boundaries", "run_name"]] * 2)
@@ -252,8 +254,10 @@ class T6TetManifestKeepsItsKeys(ProjectCase):
         Doors(TET_STATE).study(self.project, [5.0, 4.0, 3.0])
         manifest = json.loads(_manifest_file(self.project).read_text())
         self.assertEqual(sorted(manifest), ["base_element_size", "created_at",
-                                            "displacement_extrapolation", "plots", "records",
-                                            "run_name", "sizes", "stress_extrapolation", "updated_at"])
+                                            "displacement_extrapolation",
+                                            "displacement_extrapolation_reason", "plots", "records",
+                                            "run_name", "sizes", "stress_extrapolation",
+                                            "stress_extrapolation_reason", "updated_at"])
         for record in manifest["records"]:
             self.assertEqual(sorted(record), ["element_size", "max_displacement", "nodes",
                                               "peak_mises", "peak_node", "peak_on_boundaries",

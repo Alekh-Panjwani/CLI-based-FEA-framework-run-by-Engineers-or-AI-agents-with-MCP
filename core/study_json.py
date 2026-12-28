@@ -150,6 +150,18 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               recorded: that size is in neither `records` nor `sizes` (GM.20.2.b4;
                               read through tools.convergence.read_study_record). With size_failed
                               or resource_stop it can then hold no record at all.
+                              DISCRETISATION BAND (G6.5.2.e): displacement_extrapolation and
+                              stress_extrapolation are null or {extrapolated_value,
+                              apparent_order, finest_size, finest_value, percent_from_estimate,
+                              e_a21, gci_fine}: e_a21 = |(f1 - f2) / f1| and gci_fine = 1.25 e_a21
+                              / (r21^p - 1) (Celik et al. 2008), fractions of the finest value f1,
+                              both null when f1 is 0 (finest_zero) or not finite (not_finite);
+                              beside them displacement_extrapolation_reason and
+                              stress_extrapolation_reason: null exactly when gci_fine is a number,
+                              else one word of tools.convergence.EXTRAPOLATION_REASONS (also null,
+                              with the extrapolation, where read_study_record withholds it). A
+                              plastic study's peeq_extrapolation holds e_a21 and gci_fine too; its
+                              null reason keeps its own words
         displacement_verdict  "converged" | "not_settled" | "not_established" | null (the report
                               gives none of the three headlines, e.g. fewer than two records)
         stress_verdict        the same four values, for the peak stress. A plastic study has a
@@ -157,7 +169,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               does not carry it: it stands in the report text only
         watched               ONLY when the command was given --watch: the watched quantities in
                               the order typed, a list of objects {quantity, kind, tag, unit, limit,
-                              rows, verdict, reason, condition, problem}, the same list the study
+                              rows, verdict, reason, condition, problem, extrapolation,
+                              extrapolation_reason}, the same list the study
                               manifest holds under `watched` (tools.convergence.watch_assessment).
                               quantity "<kind>:<TAG>" with the tag as the base run's tag list
                               spells it; kind disp | ux | uy | uz | mises | reaction; unit "mm",
@@ -198,8 +211,13 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               on an edge or a tag of unknown dimension, a support whose
                               directions cannot be read, an entry that names no tag: guarded for
                               what it is); problem null, or with
-                              no_value one line that names the size and the cause. There is no
-                              extrapolated value for a watched quantity. The watched verdicts do
+                              no_value one line that names the size and the cause; extrapolation
+                              (G6.5.2.e) null, or the object of displacement_extrapolation (e_a21
+                              and gci_fine inside) from the finest three sizes; extrapolation_reason
+                              null exactly when gci_fine is a number, else hex_study, the verdict's
+                              own reason with not_judged, no_value when one of the finest three
+                              values is null, or a word of the arithmetic
+                              (tools.convergence.EXTRAPOLATION_REASONS). The watched verdicts do
                               not change status or exit_code
         hex_plan              only for a hex base run: the plan of the size runs, a list of
                               {size, divisions [along, across a, across b], nodes}

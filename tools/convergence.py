@@ -131,6 +131,39 @@ HEX_NO_ESTIMATE_LINE = ("No extrapolated value is given for a hex study: the typ
 HEX_NULL_REASON = "hex_study"
 """Why an estimate is null in a hex study (manifest `peeq_extrapolation_null_reason`, report data)."""
 
+GCI_SAFETY_FACTOR = 1.25
+"""The factor of safety of the Grid Convergence Index of three sizes: GCI_fine21 =
+1.25 e_a21 / (r21^p - 1), e_a21 = |(phi1 - phi2) / phi1| (Celik, Ghia, Roache, Freitas, Coleman,
+Raad 2008, "Procedure for Estimation and Reporting of Uncertainty Due to Discretization in CFD
+Applications", J. Fluids Eng. 130(7) 078001, eq. (5) and (7); its Table 1 is the worked example).
+Two sizes give no band: Roache's two-size factor 3 is not used."""
+
+FEWER_THAN_THREE = "fewer_than_three"
+ZERO_DIFFERENCE = "zero_difference"
+OSCILLATORY = "oscillatory"
+NOT_MONOTONE = "not_monotone"
+ORDER_OUT_OF_RANGE = "order_out_of_range"
+EXTRAPOLATED_ZERO = "extrapolated_zero"
+FINEST_ZERO = "finest_zero"
+NOT_FINITE = "not_finite"
+BOUNDARY_STATUS_UNKNOWN = "boundary_status_unknown"
+EXTRAPOLATION_REASONS = (HEX_NULL_REASON, TOUCHES_CONDITION, NO_VALUE, NEAR_ZERO,
+                         BOUNDARY_STATUS_UNKNOWN, FEWER_THAN_THREE, ZERO_DIFFERENCE, OSCILLATORY,
+                         NOT_MONOTONE, ORDER_OUT_OF_RANGE, EXTRAPOLATED_ZERO, FINEST_ZERO, NOT_FINITE)
+"""Why an extrapolated value has no discretisation band (G6.5.2.e), in the one order they are
+checked (_estimate_with_reason): hex_study (a hex study: no estimate); for a watched quantity whose
+verdict is not_judged its own reason word (touches_condition, no_value, near_zero), and no_value
+also when one of the finest three values is null; for the peak stress the boundary state of the
+last record (boundary_status_unknown: peak_on_boundaries null, the raw peak with no clean figure;
+touches_condition: a list of names, a legacy record shape); then the arithmetic
+(extrapolate_with_reason): fewer_than_three, zero_difference (a difference of the finest three is
+0), oscillatory (the two differences change sign), not_monotone (|eps21| >= |eps32|),
+order_out_of_range (the iteration fails, a bad denominator, p not finite, <= 0 or > 20),
+extrapolated_zero (the extrapolated value is 0), not_finite (the extrapolated value or its distance
+not finite) - each of these with no estimate; then, with the estimate kept, finest_zero (the finest
+value is 0, e_a21 undefined) and not_finite (e_a21 or gci_fine not finite). The plastic estimate
+keeps its own words (peeq_extrapolation)."""
+
 
 def is_hex_study(records: list[dict[str, Any]]) -> bool:
     """THE one rule on which study is a hex study: a record that says `mesher_type` "hex".
@@ -146,9 +179,54 @@ def _estimate(records: list[dict[str, Any]], sizes: list[float], values: list[fl
     """richardson_extrapolate, and None for a hex study: there the typed sizes are not the
     refinement ratio of the meshes (the counts across a slender part stay at 4 while the size
     halves), so no extrapolated value is given (see HEX_NO_ESTIMATE_LINE)."""
+    return _estimate_with_reason(records, sizes, values)[0]
+
+
+def _estimate_with_reason(records: list[dict[str, Any]], sizes: list[float], values: list,
+                          withheld: str | None = None) -> tuple[dict | None, str | None]:
+    """THE one place that yields an estimate, its discretisation band and the reason for no band
+    (G6.5.2.e), in the order of EXTRAPOLATION_REASONS: (None, "hex_study") for a hex study (the
+    arithmetic is not called); (None, withheld) when the caller gives a word of its own (a watched
+    quantity's not_judged reason or null value, the peak stress's boundary state); else
+    extrapolate_with_reason(sizes, values). The reason is not null exactly when the answer holds no
+    band (gci_fine not a number)."""
     if is_hex_study(records):
+        return None, HEX_NULL_REASON
+    if withheld is not None:
+        return None, withheld
+    return extrapolate_with_reason(sizes, values)
+
+
+def stress_boundary_reason(peak_on_boundaries) -> str | None:
+    """The word that withholds the peak stress's estimate, by the last record's
+    peak_on_boundaries: [] (the peak away from constraints) None, the arithmetic decides;
+    None (no clean figure: the raw peak, or every node excluded) boundary_status_unknown; a list
+    of names (a legacy record shape, no study writes it today) touches_condition."""
+    if peak_on_boundaries == []:
         return None
-    return richardson_extrapolate(sizes, values)
+    if peak_on_boundaries is None:
+        return BOUNDARY_STATUS_UNKNOWN
+    return TOUCHES_CONDITION
+
+
+def _three_significant(value: float) -> str:
+    """value to three significant digits, trailing zeros kept, no bare trailing point."""
+    text = f"{value:#.3g}"
+    return text[:-1] if text.endswith(".") else text
+
+
+def band_line(name: str, estimate: dict | None, unit: str) -> str | None:
+    """THE one human line of a discretisation band (G6.5.2.e), or None when the estimate holds
+    none: 'Discretisation band (GCI, Celik et al. 2008) of <name>: <finest value> <unit> +/-
+    <band> <unit> (<gci_fine> %), discretisation only.' The finest value as the report prints it
+    (6 significant digits); the band |finest value| x gci_fine and the percent to 3 significant
+    digits. ASCII only."""
+    if not estimate or estimate.get("gci_fine") is None:
+        return None
+    finest, gci = estimate["finest_value"], estimate["gci_fine"]
+    return (f"Discretisation band (GCI, Celik et al. 2008) of {name}: {finest:.6g} {unit} +/- "
+            f"{_three_significant(abs(finest) * gci)} {unit} ({_three_significant(100 * gci)} %), "
+            f"discretisation only.")
 
 
 def _divisions_text(divisions) -> str:
@@ -319,7 +397,8 @@ def read_study_record(base_run_dir: Path) -> dict[str, Any] | None:
     `sizes`, and its size is named, with the sizes the study itself wrote there, under
     REPLACED_NOT_COMPLETED (absent when no size is named). Only when THIS function dropped a
     point, the stored values that were made with it are withheld: `plots`,
-    `displacement_extrapolation`, `stress_extrapolation` and, where the manifest holds them,
+    `displacement_extrapolation`, `stress_extrapolation`, their two `*_extrapolation_reason` keys
+    (G6.5.2.e) and, where the manifest holds them,
     `peeq_extrapolation`, its null reason (kept in a hex study), `refinement_note` and `watched`
     (the watched quantities, G6.5.2.a) are null (`derived_withheld`). Nothing is computed and
     nothing is written."""
@@ -337,6 +416,7 @@ def read_study_record(base_run_dir: Path) -> dict[str, Any] | None:
                              if entry["size"] not in dropped]
         manifest["plots"] = None
         for key in ("displacement_extrapolation", "stress_extrapolation", "peeq_extrapolation",
+                    "displacement_extrapolation_reason", "stress_extrapolation_reason",
                     "refinement_note", "watched"):
             if key in manifest:
                 manifest[key] = None
@@ -387,22 +467,19 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
     # module's own extrapolation logic a second time. Always computed
     # against the FULL list of points of this write.
     displacement_extrapolation = stress_extrapolation = None
+    displacement_reason = stress_reason = FEWER_THAN_THREE
     if records:
-        displacement_extrapolation = _estimate(
+        displacement_extrapolation, displacement_reason = _estimate_with_reason(
             records,
             [record["element_size"] for record in records],
             [record["max_displacement"] for record in records],
         )
-        peak_on_boundaries = records[-1].get("peak_on_boundaries")
         stress_records = [r for r in records if r.get("peak_mises") is not None]
-        stress_extrapolation = (
-            _estimate(
-                records,
-                [record["element_size"] for record in stress_records],
-                [record["peak_mises"] for record in stress_records],
-            )
-            if peak_on_boundaries == []
-            else None
+        stress_extrapolation, stress_reason = _estimate_with_reason(
+            records,
+            [record["element_size"] for record in stress_records],
+            [record["peak_mises"] for record in stress_records],
+            withheld=stress_boundary_reason(records[-1].get("peak_on_boundaries")),
         )
 
     manifest = {
@@ -419,6 +496,9 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
         "records": records,
         "displacement_extrapolation": displacement_extrapolation,
         "stress_extrapolation": stress_extrapolation,
+        # G6.5.2.e: why there is no discretisation band (EXTRAPOLATION_REASONS); null with one
+        "displacement_extrapolation_reason": displacement_reason,
+        "stress_extrapolation_reason": stress_reason,
     }
     if any("max_peeq" in record for record in records):
         # Plastic studies only; an elastic manifest keeps exactly its old key set.
@@ -633,12 +713,17 @@ def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | No
         A dict with keys "extrapolated_value", "apparent_order",
         "finest_size", "finest_value", "percent_from_estimate" (how far the
         finest tested value sits from the extrapolated estimate, as a
-        fraction) - or None if fewer than 3 points are available, or the
+        fraction), and (G6.5.2.e) "e_a21" (|(f1 - f2) / f1|, a fraction) and
+        "gci_fine" (the discretisation band GCI_fine21 = GCI_SAFETY_FACTOR
+        e_a21 / (r21^p - 1), a fraction of f1; both null when f1 is 0 or
+        either is not finite) - or None if fewer than 3 points are available, or the
         computed apparent order is nonsensical (non-positive, meaning the
         sequence is not actually behaving like a converging power series -
         e.g. diverging without bound, as peak stress does at a singularity).
         A None result must be treated as "cannot estimate," never defaulted
-        to a printed zero or an omitted-but-implied value.
+        to a printed zero or an omitted-but-implied value. The arithmetic and
+        the reason word of a None (or of a null band) are
+        extrapolate_with_reason's; this function returns its estimate.
 
     KNOWN, NAMED LIMITATION (a genuine mathematical property of 3-point
     Richardson extrapolation, not an implementation gap): the monotonic-
@@ -662,8 +747,17 @@ def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | No
     airtight guarantee for an arbitrary sequence, and should not be
     represented as one.
     """
+    return extrapolate_with_reason(sizes, values)[0]
+
+
+def extrapolate_with_reason(sizes: list[float], values: list) -> tuple[dict | None, str | None]:
+    """THE arithmetic of richardson_extrapolate (see its docstring), with the reason word when it
+    gives no estimate or no band (G6.5.2.e; EXTRAPOLATION_REASONS): (estimate, None) with a band;
+    (estimate, "finest_zero" or "not_finite") with e_a21 and gci_fine null; (None, word) with no
+    estimate. The band (Celik et al. 2008, eq. (5), (7)): e_a21 = |(f1 - f2) / f1| and
+    GCI_fine21 = GCI_SAFETY_FACTOR e_a21 / (r21^p - 1), with f1 the finest value and r21 = h2/h1."""
     if len(sizes) < 3:
-        return None
+        return None, FEWER_THAN_THREE
 
     paired = sorted(zip(sizes, values), key=lambda pair: pair[0])
     (h1, f1), (h2, f2), (h3, f3) = paired[0], paired[1], paired[2]
@@ -676,9 +770,9 @@ def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | No
     # all - if the sequence has reversed direction or gone flat between
     # steps, there is no sensible order to fit.
     if eps21 == 0 or eps32 == 0:
-        return None
+        return None, ZERO_DIFFERENCE
     if (eps32 > 0) != (eps21 > 0):
-        return None
+        return None, OSCILLATORY
 
     # GENUINE CONVERGENCE REQUIRES THE FINER PAIR'S DIFFERENCE TO BE
     # SMALLER IN MAGNITUDE THAN THE COARSER PAIR'S - this is what "closing
@@ -691,7 +785,7 @@ def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | No
     # order check alone, which missed it. Reject before ever computing an
     # apparent order from a sequence that is not actually behaving this way.
     if abs(eps21) >= abs(eps32):
-        return None
+        return None, NOT_MONOTONE
 
     r21 = h2 / h1
     r32 = h3 / h2
@@ -711,7 +805,7 @@ def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | No
             denom21 = r21 ** p - s
             denom32 = r32 ** p - s
             if denom21 == 0 or denom32 == 0 or denom21 / denom32 <= 0:
-                return None
+                return None, ORDER_OUT_OF_RANGE
             q = np.log(denom21 / denom32)
             new_p = abs(np.log(abs(eps32 / eps21)) + q) / np.log(r21)
             if abs(new_p - p) < 1e-9:
@@ -719,7 +813,7 @@ def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | No
                 break
             p = new_p
     except (ValueError, ZeroDivisionError, FloatingPointError):
-        return None
+        return None, ORDER_OUT_OF_RANGE
 
     # A non-positive or absurdly large apparent order means the three
     # points are not actually behaving like a converging power series -
@@ -727,25 +821,40 @@ def richardson_extrapolate(sizes: list[float], values: list[float]) -> dict | No
     # refuse to extrapolate, per this project's own founding discipline
     # against confident wrong numbers.
     if not np.isfinite(p) or p <= 0 or p > 20:
-        return None
+        return None, ORDER_OUT_OF_RANGE
 
-    extrapolated = f1 + (f1 - f2) / (r21 ** p - 1)
+    growth = r21 ** p - 1
+    extrapolated = f1 + (f1 - f2) / growth
     if not np.isfinite(extrapolated):
-        return None
+        return None, NOT_FINITE
+    if not extrapolated:
+        return None, EXTRAPOLATED_ZERO
 
     percent_from_estimate = (
         abs((f1 - extrapolated) / extrapolated) if extrapolated else None
     )
     if percent_from_estimate is None or not np.isfinite(percent_from_estimate):
-        return None
+        return None, NOT_FINITE
 
-    return {
+    estimate = {
         "extrapolated_value": float(extrapolated),
         "apparent_order": float(p),
         "finest_size": float(h1),
         "finest_value": float(f1),
         "percent_from_estimate": float(percent_from_estimate),
+        "e_a21": None,
+        "gci_fine": None,
     }
+    if f1 == 0:
+        return estimate, FINEST_ZERO
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        e_a21 = np.abs(np.float64(f1 - f2) / np.float64(f1))
+        gci_fine = GCI_SAFETY_FACTOR * e_a21 / np.float64(growth)
+    if not (np.isfinite(e_a21) and np.isfinite(gci_fine)):
+        return estimate, NOT_FINITE
+    estimate["e_a21"] = float(e_a21)
+    estimate["gci_fine"] = float(gci_fine)
+    return estimate, None
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -3043,7 +3152,8 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
                      watch: WatchPlan) -> list[dict[str, Any]]:
     """THE one decision on every watched quantity (G6.5.2.a), for the manifest, the --json body
     and the human report alike: a list in the order typed of {quantity, kind, tag, unit, limit,
-    rows, verdict, reason, condition, problem} (the schema: core.study_json.build_body).
+    rows, verdict, reason, condition, problem, extrapolation, extrapolation_reason} (the schema:
+    core.study_json.build_body).
 
     rows: one per record (coarsest first), {element_size, nodes, value, change}; value from the
     record's `watched_values` (null when the record has none for this quantity); change
@@ -3072,7 +3182,11 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
       not_established: within it, on a hex study whose last refinement did not raise all three
           division counts (refined_all_directions False);
       converged: otherwise.
-    No extrapolated value is given for a watched quantity."""
+    extrapolation (G6.5.2.e): the estimate of the finest three sizes with its discretisation band
+    (the dict of richardson_extrapolate, e_a21 and gci_fine inside), by _estimate_with_reason, or
+    null; extrapolation_reason: null exactly when the dict holds a band, else the word
+    (EXTRAPOLATION_REASONS): hex_study; with not_judged the verdict's own reason; no_value when one
+    of the finest three values is null; else the word of the arithmetic. Every kind alike."""
     entries = []
     for quantity in watch.quantities:
         readings = [watch.reading(_size_run_dir(base_run_dir, record["element_size"]))
@@ -3082,6 +3196,22 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
 
 
 def _assess(records, readings, watch: WatchPlan, quantity: dict[str, str]) -> dict[str, Any]:
+    """The watched entry: the verdict (_judge), then on every path its extrapolation and
+    extrapolation_reason (G6.5.2.e), never the verdict's `reason` key."""
+    entry = _judge(records, readings, watch, quantity)
+    withheld = entry["reason"] if entry["verdict"] == NOT_JUDGED else None
+    finest = sorted(zip((record["element_size"] for record in records),
+                        (row["value"] for row in entry["rows"])), key=lambda pair: pair[0])[:3]
+    if withheld is None and len(finest) == 3 and any(value is None for _, value in finest):
+        withheld = NO_VALUE
+    estimate, reason = _estimate_with_reason(records, [size for size, _ in finest],
+                                             [value for _, value in finest], withheld=withheld)
+    entry["extrapolation"] = estimate
+    entry["extrapolation_reason"] = reason
+    return entry
+
+
+def _judge(records, readings, watch: WatchPlan, quantity: dict[str, str]) -> dict[str, Any]:
     name, kind = quantity["quantity"], quantity["kind"]
     # G6.5.2.c: the quantity's own allowable change (KIND:TAG@PCT), else its kind's default.
     # --allow never reaches a watched quantity.
@@ -3217,6 +3347,9 @@ def watch_report(watched: list[dict[str, Any]]) -> str:
             change = f"{row['change']:8.2%}" if row["change"] is not None else "     -"
             lines.append(f"  {row['element_size']:>11g} mm  {row['nodes']:>9}  {value}  {change:>9}")
         lines += ["", f"  {watch_verdict_line(entry)}"]
+        band = band_line(entry["quantity"], entry.get("extrapolation"), unit)
+        if band:
+            lines.append(f"  {band}")
     return "\n".join(lines) + "\n"
 
 
@@ -3343,6 +3476,9 @@ def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None =
             f"(finest mesh is {disp_extrap['percent_from_estimate']:.2%} from "
             f"this estimate).",
         ]
+        band = band_line("the max displacement", disp_extrap, "mm")
+        if band:
+            lines.append(f"  {band}")
 
     stress_records = [r for r in records if r.get("peak_mises") is not None]
     if records[-1].get("peak_mises") is not None and len(stress_records) >= 2:
@@ -3423,6 +3559,9 @@ def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None =
                     f"(finest mesh is {stress_extrap['percent_from_estimate']:.2%} "
                     f"from this estimate).",
                 ]
+                band = band_line("the peak stress", stress_extrap, "MPa")
+                if band:
+                    lines.append(f"  {band}")
 
     lines += _peeq_report_lines(records)
 

@@ -60,8 +60,9 @@ KINDS = {
     "tet": (TET_STATE, [5.0, 4.0], [5.0, 3.0], 5.0, 4.0, 3.0),
     "hex": (HEX_STATE, [10.0, 5.0], [10.0, 4.0], 10.0, 5.0, 4.0),
 }
-TET_KEYS = ["base_element_size", "created_at", "displacement_extrapolation", "plots", "records",
-            "run_name", "sizes", "stress_extrapolation", "updated_at"]
+TET_KEYS = ["base_element_size", "created_at", "displacement_extrapolation",
+            "displacement_extrapolation_reason", "plots", "records", "run_name", "sizes",
+            "stress_extrapolation", "stress_extrapolation_reason", "updated_at"]   # G6.5.2.e: + 2
 
 
 def _scratch() -> str | None:

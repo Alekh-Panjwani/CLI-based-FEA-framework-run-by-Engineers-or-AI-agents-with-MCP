@@ -111,9 +111,11 @@ class ConvergenceExitCodeTests(unittest.TestCase):
             manifest = _manifest(project)
             self.assertEqual(outcome.get("failed", []), [])
             self.assertEqual(sorted(manifest), ["base_element_size", "created_at",
-                                                "displacement_extrapolation", "plots",
+                                                "displacement_extrapolation",
+                                                "displacement_extrapolation_reason", "plots",
                                                 "records", "run_name", "sizes",
-                                                "stress_extrapolation", "updated_at"])
+                                                "stress_extrapolation",
+                                                "stress_extrapolation_reason", "updated_at"])
             self.assertEqual(manifest["records"], [
                 {"element_size": s, "run_name": run_layout.child_ref(BASE_RUN, s),
                  "nodes": int(1000 / s), "max_displacement": 10.0 + 1.0 / s,

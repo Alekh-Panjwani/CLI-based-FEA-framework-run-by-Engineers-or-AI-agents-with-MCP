@@ -78,8 +78,8 @@ EXPECTED = {
 }
 HUMAN_WORDS = {"converged": "CONVERGED", "not_settled": "NOT SETTLED",
                "not_established": "CONVERGENCE NOT ESTABLISHED", "not_judged": "NOT JUDGED"}
-ENTRY_KEYS = ["condition", "kind", "limit", "problem", "quantity", "reason", "rows", "tag", "unit",
-              "verdict"]
+ENTRY_KEYS = ["condition", "extrapolation", "extrapolation_reason", "kind", "limit", "problem",
+              "quantity", "reason", "rows", "tag", "unit", "verdict"]     # G6.5.2.e: + 2
 
 
 def _scratch() -> str | None:
