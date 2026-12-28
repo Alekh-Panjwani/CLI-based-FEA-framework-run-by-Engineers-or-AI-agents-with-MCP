@@ -59,6 +59,13 @@ is zero to a millionth of the largest value of its field)."""
 STUDY_STATUSES = (OK, SIZE_FAILED, RESOURCE_STOP)
 """The statuses of a study that was started: only these carry the study keys."""
 
+AUTO_STOPS = ("settled", "max_steps", "node_ceiling", "memory_budget", "resource_stop",
+              "size_failed")
+"""The stop words of `fea converge --auto` (G6.5.2.f), the key `auto.stop` of the body and of the
+study manifest. settled, max_steps, node_ceiling and memory_budget are planned stops (status ok,
+exit 0); resource_stop (a stop raised inside a step) and size_failed (a step's solve failed) go
+with today's statuses resource_stop and size_failed."""
+
 _UNSET = object()
 
 
@@ -66,12 +73,13 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                run: str | None = None, sizes=_UNSET, failed=_UNSET, manifest_path=_UNSET,
                manifest=_UNSET, displacement_verdict=_UNSET, stress_verdict=_UNSET,
                watched=_UNSET, hex_plan=_UNSET, displacement_limit=_UNSET,
-               stress_limit=_UNSET, added_from_stored=_UNSET,
+               stress_limit=_UNSET, added_from_stored=_UNSET, auto=_UNSET, auto_note=_UNSET,
                child_exit_code: int | None = None) -> dict:
     """The body of `fea converge <project> [run] --sizes a,b[,c] [--force] [--watch KIND:TAG,...]
     [--allow disp=PCT,stress=PCT] --json`, and of its add form `fea converge <project> [run]
-    --watch KIND:TAG,... [--allow disp=PCT,stress=PCT] --json` (no --sizes, G6.5.2.d), for one
-    outcome. This docstring is the schema.
+    --watch KIND:TAG,... [--allow disp=PCT,stress=PCT] --json` (no --sizes, G6.5.2.d), and of the
+    form that refines until settled `fea converge <project> [run] --auto [--ratio R] [--max-steps N]
+    [--watch ...] [--allow ...] --json` (G6.5.2.f), for one outcome. This docstring is the schema.
 
     The command (also `python -m tools.convergence <project_dir> <run> --sizes ... --json`) writes
     ONE JSON object and one newline to stdout and nothing else. Every other byte (progress, the
@@ -133,7 +141,9 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
     Study keys (present with ok, size_failed and resource_stop, and only with them)
         sizes                 the element sizes as asked, mm (a list of numbers, in the order
                               typed); in the add form (G6.5.2.d) the recorded sizes of the study,
-                              in the manifest's order
+                              in the manifest's order; with --auto (G6.5.2.f) the sizes of the
+                              steps ATTEMPTED, in step order (a failed step included; never the
+                              step a planned stop refused)
         failed                the sizes of THIS call that were not recorded: a list of objects
                               {element_size, run_name, exit_code[, reason]} as the study itself
                               keeps them; [] when every asked size was recorded. After a stop by
@@ -223,7 +233,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               (tools.convergence.EXTRAPOLATION_REASONS). The watched verdicts do
                               not change status or exit_code
         hex_plan              only for a hex base run: the plan of the size runs, a list of
-                              {size, divisions [along, across a, across b], nodes}
+                              {size, divisions [along, across a, across b], nodes}; with --auto
+                              the attempted steps only (size = the nominal size base_size / R^k)
         displacement_limit    ONLY when the command was given --allow (G6.5.2.c): the fraction
         stress_limit          the last change of displacement_verdict, and of stress_verdict, is
                               held against: the --allow value as PCT/100, or the default (0.02,
@@ -243,6 +254,41 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               `watched` is then the whole list after the call: the stored
                               quantities in their stored order, then the typed ones (a quantity
                               typed again keeps its place and takes the limit as typed now).
+        auto                  ONLY with --auto (G6.5.2.f), and in an add call on a study made by
+                              --auto (the stored object, unchanged): {ratio, max_steps, steps,
+                              stop, predicted_nodes, judged, held_by, excluded, limits,
+                              stop_detail}, the same object the study manifest holds under `auto`.
+                              ratio the refinement ratio R (a number; the typed text is read as an
+                              exact fraction); max_steps N; steps the number of steps recorded;
+                              stop one of AUTO_STOPS: settled (at step k >= 2 the displacement and
+                              every judged watched quantity changed within their limits),
+                              max_steps (N steps were recorded and the last did not settle),
+                              node_ceiling (the next step's predicted node count is above the
+                              study's 250,000 or the run guard's node ceiling; nothing of that
+                              step was built), memory_budget (the next step is above the run
+                              guard's memory budget; nothing of it was built): these four with
+                              status ok; resource_stop (a resource stop inside a step: status
+                              resource_stop) and size_failed (a step's solve failed: status
+                              size_failed); predicted_nodes one predicted count per attempted
+                              step, then the refused next step at node_ceiling or memory_budget
+                              (tet: the measured count of the step before x R^3, unrounded; hex:
+                              the exact count of the step's divisions); judged the names of the
+                              stop-rule quantities ("displacement" and each watched quantity that
+                              is not left out); held_by the stop-rule quantities that did not
+                              settle at the stop (verdict not converged; a watched no_value holds
+                              too), [] exactly beside settled; excluded the watched quantities
+                              left out of the stop rule, [{quantity, reason}] (reason
+                              touches_condition or near_zero); limits {"displacement": fraction,
+                              <watched quantity>: fraction, ...}; stop_detail null, or with
+                              node_ceiling and memory_budget {which, limit, predicted} (which
+                              "study" for the 250,000 of the study, "guard" for the run guard's
+                              node ceiling, "budget" for its memory budget, limit in nodes or
+                              bytes). The peak stress is NOT part of the stop rule: it keeps its
+                              own verdict
+        auto_note             ONLY in an add call on a study made by --auto (the stop is that of
+                              the --auto run; the verdicts are judged now), and in a --sizes call
+                              on such a study (its `auto` record is dropped): the one line the
+                              report prints
 
     The two shapes of resource_stop
         (i)  a size was refused or stopped and the study still returned its outcome: every study
@@ -287,7 +333,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         given += [key for key, value in (("watched", watched), ("hex_plan", hex_plan),
                                          ("displacement_limit", displacement_limit),
                                          ("stress_limit", stress_limit),
-                                         ("added_from_stored", added_from_stored))
+                                         ("added_from_stored", added_from_stored),
+                                         ("auto", auto), ("auto_note", auto_note))
                   if value is not _UNSET]
         if given:
             raise ValueError(f"study keys {given} do not belong to status {status!r}")
@@ -326,6 +373,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
             raise ValueError(f"added_from_stored is true or absent, not {added_from_stored!r}")
         if added_from_stored is not _UNSET and hex_plan is not _UNSET:
             raise ValueError("an add call (added_from_stored) has no hex_plan")
+        if auto is not _UNSET and (not isinstance(auto, dict) or auto.get("stop") not in AUTO_STOPS):
+            raise ValueError(f"auto must be an object whose stop is one of {AUTO_STOPS}, not {auto!r}")
+        if auto_note is not _UNSET and (not isinstance(auto_note, str) or not auto_note):
+            raise ValueError(f"auto_note must be one line of text, not {auto_note!r}")
         body["sizes"] = [float(size) for size in sizes]
         body["failed"] = None if failed is None else [dict(entry) for entry in failed]
         body["manifest_path"] = manifest_path
@@ -341,6 +392,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
             body["stress_limit"] = float(stress_limit)
         if added_from_stored is not _UNSET:
             body["added_from_stored"] = True
+        if auto is not _UNSET:
+            body["auto"] = auto
+        if auto_note is not _UNSET:
+            body["auto_note"] = auto_note
     if child_exit_code is not None:
         body["child_exit_code"] = child_exit_code
     return body

@@ -6164,13 +6164,18 @@ fea - FEA pipeline
                                whether a tet mesh stays available. Read-only: no
                                mesh, no file written. Exit 0 = report made
                                (whatever the verdicts), 1 = input refused, 2 = usage
-  fea converge <project> [run] [--sizes 5,4,3,2.5] [--watch KIND:TAG,...] [--allow disp=PCT,stress=PCT] [--json]
+  fea converge <project> [run] [--sizes 5,4,3,2.5 | --auto [--ratio R] [--max-steps N]] [--watch KIND:TAG,...] [--allow disp=PCT,stress=PCT] [--json]
                                solve at custom mesh sizes; --watch adds a table and one
                                verdict for each quantity named at a tag (kinds disp,
                                ux, uy, uz, mises, reaction; each item takes an optional
                                @PCT, its allowable change in percent); --watch without
                                --sizes adds them to the finished study from its stored
-                               results (nothing is meshed or solved)
+                               results (nothing is meshed or solved); --auto (a run
+                               with no study) refines by the ratio R (at least 1.3,
+                               default 1.5) until the displacement and the watched
+                               quantities settle, for at most N steps (2 to 10,
+                               default 5), or until a node ceiling or the memory
+                               budget stops it
   fea check <project> [run]    solver determinism self-test
   fea summary <project> [run]  print the run's run_summary.txt (what the menu's Run
                                Summary shows); exit 0 = shown, 1 = none / unknown

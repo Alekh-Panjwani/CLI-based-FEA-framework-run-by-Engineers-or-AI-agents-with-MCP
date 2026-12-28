@@ -50,6 +50,7 @@ import os
 import re
 import shutil
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +121,32 @@ NODE_CEILING = 250_000
 A convergence study is easy to start and expensive to finish. Estimating the
 finest mesh before solving anything, and stopping if it looks unreasonable, is
 better than discovering the problem two solves in."""
+
+AUTO_RATIO_FLOOR = Fraction(13, 10)
+"""The lowest refinement ratio `fea converge --auto --ratio R` accepts (G6.5.2.f): Celik et al.
+2008 ("Procedure for Estimation and Reporting of Uncertainty Due to Discretization in CFD
+Applications") ask for a refinement factor above 1.3. 1.3 itself is accepted; below it, refused."""
+
+AUTO_RATIO_DEFAULT = "1.5"
+"""PROVISIONAL (our own pick, G6.5.2.f): the refinement ratio of --auto when --ratio is not given,
+as typed text (read as an exact fraction)."""
+
+AUTO_MAX_STEPS_DEFAULT = 5
+"""PROVISIONAL (our own pick, G6.5.2.f, inside the 1 to 10 of Ansys Mechanical's Max Refinement
+Loops): the most steps of --auto when --max-steps is not given."""
+
+AUTO_MAX_STEPS_RANGE = (2, 10)
+"""--max-steps takes a whole number from 2 to 10 (G6.5.2.f): one step gives no change to judge,
+and above 10 is above the range of Ansys Mechanical's Max Refinement Loops."""
+
+AUTO_DROPPED_LINE = "The --auto record of this study is dropped: sizes were added by hand."
+"""The one line of a --sizes call on a study made by --auto (G6.5.2.f): its `auto` record is not
+kept beside sizes it did not choose."""
+
+AUTO_KEPT_LINE = ("The stop {stop} is that of the --auto run (judged then on {names} with those "
+                  "limits); the verdicts below are judged now.")
+"""The one line of an add call (G6.5.2.d) on a study made by --auto (G6.5.2.f): `auto` is kept
+unchanged and the verdicts are judged again."""
 
 HEX_ELEMENT_WORDS = "20-node hexahedra"
 """The element type of the size runs of a hex study, as the summary and the report name it."""
@@ -440,7 +467,8 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
                        records: list[dict[str, Any]], persisted: list[tuple[float, str]],
                        created_at: str, replaced: list[float],
                        watch: "WatchPlan | None" = None,
-                       allow: dict[str, float] | None = None) -> tuple[Path, dict[str, Path]]:
+                       allow: dict[str, float] | None = None,
+                       auto: dict[str, Any] | None = None) -> tuple[Path, dict[str, Path]]:
     """THE one write side of the study record (GM.20.2.b4): the WHOLE manifest from a list of
     points. Plots, both extrapolations, the plastic estimate and the refinement note are made
     anew from exactly these points; REPLACED_NOT_COMPLETED is written only when it is not empty.
@@ -450,6 +478,8 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
     `displacement_limit` and `stress_limit`, the fractions the study's two verdicts are held
     against (a key not given in --allow holds its default); without it neither key is written, and
     a reader takes the defaults (study_limits, manifest_limits).
+    With `auto` (G6.5.2.f: the record of a study made by --auto) the manifest holds it under
+    `auto`; without it no such key is written (every other study keeps exactly its key set).
     The plots are written first and the manifest last, through a temporary file in the same
     folder and os.replace, so that a stop or a kill inside a write leaves the earlier whole file.
     `records` and `persisted` are in study order (coarsest first). Returns the manifest path and
@@ -515,6 +545,8 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
         manifest["watched"] = watch_assessment(base_run_dir, records, watch)
     if allow is not None:
         manifest["displacement_limit"], manifest["stress_limit"] = study_limits(allow)
+    if auto is not None:
+        manifest["auto"] = auto
     # WINDOWS-UNTESTED [W-084]: the manifest is written to <name>.tmp in the study folder and put in place with os.replace, which replaces an existing file in one step on POSIX; on Windows os.replace raises PermissionError when another program holds the manifest open | RISK: MEDIUM | VERIFY: on Windows run a study of two sizes while the report of the base run is read in a loop and confirm that the study ends and the manifest is whole
     temporary = manifest_path.with_name(manifest_path.name + ".tmp")
     run_layout.ensure_parent(temporary).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -1164,6 +1196,7 @@ def run_convergence_study(
     force: bool = False,
     watch: list[dict[str, str]] | None = None,
     allow: dict[str, float] | None = None,
+    auto: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ONE door of a convergence study (terminal, menu and background job): `_study` below,
     under the lock of the BASE run (GM.20.2.b2). A study writes under `studies/` of its base run,
@@ -1193,7 +1226,10 @@ def run_convergence_study(
 
     allow (G6.5.2.c): the items of --allow as parse_allow gives them ({"disp": fraction,
     "stress": fraction}, either key or both), or None (the menu and a background job give none:
-    the defaults). It sets the limit of the study's two verdicts and is written in the manifest."""
+    the defaults). It sets the limit of the study's two verdicts and is written in the manifest.
+
+    auto (G6.5.2.f): what parse_auto gives for --auto ({ratio, ratio_text, max_steps}), or None.
+    With it `sizes` is [] and the study chooses its sizes step by step (_auto_study)."""
     project_dir = Path(project_dir).resolve()
     base_run_dir = run_layout.require_existing_run(project_dir, run_name)
     adopted = hold = plan = None
@@ -1209,7 +1245,7 @@ def run_convergence_study(
             hold = run_lock.take(base_run_dir, run_lock.WHAT_STUDY)
         except run_lock.RunLocked as locked:
             raise StudyLocked(str(locked)) from None
-        return _study(project_dir, run_name, sizes, force, plan, allow)
+        return _study(project_dir, run_name, sizes, force, plan, allow, auto)
     finally:
         if hold is not None:
             run_lock.release(hold)
@@ -1458,19 +1494,632 @@ def _add_from_stored(project_dir: Path, run_name: str, base_run_dir: Path, where
     limits = allow if allow is not None else _stored_allow(manifest)
     replaced = list(manifest.get(REPLACED_NOT_COMPLETED) or [])
     persisted = [(entry["size"], entry["run_name"]) for entry in manifest["sizes"]]
+    # G6.5.2.f: the `auto` record of a study made by --auto is kept unchanged (never dropped); one
+    # line says its stop is that of the --auto run and the verdicts are judged now.
+    stored_auto = manifest.get("auto")
     manifest_path, plot_paths = write_study_record(
         base_run_dir, manifest.get("run_name", run_name), manifest["base_element_size"], made,
-        persisted, manifest["created_at"], replaced, watch, limits)
+        persisted, manifest["created_at"], replaced, watch, limits, stored_auto)
     report = (build_report(made, limits) if len(made) >= 2 else
               "  Fewer than two sizes were recorded, so there is no convergence verdict.")
-    report = f"\n  {added_line(sizes)}\n{report}"
+    auto_note = None
+    if stored_auto is not None:
+        names = ", ".join(stored_auto.get("judged") or []) if isinstance(stored_auto, dict) else ""
+        stop = stored_auto.get("stop") if isinstance(stored_auto, dict) else None
+        auto_note = AUTO_KEPT_LINE.format(stop=stop, names=names or "(none recorded)")
+        report = f"\n  {added_line(sizes)}\n  {auto_note}\n{report}"
+    else:
+        report = f"\n  {added_line(sizes)}\n{report}"
     if replaced:
         report += "\n\n  " + replaced_line(sorted(replaced, reverse=True)) + "\n"
     watched = watch_assessment(base_run_dir, made, watch)
     report += watch_report(watched)
-    return {"records": made, "report": report, "plots": plot_paths, "failed": [],
-            "manifest_path": manifest_path, "watched": watched, "added_from_stored": True,
-            "sizes": sizes}
+    outcome = {"records": made, "report": report, "plots": plot_paths, "failed": [],
+               "manifest_path": manifest_path, "watched": watched, "added_from_stored": True,
+               "sizes": sizes}
+    if stored_auto is not None:
+        outcome["auto"] = stored_auto
+        outcome["auto_note"] = auto_note
+    return outcome
+
+
+STEP_RECORDED = "recorded"
+STEP_FAILED = "failed"
+STEP_HALTED = "halted"
+"""What _solve_size did with one size: recorded its point; failed (the size is in `failed` and the
+study may go on); halted (a resource stop by time or memory: the remaining sizes are not started)."""
+
+
+class _StudyPoints:
+    """The points a study holds and the ONE write of its record (GM.20.2.b4): the record as read,
+    then changed ONLY at (a), when the folder of a recorded size is about to be removed
+    (take_off_record), and at (b), when a new point is made (_solve_size). A size that is refused
+    before its folder is touched, or that is never started, keeps its point. Every write of the
+    record is write_record: the whole record from these. `auto` (G6.5.2.f, the record of a study
+    made by --auto) is written only when it is set."""
+
+    def __init__(self, project_dir: Path, run_name: str, base_run_dir: Path, base_size: float,
+                 existing_manifest: dict[str, Any] | None, watch: "WatchPlan | None",
+                 allow: dict[str, float] | None):
+        self.project_dir, self.run_name, self.base_run_dir = project_dir, run_name, base_run_dir
+        self.base_size, self.watch, self.allow = base_size, watch, allow
+        self.auto: dict[str, Any] | None = None
+        self.failed: list[dict[str, Any]] = []
+        self.points: dict[float, dict[str, Any]] = {
+            record["element_size"]: record
+            for record in (existing_manifest or {}).get("records", [])}
+        self.persisted_names: dict[float, str] = {
+            entry["size"]: entry["run_name"]
+            for entry in (existing_manifest or {}).get("sizes", [])}
+        self.replaced: list[float] = list(
+            (existing_manifest or {}).get(REPLACED_NOT_COMPLETED) or [])
+        self.created_at = (existing_manifest["created_at"] if existing_manifest is not None
+                           else datetime.now(timezone.utc).isoformat())
+
+    def write_record(self) -> tuple[list[dict[str, Any]], dict[str, Path]]:
+        records_now = sorted(self.points.values(), key=lambda r: r["element_size"], reverse=True)
+        persisted_now = sorted(self.persisted_names.items(), key=lambda p: p[0], reverse=True)
+        _, plots_now = write_study_record(self.base_run_dir, self.run_name, self.base_size,
+                                          records_now, persisted_now, self.created_at,
+                                          self.replaced, self.watch, self.allow, self.auto)
+        return records_now, plots_now
+
+    def take_off_record(self, size: float) -> None:
+        """(a): the folder of `size` is about to be removed. A size on record loses its point and
+        is named in the list, and the record is written BEFORE the folder goes."""
+        if size not in self.points and size not in self.persisted_names:
+            return
+        self.points.pop(size, None)
+        self.persisted_names.pop(size, None)
+        if self.watch is not None:
+            self.watch.forget(_size_run_dir(self.base_run_dir, size))
+        if size not in self.replaced:
+            self.replaced.append(size)
+        self.write_record()
+
+
+def _solve_size(study: _StudyPoints, index: int, total: int, size: float,
+                planned: dict[str, Any] | None, hex_geometry: dict[str, Any]) -> str:
+    """THE one step of a study for one size, after its guard; shared by the --sizes loop of _study
+    and the step loop of --auto (G6.5.2.f), never copied. It makes the size run's folder
+    (_persisted_run), builds its mesh (the tet door, or the hex door with the planned divisions),
+    solves it (run.run) and, when the solve is trusted, makes its point (b) and writes the record.
+    Returns STEP_RECORDED, STEP_FAILED (the size is in study.failed) or STEP_HALTED (a resource
+    stop by time or memory; the size is in study.failed)."""
+    import run as run_module
+    from core import resource_policy
+    from meshing import mesh_run_state
+    from tools import mesh_menu
+
+    project_dir, watch = study.project_dir, study.watch
+    failed, points, persisted_names, replaced = (study.failed, study.points,
+                                                 study.persisted_names, study.replaced)
+    persisted_name, target_dir = _persisted_run(
+        project_dir, study.run_name, size,
+        before_replace=lambda size=size: study.take_off_record(size))
+
+    print(f"  [{index + 1}/{total}]  {size:g} mm ...", end="", flush=True)
+
+    # run.py no longer meshes implicitly (Part 2) - each persisted
+    # size-run needs its own mesh built explicitly first, via the same
+    # build path the "Mesh (Create/Edit)" menu itself uses: the tet door for a
+    # tet base, the hex door (with the planned divisions) for a hex base. Both
+    # doors hold the one-writer lock of the child's folder themselves.
+    try:
+        if planned is not None:
+            mesh_menu.build_run_hex_mesh(
+                project_dir, persisted_name, planned["divisions"][0], planned["divisions"][1],
+                planned["divisions"][2], hex_geometry["side_a_tag"], hex_geometry["side_b_tag"],
+            )
+        else:
+            mesh_menu.build_run_mesh(
+                project_dir, persisted_name, mesh_run_state.MESHER_TET, size,
+            )
+        exit_code = run_module.run(
+            project_dir=project_dir,
+            run_name=persisted_name,
+            export_vtu=False,
+            quiet=True,
+        )
+    except resource_policy.ResourceStop as exc:
+        # The actual node count (checked by run.run's own preflight) or the
+        # solve time exceeded a limit for this size: report it and go on.
+        failed.append({"element_size": size, "run_name": persisted_name,
+                       "exit_code": resource_policy.EXIT_CODE_RESOURCE_STOP,
+                       "reason": str(exc)})
+        print(f"  STOPPED (resource policy: {exc.reason})")
+        if exc.reason in ("time_limit", "memory_exceeded"):
+            # A solve that ran out of time or memory is a resource stop:
+            # the remaining sizes are NOT started (exit 3: resource stop).
+            print("  The study is stopped here: the remaining sizes were not started.")
+            return STEP_HALTED
+        return STEP_FAILED
+
+    # run.run() returns a non-zero exit code (2) for a result it does not
+    # trust: an invalid plastic result or a failed or inconclusive
+    # validation. Such a solve is NOT recorded as a point of the study -
+    # its numbers would otherwise be plotted and extrapolated as if they
+    # were valid (roadmap item 29). Its run folder is kept so the failure
+    # can be inspected.
+    if exit_code != 0:
+        failed_entry = {"element_size": size, "run_name": persisted_name,
+                        "exit_code": exit_code}
+        # Only when the child's own plastic state is not valid; see
+        # _plastic_failure_reason (nothing is added for any other cause).
+        plastic_reason = _plastic_failure_reason(run_layout.results_dir(target_dir))
+        if plastic_reason:
+            failed_entry["reason"] = plastic_reason
+        failed.append(failed_entry)
+        print(f"  FAILED (exit code {exit_code})")
+        print(f"  The {size:g} mm solve ended with exit code {exit_code}: its result "
+              f"is not trusted, so it is NOT recorded in the study. See the run "
+              f"{persisted_name} for the reason.")
+        return STEP_FAILED
+
+    archive = run_layout.parsed_results_file(run_layout.results_dir(target_dir))
+    data = np.load(archive)
+    record = {
+        "element_size": size,
+        "run_name": persisted_name,
+        "nodes": int(len(data["node_ids"])),
+        "max_displacement": float(np.max(data["disp_magnitude"])),
+    }
+    if planned is not None:
+        # Hex records only (a tet record keeps exactly its earlier keys).
+        record["mesher_type"] = mesh_run_state.MESHER_HEX
+        record["divisions"] = list(planned["divisions"])
+
+    # Plastic children only: the all-node and boundary-excluded max PEEQ, read
+    # from the child's own report files. An elastic child adds nothing.
+    record.update(_plastic_fields(run_layout.results_dir(target_dir)))
+
+    # Stress metric: the SAME boundary-excluded "peak away from
+    # constraints" value the run's own regular report already computes
+    # and prints - not the raw, unfiltered whole-model peak, which
+    # routinely sits on a constrained/loaded node and climbs without
+    # bound under refinement (a modelling-singularity artefact, not a
+    # real result - see module docstring). Falls back to the raw peak,
+    # with no boundary claim, only when clean stress genuinely cannot
+    # be computed (e.g. a run with no CONSTRAINTS at all).
+    clean = None
+    if "mises" in data:
+        stress_size = size
+        if planned is not None:
+            # A hex child's own report (run.py) uses the size STORED in its mesh record
+            # (the mean edge length), not the typed size: the study uses the same value.
+            child_state = mesh_run_state.load_built_state(target_dir)
+            if child_state is None:
+                raise PipelineError(
+                    f"The size run {persisted_name} has no mesh record after its build, so "
+                    f"the element size of its stress figure cannot be read.")
+            stress_size = float(child_state["element_size"])
+        clean = _clean_peak_stress(target_dir, run_layout.results_dir(target_dir), stress_size)
+    if clean is not None and not clean["all_excluded"]:
+        record["peak_mises"] = clean["peak_clean"]
+        record["peak_node"] = clean["peak_clean_node"]
+        record["peak_on_boundaries"] = []
+    elif clean is not None and clean["all_excluded"]:
+        # Every node fell within a constraint's own exclusion radius -
+        # there is no region away from a boundary condition to quote a
+        # clean peak from at all, on this mesh. Report no usable stress
+        # metric rather than silently falling back to the raw peak,
+        # which would reintroduce exactly the bug this fix closes.
+        record["peak_mises"] = None
+        record["peak_node"] = None
+        record["peak_on_boundaries"] = None
+    elif "mises" in data:
+        record["peak_mises"] = float(np.max(data["mises"]))
+        record["peak_node"] = int(data["node_ids"][int(np.argmax(data["mises"]))])
+        record["peak_on_boundaries"] = None
+    else:
+        record["peak_mises"] = None
+        record["peak_node"] = None
+        record["peak_on_boundaries"] = None
+
+    if watch is not None:
+        # G6.5.2.a: the watched values of THIS size, from its own results and solver input
+        # (read anew: the folder was made by this call).
+        watch.solved.add(size)
+        values, problems, components = watched_record_values(watch, size, target_dir,
+                                                             project_dir, persisted_name)
+        record["watched_values"] = values
+        if components:
+            # G6.5.2.b: only when a reaction is watched, the components beside the magnitude
+            record["watched_components"] = components
+        if problems:
+            record["watched_problems"] = problems
+
+    # (b): the point is made; the record is written with it, and the size is no longer named
+    # as replaced and not completed.
+    points[size] = record
+    persisted_names[size] = persisted_name
+    if size in replaced:
+        replaced.remove(size)
+    study.write_record()
+    print(f"  {record['nodes']:>7} nodes   "
+          f"{record['max_displacement']:.6g} mm", end="")
+    if record["peak_mises"] is not None:
+        print(f"   {record['peak_mises']:.6g} MPa", end="")
+    if "max_peeq" in record:
+        clean = record["peeq_clean"]
+        print(f"   PEEQ all-node {record['max_peeq']:.5g}, away from constraints "
+              f"{f'{clean:.5g}' if clean is not None else 'n/a'}", end="")
+    print()
+    return STEP_RECORDED
+
+
+# --------------------------------------------------------------------------- #
+# Refine until settled: `fea converge <project> <run> --auto` (G6.5.2.f)
+# --------------------------------------------------------------------------- #
+
+STOP_RULE_DISPLACEMENT = "displacement"
+"""The name of the study's largest displacement in the stop rule of --auto (auto.judged, held_by)."""
+
+AUTO_HELD = ("refused: {where} already holds a convergence study; --auto starts a study of its own "
+             "and never mixes with older records, so nothing was built. Remove the study first "
+             "(fea delete-study {project} {run} --yes), then repeat.")
+
+
+def parse_auto(auto_given: bool, sizes_given: bool, force_given: bool, ratio_text: str | None,
+               max_steps_text: str | None) -> dict[str, Any] | None:
+    """The items of --auto [--ratio R] [--max-steps N] (G6.5.2.f), checked before anything is
+    read or written; None without --auto (then --ratio and --max-steps are refused). StudyRefused,
+    each line naming the typed value: --auto with --sizes or with --force; R not a number, not
+    finite, or below 1.3 (AUTO_RATIO_FLOOR, Celik et al. 2008); N not a whole number from 2 to 10
+    (AUTO_MAX_STEPS_RANGE). The typed text of R is read as an exact fraction (Fraction('1.35') is
+    27/20), so the hex counts ceil(R x n) are exact. Returns {ratio (Fraction), ratio_text,
+    max_steps}."""
+    if not auto_given:
+        if ratio_text is not None or max_steps_text is not None:
+            raise StudyRefused("--ratio and --max-steps belong to --auto (refine until settled); "
+                               "nothing was built. Add --auto, or leave them out.")
+        return None
+    if sizes_given:
+        raise StudyRefused("--auto chooses its own sizes, so it is refused with --sizes; nothing "
+                           "was built. Give --auto or --sizes, not both.")
+    if force_given:
+        raise StudyRefused("--auto is refused with --force: the node ceilings are where --auto "
+                           "stops, so they cannot be passed; nothing was built. Leave out --force.")
+    text = AUTO_RATIO_DEFAULT if ratio_text is None else ratio_text
+    try:
+        number = float(text)
+    except ValueError:
+        raise StudyRefused(f"--ratio must be a number, got {text!r}; nothing was built.") from None
+    if not math.isfinite(number):
+        raise StudyRefused(f"--ratio must be a finite number, got {text!r}; nothing was built.")
+    try:
+        ratio = Fraction(text.strip())
+    except (ValueError, ZeroDivisionError):
+        raise StudyRefused(f"--ratio {text!r} cannot be read as an exact decimal number; nothing "
+                           f"was built.") from None
+    if ratio < AUTO_RATIO_FLOOR:
+        raise StudyRefused(f"--ratio {text} is below 1.3, the lowest refinement ratio --auto takes "
+                           f"(Celik et al. 2008 ask for a refinement factor above 1.3); nothing was "
+                           f"built.")
+    low, high = AUTO_MAX_STEPS_RANGE
+    steps_text = str(AUTO_MAX_STEPS_DEFAULT) if max_steps_text is None else max_steps_text
+    try:
+        max_steps: int | None = int(steps_text.strip())
+    except ValueError:
+        max_steps = None
+    if max_steps is None or not low <= max_steps <= high:
+        raise StudyRefused(f"--max-steps must be a whole number from {low} to {high}, got "
+                           f"{steps_text!r}; nothing was built (one step gives no change to judge, "
+                           f"and above {high} is above the range of Ansys Mechanical's Max "
+                           f"Refinement Loops).")
+    return {"ratio": ratio, "ratio_text": text, "max_steps": max_steps}
+
+
+def auto_judgement(records: list[dict[str, Any]], watched: list[dict[str, Any]] | None,
+                   displacement_limit: float) -> dict[str, list]:
+    """The stop rule of --auto (G6.5.2.f) on the records as they stand: the study's largest
+    displacement and every watched quantity, except a watched quantity whose verdict is not_judged
+    with touches_condition or near_zero (`excluded`, [{quantity, reason}]). A quantity HOLDS the
+    study (`held_by`) unless its verdict is converged: not_settled, not_established, a null verdict
+    (fewer than two records) and a watched not_judged no_value all hold (fail closed). The peak
+    stress is not part of the rule. Returns {judged, held_by, excluded}; held_by [] = settled."""
+    judged, held, excluded = [STOP_RULE_DISPLACEMENT], [], []
+    if displacement_verdict(records, displacement_limit) != CONVERGED:
+        held.append(STOP_RULE_DISPLACEMENT)
+    for entry in watched or []:
+        if entry["verdict"] == NOT_JUDGED and entry["reason"] in (TOUCHES_CONDITION, NEAR_ZERO):
+            excluded.append({"quantity": entry["quantity"], "reason": entry["reason"]})
+            continue
+        judged.append(entry["quantity"])
+        if entry["verdict"] != CONVERGED:
+            held.append(entry["quantity"])
+    return {"judged": judged, "held_by": held, "excluded": excluded}
+
+
+def _base_node_count(base_run_dir: Path, where: str, project: str, run: str) -> int:
+    """The MEASURED node count of the base run (step 0 of a tet --auto study): the node ids of its
+    parsed results. No results file, a file that cannot be read or holds no node ids: StudyRefused
+    (fail closed, nothing built)."""
+    results = run_layout.parsed_results_file(run_layout.results_dir(base_run_dir))
+    if not results.is_file():
+        raise StudyRefused(
+            f"No size run was built: --auto predicts each tet step from the node count of the step "
+            f"before, and the base run {where} has no results file to give that count for step 0. "
+            f"Solve the base run first (fea run {project} {run}), then repeat.")
+    try:
+        with np.load(results) as data:
+            count = int(len(data["node_ids"]))
+    except Exception as exc:    # KeyError (no node_ids), OSError, a file numpy cannot read
+        raise StudyRefused(
+            f"No size run was built: the results file of the base run {where} cannot give its node "
+            f"count ({type(exc).__name__}: {exc}), and --auto predicts each tet step from it. Solve "
+            f"the base run again (fea run {project} {run}), then repeat.") from None
+    if count < 1:
+        raise StudyRefused(f"No size run was built: the results file of the base run {where} holds "
+                           f"no node, and --auto predicts each tet step from its node count.")
+    return count
+
+
+def _auto_change_text(name: str, records: list[dict[str, Any]], watched: list[dict[str, Any]] | None,
+                      displacement_limit: float) -> str:
+    """One holding quantity of a non-settled stop, with its last change and limit."""
+    if name == STOP_RULE_DISPLACEMENT:
+        if len(records) < 2:
+            return "displacement (fewer than two steps were recorded)"
+        before, after = records[-2]["max_displacement"], records[-1]["max_displacement"]
+        change = abs((after - before) / before) if before else 0.0
+        return (f"displacement changed {change * 100:.6g}% on the last refinement (limit "
+                f"{percent_text(displacement_limit)})")
+    for entry in watched or []:
+        if entry["quantity"] != name:
+            continue
+        if entry["verdict"] == NOT_JUDGED:
+            return f"{name} has no value to judge ({entry.get('problem') or entry['reason']})"
+        change = entry["rows"][-1]["change"] if entry["rows"] else None
+        if entry["verdict"] is None or change is None:
+            return f"{name} (fewer than two steps with a value)"
+        return (f"{name} changed {change * 100:.6g}% on the last refinement (limit "
+                f"{percent_text(entry['limit'])})")
+    return name
+
+
+def auto_stop_text(auto: dict[str, Any], stop_line: str, records: list[dict[str, Any]],
+                   watched: list[dict[str, Any]] | None, displacement_limit: float) -> str:
+    """The human stop lines of --auto (G6.5.2.f), printed after the report: the stop word, then at
+    every stop but settled 'The study did not settle:' with each holding quantity's last change
+    and limit, then the watched quantities left out of the stop rule."""
+    stop, steps = auto["stop"], auto["steps"]
+    ratio = auto["ratio"]
+    lines = []
+    if stop == "settled":
+        lines.append(f"Stopped: settled at step {steps} (ratio {ratio:g}): the displacement and every "
+                     f"judged watched quantity changed within their limits on the last refinement.")
+    else:
+        head = {
+            "max_steps": f"Stopped: max_steps, after {auto['max_steps']} steps (ratio {ratio:g}).",
+            "node_ceiling": f"Stopped: node_ceiling after step {steps}: {stop_line}; nothing of "
+                            f"that step was built.",
+            "memory_budget": f"Stopped: memory_budget after step {steps}: {stop_line}; nothing of "
+                             f"that step was built.",
+            "resource_stop": f"Stopped: resource_stop: a resource stop inside step "
+                             f"{len(auto['predicted_nodes'])} (the failed size below).",
+            "size_failed": f"Stopped: size_failed: the solve of step "
+                           f"{len(auto['predicted_nodes'])} failed (the failed size below).",
+        }[stop]
+        lines.append(head)
+        held = "; ".join(_auto_change_text(name, records, watched, displacement_limit)
+                         for name in auto["held_by"])
+        lines.append(f"The study did not settle: {held}. The verdicts above are each quantity's "
+                     f"own last change.")
+    if auto["excluded"]:
+        lines.append("Not part of the stop rule: " + ", ".join(
+            f"{entry['quantity']} (not_judged, {entry['reason']})" for entry in auto["excluded"])
+            + ".")
+    return "\n" + "\n".join(f"  {line}" for line in lines) + "\n"
+
+
+def _auto_study(project_dir: Path, run_name: str, base_run_dir: Path, base_state: dict[str, Any],
+                base_size: float, hex_base: bool, watch: "WatchPlan | None",
+                allow: dict[str, float] | None, auto: dict[str, Any]) -> dict[str, Any]:
+    """`fea converge <project> <run> --auto` (G6.5.2.f): refine until settled. The base run is the
+    reference (step 0), never a record. Refused before anything is built (StudyRefused): a run
+    that already holds a study (any study manifest), a hex base with a nonlinear analysis, a hex
+    base whose mesh record holds no division counts, a tet base whose results give no node count,
+    and a first step above a ceiling or the memory budget.
+
+    Step k = 1..max_steps: TET size h0 / R^k, predicted nodes = the MEASURED count of step k-1 x
+    R^3 (step 0: the base's node ids), unrounded; HEX counts = ceil(R x the counts of step k-1) in
+    exact arithmetic, from the base's stored counts, at the nominal size h0 / R^k, predicted =
+    the exact node count. Then NODE_CEILING (250,000), then the run guard
+    (resource_policy.check_nodes with this prediction rounded UP), then the step (_solve_size,
+    the one per-size step), then from k = 2 the settle test (auto_judgement) BEFORE the next step
+    is predicted. Stops: settled, max_steps, node_ceiling, memory_budget (status ok), resource_stop
+    and size_failed (a failed entry). Returns the outcome of a study with `sizes` (the attempted
+    steps), `auto` (also in the manifest) and, on a hex base, `hex_plan` (the attempted steps)."""
+    from core import resource_policy
+    from meshing import mesh_sizing
+
+    project, where = project_dir.name, f"{project_dir.name}/{run_name}"
+    ratio, max_steps = auto["ratio"], auto["max_steps"]
+    if run_layout.study_manifest_file(base_run_dir).is_file():
+        raise StudyRefused(AUTO_HELD.format(where=where, project=project, run=run_name))
+    guard_kind = mesh_sizing.run_kind(project_dir, run_name)
+    hex_geometry: dict[str, Any] = {}
+    previous_counts: list[int] = []
+    measured = 0
+    if hex_base:
+        if guard_kind == resource_policy.KIND_NONLINEAR:
+            raise StudyRefused(
+                f"No size run was built: --auto is not offered for a hex base run with a nonlinear "
+                f"analysis ({where}): its across counts may come out odd, and the even rule of hex "
+                f"sizes exists for plasticity (PROVISIONAL). Use --sizes, or a tet base run.")
+        stats = base_state.get("stats") or {}
+        counts = [stats.get(key) for key in ("divisions_axial", "divisions_cross_a",
+                                             "divisions_cross_b")]
+        if not all(_is_int(count) and count >= 1 for count in counts):
+            raise StudyRefused(
+                f"No size run was built: --auto refines a hex mesh from its division counts, and "
+                f"the mesh record of {where} holds none that can be read (found {counts}). Build "
+                f"the hex mesh of the base run again (fea mesh {project} {run_name} --hex), then "
+                f"repeat.")
+        previous_counts = [int(count) for count in counts]
+        from meshing import mesh_state
+        step_path = mesh_state.current_fingerprint_for_run(project_dir, run_name)["step_path"]
+        try:
+            hex_geometry = mesh_sizing.hex_geometry(step_path)
+        except PipelineError as exc:
+            raise StudyRefused(
+                f"No size run was built: the hex mesher refuses this part: {exc}") from exc
+    else:
+        measured = _base_node_count(base_run_dir, where, project, run_name)
+
+    displacement_limit = study_limits(allow)[0]
+    study = _StudyPoints(project_dir, run_name, base_run_dir, base_size, None, watch, allow)
+    sizes: list[float] = []
+    hex_plan: list[dict[str, Any]] = []
+    predicted_nodes: list[float | int] = []
+    stop = stop_detail = None
+    stop_line = ""
+    header_printed = False
+    for step in range(1, max_steps + 1):
+        size = float(Fraction(base_size) / ratio ** step)
+        planned = None
+        if hex_base:
+            divisions = [int(math.ceil(ratio * count)) for count in previous_counts]
+            exact = int(mesh_sizing.hex_node_count(*divisions))
+            predicted: float | int = exact
+            guard_nodes = exact
+            planned = {"size": size, "divisions": divisions, "nodes": exact}
+            what = f"Step {step} of --auto, a hex mesh of {_divisions_text(divisions)} divisions"
+        else:
+            exact_prediction = Fraction(measured) * ratio ** 3
+            predicted = float(exact_prediction)
+            guard_nodes = int(math.ceil(exact_prediction))
+            what = f"Step {step} of --auto, a mesh of {size:g} mm (predicted)"
+        detail = line = None
+        if guard_nodes > NODE_CEILING:
+            stop, detail = "node_ceiling", {"which": "study", "limit": NODE_CEILING,
+                                            "predicted": predicted}
+            line = (f"step {step} would have {guard_nodes:,} nodes (predicted), above the study's "
+                    f"ceiling of {NODE_CEILING:,} nodes")
+        else:
+            try:
+                resource_policy.check_nodes(guard_nodes, "hex" if hex_base else "tet", guard_kind,
+                                            what=what, command="`fea converge`")
+            except resource_policy.ResourceStop as exc:
+                if exc.reason == "node_ceiling":
+                    ceiling = int(exc.detail.get("ceiling"))
+                    lowered = ("" if ceiling >= resource_policy.own_node_ceiling(guard_kind) else
+                               f", lowered for a test by {resource_policy.TEST_NODE_CEILING_ENV}")
+                    stop, detail = "node_ceiling", {"which": "guard", "limit": ceiling,
+                                                    "predicted": predicted}
+                    line = (f"step {step} would have {guard_nodes:,} nodes (predicted), above the "
+                            f"run guard's node ceiling of {ceiling:,} nodes{lowered}")
+                elif exc.reason == "memory_budget":
+                    budget = int(exc.detail.get("budget_bytes"))
+                    estimate = int(exc.detail.get("estimate_bytes"))
+                    stop, detail = "memory_budget", {"which": "budget", "limit": budget,
+                                                     "predicted": predicted}
+                    line = (f"step {step} would have {guard_nodes:,} nodes (predicted), an "
+                            f"estimated {estimate:,} bytes, above the run guard's memory budget "
+                            f"of {budget:,} bytes")
+                elif step == 1:
+                    raise StudyRefused(f"No size run was built: the first step of --auto is "
+                                       f"refused by the resource policy: {exc}") from None
+                else:
+                    # Any other refusal of the guard: the step is refused as a --sizes size is
+                    # (a failed entry, exit 3), and the study stops there.
+                    predicted_nodes.append(predicted)
+                    sizes.append(size)
+                    study.failed.append({"element_size": size, "run_name": "(not created)",
+                                         "exit_code": resource_policy.EXIT_CODE_RESOURCE_STOP,
+                                         "reason": str(exc)})
+                    stop = "resource_stop"
+                    break
+        if stop is not None:
+            if step == 1:
+                raise StudyRefused(f"No size run was built: --auto stops before its first step: "
+                                   f"{line}. Nothing would be built; use a coarser base run.")
+            predicted_nodes.append(predicted)
+            stop_detail, stop_line = detail, line
+            break
+        if not header_printed:
+            _auto_header(project_dir, run_name, base_size, hex_base, auto)
+            header_printed = True
+        predicted_nodes.append(predicted)
+        sizes.append(size)
+        if planned is not None:
+            hex_plan.append(planned)
+        print(f"  Step {step}: predicted {guard_nodes:,} nodes"
+              + (f" ({_divisions_text(planned['divisions'])} divisions)" if planned else ""))
+        if _solve_size(study, step - 1, max_steps, size, planned, hex_geometry) != STEP_RECORDED:
+            last = study.failed[-1]
+            stop = ("resource_stop" if last["exit_code"] == resource_policy.EXIT_CODE_RESOURCE_STOP
+                    else "size_failed")
+            break
+        if hex_base:
+            previous_counts = planned["divisions"]
+        else:
+            measured = study.points[size]["nodes"]
+        if step >= 2:
+            records_now = sorted(study.points.values(), key=lambda r: r["element_size"],
+                                 reverse=True)
+            watched_now = (watch_assessment(base_run_dir, records_now, watch)
+                           if watch is not None else None)
+            if not auto_judgement(records_now, watched_now, displacement_limit)["held_by"]:
+                stop = "settled"
+                break
+    if stop is None:
+        stop = "max_steps"
+
+    records = sorted(study.points.values(), key=lambda r: r["element_size"], reverse=True)
+    watched = watch_assessment(base_run_dir, records, watch) if watch is not None else None
+    limits = {STOP_RULE_DISPLACEMENT: displacement_limit}
+    for entry in watched or []:
+        limits[entry["quantity"]] = entry["limit"]
+    study.auto = {"ratio": float(ratio), "max_steps": max_steps, "steps": len(records),
+                  "stop": stop, "predicted_nodes": predicted_nodes,
+                  **auto_judgement(records, watched, displacement_limit),
+                  "limits": limits, "stop_detail": stop_detail}
+    stop_text = auto_stop_text(study.auto, stop_line, records, watched, displacement_limit)
+    outcome: dict[str, Any]
+    if not records:
+        # The first step failed: nothing to plot or write (no manifest), as a --sizes study
+        # whose every size failed.
+        outcome = {"records": [], "report": stop_text, "plots": {}, "failed": study.failed,
+                   "manifest_path": None}
+    else:
+        records, plot_paths = study.write_record()
+        report = (build_report(records, allow) if len(records) >= 2 else
+                  "  Fewer than two sizes were recorded, so there is no convergence verdict.")
+        if watch is not None:
+            report += watch_report(watched)
+        report += stop_text
+        outcome = {"records": records, "report": report, "plots": plot_paths,
+                   "failed": study.failed,
+                   "manifest_path": run_layout.study_manifest_file(base_run_dir)}
+    outcome["sizes"] = sizes
+    outcome["auto"] = study.auto
+    if hex_base:
+        outcome["hex_plan"] = hex_plan
+    if watch is not None:
+        outcome["watched"] = watched
+    return outcome
+
+
+def _auto_header(project_dir: Path, run_name: str, base_size: float, hex_base: bool,
+                 auto: dict[str, Any]) -> None:
+    """The lines an --auto study prints before its first step (G6.5.2.f)."""
+    print()
+    print("=" * 70)
+    print(f"  MESH CONVERGENCE  -  {project_dir.name} / {run_name}")
+    print("=" * 70)
+    print("  Refining until the answer settles (--auto): each step is finer than the one")
+    print("  before by the ratio, until the displacement and every judged watched quantity")
+    print("  change within their limits, or a limit stops it.")
+    print()
+    if hex_base:
+        print(f"  Reference (step 0): this run's own mesh is hex ({HEX_ELEMENT_WORDS}); the mean "
+              f"edge length of its elements is {base_size:g} mm.")
+    else:
+        print(f"  Reference (step 0): this run's own current ELEMENT_SIZE is {base_size:g} mm.")
+    print(f"  Ratio {auto['ratio_text']}, at most {auto['max_steps']} steps.")
+    print()
 
 
 def _study(
@@ -1480,6 +2129,7 @@ def _study(
     force: bool = False,
     watch: "WatchPlan | None" = None,
     allow: dict[str, float] | None = None,
+    auto: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Solve a set of user-supplied mesh sizes and MERGE them into the run's
@@ -1552,7 +2202,7 @@ def _study(
     project_dir = Path(project_dir).resolve()
     base_config = run_layout.config_file(run_layout.require_existing_run(project_dir, run_name))
 
-    if len(sizes) < 1:
+    if auto is None and len(sizes) < 1:
         raise StudyRefused("A convergence study needs at least one mesh size.")
 
     # The base run's own current element size is now read from its tracked
@@ -1584,6 +2234,11 @@ def _study(
             f"(fea mesh {project_dir.name} {run_name}), then repeat."
         )
     hex_base = base_mesher == mesh_run_state.MESHER_HEX
+
+    if auto is not None:
+        # G6.5.2.f: --auto chooses its sizes step by step (no typed size, no plan made here).
+        return _auto_study(project_dir, run_name, base_run_dir, base_state, base_size, hex_base,
+                           watch, allow, auto)
 
     sizes_sorted_raw = sorted(sizes, reverse=True)
     reordered = sizes_sorted_raw != list(sizes)
@@ -1739,40 +2394,15 @@ def _study(
         except (KeyError, OSError):
             pass
 
-    failed: list[dict[str, Any]] = []
-
-    # The points the study holds (GM.20.2.b4): the record as read, then changed ONLY at (a), when
-    # the folder of a recorded size is about to be removed, and at (b), when a new point is made.
-    # A size that is refused before its folder is touched, or that is never started, keeps its
-    # point. Every write of the record is `write_record` below: the whole record from these.
-    points: dict[float, dict[str, Any]] = {
-        record["element_size"]: record for record in (existing_manifest or {}).get("records", [])}
-    persisted_names: dict[float, str] = {
-        entry["size"]: entry["run_name"] for entry in (existing_manifest or {}).get("sizes", [])}
-    replaced: list[float] = list((existing_manifest or {}).get(REPLACED_NOT_COMPLETED) or [])
-    study_created_at = (existing_manifest["created_at"] if existing_manifest is not None
-                        else datetime.now(timezone.utc).isoformat())
-
-    def write_record() -> tuple[list[dict[str, Any]], dict[str, Path]]:
-        records_now = sorted(points.values(), key=lambda r: r["element_size"], reverse=True)
-        persisted_now = sorted(persisted_names.items(), key=lambda p: p[0], reverse=True)
-        _, plots_now = write_study_record(base_run_dir, run_name, base_size, records_now,
-                                          persisted_now, study_created_at, replaced, watch,
-                                          allow)
-        return records_now, plots_now
-
-    def take_off_record(size: float) -> None:
-        """(a): the folder of `size` is about to be removed. A size on record loses its point and
-        is named in the list, and the record is written BEFORE the folder goes."""
-        if size not in points and size not in persisted_names:
-            return
-        points.pop(size, None)
-        persisted_names.pop(size, None)
-        if watch is not None:
-            watch.forget(_size_run_dir(base_run_dir, size))
-        if size not in replaced:
-            replaced.append(size)
-        write_record()
+    # The points the study holds and the one write of its record (GM.20.2.b4): _StudyPoints.
+    study = _StudyPoints(project_dir, run_name, base_run_dir, base_size, existing_manifest, watch,
+                         allow)
+    failed = study.failed
+    points = study.points
+    replaced = study.replaced
+    # G6.5.2.f: a study made by --auto loses its `auto` record when sizes are added by hand (every
+    # write below is made without it), and the report says so in one line.
+    auto_dropped = existing_manifest is not None and "auto" in existing_manifest
 
     # The resource guard (core/resource_policy.py) is applied to EVERY requested
     # size: a size whose predicted node count would exceed the ceiling or the
@@ -1810,156 +2440,10 @@ def _study(
                 print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...  REFUSED "
                       f"(resource policy, about {predicted:,.0f} nodes predicted)")
                 continue
-        persisted_name, target_dir = _persisted_run(
-            project_dir, run_name, size, before_replace=lambda size=size: take_off_record(size))
-
-        print(f"  [{index + 1}/{len(sizes_to_solve)}]  {size:g} mm ...", end="", flush=True)
-
-        # run.py no longer meshes implicitly (Part 2) - each persisted
-        # size-run needs its own mesh built explicitly first, via the same
-        # build path the "Mesh (Create/Edit)" menu itself uses: the tet door for a
-        # tet base, the hex door (with the planned divisions) for a hex base. Both
-        # doors hold the one-writer lock of the child's folder themselves.
-        try:
-            if planned is not None:
-                mesh_menu.build_run_hex_mesh(
-                    project_dir, persisted_name, planned["divisions"][0], planned["divisions"][1],
-                    planned["divisions"][2], hex_geometry["side_a_tag"], hex_geometry["side_b_tag"],
-                )
-            else:
-                mesh_menu.build_run_mesh(
-                    project_dir, persisted_name, mesh_run_state.MESHER_TET, size,
-                )
-            exit_code = run_module.run(
-                project_dir=project_dir,
-                run_name=persisted_name,
-                export_vtu=False,
-                quiet=True,
-            )
-        except resource_policy.ResourceStop as exc:
-            # The actual node count (checked by run.run's own preflight) or the
-            # solve time exceeded a limit for this size: report it and go on.
-            failed.append({"element_size": size, "run_name": persisted_name,
-                           "exit_code": resource_policy.EXIT_CODE_RESOURCE_STOP,
-                           "reason": str(exc)})
-            print(f"  STOPPED (resource policy: {exc.reason})")
-            if exc.reason in ("time_limit", "memory_exceeded"):
-                # A solve that ran out of time or memory is a resource stop:
-                # the remaining sizes are NOT started (exit 3: resource stop).
-                print("  The study is stopped here: the remaining sizes were not started.")
-                break
-            continue
-
-        # run.run() returns a non-zero exit code (2) for a result it does not
-        # trust: an invalid plastic result or a failed or inconclusive
-        # validation. Such a solve is NOT recorded as a point of the study -
-        # its numbers would otherwise be plotted and extrapolated as if they
-        # were valid (roadmap item 29). Its run folder is kept so the failure
-        # can be inspected.
-        if exit_code != 0:
-            failed_entry = {"element_size": size, "run_name": persisted_name,
-                            "exit_code": exit_code}
-            # Only when the child's own plastic state is not valid; see
-            # _plastic_failure_reason (nothing is added for any other cause).
-            plastic_reason = _plastic_failure_reason(run_layout.results_dir(target_dir))
-            if plastic_reason:
-                failed_entry["reason"] = plastic_reason
-            failed.append(failed_entry)
-            print(f"  FAILED (exit code {exit_code})")
-            print(f"  The {size:g} mm solve ended with exit code {exit_code}: its result "
-                  f"is not trusted, so it is NOT recorded in the study. See the run "
-                  f"{persisted_name} for the reason.")
-            continue
-
-        archive = run_layout.parsed_results_file(run_layout.results_dir(target_dir))
-        data = np.load(archive)
-        record = {
-            "element_size": size,
-            "run_name": persisted_name,
-            "nodes": int(len(data["node_ids"])),
-            "max_displacement": float(np.max(data["disp_magnitude"])),
-        }
-        if planned is not None:
-            # Hex records only (a tet record keeps exactly its earlier keys).
-            record["mesher_type"] = mesh_run_state.MESHER_HEX
-            record["divisions"] = list(planned["divisions"])
-
-        # Plastic children only: the all-node and boundary-excluded max PEEQ, read
-        # from the child's own report files. An elastic child adds nothing.
-        record.update(_plastic_fields(run_layout.results_dir(target_dir)))
-
-        # Stress metric: the SAME boundary-excluded "peak away from
-        # constraints" value the run's own regular report already computes
-        # and prints - not the raw, unfiltered whole-model peak, which
-        # routinely sits on a constrained/loaded node and climbs without
-        # bound under refinement (a modelling-singularity artefact, not a
-        # real result - see module docstring). Falls back to the raw peak,
-        # with no boundary claim, only when clean stress genuinely cannot
-        # be computed (e.g. a run with no CONSTRAINTS at all).
-        clean = None
-        if "mises" in data:
-            stress_size = size
-            if planned is not None:
-                # A hex child's own report (run.py) uses the size STORED in its mesh record
-                # (the mean edge length), not the typed size: the study uses the same value.
-                child_state = mesh_run_state.load_built_state(target_dir)
-                if child_state is None:
-                    raise PipelineError(
-                        f"The size run {persisted_name} has no mesh record after its build, so "
-                        f"the element size of its stress figure cannot be read.")
-                stress_size = float(child_state["element_size"])
-            clean = _clean_peak_stress(target_dir, run_layout.results_dir(target_dir), stress_size)
-        if clean is not None and not clean["all_excluded"]:
-            record["peak_mises"] = clean["peak_clean"]
-            record["peak_node"] = clean["peak_clean_node"]
-            record["peak_on_boundaries"] = []
-        elif clean is not None and clean["all_excluded"]:
-            # Every node fell within a constraint's own exclusion radius -
-            # there is no region away from a boundary condition to quote a
-            # clean peak from at all, on this mesh. Report no usable stress
-            # metric rather than silently falling back to the raw peak,
-            # which would reintroduce exactly the bug this fix closes.
-            record["peak_mises"] = None
-            record["peak_node"] = None
-            record["peak_on_boundaries"] = None
-        elif "mises" in data:
-            record["peak_mises"] = float(np.max(data["mises"]))
-            record["peak_node"] = int(data["node_ids"][int(np.argmax(data["mises"]))])
-            record["peak_on_boundaries"] = None
-        else:
-            record["peak_mises"] = None
-            record["peak_node"] = None
-            record["peak_on_boundaries"] = None
-
-        if watch is not None:
-            # G6.5.2.a: the watched values of THIS size, from its own results and solver input
-            # (read anew: the folder was made by this call).
-            watch.solved.add(size)
-            values, problems, components = watched_record_values(watch, size, target_dir,
-                                                                 project_dir, persisted_name)
-            record["watched_values"] = values
-            if components:
-                # G6.5.2.b: only when a reaction is watched, the components beside the magnitude
-                record["watched_components"] = components
-            if problems:
-                record["watched_problems"] = problems
-
-        # (b): the point is made; the record is written with it, and the size is no longer named
-        # as replaced and not completed.
-        points[size] = record
-        persisted_names[size] = persisted_name
-        if size in replaced:
-            replaced.remove(size)
-        write_record()
-        print(f"  {record['nodes']:>7} nodes   "
-              f"{record['max_displacement']:.6g} mm", end="")
-        if record["peak_mises"] is not None:
-            print(f"   {record['peak_mises']:.6g} MPa", end="")
-        if "max_peeq" in record:
-            clean = record["peeq_clean"]
-            print(f"   PEEQ all-node {record['max_peeq']:.5g}, away from constraints "
-                  f"{f'{clean:.5g}' if clean is not None else 'n/a'}", end="")
-        print()
+        # The one per-size step (build, solve, record), shared with --auto (G6.5.2.f).
+        if _solve_size(study, index, len(sizes_to_solve), size, planned,
+                       hex_geometry) == STEP_HALTED:
+            break
 
     # MERGE: `points` holds this call's newly-solved records with whatever the
     # existing record already had, keyed by element_size - a size just
@@ -1988,13 +2472,15 @@ def _study(
         return outcome
 
     # (c): the end of the study. The same write as (a) and (b), from the points held now.
-    records, plot_paths = write_record()
+    records, plot_paths = study.write_record()
 
     report = (build_report(records, allow) if len(records) >= 2 else
               "  Fewer than two sizes were recorded, so there is no convergence verdict.")
     if replaced:
         # The one line for a size that was on record and is no longer a point of the study.
         report += "\n\n  " + replaced_line(sorted(replaced, reverse=True)) + "\n"
+    if auto_dropped:
+        report += f"\n  {AUTO_DROPPED_LINE}\n"
     watched = None
     if watch is not None:
         # G6.5.2.a: after today's text, one block per watched quantity; the same entries as the
@@ -2010,6 +2496,8 @@ def _study(
         outcome["hex_plan"] = hex_plan
     if watch is not None:
         outcome["watched"] = watched
+    if auto_dropped:
+        outcome["auto_note"] = AUTO_DROPPED_LINE
     return outcome
 
 
@@ -3613,6 +4101,18 @@ def _build_parser():
                              "verdicts, in percent (above 0, below 100; defaults 2 and 5, "
                              "PROVISIONAL). Either key or both; may be given more than once, a "
                              "key once. Watched quantities take KIND:TAG@PCT instead.")
+    parser.add_argument("--auto", action="store_true",
+                        help="Refine until settled (no --sizes): each step is finer than the one "
+                             "before by --ratio, until the displacement and every judged watched "
+                             "quantity change within their limits, --max-steps is reached, or a "
+                             "node ceiling or the memory budget stops it. Needs a run with no "
+                             "study.")
+    parser.add_argument("--ratio", type=str, metavar="R",
+                        help="With --auto: the refinement ratio, at least 1.3 (Celik et al. "
+                             "2008); default 1.5 (PROVISIONAL).")
+    parser.add_argument("--max-steps", type=str, metavar="N",
+                        help="With --auto: the most steps, a whole number from 2 to 10; default "
+                             "5 (PROVISIONAL).")
     return parser
 
 
@@ -3649,7 +4149,7 @@ def _study_body(words: list[str]) -> dict:
     parser.error = refuse_usage
     try:
         args = parser.parse_args(words)
-        if args.sizes is None and args.watch is None:
+        if args.sizes is None and args.watch is None and not args.auto:
             parser.error(SIZES_OR_WATCH)
     except _Usage as exc:
         parser.print_usage(sys.stderr)
@@ -3675,15 +4175,21 @@ def _study_body(words: list[str]) -> dict:
     sizes: list[float] = []
     watch = None
     allow = None
+    auto = None
     try:
-        if args.sizes is not None:
+        # G6.5.2.f: --auto is tested FIRST, before the add form and ADD_FORCE.
+        auto = parse_auto(args.auto, args.sizes is not None, args.force, args.ratio,
+                          args.max_steps)
+        if auto is not None:
+            pass
+        elif args.sizes is not None:
             sizes = _parse_sizes(args.sizes)
         elif args.force:
             raise StudyRefused(ADD_FORCE)
         watch = parse_watch(args.watch)
         allow = parse_allow(args.allow)
         setup_logging()
-        if args.sizes is None:
+        if auto is None and args.sizes is None:
             # G6.5.2.d: --watch without --sizes adds to the finished study, nothing is solved
             outcome = add_watched_quantities(project_dir, run, watch, allow)
         else:
@@ -3692,7 +4198,8 @@ def _study_body(words: list[str]) -> dict:
             outcome = run_convergence_study(project_dir=project_dir, run_name=run, sizes=sizes,
                                             force=args.force,
                                             **({"watch": watch} if watch is not None else {}),
-                                            **({"allow": allow} if allow is not None else {}))
+                                            **({"allow": allow} if allow is not None else {}),
+                                            **({"auto": auto} if auto is not None else {}))
     except StudyRefused as exc:
         block("PIPELINE ERROR", exc)
         return build(study_json.REFUSED, 1, str(exc), project=project, run=run)
@@ -3743,6 +4250,12 @@ def _study_body(words: list[str]) -> dict:
     else:
         extra.update(_limit_keys(allow))
         displacement_limit, stress_limit = study_limits(allow)
+    if auto is not None:
+        # G6.5.2.f: sizes = the steps attempted, in step order
+        sizes = list(outcome["sizes"])
+    for key in ("auto", "auto_note"):
+        if key in outcome:
+            extra[key] = outcome[key]
     if not failed:
         status, code, message = study_json.OK, 0, ""
     elif any(entry["exit_code"] == resource_policy.EXIT_CODE_RESOURCE_STOP for entry in failed):
@@ -3814,10 +4327,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         # Only the exact word --json selects the JSON answer (cli.py looks for that word).
         parser.error("write the word --json in full")
-    if args.sizes is None and args.watch is None:
+    if args.sizes is None and args.watch is None and not args.auto:
         parser.error(SIZES_OR_WATCH)
 
-    if args.sizes is None:
+    # G6.5.2.f: --auto is tested FIRST, before the add form and ADD_FORCE.
+    auto = parse_auto(args.auto, args.sizes is not None, args.force, args.ratio, args.max_steps)
+    if auto is None and args.sizes is None:
         # G6.5.2.d: --watch without --sizes adds to the finished study; nothing is solved
         if args.force:
             raise StudyRefused(ADD_FORCE)
@@ -3828,7 +4343,7 @@ def main(argv: list[str] | None = None) -> int:
         print(outcome["report"])
         return 0
 
-    sizes = _parse_sizes(args.sizes)
+    sizes = [] if auto is not None else _parse_sizes(args.sizes)
     watch = parse_watch(args.watch)
     allow = parse_allow(args.allow)
 
@@ -3841,6 +4356,7 @@ def main(argv: list[str] | None = None) -> int:
         force=args.force,
         **({"watch": watch} if watch is not None else {}),
         **({"allow": allow} if allow is not None else {}),
+        **({"auto": auto} if auto is not None else {}),
     )
     print(outcome["report"])
     if outcome["failed"]:
