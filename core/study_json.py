@@ -1,5 +1,6 @@
 """The ONE JSON body of `fea converge <project> [run] --sizes a,b[,c] [--force]
-[--watch KIND:TAG,...] --json` (GM.20.2.b; the key `watched`: G6.5.2.a).
+[--watch KIND:TAG,...] --json` (GM.20.2.b; the key `watched`: G6.5.2.a) and of its add form, --watch
+without --sizes (the key `added_from_stored`: G6.5.2.d).
 
 tools/convergence.py (the process that runs the study) and cli.py (the refusals it makes before a
 child exists, and the safety net around the child) all build their body with build_body() below.
@@ -65,16 +66,21 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                run: str | None = None, sizes=_UNSET, failed=_UNSET, manifest_path=_UNSET,
                manifest=_UNSET, displacement_verdict=_UNSET, stress_verdict=_UNSET,
                watched=_UNSET, hex_plan=_UNSET, displacement_limit=_UNSET,
-               stress_limit=_UNSET, child_exit_code: int | None = None) -> dict:
+               stress_limit=_UNSET, added_from_stored=_UNSET,
+               child_exit_code: int | None = None) -> dict:
     """The body of `fea converge <project> [run] --sizes a,b[,c] [--force] [--watch KIND:TAG,...]
-    [--allow disp=PCT,stress=PCT] --json` for one outcome. This docstring is the schema.
+    [--allow disp=PCT,stress=PCT] --json`, and of its add form `fea converge <project> [run]
+    --watch KIND:TAG,... [--allow disp=PCT,stress=PCT] --json` (no --sizes, G6.5.2.d), for one
+    outcome. This docstring is the schema.
 
     The command (also `python -m tools.convergence <project_dir> <run> --sizes ... --json`) writes
     ONE JSON object and one newline to stdout and nothing else. Every other byte (progress, the
     report, the PIPELINE ERROR or RESOURCE STOP block, anything a mesh build, a solve or a child
     process writes to standard output) goes to stderr, content unchanged. The word --json may
     stand anywhere after `converge`; only the exact word selects it. The command is NOT read-only:
-    it builds size runs, solves them and writes the study into the run folder.
+    it builds size runs, solves them and writes the study into the run folder. The add form
+    (--watch without --sizes) builds and solves nothing: it reads the stored results and solver
+    input of every recorded size run and writes the study manifest (and its plots) again.
 
     Keys on EVERY body
         command      "converge"
@@ -101,6 +107,13 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               the base run's run_config.py (G6.5.2.b) has no key of its own: its
                               reason word (gravity_run, nonlinear_run, loaded_tag, no_held_dof)
                               stands in message ("..., reason <word>: <the probe's text>")
+                              The add form (G6.5.2.d) is refused, with no key of its own, with
+                              its reason word at the start of message: "refused (no_study): ..."
+                              (the run holds no study manifest with a recorded size) or "refused
+                              (stored_size_unusable, cause <word>): the <size> mm size run ..."
+                              (cause no_folder, locked, solve_failed, no_results, no_input,
+                              remade or config_changed; tools.convergence.ADD_CAUSES); --force
+                              without --sizes is refused too
         locked           (1)  the BASE run is in use: another live process writes into it and
                               holds its lock (a solve, a mesh build, a report, a background job,
                               another study), or the lock could not be checked. Nothing was read
@@ -109,13 +122,16 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               is said about what is on disk. A body from the safety net in cli.py
                               carries child_exit_code.
         usage_error      (2)  the command line was not accepted by the option parser (the usage
-                              text is on stderr); nothing was started
+                              text is on stderr; also neither --sizes nor --watch); nothing was
+                              started
         unknown_project  (1)  no project word, no such project, or several match
         unknown_run      (1)  the project has no such run
         ambiguous_run    (1)  no run was named and the project has none or several
 
     Study keys (present with ok, size_failed and resource_stop, and only with them)
-        sizes                 the element sizes as asked, mm (a list of numbers, in the order typed)
+        sizes                 the element sizes as asked, mm (a list of numbers, in the order
+                              typed); in the add form (G6.5.2.d) the recorded sizes of the study,
+                              in the manifest's order
         failed                the sizes of THIS call that were not recorded: a list of objects
                               {element_size, run_name, exit_code[, reason]} as the study itself
                               keeps them; [] when every asked size was recorded. After a stop by
@@ -196,6 +212,16 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               the limit is not_settled whatever the mesh type; a hex study whose
                               last refinement did not raise all three counts never reads
                               converged, at any limit.
+                              In the add form both keys stand exactly when the study manifest
+                              holds them after the call: carried from the stored study when
+                              --allow is not given, the --allow values when it is; the two
+                              verdicts are held against them.
+        added_from_stored     ONLY in the add form (G6.5.2.d), always true: the watched
+                              quantities were added from the stored results of the recorded
+                              sizes; nothing was meshed or solved and there is no hex_plan.
+                              `watched` is then the whole list after the call: the stored
+                              quantities in their stored order, then the typed ones (a quantity
+                              typed again keeps its place and takes the limit as typed now).
 
     The two shapes of resource_stop
         (i)  a size was refused or stopped and the study still returned its outcome: every study
@@ -239,7 +265,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         given = [key for key, value in study_keys.items() if value is not _UNSET]
         given += [key for key, value in (("watched", watched), ("hex_plan", hex_plan),
                                          ("displacement_limit", displacement_limit),
-                                         ("stress_limit", stress_limit))
+                                         ("stress_limit", stress_limit),
+                                         ("added_from_stored", added_from_stored))
                   if value is not _UNSET]
         if given:
             raise ValueError(f"study keys {given} do not belong to status {status!r}")
@@ -274,6 +301,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                                         or not isinstance(value, (int, float))
                                         or not 0 < value < 1):
                 raise ValueError(f"{key} {value!r} is not a fraction above 0 and below 1")
+        if added_from_stored is not _UNSET and added_from_stored is not True:
+            raise ValueError(f"added_from_stored is true or absent, not {added_from_stored!r}")
+        if added_from_stored is not _UNSET and hex_plan is not _UNSET:
+            raise ValueError("an add call (added_from_stored) has no hex_plan")
         body["sizes"] = [float(size) for size in sizes]
         body["failed"] = None if failed is None else [dict(entry) for entry in failed]
         body["manifest_path"] = manifest_path
@@ -287,6 +318,8 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         if displacement_limit is not _UNSET:
             body["displacement_limit"] = float(displacement_limit)
             body["stress_limit"] = float(stress_limit)
+        if added_from_stored is not _UNSET:
+            body["added_from_stored"] = True
     if child_exit_code is not None:
         body["child_exit_code"] = child_exit_code
     return body

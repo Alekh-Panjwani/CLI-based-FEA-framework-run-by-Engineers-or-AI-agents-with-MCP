@@ -1123,6 +1123,247 @@ def _refuse_unless_static(base_run_dir: Path, project_dir: Path, run_name: str) 
         raise StudyRefused(str(refusal)) from None
 
 
+# --------------------------------------------------------------------------- #
+# Adding watched quantities to a finished study from its stored results (G6.5.2.d)
+# --------------------------------------------------------------------------- #
+
+SIZES_OR_WATCH = ("the following arguments are required: --sizes (or --watch alone, which adds "
+                  "watched quantities to a finished study from its stored results)")
+"""The usage error of `fea converge` given neither --sizes nor --watch (exit 2, status usage_error)."""
+
+ADD_FORCE = ("Nothing was added: --force belongs to a call that builds size runs (with --sizes); "
+             "--watch without --sizes meshes and solves nothing. Leave out --force, or give --sizes.")
+
+ADD_NO_STUDY = ("refused (no_study): the run {where} holds no convergence study (no study manifest "
+                "with a recorded size), so --watch without --sizes has no stored results to add to. "
+                "Give --sizes to build a study: fea converge {project} {run} --sizes a,b,c --watch ...")
+
+ADD_UNUSABLE = ("refused (stored_size_unusable, cause {cause}): the {size:g} mm size run of the study "
+                "of {where} {why}, so no watched quantity is added from its stored results; nothing "
+                "was added or written. Solve that size again with --sizes {size:g} (it is built and "
+                "solved anew), or delete the study.")
+
+ADD_CAUSES = ("no_folder", "locked", "solve_failed", "no_results", "no_input", "remade",
+              "config_changed")
+"""The cause words of the refusal stored_size_unusable (G6.5.2.d), in the order they are checked
+for each recorded size: the size run's folder is missing; it is held by a live lock of another
+process (or its lock cannot be checked); it holds the marker of a solve that did not complete; it
+has no parsed results file; it has not exactly one solver input; its run record was made after the
+study record was last written (the folder was made again: _point_holds); its run_config.py differs
+by sha256 from the base run's (a study copies the base run's file byte for byte into every size
+run, _persisted_run)."""
+
+WATCHED_RECORD_KEYS = ("watched_values", "watched_components", "watched_problems")
+"""The keys of a record that belong to the watched quantities; an add call makes them anew."""
+
+
+def added_line(sizes: list[float]) -> str:
+    """The one line an add call prints before the report of the study."""
+    listed = ", ".join(f"{size:g}" for size in sizes)
+    noun = "size" if len(sizes) == 1 else "sizes"
+    return (f"Added from the stored results of {len(sizes)} {noun} ({listed} mm); nothing was "
+            f"meshed or solved.")
+
+
+def add_watched_quantities(project_dir: Path, run_name: str, watch: list[dict[str, Any]],
+                           allow: dict[str, float] | None = None) -> dict[str, Any]:
+    """G6.5.2.d: `fea converge <project> <run> --watch KIND:TAG[,...] [--allow ...]` with NO
+    --sizes. Adds watched quantities to the run's finished convergence study from the STORED
+    results and solver input of every recorded size run: nothing is meshed or solved, no geometry
+    is read, and no size run is created, removed or changed.
+
+    Order: the typed items (parse_watch, already checked) are checked against the base run alone
+    (the analysis-type refusal, then watch_plan: tags, the reaction refusals), before the lock;
+    then the base run is held as a study holds it (run_lock.WHAT_STUDY; StudyLocked); then the RAW
+    manifest is read (never through read_study_record, which drops a point quietly): no manifest,
+    or one with no record, is refused (ADD_NO_STUDY); then every recorded size is checked
+    (ADD_UNUSABLE, cause words ADD_CAUSES) before anything is computed or written. A refusal
+    writes nothing and leaves no lock.
+
+    The watched list after the call (KEEP): the stored `watched` entries in their stored order,
+    each with its stored limit, then each typed item in the order typed; a quantity typed again
+    keeps its place and takes the limit as typed now (no @PCT: its kind's default). The WatchPlan
+    is made by watch_plan over that WHOLE list, so the stress guard, the conditions, the supports
+    and the reaction readings cover stored and typed quantities alike. Every quantity of the list
+    is computed again for EVERY recorded size (each record's watched_values, watched_components and
+    watched_problems are made anew, never merged), and every recorded size is in watch.solved.
+
+    Limits: with `allow` (--allow given) the study's two verdicts take it, as a --sizes call;
+    without it the manifest's displacement_limit and stress_limit are carried (absent stays
+    absent). created_at, run_name, base_element_size, sizes, records (but their watched keys) and
+    replaced_not_completed are carried from the raw manifest; updated_at is the call's time; the
+    plots are drawn again from the same records. One write (write_study_record).
+
+    Returns the outcome of a study (records, report, plots, failed [], manifest_path, watched) and
+    `added_from_stored` True and `sizes` (the recorded sizes in the manifest's order)."""
+    project_dir = Path(project_dir).resolve()
+    base_run_dir = run_layout.require_existing_run(project_dir, run_name)
+    where = f"{project_dir.name}/{run_name}"
+    adopted = hold = None
+    try:
+        try:
+            adopted = run_lock.adopt_job(base_run_dir)
+            _refuse_unless_static(base_run_dir, project_dir, run_name)
+            # the typed words alone, as a --sizes call checks them (A1): refused before the lock
+            watch_plan(base_run_dir, where, watch)
+            hold = run_lock.take(base_run_dir, run_lock.WHAT_STUDY)
+        except run_lock.RunLocked as locked:
+            raise StudyLocked(str(locked)) from None
+        return _add_from_stored(project_dir, run_name, base_run_dir, where, watch, allow)
+    finally:
+        if hold is not None:
+            run_lock.release(hold)
+        if adopted is not None:
+            run_lock.release(adopted)
+
+
+def _raw_study_manifest(base_run_dir: Path, project: str, run_name: str) -> dict[str, Any]:
+    """The study manifest as it stands on disk (no point dropped), or StudyRefused (no_study) when
+    it is absent or holds no record."""
+    where = f"{project}/{run_name}"
+    manifest_path = run_layout.study_manifest_file(base_run_dir)
+    if not manifest_path.is_file():
+        raise StudyRefused(ADD_NO_STUDY.format(where=where, project=project, run=run_name))
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise PipelineError(f"The study manifest of {where} cannot be read ({exc}); nothing was "
+                            f"added.") from None
+    if not isinstance(manifest, dict):
+        raise PipelineError(f"The study manifest of {where} is not an object; nothing was added.")
+    records = manifest.get("records")
+    if not isinstance(records, list) or not records:
+        raise StudyRefused(ADD_NO_STUDY.format(where=where, project=project, run=run_name))
+    for key in ("base_element_size", "created_at", "sizes"):
+        if key not in manifest:
+            raise PipelineError(f"The study manifest of {where} has no {key}; nothing was added.")
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("element_size"), (int, float)):
+            raise PipelineError(f"The study manifest of {where} holds a record without an element "
+                                f"size; nothing was added.")
+    return manifest
+
+
+def _unusable_cause(base_run_dir: Path, record: dict[str, Any],
+                    updated_at: Any) -> tuple[str, str] | None:
+    """(cause word, what is wrong in plain words) when the size run of a recorded point cannot
+    give its stored results to an add call, else None. Read only."""
+    import hashlib
+    child = _size_run_dir(base_run_dir, record["element_size"])
+    if not child.is_dir():
+        return "no_folder", "has no folder"
+    try:
+        run_lock.refuse_if_locked(child)
+    except run_lock.RunLocked as locked:
+        return "locked", f"is in use ({str(locked).strip().rstrip('.')})"
+    results = run_layout.results_dir(child)
+    if run_layout.solve_failed_file(results).is_file():
+        return "solve_failed", "holds the marker of a solve that did not complete"
+    if not run_layout.parsed_results_file(results).is_file():
+        return "no_results", "has no parsed results file"
+    decks = run_layout.inp_files(results)
+    if len(decks) != 1:
+        return "no_input", ("has no solver input" if not decks else
+                            f"has {len(decks)} solver inputs and none is chosen")
+    if not _point_holds(base_run_dir, record, updated_at):
+        return "remade", ("was made again after the study record was last written (its run "
+                          "record is newer)")
+    try:
+        same = (hashlib.sha256(run_layout.config_file(child).read_bytes()).hexdigest()
+                == hashlib.sha256(run_layout.config_file(base_run_dir).read_bytes()).hexdigest())
+    except OSError:
+        same = False
+    if not same:
+        return "config_changed", ("holds a run configuration that is not the base run's as it "
+                                  "stands now (the two run_config files differ, or one cannot be "
+                                  "read)")
+    return None
+
+
+def merged_watch_items(stored: Any, typed: list[dict[str, Any]], where: str) -> list[dict[str, Any]]:
+    """The items of the watched list after an add call (KEEP, G6.5.2.d): the stored entries in
+    their stored order, each with its stored `limit` fraction, then the typed items in the order
+    typed; a typed quantity that is already stored (kind and tag compared case-insensitively)
+    takes its place and the limit as typed (no @PCT: no limit, its kind's default). A stored
+    entry that cannot be read is a PipelineError (never skipped)."""
+    items: list[dict[str, Any]] = []
+    for entry in stored or []:
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        tag = entry.get("tag") if isinstance(entry, dict) else None
+        limit = entry.get("limit") if isinstance(entry, dict) else None
+        if (kind not in WATCH_KINDS or not isinstance(tag, str) or not tag.strip()
+                or isinstance(limit, bool) or not isinstance(limit, (int, float))
+                or not math.isfinite(limit) or not 0 < limit < 1):
+            raise PipelineError(f"The study manifest of {where} holds a watched entry that cannot "
+                                f"be read ({entry!r}); nothing was added.")
+        items.append({"kind": kind, "typed_tag": tag, "item": f"{kind}:{tag}",
+                      "limit": float(limit)})
+    for item in typed:
+        key = (item["kind"], item["typed_tag"].upper())
+        for index, held in enumerate(items):
+            if (held["kind"], held["typed_tag"].upper()) == key:
+                items[index] = item
+                break
+        else:
+            items.append(item)
+    return items
+
+
+def _stored_allow(manifest: dict[str, Any]) -> dict[str, float] | None:
+    """The limits a study manifest holds as the items of --allow, or None when it holds neither
+    key (manifest_limits: a key that is not a fraction is a PipelineError)."""
+    if "displacement_limit" not in manifest and "stress_limit" not in manifest:
+        return None
+    displacement_limit, stress_limit = manifest_limits(manifest)
+    return {"disp": displacement_limit, "stress": stress_limit}
+
+
+def _add_from_stored(project_dir: Path, run_name: str, base_run_dir: Path, where: str,
+                     typed: list[dict[str, Any]],
+                     allow: dict[str, float] | None) -> dict[str, Any]:
+    """The part of add_watched_quantities under the lock of the base run."""
+    manifest = _raw_study_manifest(base_run_dir, project_dir.name, run_name)
+    records = manifest["records"]
+    for record in records:
+        unusable = _unusable_cause(base_run_dir, record, manifest.get("updated_at"))
+        if unusable is not None:
+            cause, why = unusable
+            raise StudyRefused(ADD_UNUSABLE.format(cause=cause, size=record["element_size"],
+                                                   where=where, why=why))
+    watch = watch_plan(base_run_dir, where, merged_watch_items(manifest.get("watched"), typed, where))
+    sizes = [record["element_size"] for record in records]
+    watch.solved.update(sizes)
+    made: list[dict[str, Any]] = []
+    for record in records:
+        size = record["element_size"]
+        values, problems, components = watched_record_values(
+            watch, size, _size_run_dir(base_run_dir, size), project_dir,
+            run_layout.child_ref(run_name, size))
+        point = {key: value for key, value in record.items() if key not in WATCHED_RECORD_KEYS}
+        point["watched_values"] = values
+        if components:
+            point["watched_components"] = components
+        if problems:
+            point["watched_problems"] = problems
+        made.append(point)
+    limits = allow if allow is not None else _stored_allow(manifest)
+    replaced = list(manifest.get(REPLACED_NOT_COMPLETED) or [])
+    persisted = [(entry["size"], entry["run_name"]) for entry in manifest["sizes"]]
+    manifest_path, plot_paths = write_study_record(
+        base_run_dir, manifest.get("run_name", run_name), manifest["base_element_size"], made,
+        persisted, manifest["created_at"], replaced, watch, limits)
+    report = (build_report(made, limits) if len(made) >= 2 else
+              "  Fewer than two sizes were recorded, so there is no convergence verdict.")
+    report = f"\n  {added_line(sizes)}\n{report}"
+    if replaced:
+        report += "\n\n  " + replaced_line(sorted(replaced, reverse=True)) + "\n"
+    watched = watch_assessment(base_run_dir, made, watch)
+    report += watch_report(watched)
+    return {"records": made, "report": report, "plots": plot_paths, "failed": [],
+            "manifest_path": manifest_path, "watched": watched, "added_from_stored": True,
+            "sizes": sizes}
+
+
 def _study(
     project_dir: Path,
     run_name: str,
@@ -2907,8 +3148,10 @@ def _missing_line(record: dict[str, Any], name: str, watch: WatchPlan) -> str:
     if isinstance(problems, dict) and isinstance(problems.get(name), str):
         return problems[name]
     if size not in watch.solved:
+        # G6.5.2.d: the remedy names both ways
         return (f"{size:g} mm: this size was recorded by an earlier call of the study without a "
-                f"value of {name}; solve it again with this --watch to give it one")
+                f"value of {name}; solve it again with this --watch, or give this --watch without "
+                f"--sizes to add it from the stored results")
     return f"{size:g} mm: no value of {name} was recorded"
 
 
@@ -3203,13 +3446,16 @@ def _build_parser():
     )
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("run_name", type=str)
-    parser.add_argument("--sizes", type=str, required=True,
+    parser.add_argument("--sizes", type=str,
                         help="Comma-separated element sizes to solve at, mm "
                              "(e.g. \"5,4,3,2.5\"). These are ADDED to (or, "
                              "for a size already recorded, replace within) "
                              "the run's existing convergence record - at "
                              "least one; at least two if no record exists "
-                             "yet for this run.")
+                             "yet for this run. Without it, --watch adds its "
+                             "quantities to the run's finished study from the "
+                             "stored results of its sizes (nothing is meshed "
+                             "or solved).")
     parser.add_argument("--force", action="store_true",
                         help="Attempt the study even if the finest newly-"
                              "solved mesh looks unreasonably large.")
@@ -3264,6 +3510,8 @@ def _study_body(words: list[str]) -> dict:
     parser.error = refuse_usage
     try:
         args = parser.parse_args(words)
+        if args.sizes is None and args.watch is None:
+            parser.error(SIZES_OR_WATCH)
     except _Usage as exc:
         parser.print_usage(sys.stderr)
         print(f"{parser.prog}: error: {exc}", file=sys.stderr)
@@ -3289,16 +3537,23 @@ def _study_body(words: list[str]) -> dict:
     watch = None
     allow = None
     try:
-        sizes = _parse_sizes(args.sizes)
+        if args.sizes is not None:
+            sizes = _parse_sizes(args.sizes)
+        elif args.force:
+            raise StudyRefused(ADD_FORCE)
         watch = parse_watch(args.watch)
         allow = parse_allow(args.allow)
         setup_logging()
-        # --watch (G6.5.2.a) and --allow (G6.5.2.c) are handed on only when given: without them
-        # the call is as before.
-        outcome = run_convergence_study(project_dir=project_dir, run_name=run, sizes=sizes,
-                                        force=args.force,
-                                        **({"watch": watch} if watch is not None else {}),
-                                        **({"allow": allow} if allow is not None else {}))
+        if args.sizes is None:
+            # G6.5.2.d: --watch without --sizes adds to the finished study, nothing is solved
+            outcome = add_watched_quantities(project_dir, run, watch, allow)
+        else:
+            # --watch (G6.5.2.a) and --allow (G6.5.2.c) are handed on only when given: without
+            # them the call is as before.
+            outcome = run_convergence_study(project_dir=project_dir, run_name=run, sizes=sizes,
+                                            force=args.force,
+                                            **({"watch": watch} if watch is not None else {}),
+                                            **({"allow": allow} if allow is not None else {}))
     except StudyRefused as exc:
         block("PIPELINE ERROR", exc)
         return build(study_json.REFUSED, 1, str(exc), project=project, run=run)
@@ -3337,8 +3592,18 @@ def _study_body(words: list[str]) -> dict:
     extra = {"hex_plan": outcome["hex_plan"]} if "hex_plan" in outcome else {}
     if watch is not None:
         extra["watched"] = outcome["watched"]
-    extra.update(_limit_keys(allow))
-    displacement_limit, stress_limit = study_limits(allow)
+    if outcome.get("added_from_stored"):
+        # G6.5.2.d: an add call. sizes = the recorded sizes; the limits are those the manifest
+        # holds after the call (carried, or replaced by --allow), the values report_writer reads,
+        # and the two keys stand in the body exactly when the manifest holds them.
+        sizes = list(outcome["sizes"])
+        extra["added_from_stored"] = True
+        displacement_limit, stress_limit = manifest_limits(manifest)
+        if "displacement_limit" in manifest or "stress_limit" in manifest:
+            extra.update(displacement_limit=displacement_limit, stress_limit=stress_limit)
+    else:
+        extra.update(_limit_keys(allow))
+        displacement_limit, stress_limit = study_limits(allow)
     if not failed:
         status, code, message = study_json.OK, 0, ""
     elif any(entry["exit_code"] == resource_policy.EXIT_CODE_RESOURCE_STOP for entry in failed):
@@ -3410,6 +3675,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         # Only the exact word --json selects the JSON answer (cli.py looks for that word).
         parser.error("write the word --json in full")
+    if args.sizes is None and args.watch is None:
+        parser.error(SIZES_OR_WATCH)
+
+    if args.sizes is None:
+        # G6.5.2.d: --watch without --sizes adds to the finished study; nothing is solved
+        if args.force:
+            raise StudyRefused(ADD_FORCE)
+        watch = parse_watch(args.watch)
+        allow = parse_allow(args.allow)
+        setup_logging()
+        outcome = add_watched_quantities(args.project_dir, args.run_name, watch, allow)
+        print(outcome["report"])
+        return 0
 
     sizes = _parse_sizes(args.sizes)
     watch = parse_watch(args.watch)

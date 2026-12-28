@@ -788,7 +788,10 @@ class HumanGoldenTests(unittest.TestCase):
     G8.2.2.c, as text: the status lists of `fea view ... --report --json` and `fea view-picture`
     gained load_history (stdout and stdout_sha256). Set a ninth time in G6.5.2.a, as text: the
     entry `fea converge` of USAGE gained `[--watch KIND:TAG,...]` and three lines under it (stdout
-    and stdout_sha256); the live compare of this case meshes and was not run then."""
+    and stdout_sha256); the live compare of this case meshes and was not run then. Set a tenth time
+    in G6.5.2.d, as text: the entry `fea converge` of USAGE shows `[--sizes 5,4,3,2.5]` as optional
+    and gained two lines under it (stdout and stdout_sha256); the text was compared live with ONE
+    call of the door for this case alone (`fea mesh` with no project word), which meshes nothing."""
 
     maxDiff = None
 
