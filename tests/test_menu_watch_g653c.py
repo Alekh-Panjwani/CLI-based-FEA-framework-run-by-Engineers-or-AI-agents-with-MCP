@@ -117,7 +117,9 @@ class Workspace(g653a.Workspace):
     def manifest(self, project: Path) -> dict:
         path = run_layout.study_manifest_file(run_layout.run_root(project, RUN))
         text = path.read_text(encoding="utf-8")
-        for folder in {str(project), str(project.resolve())}:
+        # longest form first, in a fixed order: a set's order follows the hash seed, and with the
+        # short '/var/...' replaced first the '/private/var/...' form was left as '/private<PROJECT>'
+        for folder in sorted({str(project), str(project.resolve())}, key=lambda f: (-len(f), f)):
             text = text.replace(folder, "<PROJECT>")
         manifest = json.loads(text)
         manifest["created_at"] = manifest["updated_at"] = "<T>"
