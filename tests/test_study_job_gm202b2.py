@@ -466,7 +466,7 @@ class J6Door(_Base):
         self.assertEqual(self.calls(), [])
         code, text = self.fea(["start-study", PROJECT, BASE_RUN])          # the human form
         self.assertEqual(code, 2)
-        self.assertIn("fea start-study <project> <run> --sizes", text)
+        self.assertIn("fea start-study <project> <run> [--sizes", text)       # G6.5.2.g: --sizes is one of three
 
     def test_the_other_doors_do_not_take_the_words_of_start_study(self):
         for door in ("start-run", "run-status", "stop-run"):

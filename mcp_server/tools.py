@@ -150,7 +150,9 @@ _STUDY_JOB_START = (
 _STUDY_JOB_STATUS = (
     " The run's job can be a CONVERGENCE STUDY, started with the tool start_convergence_study or "
     "at the terminal with `fea start-study`. "
-    "While it runs, data.message names the study and its sizes and data.log_tail holds the last "
+    "While it runs, data.message names the study and what it does (its sizes; for a study started "
+    "at the terminal with other words, its refinement until settled or the quantities it adds, and "
+    "the quantities it watches) and data.log_tail holds the last "
     "lines of the job's own log; no other key says that the job is a study. When it has ended "
     "the answer is the study's own: status 'ok' with data.status 'ok' (exit_code 0: every size "
     "was solved and recorded, which does NOT say that the study converged: read "

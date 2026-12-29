@@ -43,8 +43,12 @@ holds the lock's token: it stands in the same folder as the lock file, which hol
 
 A job is a RUN (`fea start-run`: the job is `fea run <project> <run> --json`) or a convergence
 STUDY of the run (`fea start-study`, GM.20.2.b2: the job is `fea converge <project> <run> --sizes
-... --json`). The record's `kind` says which ("run" | "study"; a record without it is a run) and
-a study record holds the `sizes` text. A study job stands in the BASE run's job folder, so the
+... --json`, and since G6.5.2.g with every word of `fea start-study`: --watch, --allow, --auto,
+--ratio, --max-steps). The record's `kind` says which ("run" | "study"; a record without it is a
+run) and a study record holds the `sizes` text ("" when --sizes was not given) and, each only when
+given, `watch` and `allow` (lists of the typed texts), `auto` (true), `ratio` and `max_steps` (the
+typed texts): STUDY_RECORD_KEYS. A record without them reads as before. Every message that names a
+study job names it by study_description. A study job stands in the BASE run's job folder, so the
 one-job rules hold unchanged. For a study job: status reads the body of core/study_json.py and
 gives the study's own word; the log tail is that of the JOB's log (the study's progress goes
 to standard error); stop writes NO marker into the base run's results (the study wrote none
@@ -116,10 +120,20 @@ CHECK_RUNNING_MESSAGE = ("The background job {job}, the determinism check of run
 TRIALS_LEFT = "Trial folder(s) left"
 """The words with which stop's message names trial folders it did not remove (the menu looks for them)."""
 
-STUDY_RUNNING_MESSAGE = ("The background job {job}, the convergence study of run '{run}' (sizes "
-                         "{sizes}), is NOT finished (started {at}, {seconds} s ago). Ask again with "
+STUDY_RUNNING_MESSAGE = ("The background job {job}, the convergence study of run '{run}' "
+                         "({described}), is NOT finished (started {at}, {seconds} s ago). Ask again with "
                          "`fea run-status`; read no result of this study meanwhile: its size runs "
                          "and its manifest are incomplete or of an earlier study.")
+"""{described}: study_description of the record ("sizes <text>" for a job of --sizes alone)."""
+
+STUDY_RECORD_KEYS = ("watch", "allow", "auto", "ratio", "max_steps")
+"""The keys a study record holds beside `sizes`, each only when its word was given to `fea
+start-study` (G6.5.2.g): watch and allow, the list of the typed texts of each --watch and --allow;
+auto, true; ratio and max_steps, the typed text of the last --ratio and --max-steps."""
+
+STUDY_NO_WORDS = "its words are not on record"
+"""What study_description gives for a study record that holds no sizes and none of the words
+(only a record not written by `fea start-study` can be so); never "sizes " with no text."""
 
 STOP_MARKER_LINE = ("Stopped by `fea stop-run` at {at}: the background job {job} was ended before "
                     "its run completed. The results here are incomplete or of an earlier solve.")
@@ -179,6 +193,75 @@ def study_sizes_of(record: dict | None) -> str | None:
     if kind_of(record) != KIND_STUDY:
         return None
     return str(record.get("sizes") or "")
+
+
+def _texts_of(record: dict, key: str) -> list[str]:
+    value = record.get(key)
+    return [str(text) for text in value] if isinstance(value, list) else []
+
+
+def study_description(record: dict) -> str:
+    """What a study job does, from its record (G6.5.2.g): the ONE text every message and menu line
+    that names a study job gives. A record of --sizes alone (or one written before G6.5.2.g) gives
+    exactly "sizes <text>", so those texts read as before. Otherwise the parts, joined by "; ":
+    "sizes <text>" when --sizes was given; "refining until settled (ratio R, at most N steps)" for
+    --auto, with the typed values or the defaults of `fea converge --auto`
+    (tools.convergence.AUTO_RATIO_DEFAULT, AUTO_MAX_STEPS_DEFAULT); "adding <items> from the stored
+    results" for the add form (--watch with neither --sizes nor --auto); then "watching <items>"
+    when --watch was given and the job is not the add form. <items> are the typed --watch texts
+    as typed (an @PCT kept), joined by ", ". Never "sizes " with no text (STUDY_NO_WORDS)."""
+    sizes = str(record.get("sizes") or "")
+    watch = _texts_of(record, "watch")
+    auto = record.get("auto") is True
+    parts = [f"sizes {sizes}"] if sizes else []
+    if auto:
+        ratio, steps = record.get("ratio"), record.get("max_steps")
+        if ratio is None or steps is None:
+            # the defaults are those of the study itself (one source), read only when one is needed
+            from tools.convergence import AUTO_MAX_STEPS_DEFAULT, AUTO_RATIO_DEFAULT
+            ratio = AUTO_RATIO_DEFAULT if ratio is None else ratio
+            steps = AUTO_MAX_STEPS_DEFAULT if steps is None else steps
+        parts.append(f"refining until settled (ratio {ratio}, at most {steps} steps)")
+    elif not sizes and watch:
+        parts.append(f"adding {', '.join(watch)} from the stored results")
+        watch = []
+    if watch:
+        parts.append(f"watching {', '.join(watch)}")
+    return "; ".join(parts) or STUDY_NO_WORDS
+
+
+def study_restart(record: dict, run_dir) -> tuple[str, bool]:
+    """(words, remove_first) of the advice to start a stopped study job again (G6.5.2.g): words =
+    the job's own recorded words of `fea start-study` (--sizes <text>; --auto [--ratio R]
+    [--max-steps N]; each --watch and --allow as typed; --force is not recorded and is not given),
+    for a record of --sizes alone exactly "--sizes <text>" as before. remove_first: the job was
+    --auto and the run's study manifest exists, so `fea converge --auto` would refuse the words
+    (tools.convergence.AUTO_HELD: a run that holds a study) until the study is removed with `fea
+    delete-study <project> <run> --yes`; with no manifest the words alone start it again."""
+    sizes = str(record.get("sizes") or "")
+    words = [f"--sizes {sizes}"] if sizes else []
+    auto = record.get("auto") is True
+    if auto:
+        ratio, steps = record.get("ratio"), record.get("max_steps")
+        tail = (f" --ratio {ratio}" if ratio is not None else "") + \
+               (f" --max-steps {steps}" if steps is not None else "")
+        words.append(f"--auto{tail}")
+    words += [f"--watch {text}" for text in _texts_of(record, "watch")]
+    words += [f"--allow {text}" for text in _texts_of(record, "allow")]
+    remove_first = auto and run_layout.study_manifest_file(run_dir).is_file()
+    return " ".join(words), remove_first
+
+
+def _restart_line(record: dict, run_dir, project: str, run_name: str, lead: str) -> str:
+    """The last sentence of the stopped and stop texts of a study job: `lead` and the command, or
+    for an --auto job whose run holds a study the removal first (study_restart)."""
+    words, remove_first = study_restart(record, run_dir)
+    command = f"`fea start-study {project} {run_name} {words}`"
+    if not remove_first:
+        return f"{lead} {command}."
+    return (f"The sizes it finished stay in the study; --auto starts only on a run that holds no "
+            f"study, so to start it again remove the study first with `fea delete-study {project} "
+            f"{run_name} --yes` (this deletes those sizes), then {command}.")
 
 
 def _write_record(run_dir, record: dict) -> None:
@@ -323,13 +406,19 @@ def job_command(run_words: list[str]) -> list[str]:
 
 
 def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_RUN,
-          sizes: str | None = None) -> dict:
+          sizes: str | None = None, study: dict | None = None) -> dict:
     """`fea start-run`: one body of core/job_json.py (command "start-run"). run_words: the words of
     the job's `fea run`, from the command word on. kind "study" (`fea start-study`, command
-    "start-study"): run_words are the words of the job's `fea converge`, sizes its --sizes text.
+    "start-study"): run_words are the words of the job's `fea converge`, sizes its --sizes text
+    (None: not given), study the record keys of its other words, each only when given
+    (STUDY_RECORD_KEYS; G6.5.2.g).
     kind "check" (`fea start-check`, command "start-check"): the words of the job's `fea check`."""
     if kind not in (KIND_RUN, KIND_STUDY, KIND_CHECK):
         raise ValueError(f"{kind!r} is no kind of a background job")
+    given = dict(study or {})                   # the record keys of the study's other words
+    if set(given) - set(STUDY_RECORD_KEYS) or (given and kind != KIND_STUDY):
+        raise ValueError(f"start: {sorted(given)} are not keys of a study record "
+                         f"({', '.join(STUDY_RECORD_KEYS)}), or the job is no study")
     study = kind == KIND_STUDY
     check = kind == KIND_CHECK
     command_word = {KIND_RUN: job_json.START, KIND_STUDY: job_json.START_STUDY,
@@ -419,6 +508,7 @@ def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_
                   "stopped_at": None, "kind": kind}
         if study:
             record["sizes"] = str(sizes or "")
+            record.update(given)                 # G6.5.2.g: each key only when its word was given
         _write_record(run_dir, record)
         # The scan again, now that this start's own record stands: of two starts in one instant
         # each sees the other's record here. Refused: the earlier record is put back as it was.
@@ -461,7 +551,7 @@ def start(project_dir, run_name: str, run_words: list[str], *, kind: str = KIND_
         if study:
             return body(job_json.STARTED,
                         f"The background job {job}, the convergence study of run '{run_name}' "
-                        f"(sizes {record['sizes']}), was started (process {process.pid}). It goes "
+                        f"({study_description(record)}), was started (process {process.pid}). It goes "
                         f"on when this terminal or the MCP server ends. Follow it with `fea "
                         f"run-status {project_dir.name} {run_name}`; end it with `fea stop-run "
                         f"{project_dir.name} {run_name}`. Read no result of this study before "
@@ -556,32 +646,32 @@ def _study_result_body(run_dir) -> dict | None:
 def _study_status(record: dict, run_dir, project_dir: Path, run_name: str, body) -> dict:
     """run-status for a job that is a convergence study (GM.20.2.b2). Read only."""
     from core import study_json
-    job, sizes = record["job"], study_sizes_of(record)
+    job, described = record["job"], study_description(record)
     if record.get("stopped_at"):
         return body(job_json.STOPPED,
-                    f"The background job {job}, the convergence study of run '{run_name}' (sizes "
-                    f"{sizes}), was ended by `fea stop-run` at {record['stopped_at']} before the "
+                    f"The background job {job}, the convergence study of run '{run_name}' "
+                    f"({described}), was ended by `fea stop-run` at {record['stopped_at']} before the "
                     f"study completed. The study manifest holds every size the job had recorded "
                     f"by then (there is none when it had recorded no size and none was on "
                     f"record); a size that was on record and that the job had begun to solve "
                     f"again is no longer a point of the study and is named there under "
                     f"replaced_not_completed; a size run it had begun "
                     f"is incomplete. The results of run '{run_name}' itself were not touched. "
-                    f"Start the study again with `fea start-study {project_dir.name} {run_name} "
-                    f"--sizes {sizes}`.")
+                    + _restart_line(record, run_dir, project_dir.name, run_name,
+                                    "Start the study again with"))
     if job_alive(record, run_dir) != "gone":
         seconds = None
         if isinstance(record.get("started_epoch"), (int, float)):
             seconds = max(0, int(time.time() - record["started_epoch"]))
         return body(job_json.RUNNING,
-                    STUDY_RUNNING_MESSAGE.format(job=job, run=run_name, sizes=sizes,
+                    STUDY_RUNNING_MESSAGE.format(job=job, run=run_name, described=described,
                                                  at=record.get("started_at"), seconds=seconds),
                     seconds=seconds, log_tail=_job_log_tail(run_dir))
     result = _study_result_body(run_dir)
     if result is None:
         return body(job_json.LOST,
                     f"No process of the background job {job} (the convergence study of run "
-                    f"'{run_name}', sizes {sizes}) is left and it left no answer of a study: it "
+                    f"'{run_name}', {described}) is left and it left no answer of a study: it "
                     f"was ended from outside, or the machine was restarted. Its size runs and its "
                     f"manifest may be incomplete. What the job wrote on standard error: "
                     f"{run_layout.job_log_file(run_dir)}")
@@ -591,11 +681,11 @@ def _study_status(record: dict, run_dir, project_dir: Path, run_name: str, body)
            study_json.ERROR: job_json.ERROR}
     if word in own:
         return body(own[word],
-                    f"The background job {job} has ended; its convergence study (sizes {sizes}) "
+                    f"The background job {job} has ended; its convergence study ({described}) "
                     f"answered {word!r}" + (f": {result['message']}" if result.get("message") else "."),
                     result=result)
     return body(job_json.ERROR,
-                f"The background job {job} has ended; its convergence study (sizes {sizes}) "
+                f"The background job {job} has ended; its convergence study ({described}) "
                 f"answered {word!r} (exit code {result['exit_code']}): {result.get('message') or ''}",
                 result=result)
 
@@ -809,7 +899,7 @@ def stop(project_dir, run_name: str, job: str | None = None) -> dict:
         # lock goes by the token; then the lock of each size run whose holder is gone. Nothing
         # is deleted and THIS door writes no manifest: the study itself has written its record
         # before each folder it replaced and after each size it recorded (GM.20.2.b4).
-        sizes = study_sizes_of(record)
+        described = study_description(record)
         if isinstance(record.get("token"), str):
             run_lock.remove_by_token(run_dir, record["token"])
         removed, kept = [], []
@@ -825,7 +915,7 @@ def stop(project_dir, run_name: str, job: str | None = None) -> dict:
                 kept.append(f"{size} (process {lock['pid']})" if lock else f"{size} (not readable)")
         return body(job_json.STOPPED,
                     f"The background job {record['job']}, the convergence study of run "
-                    f"'{run_name}' (sizes {sizes}), was ended; no process of it is left and the "
+                    f"'{run_name}' ({described}), was ended; no process of it is left and the "
                     f"lock of the run was removed. Nothing was deleted and no marker was written: "
                     f"the results of run '{run_name}' itself are "
                     f"as they were, and a size run the study had begun is incomplete. The study "
@@ -837,8 +927,8 @@ def stop(project_dir, run_name: str, job: str | None = None) -> dict:
                        if removed else "")
                     + (f" A lock of a size run is still held or could not be checked and was "
                        f"left: {', '.join(kept)}." if kept else "")
-                    + f" The study can be started again: `fea start-study {project_dir.name} "
-                      f"{run_name} --sizes {sizes}`.")
+                    + " " + _restart_line(record, run_dir, project_dir.name, run_name,
+                                          "The study can be started again:"))
     if record.get("kind") == KIND_CHECK:
         # A check writes no result of the run: NO marker. The trial folders first, then the lock.
         trials = _remove_trial_folders(record, run_dir)

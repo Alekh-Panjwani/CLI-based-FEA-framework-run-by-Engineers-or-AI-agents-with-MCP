@@ -119,7 +119,10 @@ def build_body(command: str, status: str, message: str, *, project: str | None =
                                  `result.message` is the reason), "error" (1: also every
                                  other word the study answered); "lost", "stopped" as above.
                                  A RUNNING job carries no key that says "study": its message
-                                 names the study; once ended, `result.command` is "converge".
+                                 names the study and what it does (its sizes, its refinement
+                                 until settled, the quantities it adds from the stored results
+                                 or the quantities it watches: run_job.study_description, since
+                                 G6.5.2.g); once ended, `result.command` is "converge".
                                  A job that is a determinism check (start-check): "running" as
                                  above, then "deterministic" (0), "not_compared" (0: one solve,
                                  nothing established), "non_deterministic" (2), "error" (1: also

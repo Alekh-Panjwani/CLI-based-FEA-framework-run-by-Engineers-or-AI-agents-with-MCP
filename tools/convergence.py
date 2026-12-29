@@ -1217,16 +1217,18 @@ def run_convergence_study(
     be checked: StudyLocked with the lock's own line, nothing read or written. Args and result:
     see `_study`.
 
-    watch (G6.5.2.a): the items of --watch as parse_watch gives them, or None (the menu and a
-    background job give none). With items, after the analysis-type refusal and BEFORE the lock of
+    watch (G6.5.2.a): the items of --watch as parse_watch gives them, or None (the menu gives none;
+    a background job gives them when `fea start-study` was given --watch, G6.5.2.g). With items,
+    after the analysis-type refusal and BEFORE the lock of
     the base run is taken, each tag is checked against the base run's tag list and, for a watched
     stress, the run's supports and loads are read (watch_plan): a tag that is not in the list is
     refused there (StudyRefused), before anything is built or written; so is a watched reaction
     that the reaction probe's rules refuse on the base run's run_config.py (G6.5.2.b).
 
     allow (G6.5.2.c): the items of --allow as parse_allow gives them ({"disp": fraction,
-    "stress": fraction}, either key or both), or None (the menu and a background job give none:
-    the defaults). It sets the limit of the study's two verdicts and is written in the manifest.
+    "stress": fraction}, either key or both), or None (the menu gives none, nor does a background
+    job whose `fea start-study` was not given --allow: the defaults). It sets the limit of the
+    study's two verdicts and is written in the manifest.
 
     auto (G6.5.2.f): what parse_auto gives for --auto ({ratio, ratio_text, max_steps}), or None.
     With it `sizes` is [] and the study chooses its sizes step by step (_auto_study)."""
