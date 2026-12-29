@@ -1906,6 +1906,27 @@ def _gravity_lines(gravity: dict) -> list[str]:
     ]
 
 
+def centrifugal_lines(centrifugal: Any) -> list[str]:
+    """G7.1.2.a: the CENTRIFUGAL assignment and its docstring, as render_config() writes them.
+    `centrifugal` is a validated block (a CentrifugalOptions, or its raw dictionary, parsed here by
+    solving.centrifugal_options.parse_centrifugal): the keys in the order speed, unit, axis_point,
+    axis_direction, the unit in the spelling of centrifugal_options.UNITS, every number exact (_num)."""
+    from solving import centrifugal_options
+
+    options = (centrifugal if isinstance(centrifugal, centrifugal_options.CentrifugalOptions)
+               else centrifugal_options.parse_centrifugal(centrifugal))
+    point = ", ".join(_num(v) for v in options.axis_point)
+    direction = ", ".join(_num(v) for v in options.axis_direction)
+    return [
+        f'CENTRIFUGAL = {{"speed": {_num(options.speed)}, "unit": "{options.unit}", '
+        f'"axis_point": [{point}], "axis_direction": [{direction}]}}',
+        '"""A centrifugal load: the whole part spins at "speed" (in "unit": rpm, rad/s or Hz) about',
+        'the axis through "axis_point" (mm) along "axis_direction" (its unit vector is used). Needs',
+        "the material's density. Not an entry in LOADS. fea run does not solve it in this version -",
+        'see solving/centrifugal_options.py."""',
+    ]
+
+
 def _literal(value: Any) -> str:
     """G8.2.2.b: a validated value of a load history (a text, a number, true or false, or a list
     or dict of these) as Python source that core.config_loader executes and ast.literal_eval reads
@@ -1991,7 +2012,8 @@ def render_config(material: str,
                   gravity: dict | None = None,
                   curves: dict | None = None,
                   history: dict | None = None,
-                  csv_sources: dict | None = None) -> str:
+                  csv_sources: dict | None = None,
+                  centrifugal: Any = None) -> str:
     """
     Render a run_config.py from the answers given.
 
@@ -2017,6 +2039,10 @@ def render_config(material: str,
         curves, history, csv_sources: G8.2.2.b, an optional validated load history
             (history_block_lines), written after GRAVITY. None writes nothing - the
             config produced is byte-identical to before these parameters existed.
+        centrifugal: G7.1.2.a, an optional validated centrifugal load (centrifugal_lines),
+            written as a CENTRIFUGAL block after GRAVITY and before the load history. None
+            writes nothing - the config produced is byte-identical to before this parameter
+            existed.
     """
     lines = [
         '"""',
@@ -2053,6 +2079,9 @@ def render_config(material: str,
 
     if gravity:
         lines += [""] + _gravity_lines(gravity)
+
+    if centrifugal is not None:
+        lines += [""] + centrifugal_lines(centrifugal)
 
     if curves is not None or history is not None:
         lines += [""] + history_block_lines(curves, history, csv_sources)

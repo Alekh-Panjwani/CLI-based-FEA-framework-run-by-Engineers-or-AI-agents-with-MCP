@@ -181,8 +181,10 @@ def _validate_density(name: str, data: dict[str, Any]) -> None:
 def require_density(material: dict[str, Any]) -> float:
     """
     Return the density (tonne/mm^3) of a loaded material, refusing a material
-    without one. Density is required for runs with gravity ONLY; materials
-    stay valid without it for every other run.
+    without one. Density is required for runs with a body load (gravity, and
+    since G7.1.2.a a centrifugal load) and for modal runs (whose set-up and
+    pre-solve rule checks it first, in modal words); materials stay valid
+    without it for every other run.
 
     The value is checked by the SAME function load_material uses
     (_validate_density: finite, and inside the PROVISIONAL range), so a
@@ -195,7 +197,7 @@ def require_density(material: dict[str, Any]) -> float:
     if DENSITY_KEY not in material:
         raise PipelineError(
             f"Material '{material.get('name', '?')}' has no density, and density "
-            f"is required for gravity runs (and for gravity runs only). Add "
+            f"is required for a run with gravity or a centrifugal load. Add "
             f"\"density\" (tonne/mm^3, e.g. 7.85e-9 for steel) to the material "
             f"file, or choose a material that has one."
         )

@@ -29,6 +29,9 @@ PASSED note, then one space and the lines joined by one space. The text form pri
 PASSED line, one per line (handed over in process by check_run_with_statements, never split out of the
 note). A NOTE only: no status word, no exit code and no key is added; they are computed inside the
 guard that gives INTERNAL_ERROR, and a run without HISTORY never computes them.
+G7.1.2.a: it also reads CENTRIFUGAL (a centrifugal load) as run.py does and hands it to check_presolve
+(the CENTRIFUGAL_* ids). A passing run with a centrifugal load is still not solved by `fea run` in this
+version (solving.centrifugal_options.NOT_BUILT_TEXT).
 
 This is NOT `fea check` (that is the solver determinism check and is unchanged).
 
@@ -120,6 +123,7 @@ def check_run_with_statements(project_dir: Path, run: str) -> tuple[dict[str, An
         analysis_spec = getattr(config, "ANALYSIS", None)
         curves_spec = getattr(config, "CURVES", None)
         history_spec = getattr(config, "HISTORY", None)
+        centrifugal_spec = getattr(config, "CENTRIFUGAL", None)
     except (Exception, SystemExit) as exc:  # noqa: BLE001  (anything the config's own code does)
         return _result(project_dir, run, CONFIG_LOAD_ERROR, [],
                        f"run_config.py of {project_dir.name}/{run} could not be loaded: "
@@ -133,7 +137,8 @@ def check_run_with_statements(project_dir: Path, run: str) -> tuple[dict[str, An
             tag_geometry=_buckling_case_tags(run_dir, validation_spec),
             curves_spec=curves_spec, history_spec=history_spec,
             tag_names=_history_tag_names(run_dir, history_spec),
-            sibling_history=_validation_sibling_history(project_dir, validation_spec))
+            sibling_history=_validation_sibling_history(project_dir, validation_spec),
+            centrifugal_spec=centrifugal_spec)
         # G8.2.2.b1: only when no check failed (so history_problems gave none) and HISTORY is there
         statements = ([] if failed or history_spec is None else
                       _curve_statements(curves_spec, history_spec, loads, constraints, gravity_spec))

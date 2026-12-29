@@ -26,9 +26,10 @@ JSON format (all keys lower case):
     }
 
 Required: material, constraints, loads. Optional: analysis, symmetry_plane,
-validation, tags, gravity. "loads" may be absent (or empty) ONLY when "gravity" is
-given: a run needs a face load or gravity. A modal run (G5.1.2.a: "analysis": {"type":
-"modal", "modes": N, "frequency_range": [low, high] optional, in Hz}) is the exception: it takes
+validation, tags, gravity, curves, history, centrifugal. "loads" may be absent (or empty) ONLY
+when "gravity" or "centrifugal" is given: a run needs a face load or a body load. A modal run
+(G5.1.2.a: "analysis": {"type": "modal", "modes": N, "frequency_range": [low, high] optional, in
+Hz}) is the exception: it takes
 NO load, so "loads" may be absent or empty, and a load, gravity, a prescribed displacement, a
 symmetry plane, a validation block, a material without density or with a plasticity curve, and a
 part with no support are refused (solving.analysis_options.modal_problems).
@@ -49,6 +50,14 @@ G5.2.3.c: a caller that holds the run's tags already (the guided set-up of a new
 whole body (direction required and never defaulted; g in mm/s^2, default 9810.0). It
 needs a material with a density, and is refused together with a pressure load, large
 deflection or plasticity (see solving/gravity_options.py).
+
+G7.1.2.a: "centrifugal": {"speed": S, "unit": "rpm" | "rad/s" | "Hz", "axis_point": [x, y, z],
+"axis_direction": [a, b, c]} is the body load of the whole part spinning about the axis through
+axis_point (mm) along axis_direction. Every key is required and none is defaulted (the unit is
+matched without regard to letter case); it needs a material with a density. Its rules, the one
+conversion to omega and the one unit direction are solving/centrifugal_options.py's. It is written
+as CENTRIFUGAL after GRAVITY, compared in the read-back, and the message of a written run carries
+its read-back lines (centrifugal_options.readback_lines). `fea run` does not solve it yet.
 
 The "tags" setting says where the run's tags come from (tags live inside each run):
 
@@ -115,6 +124,7 @@ from solving.analysis_options import (
     refuse_unsupported,
 )
 from solving import displacement_options
+from solving import centrifugal_options
 from solving.gravity_options import (
     GRAVITY_VALIDATION_CASES, NO_LOADS_TEXT, STANDARD_GRAVITY_MM_S2, UNIT as GRAVITY_UNIT,
     gravity_validation_refusal, has_any_load, parse_gravity)
@@ -122,7 +132,7 @@ from solving.gravity_options import (
 log = get_logger(__name__)
 
 REQUIRED_KEYS = ("material", "constraints", "loads")
-OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity", "curves", "history")
+OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity", "curves", "history", "centrifugal")
 
 # The PHYSICAL values this validator fills in when a configuration leaves them out: the ONE table.
 # Each row: (block key, value key, the value that is filled in, its unit). The value itself is
@@ -255,16 +265,18 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
 
 
 def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str],
-                 gravity: Any = None, constraints: Any = None, modal: bool = False) -> None:
+                 gravity: Any = None, constraints: Any = None, modal: bool = False,
+                 centrifugal: Any = None) -> None:
     """`modal`: True on a modal or a buckling run (G5.1.2.a, G5.2.2.a): the static no-load sentence
-    (which counts gravity and a constraint "value") gives way to the type's own rule."""
+    (which counts gravity and a constraint "value") gives way to the type's own rule.
+    `centrifugal` (G7.1.2.a): the parsed CENTRIFUGAL or None; it counts as a load as gravity does."""
     if not isinstance(loads, list):
         problems.append("loads must be a list of load objects.")
         return
-    # ONE rule (L2.2-C2a2): has_any_load counts a face load, gravity or a prescribed
-    # displacement (a constraint entry with "value"), so a displacement-driven run may have
-    # an empty list here. A modal run takes no load at all (G5.1.2.a).
-    if not modal and not has_any_load(loads, gravity, constraints):
+    # ONE rule (L2.2-C2a2): has_any_load counts a face load, gravity, a centrifugal load (G7.1.2.a)
+    # or a prescribed displacement (a constraint entry with "value"), so a displacement-driven run
+    # may have an empty list here. A modal run takes no load at all (G5.1.2.a).
+    if not modal and not has_any_load(loads, gravity, constraints, centrifugal=centrifugal):
         problems.append(f"{NO_LOADS_TEXT} (loads is empty: at least one load, gravity or a "
                         f"constraint with a \"value\" is required; with nothing driving it every "
                         f"displacement would be zero).")
@@ -456,10 +468,10 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     modal = is_modal(config.get("analysis"))
     # G5.2.2.a: likewise a buckling run; "loads" stays required for it (it needs a force or a pressure)
     buckling = is_buckling(config.get("analysis"))
-    # "loads" is required unless gravity is given (a run needs a face load or gravity), or the run
-    # is modal (a modal run takes no load).
+    # "loads" is required unless gravity or (G7.1.2.a) a centrifugal load is given (a run needs a
+    # face load or a body load), or the run is modal (a modal run takes no load).
     required = [k for k in REQUIRED_KEYS
-                if not (k == "loads" and ("gravity" in config or modal))]
+                if not (k == "loads" and ("gravity" in config or "centrifugal" in config or modal))]
     missing = [k for k in required if k not in config]
     if missing:
         problems.append("Missing required field(s): " + ", ".join(missing) + ". "
@@ -535,9 +547,26 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
             material_loader.require_density(material)
         except PipelineError as exc:
             problems.append(str(exc))
+    # G7.1.2.a: the centrifugal load, every problem of its block by the ONE rule module
+    # (solving.centrifugal_options); None when absent or refused. It needs the material's density.
+    centrifugal = None
+    if "centrifugal" in config:
+        if config["centrifugal"] is None:
+            problems.append('centrifugal is null: give {"speed": S, "unit": "rpm", "axis_point": [x, y, z], '
+                            '"axis_direction": [a, b, c]} or remove the key.')
+        else:
+            block_problems = centrifugal_options.centrifugal_problems(config["centrifugal"])
+            problems.extend(f"centrifugal: {message}" for _, message in block_problems)
+            if not block_problems:
+                centrifugal = centrifugal_options.parse_centrifugal(config["centrifugal"])
+    if centrifugal is not None and material is not None:
+        try:
+            centrifugal_options.require_material_density(material)
+        except PipelineError as exc:
+            problems.append(str(exc))
     if "loads" in config:
         _check_loads(config["loads"], tags, problems, gravity, config.get("constraints"),
-                     modal=modal or buckling)
+                     modal=modal or buckling, centrifugal=centrifugal)
 
     # symmetry plane
     symmetry_plane = None
@@ -576,8 +605,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
                         f"switch plasticity on ({{\"plasticity\": true}}); a plastic material is never "
                         f"solved as elastic.")
     loads_ok = isinstance(config.get("loads"), list) and all(isinstance(e, dict) for e in config["loads"])
-    if (gravity is not None or modal) and "loads" not in config:
-        loads_ok = True          # gravity-only or modal: the load list is simply empty
+    if (gravity is not None or centrifugal is not None or modal) and "loads" not in config:
+        loads_ok = True          # gravity-only, centrifugal-only or modal: the load list is simply empty
     loads_list = config.get("loads") or []
     # A valued constraint (prescribed displacement) must always reach the check (L2.2-C2a2):
     # it is refused with nlgeom, plasticity, gravity, any load or a symmetry plane.
@@ -735,8 +764,10 @@ def _normalised(config: dict[str, Any]) -> dict[str, Any]:
         if "response" in history:
             history["response"] = history["response"].strip().upper()
     curves = config.get("curves")
+    centrifugal = config.get("centrifugal")
     return {"constraints": constraints, "loads": loads,
-            "curves": None if curves is None else _plain(curves), "history": history}
+            "curves": None if curves is None else _plain(curves), "history": history,
+            "centrifugal": None if centrifugal is None else centrifugal_options.parse_centrifugal(centrifugal)}
 
 
 def validation_block_source(validation: dict[str, Any]) -> str:
@@ -764,7 +795,7 @@ def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any],
         symmetry_plane=symmetry.upper() if symmetry else None,
         analysis=config.get("analysis"), validation_source=validation_source,
         gravity=config.get("gravity"), curves=norm["curves"], history=norm["history"],
-        csv_sources=csv_sources,
+        csv_sources=csv_sources, centrifugal=norm["centrifugal"],
     )
 
 
@@ -812,13 +843,15 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any,
     # Read the rendered text back (parsed, never executed) and compare, so a
     # rendering fault can never reach a solve. G8.2.2.b: the curves, the history and the "curve"
     # of every entry and of GRAVITY are compared too, so a writer that drops one fails here.
+    # G7.1.2.a: so is the CENTRIFUGAL block (parsed on both sides: speed, unit, point, direction).
     snapshot = copy_run.read_snapshot_from_text(text)
     norm = _normalised(config)
     if (snapshot.material != config["material"] or snapshot.constraints != norm["constraints"]
             or snapshot.loads != norm["loads"]
             or parse_gravity(snapshot.gravity) != parse_gravity(config.get("gravity"))
             or snapshot.curves != norm["curves"] or snapshot.history != norm["history"]
-            or not _analysis_reads_back(snapshot.analysis, config.get("analysis"))):
+            or not _analysis_reads_back(snapshot.analysis, config.get("analysis"))
+            or not _centrifugal_reads_back(snapshot.centrifugal, norm["centrifugal"])):
         raise PipelineError("Internal check failed: the rendered run_config.py does not read back "
                             "as the given configuration. Nothing was written.")
     # The menu lists a project only if it has project_config.py (and needs runs/):
@@ -850,13 +883,26 @@ def _analysis_reads_back(written: Any, sent: Any) -> bool:
         return False
 
 
+def _centrifugal_reads_back(written: Any, sent: Any) -> bool:
+    """G7.1.2.a: the CENTRIFUGAL read back from the rendered text (the raw value) parses to the sent
+    one (`sent`: the parsed block, or None): the speed, the unit, the axis point and the axis
+    direction equal. A written block that is absent, extra or does not parse does not read back."""
+    try:
+        return centrifugal_options.parse_centrifugal(written) == sent
+    except PipelineError:
+        return False
+
+
 def written_message(path: Path) -> str:
     """The message of a written run (the terminal line and the JSON "message" of `fea setup
     --config`): "Written: <path>", and for a buckling run (G5.2.2.a) a second line with
     analysis_options.BUCKLING_LOADS_SCALED. The ANALYSIS is read from the written file as text
     (parsed, never executed), as the read-back reads it. G8.2.2.b: for a run with a load history
     (CURVES or HISTORY) the lines of history_options.readback_lines follow, from the CURVES,
-    HISTORY, LOADS, CONSTRAINTS and GRAVITY of the written file read the same way."""
+    HISTORY, LOADS, CONSTRAINTS and GRAVITY of the written file read the same way. G7.1.2.a: for a
+    run with a centrifugal load the lines of centrifugal_options.readback_lines follow last, from
+    the CENTRIFUGAL and MATERIAL of the written file read the same way (the density from the
+    material's library file)."""
     from tagging import copy_run
 
     message = f"Written: {path}"
@@ -869,6 +915,11 @@ def written_message(path: Path) -> str:
                                          loads=snapshot.loads, constraints=snapshot.constraints,
                                          gravity=snapshot.gravity)
         message += "\n" + "\n".join(history_options.readback_lines(found))
+    if snapshot.centrifugal is not None:
+        options = centrifugal_options.parse_centrifugal(snapshot.centrifugal)
+        density = centrifugal_options.require_material_density(
+            material_loader.load_material(snapshot.material))
+        message += "\n" + "\n".join(centrifugal_options.readback_lines(options, snapshot.material, density))
     return message
 
 

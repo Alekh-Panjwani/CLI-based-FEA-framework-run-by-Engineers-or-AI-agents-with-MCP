@@ -499,15 +499,16 @@ are those of commit a00a8db.
     subscripts and `.get(` calls of `analytical_spec` (among the lines:
     postprocessing/validation.py:437, :508, :696, :1000, :2280;
     postprocessing/plastic_ld_validation.py:578).
-  - The module names MATERIAL, CONSTRAINTS, LOADS, ANALYSIS, SYMMETRY_PLANE, VALIDATION and
-    GRAVITY of the run_config.py form are text literals of `getattr` calls (run.py:355-388;
-    tools/presolve_check.py:88-94) and are not read.
+  - The module names MATERIAL, CONSTRAINTS, LOADS, ANALYSIS, SYMMETRY_PLANE, VALIDATION,
+    GRAVITY and (G7.1.2.a) CENTRIFUGAL of the run_config.py form are text literals of `getattr`
+    calls (run.py:355-388; tools/presolve_check.py:88-94) and are not read.
   - The names PROJECT_NAME, DEFAULT_ELEMENT_SIZE and CURVATURE_ELEMENTS of a project_config.py
     stand inside the text that core/project_files.py:34-40 writes and are not read.
   - Hand-kept: which table stands under which top-level key; which validation case a flat table
     under `validation` belongs to; that the two tables of RUN_CONFIG_TOP_LEVEL are the lists of
     the top-level keys (tagging/setup_config.py:351).
-  - RUN_CONFIG_TABLES is a hand-kept tuple of 14 table ids, the four of RUN_CONFIG_TOP_LEVEL and
+  - RUN_CONFIG_TABLES is a hand-kept tuple of 16 table ids (14 before G7.1.2.a added the two of
+    solving/centrifugal_options.py), the four of RUN_CONFIG_TOP_LEVEL and
     RUN_CONFIG_TWINS among them; check_run_config does not use it.
   - Of the two tables of RUN_CONFIG_TOP_LEVEL only the union is compared: a key moved from one
     to the other leaves check_run_config green.
@@ -539,13 +540,15 @@ are those of commit a00a8db.
     T-a to T-f alone.
   - The gate holds the NAMES of a key table and not what a name is: the names of SYMMETRY_PLANES
     and of VALIDATION_CASES are value words of one key each (`symmetry_plane`; the `case` of a
-    `validation` block); those of KEYS_READ_BY_VALIDATOR are, for each of its cases, keys of the
+    `validation` block), and so are those of UNITS of solving/centrifugal_options.py (the `unit`
+    of a `centrifugal` block, written in that spelling; the block matches a unit without regard
+    to letter case); those of KEYS_READ_BY_VALIDATOR are, for each of its cases, keys of the
     `validation` block that the validator of the case reads; those of REQUIRED_KEYS of
     solving/validation_block_options.py are, for each of its cases, keys without which that
     block is refused; those of the other tables of RUN_CONFIG_TABLES are keys that ONE object
-    may hold without being refused as unknown: the top level, the block of `analysis` or of
-    `gravity`, one entry of `constraints`, one entry of `loads` of one `type`, or the
-    `validation` block of some cases only.
+    may hold without being refused as unknown: the top level, the block of `analysis`, of
+    `gravity` or of `centrifugal`, one entry of `constraints`, one entry of `loads` of one `type`,
+    or the `validation` block of some cases only.
 
 ACCEPTED limits of hand_options, of json_takers and of check_hand_options, each a deliberate
 non-action. Line numbers are those of commit de81db4.
@@ -780,6 +783,7 @@ ANALYSIS_OPTIONS_FILE = "solving/analysis_options.py"
 GRAVITY_OPTIONS_FILE = "solving/gravity_options.py"
 DISPLACEMENT_OPTIONS_FILE = "solving/displacement_options.py"
 VALIDATION_BLOCK_FILE = "solving/validation_block_options.py"
+CENTRIFUGAL_OPTIONS_FILE = "solving/centrifugal_options.py"     # G7.1.2.a
 RUN_CONFIG_TOP_LEVEL = (f"{SETUP_CONFIG_FILE}:REQUIRED_KEYS", f"{SETUP_CONFIG_FILE}:OPTIONAL_KEYS")
 RUN_CONFIG_TWINS = (f"{SETUP_CONFIG_FILE}:CONSTRAINT_KEYS", f"{DISPLACEMENT_OPTIONS_FILE}:ALLOWED_ENTRY_KEYS")
 RUN_CONFIG_TABLES = (                # the two tuples above are parts of it
@@ -790,6 +794,7 @@ RUN_CONFIG_TABLES = (                # the two tuples above are parts of it
     f"{GRAVITY_OPTIONS_FILE}:ALLOWED_KEYS", f"{GRAVITY_OPTIONS_FILE}:_GRAVITY_VALIDATION_KEYS",
     RUN_CONFIG_TWINS[1], f"{DISPLACEMENT_OPTIONS_FILE}:BAR_VALIDATION_KEYS",
     f"{VALIDATION_BLOCK_FILE}:KEYS_READ_BY_VALIDATOR", f"{VALIDATION_BLOCK_FILE}:REQUIRED_KEYS",
+    f"{CENTRIFUGAL_OPTIONS_FILE}:ALLOWED_KEYS", f"{CENTRIFUGAL_OPTIONS_FILE}:UNITS",
 )
 TABLE_ID_COLON = ":"
 SETUP_ID = "setup"                   # the id of runner.commands the field `tool` is held against

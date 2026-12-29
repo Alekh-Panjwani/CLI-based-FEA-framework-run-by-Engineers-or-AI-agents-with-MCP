@@ -51,7 +51,7 @@ from core.logging_setup import PipelineError, get_logger, setup_logging  # noqa:
 from core import resource_policy  # noqa: E402
 from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop  # noqa: E402
 from core.materials import material_loader  # noqa: E402
-from solving import displacement_options, history_options, presolve_checks  # noqa: E402
+from solving import centrifugal_options, displacement_options, history_options, presolve_checks  # noqa: E402
 from solving.gravity_options import GRAVITY_VALIDATION_CASES  # noqa: E402
 
 log = get_logger("run")
@@ -1392,6 +1392,8 @@ def _run_core(
     # G8.2.2.b: the load history (CURVES, HISTORY), read here and handed to the same ONE call
     curves_spec = getattr(run_config, "CURVES", None)
     history_spec = getattr(run_config, "HISTORY", None)
+    # G7.1.2.a: the centrifugal load (CENTRIFUGAL), read here and handed to the same ONE call
+    centrifugal_spec = getattr(run_config, "CENTRIFUGAL", None)
     parsed = presolve_checks.require_presolve(
         constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
         gravity_spec=getattr(run_config, "GRAVITY", None), validation_spec=validation_spec,
@@ -1401,7 +1403,8 @@ def _run_core(
         tag_geometry=_buckling_case_tags(run_dir, validation_spec),
         curves_spec=curves_spec, history_spec=history_spec,
         tag_names=_history_tag_names(run_dir, history_spec),
-        sibling_history=_validation_sibling_history(project_dir, validation_spec))
+        sibling_history=_validation_sibling_history(project_dir, validation_spec),
+        centrifugal_spec=centrifugal_spec)
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
     if analysis_options.type not in ("static", "modal", "buckling"):
@@ -1417,6 +1420,17 @@ def _run_core(
         # meshed or solved. Not a check id (removed when the history is solved, G8.2.2.g).
         rec["analysis"] = "static with a load history (not solved in this version)"
         raise PipelineError(history_options.NOT_BUILT_TEXT)
+    if centrifugal_spec is not None:
+        # G7.1.2.a (PLAN_AMENDMENT_A A4): a run with a centrifugal load passed its pre-solve checks,
+        # but the solver input does not carry the load yet (G7.1.2.d): ONE line, right after the
+        # history stop and BEFORE the mesh test, so it is never meshed or solved without its load
+        # (a modal or buckling run with the block too). Not a check id. The block is recorded for
+        # the summary (postprocessing/run_summary.py), so the summary names the load it was not
+        # solved with.
+        if parsed.centrifugal is not None:
+            rec["centrifugal"] = centrifugal_options.summary_record(parsed.centrifugal)
+        rec["analysis"] = f"{analysis_options.type} with a centrifugal load (not solved in this version)"
+        raise PipelineError(centrifugal_options.NOT_BUILT_TEXT)
     # G5.1.2.e: a modal run (accepted by the pre-solve checks: supports, no load, density) shares the
     # start below with a static run (mesh test, resource check) and takes its OWN path after the
     # resource check (_run_modal): no static check is entered and nothing static is written.

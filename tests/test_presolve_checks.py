@@ -44,6 +44,15 @@ BUCK = {"type": "buckling", "modes": 3}    # G5.2.2.a (needs a force or a pressu
 # form of a tag manifest: the beam 400 x 20 x 20 mm, end faces of 400 mm^2 at x = 0 and x = 400)
 EULER_CASE = {"case": "buckling_euler_column"}
 EULER_FORCE = {"target": "LOAD_FACE", "type": "force", "vector": [-1000.0, 0.0, 0.0]}
+# G7.1.2.a: a centrifugal load that passes every check (A1 of the plan's cases); cent(...) drops keys
+CENT = {"speed": 3000, "unit": "rpm", "axis_point": [0, 10, 10], "axis_direction": [0, 0, 1]}
+
+
+def cent(*dropped, **changes):
+    """CENT without the keys `dropped`, with `changes` on top."""
+    block = {key: value for key, value in CENT.items() if key not in dropped}
+    block.update(changes)
+    return block
 
 
 def _face(centroid, normal, size=400.0, dim=2):
@@ -96,6 +105,20 @@ PROVOKE = {
     "GRAVITY_DIRECTION_ZERO": dict(gravity_spec={"direction": [0, 0, 0]}),
     "GRAVITY_DIRECTION_TOO_LARGE": dict(gravity_spec={"direction": [1e308, 1e308, 1e308]}),
     "GRAVITY_G_INVALID": dict(gravity_spec={"direction": [0, 0, -1], "g": -1}),
+    # G7.1.2.a: the centrifugal load (solving.centrifugal_options.centrifugal_problems, one id per branch)
+    "CENTRIFUGAL_NOT_DICT": dict(centrifugal_spec=[CENT]),
+    "CENTRIFUGAL_UNKNOWN_KEY": dict(centrifugal_spec=cent(rpm=3000)),
+    "CENTRIFUGAL_SPEED_MISSING": dict(centrifugal_spec=cent("speed")),
+    "CENTRIFUGAL_SPEED_INVALID": dict(centrifugal_spec=cent(speed=0)),
+    "CENTRIFUGAL_UNIT_MISSING": dict(centrifugal_spec=cent("unit")),
+    "CENTRIFUGAL_UNIT_UNKNOWN": dict(centrifugal_spec=cent(unit="m/s")),
+    "CENTRIFUGAL_OMEGA_TOO_LARGE": dict(centrifugal_spec=cent(speed=1e200, unit="rad/s")),
+    "CENTRIFUGAL_OMEGA_TOO_SMALL": dict(centrifugal_spec=cent(speed=1e-200)),
+    "CENTRIFUGAL_POINT_MISSING": dict(centrifugal_spec=cent("axis_point")),
+    "CENTRIFUGAL_POINT_INVALID": dict(centrifugal_spec=cent(axis_point=[0, 10])),
+    "CENTRIFUGAL_DIRECTION_MISSING": dict(centrifugal_spec=cent("axis_direction")),
+    "CENTRIFUGAL_DIRECTION_INVALID": dict(centrifugal_spec=cent(axis_direction=[0, 0])),
+    "CENTRIFUGAL_DIRECTION_ZERO": dict(centrifugal_spec=cent(axis_direction=[0, 0, 0])),
     "SYMMETRY_PLANE_INVALID": dict(symmetry_plane="ab"),
     "NO_CONSTRAINTS_OR_LOADS": dict(constraints=[], loads=[]),
     "GRAVITY_CASE_NEEDS_GRAVITY": dict(loads=[], validation_spec={"case": "hanging_bar_self_weight"}),
@@ -203,6 +226,7 @@ PROVOKE = {
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC": dict(material_name="benchmark_plastic"),
     "ANALYSIS_PLASTIC_MATERIAL_ELASTIC": dict(analysis_spec={"plasticity": True}),
     "GRAVITY_MATERIAL_DENSITY": dict(loads=[], gravity_spec=GRAV),          # density removed by a patch below
+    "CENTRIFUGAL_MATERIAL_DENSITY": dict(loads=[], centrifugal_spec=CENT),  # density removed by a patch below
     "DISPLACEMENT_COMBINATION": dict(constraints=[PLAIN, DRIVEN], loads=[], analysis_spec={"nlgeom": True}),
     "GRAVITY_WITH_NLGEOM_OR_PLASTICITY": dict(loads=[], gravity_spec=GRAV, analysis_spec={"nlgeom": True}),
     "GRAVITY_WITH_PRESSURE_LOAD": dict(loads=[PRESSURE], gravity_spec=GRAV),
@@ -247,6 +271,11 @@ PROVOKE = {
 PINNED_IDS = (
     "GRAVITY_NOT_DICT", "GRAVITY_UNKNOWN_KEY", "GRAVITY_DIRECTION_MISSING", "GRAVITY_DIRECTION_INVALID",
     "GRAVITY_DIRECTION_ZERO", "GRAVITY_DIRECTION_TOO_LARGE", "GRAVITY_G_INVALID",
+    # G7.1.2.a (a deliberate change of contract: the ids of a centrifugal load, right after GRAVITY's)
+    "CENTRIFUGAL_NOT_DICT", "CENTRIFUGAL_UNKNOWN_KEY", "CENTRIFUGAL_SPEED_MISSING", "CENTRIFUGAL_SPEED_INVALID",
+    "CENTRIFUGAL_UNIT_MISSING", "CENTRIFUGAL_UNIT_UNKNOWN", "CENTRIFUGAL_OMEGA_TOO_LARGE",
+    "CENTRIFUGAL_OMEGA_TOO_SMALL", "CENTRIFUGAL_POINT_MISSING", "CENTRIFUGAL_POINT_INVALID",
+    "CENTRIFUGAL_DIRECTION_MISSING", "CENTRIFUGAL_DIRECTION_INVALID", "CENTRIFUGAL_DIRECTION_ZERO",
     "SYMMETRY_PLANE_INVALID", "NO_CONSTRAINTS_OR_LOADS",
     "GRAVITY_CASE_NEEDS_GRAVITY", "GRAVITY_CASE_WITH_LOADS", "GRAVITY_CASE_EXTRA_KEYS",
     "GRAVITY_CASE_TARGET_MISSING", "GRAVITY_CASE_TARGET_EMPTY", "GRAVITY_WITH_NON_GRAVITY_CASE",
@@ -281,6 +310,8 @@ PINNED_IDS = (
     "BUCKLING_CASE_FACE_NORMAL", "BUCKLING_CASE_FORCE_AXIS", "BUCKLING_CASE_TENSILE",
     "MATERIAL_PLASTIC_ANALYSIS_ELASTIC", "ANALYSIS_PLASTIC_MATERIAL_ELASTIC",
     "GRAVITY_MATERIAL_DENSITY",
+    # G7.1.2.a (the density of a run with a centrifugal load, right after GRAVITY's)
+    "CENTRIFUGAL_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",
     "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD",
     "NLGEOM_UNSUPPORTED_FEATURES", "PLASTICITY_UNSUPPORTED_FEATURES", "LD_VALIDATION_CONFIG",
@@ -338,7 +369,8 @@ class ProvokeEachCheckTests(unittest.TestCase):
         for check_id, changes in PROVOKE.items():
             with self.subTest(check_id):
                 with contextlib.ExitStack() as stack:
-                    if check_id in ("GRAVITY_MATERIAL_DENSITY", "MODAL_MATERIAL_NO_DENSITY"):
+                    if check_id in ("GRAVITY_MATERIAL_DENSITY", "MODAL_MATERIAL_NO_DENSITY",
+                                    "CENTRIFUGAL_MATERIAL_DENSITY"):
                         stack.enter_context(mock.patch.object(
                             pc.material_loader, "load_material", return_value=without_density("ss304")))
                     failed = pc.check_presolve(**good(**changes))

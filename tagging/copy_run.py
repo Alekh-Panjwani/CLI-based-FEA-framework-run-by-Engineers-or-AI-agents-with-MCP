@@ -150,6 +150,10 @@ class RunSnapshot:
     load history; a copy without edits keeps it byte for byte."""
     history: Any = None
     """G8.2.2.b: the run's HISTORY (duration, output count, response place), or None."""
+    centrifugal: Any = None
+    """G7.1.2.a: the run's CENTRIFUGAL block as written (speed, unit, axis point, axis direction), or
+    None when the run has none. Read by the set-up's read-back compare and its message; the edit loop
+    never changes it, and a copy keeps it byte for byte."""
 
 
 def read_snapshot(run_config_path: Path) -> RunSnapshot:
@@ -184,6 +188,7 @@ def read_snapshot_from_text(source: str) -> RunSnapshot:
         gravity=values.get("GRAVITY"),
         curves=values.get("CURVES"),
         history=values.get("HISTORY"),
+        centrifugal=values.get("CENTRIFUGAL"),
     )
 
 

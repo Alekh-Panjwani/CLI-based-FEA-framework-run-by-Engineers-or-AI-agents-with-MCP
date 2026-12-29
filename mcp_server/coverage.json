@@ -799,6 +799,9 @@
       },
       "history": {
         "reason": "Its keys (duration, output_count, response) are held by solving/history_options.py (HISTORY_KEYS), a file the key-table reader does not read; its rules are in the same file."
+      },
+      "centrifugal": {
+        "tables": ["solving/centrifugal_options.py:ALLOWED_KEYS", "solving/centrifugal_options.py:UNITS"]
       }
     },
     "tables": {
@@ -826,7 +829,9 @@
       "solving/displacement_options.py:BAR_VALIDATION_KEYS": ["delta", "length", "width", "height",
                                                               "youngs_modulus"],
       "solving/gravity_options.py:_GRAVITY_VALIDATION_KEYS": ["case", "target"],
-      "solving/gravity_options.py:ALLOWED_KEYS": ["direction", "g", "curve"]
+      "solving/gravity_options.py:ALLOWED_KEYS": ["direction", "g", "curve"],
+      "solving/centrifugal_options.py:ALLOWED_KEYS": ["speed", "unit", "axis_point", "axis_direction"],
+      "solving/centrifugal_options.py:UNITS": ["rpm", "rad/s", "Hz"]
     }
   },
   "manifest_hand_options": {

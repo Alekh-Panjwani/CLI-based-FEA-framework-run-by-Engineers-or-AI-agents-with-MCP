@@ -1550,8 +1550,14 @@ def _refuse_unless_static(base_run_dir: Path, project_dir: Path, run_name: str) 
     """G5.1.2.d1: the guard of G5.1.2.d for the study door. NotStaticRun becomes StudyRefused
     with its text unchanged; the reader's PipelineError (a type that cannot be read) passes.
     G8.2.2.c: HistoryRun (a base run with a load history) becomes StudyRefused the same way, before
-    any mesh, size run or folder under studies/ exists."""
-    from solving import analysis_options
+    any mesh, size run or folder under studies/ exists.
+    G7.1.2.a (PLAN_AMENDMENT_A A1): then a base run whose run_config.py holds CENTRIFUGAL (a
+    centrifugal load, read as run.py reads it: solving.centrifugal_options.run_has_centrifugal) is
+    StudyRefused with the one line of centrifugal_options.study_line, before any size is meshed
+    (--sizes, --auto and start-study alike: all reach this door): `fea run` would stop every size run
+    after its mesh, since the solver input does not carry the load yet. A base run of another type or
+    with a load history keeps the refusal above."""
+    from solving import analysis_options, centrifugal_options
     try:
         analysis_options.refuse_unless_static(base_run_dir, DOOR_CONVERGE,
                                               f"{project_dir.name}/{run_name}")
@@ -1559,6 +1565,8 @@ def _refuse_unless_static(base_run_dir: Path, project_dir: Path, run_name: str) 
         raise StudyRefused(str(refusal)) from None
     except analysis_options.HistoryRun as refusal:
         raise StudyRefused(str(refusal)) from None
+    if centrifugal_options.run_has_centrifugal(base_run_dir):
+        raise StudyRefused(centrifugal_options.study_line(f"{project_dir.name}/{run_name}"))
 
 
 # --------------------------------------------------------------------------- #

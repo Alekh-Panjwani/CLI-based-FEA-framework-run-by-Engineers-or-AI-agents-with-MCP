@@ -133,18 +133,23 @@ NO_LOADS_TEXT = "The run configuration defines no loads and no prescribed displa
 no constraint entry with a "value"."""
 
 
-def has_any_load(loads: Any, gravity: Any = None, constraints: Any = None) -> bool:
+def has_any_load(loads: Any, gravity: Any = None, constraints: Any = None,
+                 centrifugal: Any = None) -> bool:
     """
-    True when a run has something driving it: at least one face load, gravity, or a
-    prescribed displacement (a constraint entry with a "value", L2.2). This is the single
-    predicate behind every "no loads" refusal (build_model, guided setup, headless setup).
+    True when a run has something driving it: at least one face load, gravity, a
+    centrifugal load (G7.1.2.a), or a prescribed displacement (a constraint entry with a
+    "value", L2.2). This is the single predicate behind every "no loads" refusal
+    (build_model, guided setup, headless setup).
 
     Args:
         loads: The LOADS list (may be empty or None).
         gravity: The parsed GRAVITY (a GravityOptions) or None.
         constraints: The CONSTRAINTS list or None (default: unchanged behaviour).
+        centrifugal: The parsed CENTRIFUGAL (solving.centrifugal_options.CentrifugalOptions) or
+            None (default: unchanged behaviour; the guided setup and the deck builder hand none
+            in this version).
     """
-    if bool(loads) or gravity is not None:
+    if bool(loads) or gravity is not None or centrifugal is not None:
         return True
     return any(isinstance(e, dict) and "value" in e
                for e in (constraints if isinstance(constraints, (list, tuple)) else ()))

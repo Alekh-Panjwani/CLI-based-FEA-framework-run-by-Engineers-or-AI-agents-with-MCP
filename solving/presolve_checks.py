@@ -70,14 +70,23 @@ analysis_options.validation_sibling_history, which run.py and `fea presolve-chec
 run_config.py of each run the VALIDATION names for its validator (control_run, twin_run) and hand in.
 No file is read here; None or [] gives nothing.
 
+G7.1.2.a (a centrifugal load): check 1b, right after the GRAVITY parse, every problem of
+solving.centrifugal_options.centrifugal_problems on the raw CENTRIFUGAL, one id per branch
+(_CENTRIFUGAL_IDS, owner G712A); and check 10b, right after GRAVITY_MATERIAL_DENSITY, the material's
+density on a run whose CENTRIFUGAL parsed (CENTRIFUGAL_MATERIAL_DENSITY,
+centrifugal_options.require_material_density). Both give nothing for a run without CENTRIFUGAL, so
+every other run is judged as before. A run that passes is still not solved: run.py ends it with
+centrifugal_options.NOT_BUILT_TEXT (not a check).
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
-LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four cases, the message names
-the case and the setting) and for the joined displacement-combination message (DISPLACEMENT_COMBINATION:
-the legacy raise joins up to five sentences into ONE message; splitting would change the text).
+CENTRIFUGAL_MATERIAL_DENSITY, LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four
+cases, the message names the case and the setting) and for the joined displacement-combination message
+(DISPLACEMENT_COMBINATION: the legacy raise joins up to five sentences into ONE message; splitting would
+change the text).
 
-When a parse fails (GRAVITY, material, ANALYSIS), the checks that need its result are not evaluated;
-the checks that do not need it still are. Evaluating all checks is new behaviour of the LIST only:
+When a parse fails (GRAVITY, CENTRIFUGAL, material, ANALYSIS), the checks that need its result are not
+evaluated; the checks that do not need it still are. Evaluating all checks is new behaviour of the LIST only:
 run.py still raises only the first, which is the one the legacy code raised, because the legacy code
 stopped at the first. An unexpected (non-PipelineError) exception raised by a check is NOT hidden when
 no check has failed before it (the legacy code would have crashed the same way); after a first failure
@@ -98,7 +107,7 @@ from typing import Any
 
 from core.logging_setup import PipelineError
 from core.materials import material_loader
-from solving import displacement_options, history_options
+from solving import centrifugal_options, displacement_options, history_options
 from solving.validation_block_options import validation_block_problem
 from solving.analysis_options import (
     AnalysisOptions,
@@ -138,6 +147,7 @@ G522A = "G5.2.2.a buckling analysis"
 G522B2 = "G5.2.2.b2 buckling offset force"
 G522J = "G5.2.2.j buckling validation case"
 G822B = "G8.2.2.b load history"
+G712A = "G7.1.2.a centrifugal load"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -148,6 +158,22 @@ _GRAVITY_IDS = {
     "direction_too_large": "GRAVITY_DIRECTION_TOO_LARGE",
     "g_invalid": "GRAVITY_G_INVALID",
 }
+_CENTRIFUGAL_IDS = {
+    "not_dict": "CENTRIFUGAL_NOT_DICT",
+    "unknown_key": "CENTRIFUGAL_UNKNOWN_KEY",
+    "speed_missing": "CENTRIFUGAL_SPEED_MISSING",
+    "speed_invalid": "CENTRIFUGAL_SPEED_INVALID",
+    "unit_missing": "CENTRIFUGAL_UNIT_MISSING",
+    "unit_unknown": "CENTRIFUGAL_UNIT_UNKNOWN",
+    "omega_too_large": "CENTRIFUGAL_OMEGA_TOO_LARGE",
+    "omega_too_small": "CENTRIFUGAL_OMEGA_TOO_SMALL",
+    "point_missing": "CENTRIFUGAL_POINT_MISSING",
+    "point_invalid": "CENTRIFUGAL_POINT_INVALID",
+    "direction_missing": "CENTRIFUGAL_DIRECTION_MISSING",
+    "direction_invalid": "CENTRIFUGAL_DIRECTION_INVALID",
+    "direction_zero": "CENTRIFUGAL_DIRECTION_ZERO",
+}
+"""G7.1.2.a: one id per branch of solving.centrifugal_options.centrifugal_problems (a centrifugal load)."""
 _PAIRING_IDS = {
     "needs_gravity": "GRAVITY_CASE_NEEDS_GRAVITY",
     "with_loads": "GRAVITY_CASE_WITH_LOADS",
@@ -294,6 +320,7 @@ _HISTORY_IDS = {
 
 CHECKS: tuple[tuple[str, str], ...] = (
     *((i, L1) for i in _GRAVITY_IDS.values()),
+    *((i, G712A) for i in _CENTRIFUGAL_IDS.values()),
     ("SYMMETRY_PLANE_INVALID", EARLIER),
     ("NO_CONSTRAINTS_OR_LOADS", EARLIER),
     *((i, L1) for i in _PAIRING_IDS.values()),
@@ -310,6 +337,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
     *((i, G522J) for i in _BUCKLING_CASE_IDS.values()),
     *((i, EARLIER) for i in _MATERIAL_ANALYSIS_IDS.values()),
     ("GRAVITY_MATERIAL_DENSITY", L1),
+    ("CENTRIFUGAL_MATERIAL_DENSITY", G712A),
     ("DISPLACEMENT_COMBINATION", L2),
     ("GRAVITY_WITH_NLGEOM_OR_PLASTICITY", L1),
     ("GRAVITY_WITH_PRESSURE_LOAD", L1),
@@ -352,6 +380,8 @@ class PresolveParsed:
     gravity: GravityOptions | None = None
     material: dict[str, Any] | None = None
     analysis: AnalysisOptions | None = None
+    centrifugal: centrifugal_options.CentrifugalOptions | None = None
+    """G7.1.2.a: the parsed CENTRIFUGAL, or None when the run has none (or it was refused)."""
 
 
 class PresolveRefusal(PipelineError):
@@ -401,7 +431,8 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
               tag_dims: dict[str, int] | None = None,
               tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
               history_spec: Any = None, tag_names: Any = None,
-              sibling_history: Any = None) -> tuple[list[FailedCheck], PresolveParsed]:
+              sibling_history: Any = None,
+              centrifugal_spec: Any = None) -> tuple[list[FailedCheck], PresolveParsed]:
     c = _Collector()
     parsed = PresolveParsed()
     # G5.1.2.a: read from the RAW value, so the modal rules hold also when the block fails to parse
@@ -422,6 +453,17 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
                     # before any later refusal or crash: same order here
                     on_gravity(parsed.gravity)
         c.guard(_gravity)
+
+    # 1b. G7.1.2.a: CENTRIFUGAL parse, every problem of the block, each under its own id
+    if centrifugal_spec is not None:
+        def _centrifugal():
+            problems = centrifugal_options.centrifugal_problems(centrifugal_spec)
+            if problems:
+                for branch, message in problems:
+                    c.add(_CENTRIFUGAL_IDS[branch], message)
+            else:
+                parsed.centrifugal = centrifugal_options.parse_centrifugal(centrifugal_spec)
+        c.guard(_centrifugal)
 
     # 2. SYMMETRY_PLANE: a misspelled plane used to fail only AFTER the solve
     def _plane():
@@ -560,6 +602,11 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
     if parsed.gravity is not None and material_ok:
         c.guard(lambda: material_loader.require_density(parsed.material), "GRAVITY_MATERIAL_DENSITY")
 
+    # 10b. G7.1.2.a: density, for a run whose CENTRIFUGAL parsed
+    if parsed.centrifugal is not None and material_ok:
+        c.guard(lambda: centrifugal_options.require_material_density(parsed.material),
+                "CENTRIFUGAL_MATERIAL_DENSITY")
+
     # 11. unsupported combinations (L2 displacement, L1 gravity, large deflection, plasticity). On a
     # buckling run only the rule of an eccentric force beside a pressure is left (no gravity and no
     # constraints handed): the others are refused there by the buckling ids, in buckling words.
@@ -639,7 +686,7 @@ def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                    tag_dims: dict[str, int] | None = None,
                    tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
                    history_spec: Any = None, tag_names: Any = None,
-                   sibling_history: Any = None) -> list[FailedCheck]:
+                   sibling_history: Any = None, centrifugal_spec: Any = None) -> list[FailedCheck]:
     """Every failed pre-solve check, as FailedCheck(id, message, owner_feature), in run order.
     Empty list = all pass. The arguments are the raw values of run_config.py (CONSTRAINTS, LOADS,
     SYMMETRY_PLANE, GRAVITY, VALIDATION, MATERIAL, ANALYSIS); nothing is meshed or solved. tag_dims
@@ -649,12 +696,14 @@ def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
     (BUCKLING_CASE_GEOMETRY). curves_spec, history_spec (G8.2.2.b): the raw CURVES and HISTORY;
     tag_names: the names of the run's tags, read for a HISTORY response place only (None: such a
     place is refused as unchecked). sibling_history (G8.2.2.c): the lines of
-    analysis_options.validation_sibling_history (None or []: nothing to refuse)."""
+    analysis_options.validation_sibling_history (None or []: nothing to refuse). centrifugal_spec
+    (G7.1.2.a): the raw CENTRIFUGAL (None: the run has none, nothing is checked)."""
     return _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                      gravity_spec=gravity_spec, validation_spec=validation_spec,
                      material_name=material_name, analysis_spec=analysis_spec, tag_dims=tag_dims,
                      tag_geometry=tag_geometry, curves_spec=curves_spec, history_spec=history_spec,
-                     tag_names=tag_names, sibling_history=sibling_history)[0]
+                     tag_names=tag_names, sibling_history=sibling_history,
+                     centrifugal_spec=centrifugal_spec)[0]
 
 
 def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
@@ -663,18 +712,19 @@ def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None
                      on_gravity=None, tag_dims: dict[str, int] | None = None,
                      tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
                      history_spec: Any = None, tag_names: Any = None,
-                     sibling_history: Any = None) -> PresolveParsed:
+                     sibling_history: Any = None, centrifugal_spec: Any = None) -> PresolveParsed:
     """check_presolve, then raise PresolveRefusal for the first failed check; else return the parsed
-    gravity, material and ANALYSIS options. on_gravity(gravity) is called with the parsed GRAVITY (when
-    one parsed) BEFORE any raise (it is called inside _evaluate right after the parse), because the
-    legacy code recorded it in the run summary before its later refusals and before any later crash.
-    tag_dims, tag_geometry, curves_spec, history_spec, tag_names, sibling_history: as check_presolve."""
+    gravity, material and ANALYSIS options (and, G7.1.2.a, the parsed CENTRIFUGAL). on_gravity(gravity)
+    is called with the parsed GRAVITY (when one parsed) BEFORE any raise (it is called inside _evaluate
+    right after the parse), because the legacy code recorded it in the run summary before its later
+    refusals and before any later crash. tag_dims, tag_geometry, curves_spec, history_spec, tag_names,
+    sibling_history, centrifugal_spec: as check_presolve."""
     failed, parsed = _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                                gravity_spec=gravity_spec, validation_spec=validation_spec,
                                material_name=material_name, analysis_spec=analysis_spec,
                                on_gravity=on_gravity, tag_dims=tag_dims, tag_geometry=tag_geometry,
                                curves_spec=curves_spec, history_spec=history_spec, tag_names=tag_names,
-                               sibling_history=sibling_history)
+                               sibling_history=sibling_history, centrifugal_spec=centrifugal_spec)
     if failed:
         raise PresolveRefusal(failed)
     return parsed

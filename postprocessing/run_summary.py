@@ -418,6 +418,17 @@ def _describe_gravity(gravity: dict[str, Any]) -> str:
     return f"direction ({direction}), g = {float(gravity.get('g', 0.0)):g} mm/s^2 (self-weight, whole body)"
 
 
+def _describe_centrifugal(centrifugal: dict[str, Any]) -> str:
+    """G7.1.2.a: one line for the centrifugal load run.py recorded (centrifugal_options.summary_record):
+    the speed as entered with its unit, omega, the axis point and its unit direction."""
+    from solving.centrifugal_options import SCOPE, exact_text
+    point = ", ".join(exact_text(v) for v in centrifugal.get("axis_point", []))
+    direction = ", ".join(f"{float(v):.6g}" for v in centrifugal.get("unit_direction", []))
+    return (f"{exact_text(centrifugal.get('speed', 0.0))} {centrifugal.get('unit')} (omega "
+            f"{float(centrifugal.get('omega', 0.0)):.6g} rad/s) about the axis through ({point}) mm along "
+            f"({direction}) ({SCOPE}; not solved in this version)")
+
+
 def _describe_constraint(c: dict[str, Any]) -> str:
     """One Constraints line. A plain entry reads exactly as it always did; an entry with a
     "value" is a prescribed displacement and is described WITH its value and direction (L2.2),
@@ -470,13 +481,18 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
     setup.append(f"Material      : {rec.get('material', 'not reached')}")
     setup.append("Loads (as applied):")
     gravity = rec.get("gravity")
+    centrifugal = rec.get("centrifugal")        # G7.1.2.a: recorded only on a run with the block
     driven = [c for c in rec.get("constraints", []) if isinstance(c, dict) and "value" in c]
     setup += [f"  {_describe_load(l)}" for l in rec.get("loads", [])] or [
+        "  none (the only loads are gravity and the centrifugal load, below)" if gravity and centrifugal else
         "  none (the only load is gravity, below)" if gravity else
+        "  none (the only load is the centrifugal load, below)" if centrifugal else
         "  none (the run is driven by a prescribed displacement, below)" if driven else
         "  none read"]
     if gravity:
         setup.append(f"Gravity        : {_describe_gravity(gravity)}")
+    if centrifugal:
+        setup.append(f"Centrifugal    : {_describe_centrifugal(centrifugal)}")
     setup.append("Constraints (as applied):")
     setup += [_describe_constraint(c) for c in rec.get("constraints", [])] or ["  none read"]
     if rec.get("symmetry_plane"):

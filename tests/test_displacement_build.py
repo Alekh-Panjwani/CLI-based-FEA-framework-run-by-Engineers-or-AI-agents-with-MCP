@@ -450,7 +450,8 @@ class HeadlessRefusalTests(unittest.TestCase):
 
     def test_one_rule_for_the_empty_load_check(self):
         source = inspect.getsource(setup_config._check_loads)
-        self.assertIn("has_any_load(loads, gravity, constraints)", source)
+        # G7.1.2.a (PLAN_AMENDMENT_A A5): the one predicate also counts the centrifugal load
+        self.assertIn("has_any_load(loads, gravity, constraints, centrifugal=centrifugal)", source)
         self.assertNotIn("prescribed_displacement", source)
 
 
