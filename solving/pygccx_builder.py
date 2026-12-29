@@ -57,7 +57,8 @@ from solving.analysis_options import (
     modal_problems,
     refuse_unsupported,
 )
-from solving import body_force, displacement_options
+from solving import body_force, centrifugal_load, displacement_options
+from solving.centrifugal_options import CentrifugalOptions, require_material_density
 from solving.gravity_options import NO_LOADS_TEXT, GravityOptions, has_any_load
 
 log = get_logger(__name__)
@@ -79,6 +80,25 @@ own must never fall through to another step. Formatted with word=the type word."
 BUCKLING_HEADING = "FEA_pipeline_linear_buckling"
 """G5.2.2.c: the *HEADING of the solver input of a buckling run."""
 
+CENTRIFUGAL_STEP_TEXT = ("A centrifugal load cannot be written into a {step} step: this version solves a "
+                         "centrifugal load in a linear static step only. Nothing was written.")
+"""G7.1.2.d: the builder's own refusal of a centrifugal load on a modal (step "frequency") or a buckling
+(step "buckling") run, made before any rule and before the first keyword (_refuse_centrifugal_step).
+Formatted with step=the step word."""
+
+_CENTRIFUGAL_STEP_WORDS = {MODAL: "frequency", BUCKLING: "buckling"}
+
+
+def _refuse_centrifugal_step(options: AnalysisOptions, centrifugal: CentrifugalOptions | None) -> None:
+    """G7.1.2.d: the second guard (the first are the modal and buckling rules of G7.1.2.b, which
+    _refuse_non_static applies after it): a centrifugal load handed to build_model on a run whose type
+    is not static is refused here, before any rule and before the first keyword, in
+    CENTRIFUGAL_STEP_TEXT, so no CENTRIF line can reach a frequency or a buckle step. Called after the
+    type whitelist (every type that reaches it is static, modal or buckling)."""
+    if centrifugal is not None and options.type != STATIC:
+        step = _CENTRIFUGAL_STEP_WORDS.get(options.type, str(options.type))
+        raise PipelineError(CENTRIFUGAL_STEP_TEXT.format(step=step))
+
 
 def _settings_block(options: AnalysisOptions) -> dict[str, Any]:
     """The ANALYSIS block that `options` stands for (only the keys it sets), so that a modal or other
@@ -99,14 +119,16 @@ def _settings_block(options: AnalysisOptions) -> dict[str, Any]:
 
 def _refuse_non_static(options: AnalysisOptions, material: dict[str, Any],
                        constraints: list[dict[str, Any]], loads: list[dict[str, Any]],
-                       gravity: GravityOptions | None) -> None:
+                       gravity: GravityOptions | None, centrifugal_present: bool = False) -> None:
     """G5.1.2.b: a run whose type is not static is judged, before anything is added to the model,
     by G5.1.2.a's rules: the block (analysis_problems) and, for a modal run, the ONE rule function
     of a modal run against its loads, gravity, constraints and material (modal_problems); for a
     buckling run (G5.2.2.c) the ONE rule function of G5.2.2.a (buckling_problems: no load, a
     prescribed displacement, gravity, no support, a plastic material). All problems are raised in
     ONE PipelineError, in the words of those functions: the builder writes no refusal words of its
-    own here."""
+    own here. G7.1.2.d: `centrifugal_present` (a centrifugal load was handed to build_model) is passed
+    to both rule functions (their branches modal_with_centrifugal and buckling_with_centrifugal); the
+    builder's own guard _refuse_centrifugal_step stands before this call."""
     problems = [message for _, message in analysis_problems(_settings_block(options))]
     if options.type == MODAL:
         problems += [message for _, message in modal_problems(
@@ -114,13 +136,15 @@ def _refuse_non_static(options: AnalysisOptions, material: dict[str, Any],
             gravity_present=gravity is not None, validation=None,
             material_name=material.get("name"),
             has_density=material_loader.DENSITY_KEY in material,
-            is_plastic=material_loader.has_plasticity(material))]
+            is_plastic=material_loader.has_plasticity(material),
+            centrifugal_present=centrifugal_present)]
     elif options.type == BUCKLING:
         problems += [message for _, message in buckling_problems(
             constraints=constraints, loads=loads, symmetry_plane=None,
             gravity_present=gravity is not None, validation=None,
             material_name=material.get("name"),
-            is_plastic=material_loader.has_plasticity(material))]
+            is_plastic=material_loader.has_plasticity(material),
+            centrifugal_present=centrifugal_present)]
     if problems:
         raise PipelineError(" ".join(problems))
 
@@ -239,6 +263,16 @@ def _check_gravity_element_types(mesh) -> None:
         body_force.check_supported(type_name)
 
 
+def _check_centrifugal_element_types(mesh) -> None:
+    """G7.1.2.d: refuse loudly, before the first keyword, if the body has an element type whose
+    centrifugal load is not computed independently (solving.centrifugal_load: the types of
+    body_force.SUPPORTED_TYPES), in that module's words, which name the centrifugal load (C3D8I,
+    pygccx's default 8-node brick, and the wedges are refused)."""
+    body_set = mesh.get_el_set_by_name(BODY_GROUP_NAME)
+    for type_name in sorted({t for t, _ in _body_elements(mesh, body_set)}):
+        centrifugal_load.check_element_type(type_name)
+
+
 def _gravity_metadata(mesh, body_set, density: float, gravity: GravityOptions,
                       constrained_nodes: set[int]) -> dict[str, Any]:
     """
@@ -270,6 +304,47 @@ def _gravity_metadata(mesh, body_set, density: float, gravity: GravityOptions,
     }
 
 
+def _centrifugal_metadata(mesh, body_set, density: float, centrifugal: CentrifugalOptions,
+                          held_pairs: set[tuple[int, int]]) -> dict[str, Any]:
+    """
+    G7.1.2.d: the JSON-friendly centrifugal record, for the balance of a later leaf (G7.1.2.g).
+
+    The load is computed here by solving.centrifugal_load from the element shape functions, NOT read
+    back from the solver; omega and omega^2 come from solving.centrifugal_options (the one conversion)
+    and the axis direction is that module's unit vector (the one normalisation). A spinning body's
+    load is a force AND a moment of its own, not its resultant placed at the centroid, so the record
+    carries `moment_about_origin` (N mm, about the global origin, the frame of the equilibrium check)
+    and no centroid. `constrained_node_loads` holds the consistent centrifugal load (3-vector, newtons,
+    keyed by node id as a string) of every node of a constraint node set that carries a load, from the
+    held (node, dof) pairs of the constraint entries (solving.centrifugal_load.held_share), in the
+    shape of the gravity record. Keys: speed, unit, omega_rad_s, omega_squared, axis_point,
+    axis_direction (unit), rho, element_types, n_elements, volume, mass, resultant (N),
+    moment_about_origin (N mm), constrained_node_loads.
+    """
+    elements = _body_elements(mesh, body_set)
+    result = centrifugal_load.centrifugal_load(
+        elements, mesh.nodes, float(density), float(centrifugal.omega_squared),
+        tuple(float(c) for c in centrifugal.axis_point),
+        tuple(float(c) for c in centrifugal.axis_direction),
+        held=sorted(held_pairs))
+    return {
+        "speed": centrifugal.speed,
+        "unit": centrifugal.unit,
+        "omega_rad_s": centrifugal.omega,
+        "omega_squared": centrifugal.omega_squared,
+        "axis_point": list(centrifugal.axis_point),
+        "axis_direction": list(centrifugal.unit_direction),
+        "rho": result.rho,
+        "element_types": list(result.element_types),
+        "n_elements": result.n_elements,
+        "volume": result.volume,
+        "mass": result.mass,
+        "resultant": list(result.resultant),
+        "moment_about_origin": list(result.moment_about_origin),
+        "constrained_node_loads": dict(result.held.node_loads),
+    }
+
+
 def build_model(
     model,
     material: dict[str, Any],
@@ -279,6 +354,7 @@ def build_model(
     entity_dims: dict[str, int] | None = None,
     analysis: AnalysisOptions | None = None,
     gravity: GravityOptions | None = None,
+    centrifugal: CentrifugalOptions | None = None,
 ) -> dict[str, Any]:
     """
     Populate a pygccx model with material, constraints, loads and a static step.
@@ -310,6 +386,23 @@ def build_model(
             density, and gravity with nlgeom, plasticity or a pressure load is
             refused here (a second entry point besides run.py). A run may have
             gravity and no face load.
+        centrifugal: Optional parsed CENTRIFUGAL (solving.centrifugal_options,
+            G7.1.2.d). None is the existing path, UNCHANGED (the .inp is
+            byte-identical). When given: on a modal or a buckling run it is
+            refused before any rule and before the first keyword
+            (CENTRIFUGAL_STEP_TEXT); the material must have a density (written
+            as *DENSITY); every element type of the body must be one of
+            body_force.SUPPORTED_TYPES (refused in solving.centrifugal_load's
+            words otherwise); with a prescribed displacement, nlgeom,
+            plasticity or a pressure load it is refused by G7.1.2.b's rules
+            (the scope check below is handed centrifugal_present); a run may
+            have the centrifugal load and no face load. The static step gets
+            ONE *DLOAD line `BODY,CENTRIF,<omega^2>,<px>,<py>,<pz>,<dx>,<dy>,<dz>`
+            (omega^2 in (rad/s)^2, the axis point as stored, the unit axis
+            direction), after the GRAV line of a run with gravity and before
+            the force cards, and metadata["centrifugal"] records the load
+            (_centrifugal_metadata). run.py passes none in this version (it
+            stops a run with a centrifugal load before any mesh).
 
     A MODAL run (analysis.type "modal", G5.1.2.b) gets one plain *STEP (no NLGEOM parameter) with
     *FREQUENCY (the mode count, and the range in Hz when given), the material's *DENSITY, the
@@ -339,10 +432,14 @@ def build_model(
         # G5.2.2.a: a WHITELIST, before any rule and before the first model.add_model_keywords: a
         # type with no deck of its own is never built as another step (buckling has one: G5.2.2.c).
         raise PipelineError(DECK_NOT_BUILT_TEXT.format(word=options.type))
+    # G7.1.2.d: the builder's own guard against a centrifugal load in a frequency or a buckle step,
+    # FIRST, before the modal and buckling rules below (which name the load in their own words too).
+    _refuse_centrifugal_step(options, centrifugal)
     if options.type != STATIC:
         # G5.1.2.b: refused here, before the first model.add_model_keywords (defence in depth:
         # set-up and the pre-solve checks refuse the same first).
-        _refuse_non_static(options, material, constraints, loads, gravity)
+        _refuse_non_static(options, material, constraints, loads, gravity,
+                           centrifugal_present=centrifugal is not None)
     modal = options.type == MODAL
     buckling = options.type == BUCKLING
 
@@ -355,12 +452,15 @@ def build_model(
         options, material["name"], material_loader.has_plasticity(material)
     )
     valued = displacement_options.has_valued_entry(constraints)
-    if plastic or gravity is not None or valued:
+    if plastic or gravity is not None or valued or centrifugal is not None:
         # With gravity this also refuses nlgeom alone (not only plasticity), and
         # a pressure load; without gravity it is exactly the old plastic-only call.
         # A prescribed displacement (a constraint with a "value") ALWAYS reaches this check
         # (L2.2-C2a2): refused with nlgeom, plasticity, gravity, any load.
-        refuse_unsupported(options, loads, None, gravity, constraints)
+        # G7.1.2.d: a centrifugal load ALWAYS reaches it too, and is refused (G7.1.2.b's rules) with
+        # a prescribed displacement, nlgeom, plasticity or a pressure load.
+        refuse_unsupported(options, loads, None, gravity, constraints,
+                           centrifugal_present=centrifugal is not None)
     density = None
     if gravity is not None:
         density = material_loader.require_density(material)
@@ -372,6 +472,12 @@ def build_model(
         # The natural frequencies come from the mass: the density is read through the same reader
         # gravity uses (its presence was checked above, in modal_problems' words).
         density = material_loader.require_density(material)
+    if centrifugal is not None:
+        # G7.1.2.d: the spinning load comes from the mass (rho omega^2 r): the density is read by the
+        # one density check, its refusal naming the centrifugal load; and every element type of the
+        # body must be one whose centrifugal load is computed independently (solving.centrifugal_load).
+        density = require_material_density(material)
+        _check_centrifugal_element_types(mesh)
 
     model.add_model_keywords(
         mk.Heading("FEA_pipeline_modal_frequency" if modal
@@ -388,7 +494,7 @@ def build_model(
         material=ccx_material,
     )
     material_keywords: list[Any] = [ccx_material, elastic]
-    if gravity is not None or modal:
+    if gravity is not None or modal or centrifugal is not None:
         # pygccx's own Density (tonne/mm^3); its default temperature row (294)
         # matches Elastic's, and CalculiX accepts it (MEASURED, MEASURE_0 item 1).
         material_keywords.append(Density(density))
@@ -439,6 +545,7 @@ def build_model(
             raise PipelineError(" ".join(conflicts) + " Nothing was built.")
 
     constrained_nodes: set[int] = set()
+    held_pairs: set[tuple[int, int]] = set()   # (node, dof 1-3) of every constraint entry (G7.1.2.d)
     driven_boundary: Any = None   # the ONE step-level *BOUNDARY of all valued entries
     for entry in constraints:
         name = str(entry["target"]).upper()
@@ -480,6 +587,9 @@ def build_model(
         label = "".join(_DOF_LABELS[d] for d in dofs)
         metadata["constraints"].append(constraint_metadata(entry, name, dofs))
         constrained_nodes.update(int(n) for n in node_set.ids)
+        if centrifugal is not None:
+            # G7.1.2.d: the held (node, dof) pairs of this entry, for the centrifugal record.
+            held_pairs.update((int(n), d) for n in node_set.ids for d in dofs)
         if displacement_options.has_value(entry):
             log.info("Constraint: '%s' driven in %s by %.6g mm (%d nodes)",
                      name, label, float(entry["value"]), len(node_set.ids))
@@ -488,7 +598,8 @@ def build_model(
 
     # ------------------------------------------------------------------- loads
     # A modal run has no load (refused above if it had one): the no-loads refusal is for a static run.
-    if not modal and not has_any_load(loads, gravity, constraints):
+    # G7.1.2.d: a centrifugal load counts as a load (a static run may have it alone).
+    if not modal and not has_any_load(loads, gravity, constraints, centrifugal=centrifugal):
         raise PipelineError(NO_LOADS_TEXT)
 
     if modal:
@@ -566,6 +677,31 @@ def build_model(
             "Load: gravity g=%.6g mm/s^2 along %s on the whole body (rho %.6g t/mm^3), "
             "weight %s N",
             gravity.g, list(unit), density, metadata["gravity"]["weight"],
+        )
+
+    if centrifugal is not None:
+        # G7.1.2.d: ONE *DLOAD line on the whole body (the BODY element set), after the GRAV line of a
+        # run with gravity and before the force cards: omega^2 in (rad/s)^2 (centrifugal_options, the
+        # one conversion of the speed), the axis point as stored (mm) and the unit axis direction (the
+        # one normalisation; pygccx refuses a direction whose squared length is off 1 by more than
+        # 1e-7). A frequency or a buckle step never gets here: _refuse_centrifugal_step refused it
+        # before the first keyword.
+        body_set = mesh.get_el_set_by_name(BODY_GROUP_NAME)
+        point = centrifugal.axis_point
+        axis = centrifugal.unit_direction
+        omega_squared = centrifugal.omega_squared
+        step_keywords.append(
+            Dload(body_set, enums.EDloadType.CENTRIF,
+                  (omega_squared, point[0], point[1], point[2], axis[0], axis[1], axis[2]))
+        )
+        metadata["centrifugal"] = _centrifugal_metadata(
+            mesh, body_set, density, centrifugal, held_pairs
+        )
+        log.info(
+            "Load: centrifugal %s %s (omega %.6g rad/s, omega^2 %.6g (rad/s)^2) about the axis through "
+            "%s mm along %s on the whole body (rho %.6g t/mm^3), resultant %s N",
+            centrifugal.speed, centrifugal.unit, centrifugal.omega, omega_squared, list(point),
+            list(axis), density, metadata["centrifugal"]["resultant"],
         )
 
     for entry in loads:
