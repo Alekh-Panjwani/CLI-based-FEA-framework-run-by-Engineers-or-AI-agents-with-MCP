@@ -49,6 +49,7 @@ import math
 import os
 import re
 import shutil
+import textwrap
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -2866,19 +2867,52 @@ def _peeq_report_lines(records: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+FIELD_DISPLACEMENT = "max_displacement"
+FIELD_STRESS = "peak_mises"
+"""The two record fields of the study's own verdicts (displacement_verdict, stress_verdict)."""
+
+
+def last_refinement(records: list[dict[str, Any]],
+                    field: str) -> tuple[float | None, dict[str, Any], dict[str, Any]] | None:
+    """THE pair of records the last refinement of a study is judged on, and its change (G6.5.3.a):
+    (change, older record, newer record), or None when there is no such pair.
+
+    FIELD_DISPLACEMENT: the last two records; None with fewer than two records.
+    FIELD_STRESS: the finest record and the last record before it that has a peak stress; None
+    with fewer than two records, when the finest record has no peak stress, or when fewer than two
+    records have one.
+
+    change: |new - old| / |old| as a fraction, or None when the older value is 0 (no relative
+    change can be taken from it). displacement_verdict and stress_verdict take their change from
+    here (and still read None as 0.0, until G6.5.2.b2); the menu's verdict block
+    (study_verdict_lines) takes the change and the two sizes from here."""
+    if len(records) < 2:
+        return None
+    if field == FIELD_DISPLACEMENT:
+        older, newer = records[-2], records[-1]
+    else:
+        points = [record for record in records if record.get(field) is not None]
+        if records[-1].get(field) is None or len(points) < 2:
+            return None
+        older, newer = points[-2], records[-1]
+    old = older[field]
+    change = abs((newer[field] - old) / old) if old else None
+    return change, older, newer
+
+
 def displacement_verdict(records: list[dict[str, Any]],
                          limit: float = DISPLACEMENT_TOLERANCE) -> str | None:
     """The verdict word for displacement (core/study_json.py: converged, not_settled,
     not_established), or None with fewer than two records. build_report takes its DISPLACEMENT
     headline from this word: ONE decision for the report and for `fea converge --json`.
     limit (G6.5.2.c): the allowable change, a fraction (--allow disp=PCT; default
-    DISPLACEMENT_TOLERANCE). A change above it is not_settled, whatever the mesh type."""
-    if len(records) < 2:
+    DISPLACEMENT_TOLERANCE). A change above it is not_settled, whatever the mesh type.
+    The change is last_refinement's; an older value of 0 is still read as a change of 0.0 here
+    (G6.5.2.b2 is queued to change that)."""
+    last = last_refinement(records, FIELD_DISPLACEMENT)
+    if last is None:
         return None
-    final_change = abs(
-        (records[-1]["max_displacement"] - records[-2]["max_displacement"])
-        / records[-2]["max_displacement"]
-    ) if records[-2]["max_displacement"] else 0.0
+    final_change = last[0] if last[0] is not None else 0.0
     if final_change > limit:
         return NOT_SETTLED
     # Hex: "converged" only when the last refinement raised all three counts.
@@ -2890,16 +2924,12 @@ def stress_verdict(records: list[dict[str, Any]],
     """The verdict word for the peak stress, or None when the report gives no PEAK STRESS
     headline (fewer than two records with a stress value, or none on the finest record).
     build_report takes its PEAK STRESS headline from this word. limit (G6.5.2.c): the allowable
-    change, a fraction (--allow stress=PCT; default STRESS_TOLERANCE)."""
-    if len(records) < 2:
+    change, a fraction (--allow stress=PCT; default STRESS_TOLERANCE). The change is
+    last_refinement's; an older value of 0 is still read as a change of 0.0 here (G6.5.2.b2)."""
+    last = last_refinement(records, FIELD_STRESS)
+    if last is None:
         return None
-    stress_records = [r for r in records if r.get("peak_mises") is not None]
-    if records[-1].get("peak_mises") is None or len(stress_records) < 2:
-        return None
-    previous_stress = stress_records[-2]["peak_mises"]
-    stress_change = abs(
-        (records[-1]["peak_mises"] - previous_stress) / previous_stress
-    ) if previous_stress else 0.0
+    stress_change = last[0] if last[0] is not None else 0.0
     if stress_change > limit:
         return NOT_SETTLED
     return NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED
@@ -3958,6 +3988,109 @@ def watch_verdict_line(entry: dict[str, Any]) -> str:
                 f"directions.")
     return (f"{name}: CONVERGED: the last refinement ({span}) moved it by {change:.2%}, within the "
             f"{limit_text} limit.")
+
+
+# --------------------------------------------------------------------------- #
+# The verdict block of the menu's Mesh Convergence screen (G6.5.3.a)
+# --------------------------------------------------------------------------- #
+
+VERDICT_WIDTH = 90
+"""The width, in columns, at which a line of the menu's verdict block is wrapped (study_verdict_lines);
+its continuation lines are indented 6 spaces."""
+
+PROVISIONAL_DEFAULT = " (provisional default)"
+"""Said after a limit of the block that equals DISPLACEMENT_TOLERANCE resp. STRESS_TOLERANCE: both
+are PROVISIONAL (no source found)."""
+
+
+def _wrapped(text: str, indent: str = "    ") -> list[str]:
+    """One line of the verdict block, wrapped at VERDICT_WIDTH; continuation lines are indented 6
+    spaces. No word is broken, so a line joined to its continuations by one space is `text`."""
+    return textwrap.wrap(text, width=VERDICT_WIDTH, initial_indent=indent,
+                         subsequent_indent=" " * 6, break_long_words=False,
+                         break_on_hyphens=False)
+
+
+def _study_verdict_text(records: list[dict[str, Any]], field: str, limit: float) -> str:
+    """The one line (not wrapped) of the study's largest displacement (FIELD_DISPLACEMENT) or peak
+    stress (FIELD_STRESS) in the verdict block. The word is displacement_verdict / stress_verdict
+    of the records under `limit`; the change and the two sizes are last_refinement's."""
+    stress = field == FIELD_STRESS
+    quantity = "Peak stress" if stress else "Largest displacement"
+    last = last_refinement(records, field)
+    if last is None:
+        if not stress:
+            return f"{quantity}: no verdict: fewer than two sizes are recorded."
+        if records[-1].get(FIELD_STRESS) is None:
+            return (f"{quantity}: no verdict: the finest size ({records[-1]['element_size']:g} mm) "
+                    f"has no peak stress.")
+        return f"{quantity}: no verdict: fewer than two sizes have a peak stress."
+    change, older, newer = last
+    if change is None:
+        # The decision still reads this as a change of 0.0 (G6.5.2.b2): the block gives no word
+        # and no percent the code did not compute.
+        return (f"{quantity}: no verdict: its value at {older['element_size']:g} mm is zero, so no "
+                f"relative change can be taken.")
+    word = (stress_verdict if stress else displacement_verdict)(records, limit)
+    default = STRESS_TOLERANCE if stress else DISPLACEMENT_TOLERANCE
+    limit_text = f"{percent_text(limit)} limit{PROVISIONAL_DEFAULT if limit == default else ''}"
+    moved = (f"the last refinement ({older['element_size']:g} -> {newer['element_size']:g} mm) "
+             f"moved it by {change:.2%}")
+    if word == CONVERGED:
+        return f"{quantity}: CONVERGED: {moved}, within the {limit_text}."
+    if word == NOT_ESTABLISHED:
+        return (f"{quantity}: CONVERGENCE NOT ESTABLISHED: {moved}, within the {limit_text}, but did "
+                f"not refine all three directions. Add a size whose mesh refines all three "
+                f"directions.")
+    if word != NOT_SETTLED:
+        raise PipelineError(f"The {quantity.lower()} verdict word {word!r} is not one of the study's "
+                            f"words; the verdict cannot be given.")
+    text = f"{quantity}: NOT SETTLED: {moved}, above the {limit_text}."
+    on_boundaries = records[-1].get("peak_on_boundaries") if stress else []
+    if on_boundaries:
+        names = ", ".join(on_boundaries)
+        return (f"{text} The peak sits on {names}, which carries a boundary condition: a peak there "
+                f"never settles, so refining will not help; read the stress away from {names}.")
+    if on_boundaries is None:
+        return (f"{text} Where the peak sits was not found: on a boundary condition it never "
+                f"settles; in open material, refine further and repeat.")
+    return f"{text} Refine further and repeat."
+
+
+def study_verdict_lines(manifest: dict[str, Any] | None) -> list[str]:
+    """The verdict block of a stored study, as the menu's Mesh Convergence screen prints it above
+    its title (G6.5.3.a), read ONLY from the study record (the dict of read_study_record). [] when
+    there is no record, or the record holds no "records" list or an empty one.
+
+    Lines: a head with the recorded sizes in record order; the largest displacement and the peak
+    stress, each judged by displacement_verdict / stress_verdict (the decision of `fea converge`
+    and its --json) under manifest_limits (the limits the record stores, else the two PROVISIONAL
+    defaults, then named so); then one line per stored watched entry, in the stored order, exactly
+    watch_verdict_line (none when `watched` is null, as after a dropped point, or absent). A
+    watched entry that line cannot read gives one no-verdict line. A stored limit that is not a
+    fraction is manifest_limits' PipelineError. Every line is wrapped at VERDICT_WIDTH columns,
+    continuation lines indented 6 spaces."""
+    if not manifest:
+        return []
+    records = manifest.get("records")
+    if not isinstance(records, list) or not records:
+        return []
+    displacement_limit, stress_limit = manifest_limits(manifest)
+    sizes = ", ".join(f"{record['element_size']:g}" for record in records)
+    noun = "size" if len(records) == 1 else "sizes"
+    lines = _wrapped(f"Verdict of this study ({len(records)} {noun}: {sizes} mm):", "  ")
+    lines += _wrapped(_study_verdict_text(records, FIELD_DISPLACEMENT, displacement_limit))
+    lines += _wrapped(_study_verdict_text(records, FIELD_STRESS, stress_limit))
+    watched = manifest.get("watched")
+    for entry in watched if isinstance(watched, list) else []:
+        try:
+            text = watch_verdict_line(entry)
+        except (KeyError, TypeError, IndexError, ValueError):
+            name = entry.get("quantity") if isinstance(entry, dict) else None
+            name = name if isinstance(name, str) and name else "A watched quantity"
+            text = f"{name}: no verdict: its stored entry is incomplete."
+        lines += _wrapped(text)
+    return lines
 
 
 def watch_report(watched: list[dict[str, Any]]) -> str:

@@ -5047,6 +5047,10 @@ def convergence_menu(project: str, run: str) -> None:
     tools.convergence.run_convergence_study() - that function itself always
     (re)solves whatever it is given, per its own docstring's separation of
     "decide" (this menu) from "do" (that function).
+
+    G6.5.3.a: each time the screen is shown with a stored study whose record holds points, the
+    study's verdict block (tools.convergence.study_verdict_lines: largest displacement, peak
+    stress, each stored watched quantity) is printed above the title, from the record alone.
     """
     from core.logging_setup import PipelineError
     from tools import convergence
@@ -5058,6 +5062,15 @@ def convergence_menu(project: str, run: str) -> None:
         if replaced:
             # The one line for a size that is no longer a point of the study (GM.20.2.b4).
             print(f"\n  {convergence.replaced_line(replaced, convergence.derived_withheld(manifest))}\n")
+
+        # G6.5.3.a: the verdict of the stored study, every time this screen is shown with one
+        # (after a study, after View results, after a background study); none without records.
+        try:
+            verdict = convergence.study_verdict_lines(manifest)
+        except PipelineError as exc:
+            verdict = [f"  {exc}"]
+        if verdict:
+            print(("" if replaced else "\n") + "\n".join(verdict))
 
         actions: list[tuple[str, str]] = [("create", "Add mesh sizes to study")]
         # WINDOWS-UNTESTED [W-GM203B1-1]: on win32 the submenu does not show "Add mesh sizes in the background" (start-study is refused there, W-GM42B-2); the submenu was not run on Windows | RISK: LOW | VERIFY: on Windows open "Check mesh convergence" of a solved run: the second entry is not the background one
