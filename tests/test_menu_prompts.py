@@ -211,7 +211,8 @@ class ConvergenceMenuTests(MenuTestCase):
             self.addCleanup(patcher.stop)
 
     def test_sizes_are_read_and_solved(self):
-        with typed("1", "5,4", "b") as (_, out):
+        # G6.5.3.c: Enter at the limits question and at the watch question after the sizes
+        with typed("1", "5,4", "", "", "b") as (_, out):
             cli.convergence_menu("proj", "r1")
         self.assertEqual(self.studies[0]["sizes"], [5.0, 4.0])
         self.assertIn(HINT, out.getvalue())

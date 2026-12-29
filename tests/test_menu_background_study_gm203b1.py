@@ -124,7 +124,8 @@ class _Menu(unittest.TestCase):
         return self.run_screen(str(number), *answers, run=run)
 
     def start(self, sizes="5,4", run="run1"):
-        return self.submenu("2", sizes, run=run)
+        # G6.5.3.c: Enter at the limits question and at the watch question after the sizes
+        return self.submenu("2", sizes, "", "", run=run)
 
     def status(self, run="run1") -> dict:
         return cli.job_body("run-status", "proj", run)
@@ -228,7 +229,7 @@ class BusyTests(_Menu):
         # the look before the questions finds nothing: the command's own `busy` is the guard
         answers = iter([lambda *a: False, real])
         with mock.patch.object(cli, "print_busy_line", side_effect=lambda *a: next(answers)(*a)):
-            text, _ = self.run_screen(str(number), "2", "5,4", "/b", run="run2")
+            text, _ = self.run_screen(str(number), "2", "5,4", "", "", "/b", run="run2")
         self.assertIn(STARTING, text)
         self.assertIn(f"\n  Not started: proj / run1 has a convergence study running in the "
                       f"background since {self.since()}. {ONE_AT_A_TIME}", text)
@@ -249,7 +250,7 @@ class BusyTests(_Menu):
             cli.main(["start-study", "proj", "run1", "--sizes", "5,4", "--json"])
         command = json.loads(out.getvalue())
         self.assertEqual(command["status"], "locked")
-        text, _ = self.submenu("2", "5,4", "/b")
+        text, _ = self.submenu("2", "5,4", "", "", "/b")
         self.assertIn(f"\n  {command['message']}\n", text)
         self.assertNotIn("Started in the background", text)
         self.assertFalse(os.path.lexists(run_layout.job_record_file(self.run_dir())))
@@ -262,7 +263,7 @@ class RefusalTests(_Menu):
         number = entries(self.run_screen()[0])["Check mesh convergence"]
         with mock.patch.dict(os.environ, {"FEA_WORKSPACE": str(self.workspace)}), \
                 mock.patch.object(cli, "STUDY_START_WAIT_S", float(LIMIT), create=True), \
-                typed(str(number), "2", "nan,4", "/b") as (_, out):
+                typed(str(number), "2", "nan,4", "", "", "/b") as (_, out):
             try:
                 cli.run_menu("proj", "run1")
             finally:
@@ -299,10 +300,10 @@ class SizesQuestionTests(_Menu):
 
     def test_t6_a_recorded_size(self):
         study = {"sizes": [{"run_name": "run1/5", "size": 5}]}
-        text, sent = self.drive("2", "5,4", "n", recorded=[5.0], manifest=study)
+        text, sent = self.drive("2", "5,4", "n", "", "", recorded=[5.0], manifest=study)
         self.assertEqual(sent, ["--sizes=4"])
         self.assertIn("Skipping 5mm - existing result unchanged.", text)
-        _, sent = self.drive("2", "5,4", "y", recorded=[5.0], manifest=study)
+        _, sent = self.drive("2", "5,4", "y", "", "", recorded=[5.0], manifest=study)
         self.assertEqual(sent, ["--sizes=5,4"])
         text, sent = self.drive("2", "5,4", "n", "n", recorded=[5.0, 4.0], manifest=study)
         self.assertEqual(sent, [])
@@ -315,7 +316,9 @@ class SizesQuestionTests(_Menu):
 
     def test_t7_back_and_quit_start_nothing(self):
         study = {"sizes": [{"run_name": "run1/5", "size": 5}]}
-        for answers in (("2", "/b"), ("2", "5,4", "/b"), ("2", "/q")):
+        # G6.5.3.c (06 D36): /b at the re-solve question steps back to the sizes question; a
+        # second /b there cancels
+        for answers in (("2", "/b"), ("2", "5,4", "/b", "/b"), ("2", "/q")):
             with self.subTest(answers=answers):
                 text, sent = self.drive(*answers, recorded=[5.0], manifest=study)
                 self.assertEqual(sent, [])
@@ -326,8 +329,8 @@ class SizesQuestionTests(_Menu):
         got = []
         with mock.patch.object(convergence, "run_convergence_study",
                                lambda **kw: got.append(kw["sizes"]) or {"failed": []}):
-            text, _ = self.drive("1", "5, 4", "y", recorded=[5.0], manifest=study)
-            _, sent = self.drive("2", "5, 4", "y", recorded=[5.0], manifest=study)
+            text, _ = self.drive("1", "5, 4", "y", "", "", recorded=[5.0], manifest=study)
+            _, sent = self.drive("2", "5, 4", "y", "", "", recorded=[5.0], manifest=study)
         self.assertEqual(got, [[5.0, 4.0]])
         self.assertIn("Enter mesh sizes to test, comma-separated (your current run uses 5mm) - 4 is "
                       "a typical choice:", text)

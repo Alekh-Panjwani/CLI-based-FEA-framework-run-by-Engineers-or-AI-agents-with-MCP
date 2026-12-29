@@ -755,7 +755,8 @@ def job_body(door: str, project: str, run: str, *words: str) -> dict:
     """What `fea <door> <project> <run> [words]` answers, as its body (core/job_json.py): the
     menu's entries of a background job call the command a person would type, job_command, and word
     their screen from its body (GM.4.3.b1). words: only for start-study, the words of that command
-    (the menu gives its one --sizes=<text> word, GM.20.3.b1); the other entries add none."""
+    (the menu gives its --sizes=<text> word, GM.20.3.b1, then one --watch=<item> word per watched
+    item and one --allow=<item> word per limit it hands on, G6.5.3.c); the other entries add none."""
     return job_command(door, [project, run, *words], give_body=True)
 
 
@@ -4930,59 +4931,504 @@ def _copy_run_menu(project: str) -> None:
               f"from the project menu.\n")
 
 
-def ask_study_sizes(project: str, run: str) -> list[str] | None:
-    """The sizes questions of a convergence study, one set for "Add mesh sizes to study" and "Add
-    mesh sizes in the background": the sizes, then one re-solve question per size already recorded.
-    Returns the sizes to solve AS TYPED (one text each), or None when nothing is to be solved (the
-    line that says why is already printed). "/b" and "/q" raise (prompts.GoBack/ChainCancelled)."""
+# --------------------------------------------------------------------------- #
+# The questions of the Mesh Convergence entries (G6.5.3.c). Every answer is judged IN PLACE by the
+# study's own functions (tools.convergence: parse_allow, parse_watch, watch_plan, allowable_change)
+# and handed on as the words of `fea converge`; nothing is started before the last answer.
+# --------------------------------------------------------------------------- #
+
+NOT_BUILT_LEAD = "No size run was built: "
+"""The lead-in of every refusal line of the study's parsers and judges. An answer refused in place
+prints that line without it (nothing was started), after "Not accepted: "."""
+
+WATCH_KINDS_LINE = ("Kinds: disp (displacement magnitude), ux, uy, uz (displacement in one "
+                    "direction), mises (von Mises stress), reaction (reaction force at a support)")
+
+
+def _question_lines(text: str, indent: str = "  ") -> str:
+    """One line of a question of the Mesh Convergence entries, wrapped at the width of the verdict
+    block (tools.convergence.VERDICT_WIDTH); continuation lines are indented 6 spaces."""
+    import textwrap
     from tools import convergence
+    return "\n".join(textwrap.wrap(text, width=convergence.VERDICT_WIDTH, initial_indent=indent,
+                                   subsequent_indent=" " * 6, break_long_words=False,
+                                   break_on_hyphens=False))
 
-    manifest = _convergence_manifest(project, run)
-    current_size = _current_element_size(project, run)
-    reminder = f" (your current run uses {current_size:g}mm)" if current_size else ""
-    print(f"\n  Enter mesh sizes to test, comma-separated{reminder} - "
-          f"4 is a typical choice:")
-    raw = prompts.read_answer("  > ")
-    if not raw:
-        print("  No sizes entered.\n")
-        return None
-    typed = [part.strip() for part in raw.split(",") if part.strip()]
+
+def _not_accepted(exc: Exception) -> str:
+    """The ONE line of an answer refused in place: "Not accepted: " and the study's own line from
+    its first word after NOT_BUILT_LEAD, word for word otherwise (one line, not wrapped)."""
+    text = str(exc)
+    if text.startswith(NOT_BUILT_LEAD):
+        text = text[len(NOT_BUILT_LEAD):]
+    return f"  Not accepted: {text}"
+
+
+def _kind_limit(kind: str) -> float:
+    """The limit a watched quantity is judged with when no percent is given: its kind's default as
+    the study takes it (tools.convergence._judge: STRESS_TOLERANCE for mises, else
+    DISPLACEMENT_TOLERANCE; both PROVISIONAL)."""
+    from tools import convergence
+    return convergence.STRESS_TOLERANCE if kind == "mises" else convergence.DISPLACEMENT_TOLERANCE
+
+
+def _percent_word(fraction: float) -> str:
+    """A stored limit (a fraction) as the percent text handed on in a word: the shortest plain
+    decimal that the study's own reader (tools.convergence.allowable_change) gives back as EXACTLY
+    that fraction, so that a limit is never changed on the way. A fraction that no such text gives
+    is a PipelineError: refused, never rounded."""
+    from tools import convergence
+    for digits in range(1, 18):
+        text = f"{fraction * 100:.{digits}g}"
+        try:
+            if convergence.allowable_change(text, "the stored limit", text) == fraction:
+                return text
+        except PipelineError:
+            continue
+    raise PipelineError(f"The stored limit {fraction!r} cannot be written as a percent that the "
+                        f"study reads back exactly; nothing was started.")
+
+
+def _stored_study(project: str, run: str) -> dict:
+    """What the run's study manifest holds AS IT STANDS ON DISK (not through read_study_record, which
+    sets `watched` to null when it drops a point): {"watched": the stored list as it stands,
+    "items": its entries as tools.convergence.merged_watch_items reads them (kind, typed_tag, item,
+    limit; an entry it cannot read is its PipelineError), "allow": {"disp": fraction, "stress":
+    fraction} when the manifest holds displacement_limit or stress_limit (manifest_limits; a value
+    that is no fraction is its PipelineError), else None}. No manifest: no entry and no limit."""
+    from tools import convergence
+    path = run_layout.study_manifest_file(run_dir_of(project, run))
+    if not path.is_file():
+        return {"watched": None, "items": [], "allow": None}
     try:
-        sizes = [float(part) for part in typed]
-    except ValueError:
-        print(f"  Could not parse '{raw}' as a comma-separated list of "
-              f"numbers - try again, e.g. 5,4,3,2.5\n")
-        return None
-    if len(sizes) < 1:
-        print("  Enter at least one mesh size.\n")
-        return None
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise PipelineError(f"The study manifest of {project}/{run} cannot be read ({exc}); "
+                            f"nothing was started.") from None
+    if not isinstance(manifest, dict):
+        raise PipelineError(f"The study manifest of {project}/{run} is not an object; nothing was "
+                            f"started.")
+    watched = manifest.get("watched")
+    items = convergence.merged_watch_items(watched, [], f"{project}/{run}")
+    allow = None
+    if "displacement_limit" in manifest or "stress_limit" in manifest:
+        displacement_limit, stress_limit = convergence.manifest_limits(manifest)
+        allow = {"disp": displacement_limit, "stress": stress_limit}
+    return {"watched": watched, "items": items, "allow": allow}
 
-    # Per-size re-solve confirmation: decided HERE, before the study is
-    # called, which always (re)solves whatever it is given. A size the
-    # user declines to re-solve is simply left out of the call entirely -
-    # its existing entry and persisted run folder are untouched.
-    already_present = convergence.existing_study_sizes(PROJECTS_DIR / project, run)
-    sizes_to_solve, texts = [], []
-    for size, text in zip(sizes, typed):
-        if size in already_present and size not in sizes_to_solve:
-            print()
-            if not prompts.ask_yes_no(
-                f"This run already has a {size:g}mm result. Re-solve "
-                f"and overwrite it?"
-            ):
-                print(f"  Skipping {size:g}mm - existing result unchanged.\n")
+
+class StudyQuestions:
+    """The questions of the entries "Add mesh sizes to study" and "Add mesh sizes in the
+    background" (with_sizes=True: the sizes, one re-solve question per typed size already recorded,
+    the limits of the largest displacement and the peak stress, the watched quantities, then one
+    allowable change per typed quantity without @PCT) and "Watch another quantity (no solve)"
+    (with_sizes=False: the last two only), G6.5.3.c.
+
+    A chain in which /b steps back ONE question, whatever it is, and a question asked again offers
+    its earlier answer as Enter (06 D36). /b at the first question cancels (prompts.BackAtStart);
+    /q cancels anywhere (prompts.ChainCancelled). Each answer is judged in place by the study's own
+    function; a refusal prints its one line (_not_accepted) and the same question is asked again.
+    Nothing is started here: ask() returns the words, or None when the entry ends without a study
+    (its line printed).
+
+    KEEP: the watched list is the stored entries in their stored order, each with its stored limit,
+    then the typed ones, by the add form's rule (tools.convergence.merged_watch_items): a quantity
+    typed again keeps its place and is not refused, and its limit question offers its present
+    limit. Enter at the limits question keeps the limits the study stores (none stored: none is
+    handed on); a limit not typed keeps its stored value."""
+
+    def __init__(self, project: str, run: str, with_sizes: bool):
+        from tools import convergence
+        self.project, self.run, self.with_sizes = project, run, with_sizes
+        self.where = f"{project}/{run}"
+        self.stored = _stored_study(project, run)
+        self.stored_limits = {self.key(item): item["limit"] for item in self.stored["items"]}
+        self.manifest = _convergence_manifest(project, run) if with_sizes else None
+        self.present = (convergence.existing_study_sizes(PROJECTS_DIR / project, run)
+                        if with_sizes else set())
+        self.sizes_answer: str | None = None
+        self.typed_sizes: list[tuple[float, str]] = []
+        self.resolve: dict[tuple[int, float], bool] = {}
+        self.limits_answer: str | None = None
+        self.watch_answer: str | None = None
+        self.typed: list[dict] = []
+        self.merged: list[dict] = []
+        self.names: dict[tuple[str, str], str] = {}
+        self.percents: dict[tuple[str, str], str] = {}
+        self._tags: tuple[list[str], str] | None = None
+
+    @staticmethod
+    def key(item: dict) -> tuple[str, str]:
+        """A watched quantity: its kind and its tag compared case-insensitively (the study's rule)."""
+        return item["kind"], item["typed_tag"].upper()
+
+    # ---- the chain ----
+
+    def steps(self) -> list[tuple[str, object]]:
+        """The questions, as far as the answers so far decide them, in the order they are asked."""
+        seq: list[tuple[str, object]] = []
+        if self.with_sizes:
+            seq.append(("sizes", None))
+            if self.sizes_answer is None:
+                return seq
+            accepted: list[float] = []
+            for index, (size, _) in enumerate(self.typed_sizes):
+                if size in self.present and size not in accepted:
+                    key = (index, size)
+                    seq.append(("resolve", key))
+                    if key not in self.resolve:
+                        return seq
+                    if not self.resolve[key]:
+                        continue
+                accepted.append(size)
+            seq.append(("limits", None))
+            if self.limits_answer is None:
+                return seq
+        seq.append(("watch", None))
+        if self.watch_answer is None:
+            return seq
+        seq += [("percent", self.key(item)) for item in self.typed if "limit" not in item]
+        return seq
+
+    def ask(self) -> dict | None:
+        """Ask the chain to its end: the words (result), or None (the entry's line printed)."""
+        index = 0
+        while True:
+            seq = self.steps()
+            if index >= len(seq):
+                try:
+                    return self.result()
+                except PipelineError as exc:
+                    print(f"\n  {exc}\n")
+                    return None
+            name, key = seq[index]
+            try:
+                stop = getattr(self, f"ask_{name}")(key)
+            except prompts.GoBack:
+                if index == 0:
+                    raise prompts.BackAtStart() from None
+                index -= 1
                 continue
-        sizes_to_solve.append(size)
-        texts.append(text)
+            if stop:
+                return None
+            index += 1
 
-    if not texts:
-        print("  Nothing to solve.\n")
+    # ---- the questions (True: the entry ends here, its line printed) ----
+
+    def ask_sizes(self, _key) -> bool:
+        current_size = _current_element_size(self.project, self.run)
+        reminder = f" (your current run uses {current_size:g}mm)" if current_size else ""
+        print(f"\n  Enter mesh sizes to test, comma-separated{reminder} - "
+              f"4 is a typical choice:")
+        earlier = self.sizes_answer
+        if earlier:
+            print(f"  Enter = {earlier} (your earlier answer)")
+        raw = prompts.read_answer("  > ") or (earlier or "")
+        if not raw:
+            print("  No sizes entered.\n")
+            return True
+        typed = [part.strip() for part in raw.split(",") if part.strip()]
+        try:
+            sizes = [float(part) for part in typed]
+        except ValueError:
+            print(f"  Could not parse '{raw}' as a comma-separated list of "
+                  f"numbers - try again, e.g. 5,4,3,2.5\n")
+            return True
+        if len(sizes) < 1:
+            print("  Enter at least one mesh size.\n")
+            return True
+        self.sizes_answer = raw
+        self.typed_sizes = list(zip(sizes, typed))
+        return False
+
+    def ask_resolve(self, key) -> bool:
+        # Per-size re-solve confirmation: decided HERE, before the study is called, which always
+        # (re)solves whatever it is given. A size the user declines to re-solve is left out of the
+        # call entirely - its existing entry and persisted run folder are untouched.
+        _, size = key
+        print()
+        answer = prompts.ask_yes_no(
+            f"This run already has a {size:g}mm result. Re-solve "
+            f"and overwrite it?", default=bool(self.resolve.get(key, False)))
+        self.resolve[key] = answer
+        if not answer:
+            print(f"  Skipping {size:g}mm - existing result unchanged.\n")
+        return False
+
+    def sizes_to_solve(self) -> list[str]:
+        """The typed sizes to solve AS TYPED: a recorded size only when its re-solve was answered y."""
+        accepted: list[float] = []
+        texts: list[str] = []
+        for index, (size, text) in enumerate(self.typed_sizes):
+            if size in self.present and size not in accepted and not self.resolve.get((index, size)):
+                continue
+            accepted.append(size)
+            texts.append(text)
+        return texts
+
+    def ask_limits(self, _key) -> bool:
+        from tools import convergence
+        texts = self.sizes_to_solve()
+        if not texts:
+            print("  Nothing to solve.\n")
+            return True
+        if self.manifest is None and len(texts) < 2:
+            print("  A convergence study needs at least two mesh sizes "
+                  "the first time - enter two or more.\n")
+            return True
+        stored = self.stored["allow"]
+        if stored:
+            now = (f"{convergence.percent_text(stored['disp'])} and "
+                   f"{convergence.percent_text(stored['stress'])} (this study's own)")
+        else:
+            now = (f"{convergence.percent_text(convergence.DISPLACEMENT_TOLERANCE)} and "
+                   f"{convergence.percent_text(convergence.STRESS_TOLERANCE)} (provisional defaults)")
+        earlier = self.limits_answer
+        while True:
+            print()
+            print(_question_lines(f"Limits of the largest displacement and the peak stress: {now}."))
+            if earlier:
+                print(_question_lines(f"Enter = {earlier} (your earlier answer); type keep to keep "
+                                      f"them, or type new ones:"))
+            else:
+                print(_question_lines("Enter = keep them, or type new ones (for example disp=1.5, "
+                                      "stress=3):"))
+            print(_question_lines("A limit you do not type keeps its value."))
+            raw = prompts.read_answer("  > ") or (earlier or "")
+            if raw.lower() == "keep":
+                raw = ""
+            if raw:
+                try:
+                    convergence.parse_allow([raw])
+                except PipelineError as exc:
+                    print(_not_accepted(exc))
+                    continue
+            self.limits_answer = raw
+            return False
+
+    def tag_lines(self) -> tuple[list[str], str]:
+        """(the line naming the run's tags, supports marked, the example of the watch question
+        built from those tags). A tag list that cannot be read gives the study's own line."""
+        from tagging import fingerprint
+        from tools import convergence, reaction_probe
+        if self._tags is None:
+            try:
+                tags = fingerprint.load_manifest(
+                    run_layout.manifest_file(run_dir_of(self.project, self.run)))["tags"]
+            except PipelineError as exc:
+                text = convergence.WATCH_NO_TAGS.format(where=self.where, why=exc)
+                text = text[len(NOT_BUILT_LEAD):] if text.startswith(NOT_BUILT_LEAD) else text
+                self._tags = ([_question_lines(text[:1].upper() + text[1:], "    ")], "uy:TAG")
+                return self._tags
+            held = {str(name).upper() for name in
+                    reaction_probe.held_tags(PROJECTS_DIR / self.project, self.run)[0]}
+            named, supports, others = [], [], []
+            for name, entry in tags.items():
+                what = "face" if entry.get("dim") == fingerprint.DIM_FACE else "edge"
+                if str(name).upper() in held:
+                    named.append(f"{name} ({what}, support)")
+                    supports.append(name)
+                else:
+                    named.append(f"{name} ({what})")
+                    others.append(name)
+            example = [f"uy:{(others or supports)[0]}"] + ([f"reaction:{supports[0]}"] if supports else [])
+            self._tags = ([_question_lines(f"Tags of this run: {', '.join(named)}", "    ")],
+                          ", ".join(example))
+        return self._tags
+
+    def watch_question(self, earlier: str | None) -> list[str]:
+        from tools import convergence
+        lines = [_question_lines("Watch anything besides the largest displacement and the peak "
+                                 "stress?")]
+        if self.stored["items"]:
+            kept = ", ".join(f"{item['item']} ({convergence.percent_text(item['limit'])})"
+                             for item in self.stored["items"])
+            lines.append(_question_lines(f"This study already watches (kept): {kept}. Type one "
+                                         f"again to change its limit.", "    "))
+        tag_lines, example = self.tag_lines()
+        lines += tag_lines
+        lines.append(_question_lines(WATCH_KINDS_LINE, "    "))
+        offered = (f"Enter = {earlier} (your earlier answer); type none for nothing more." if earlier
+                   else "Enter = nothing more.")
+        lines.append(_question_lines(f"Type KIND:TAG, several separated by commas (for example "
+                                     f"{example}). {offered}"))
+        return lines
+
+    def ask_watch(self, _key) -> bool:
+        from tools import convergence
+        earlier = self.watch_answer
+        while True:
+            print()
+            print("\n".join(self.watch_question(earlier)))
+            raw = prompts.read_answer("  > ") or (earlier or "")
+            if raw.strip().lower() == "none":
+                raw = ""
+            try:
+                typed = convergence.parse_watch([raw]) if raw else []
+                merged = convergence.merged_watch_items(self.stored["watched"], typed, self.where)
+                quantities = []
+                if merged and (typed or self.with_sizes):
+                    quantities = convergence.watch_plan(run_dir_of(self.project, self.run),
+                                                        self.where, merged).quantities
+            except PipelineError as exc:
+                print(_not_accepted(exc))
+                continue
+            self.watch_answer = raw
+            self.typed, self.merged = typed, merged
+            self.names = {self.key(item): f"{quantity['kind']}:{quantity['tag']}"
+                          for item, quantity in zip(merged, quantities)}
+            return False
+
+    def ask_percent(self, key) -> bool:
+        from tools import convergence
+        item = next(item for item in self.typed if self.key(item) == key)
+        name = self.names.get(key, item["item"])
+        earlier = self.percents.get(key)
+        if earlier:
+            offered = f"Enter = {earlier}%, your earlier answer"
+        elif key in self.stored_limits:
+            offered = f"Enter = {convergence.percent_text(self.stored_limits[key])}, its present limit"
+        else:
+            offered = (f"Enter = {convergence.percent_text(_kind_limit(item['kind']))}, the "
+                       f"provisional default")
+        while True:
+            print()
+            print(_question_lines(f"Allowable change of {name} in percent ({offered}):"))
+            raw = prompts.read_answer("  > ") or (earlier or "")
+            if raw:
+                try:
+                    convergence.allowable_change(raw, "the --watch item", f"{item['item']}@{raw}")
+                except PipelineError as exc:
+                    print(_not_accepted(exc))
+                    continue
+            self.percents[key] = raw
+            return False
+
+    # ---- the words ----
+
+    def result(self) -> dict:
+        """The words of the answers: "sizes" (the sizes to solve as typed; with_sizes only),
+        "allow" (the --allow items, or None: none handed on), "watch" (the --watch items of the
+        whole list in its order), "typed" (the typed ones, in the order typed), "new" and
+        "new_names" (the typed ones the study does not watch yet, with and without their limit).
+        An item whose limit is its kind's default is written without @PCT."""
+        from tools import convergence
+        typed_keys = [self.key(item) for item in self.typed]
+        texts: dict[tuple[str, str], str] = {}
+        for item in self.merged:
+            key = self.key(item)
+            if key in typed_keys and "limit" not in item:
+                answer = self.percents.get(key) or ""
+                fraction = (convergence.allowable_change(answer, "the --watch item",
+                                                         f"{item['item']}@{answer}")
+                            if answer else self.stored_limits.get(key))
+            else:
+                fraction = item.get("limit")
+            name = self.names.get(key, item["item"])
+            if fraction is not None and fraction != _kind_limit(item["kind"]):
+                name += f"@{_percent_word(fraction)}"
+            texts[key] = name
+        words = {"sizes": self.sizes_to_solve() if self.with_sizes else None, "allow": None,
+                 "watch": [texts[self.key(item)] for item in self.merged],
+                 "typed": [texts[key] for key in typed_keys],
+                 "new": [texts[key] for key in typed_keys if key not in self.stored_limits],
+                 "new_names": [self.names.get(key, texts[key].split("@")[0])
+                               for key in typed_keys if key not in self.stored_limits]}
+        present = self.stored["allow"]
+        if self.with_sizes and self.limits_answer:
+            allow = []
+            for piece in self.limits_answer.split(","):
+                name, _, value = piece.partition("=")
+                allow.append(f"{name.strip().lower()}={value.strip()}")
+            given = convergence.parse_allow(allow)
+            allow += [f"{name}={_percent_word(present[name])}" for name in convergence.ALLOW_KEYS
+                      if present and name not in given]
+            words["allow"] = allow
+        elif self.with_sizes and present:
+            words["allow"] = [f"{name}={_percent_word(present[name])}"
+                              for name in convergence.ALLOW_KEYS]
+        return words
+
+
+def _ask_study_words(project: str, run: str, with_sizes: bool) -> dict | None:
+    """StudyQuestions(...).ask(), or None after the one line of a study manifest that cannot be
+    read (its watched list or its limits)."""
+    try:
+        questions = StudyQuestions(project, run, with_sizes)
+    except PipelineError as exc:
+        print(f"\n  {exc}\n")
         return None
-    if manifest is None and len(texts) < 2:
-        print("  A convergence study needs at least two mesh sizes "
-              "the first time - enter two or more.\n")
-        return None
-    return texts
+    return questions.ask()
+
+
+def ask_study_sizes(project: str, run: str) -> dict | None:
+    """The questions of "Add mesh sizes to study" and "Add mesh sizes in the background", one set
+    for both (StudyQuestions with sizes): the sizes, one re-solve question per size already
+    recorded, the limits of the two verdicts, the watched quantities and their limits. Returns the
+    words (StudyQuestions.result: the sizes to solve AS TYPED, one text each, and the --watch and
+    --allow items), or None when nothing is to be solved (the line that says why is already
+    printed). "/b" steps back one question (at the first one it cancels: prompts.BackAtStart); "/q"
+    raises prompts.ChainCancelled."""
+    return _ask_study_words(project, run, True)
+
+
+def study_in_menu(project: str, run: str, words: dict) -> None:
+    """The entry "Add mesh sizes to study" after its questions (G6.5.3.c): the study in the
+    foreground, `fea converge <project> <run> --sizes <sizes> [--watch <item> ...] [--allow <item>
+    ...]` (tools.convergence.run_convergence_study; with no watched quantity and no limit handed on
+    the call of before, the sizes alone). Then, for quantities NEW to a study that keeps sizes this
+    call did not solve, the add form `fea converge <project> <run> --watch <the new items>`
+    (add_watched_quantities: no mesh, no solve), so that every recorded size gets their value; it
+    prints the add form's one line. A refusal of either prints its line; the screen comes back."""
+    from tools import convergence
+    call = {"project_dir": PROJECTS_DIR / project, "run_name": run,
+            "sizes": [float(size) for size in words["sizes"]]}
+    try:
+        if words["watch"]:
+            call["watch"] = convergence.parse_watch(words["watch"])
+        if words["allow"]:
+            call["allow"] = convergence.parse_allow(words["allow"])
+        outcome = convergence.run_convergence_study(**call)
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return
+    if outcome["failed"]:
+        print(convergence.failure_summary(outcome["failed"]))
+    solved = set(call["sizes"])
+    kept = [record for record in outcome.get("records") or [] if record["element_size"] not in solved]
+    if not (words["new"] and kept and outcome.get("manifest_path")):
+        return
+    try:
+        added = convergence.add_watched_quantities(PROJECTS_DIR / project, run,
+                                                   convergence.parse_watch(words["new"]))
+    except PipelineError as exc:
+        print(f"\n  {exc}\n")
+        return
+    print(f"\n  {convergence.added_line(added['sizes'])}\n")
+
+
+def watch_another_quantity(project: str, run: str) -> None:
+    """The entry "Watch another quantity (no solve)" (G6.5.3.c), shown only with a study whose record
+    holds points: the watched-quantity questions (StudyQuestions without sizes), then the add form
+    `fea converge <project> <run> --watch <the typed items>` (no --sizes:
+    tools.convergence.add_watched_quantities, which keeps the stored entries and limits itself;
+    nothing is meshed or solved). It prints the add form's one line, or its refusal (no_study,
+    stored_size_unusable, the study lock, the analysis type). Enter with nothing typed calls nothing
+    and writes nothing."""
+    from tools import convergence
+    words = _ask_study_words(project, run, False)
+    if words is None:
+        return
+    if not words["typed"]:
+        print("\n  Nothing was added.\n")
+        return
+    try:
+        added = convergence.add_watched_quantities(PROJECTS_DIR / project, run,
+                                                   convergence.parse_watch(words["typed"]))
+    except PipelineError as exc:
+        print(f"\n  {exc}\n")
+        return
+    print(f"\n  {convergence.added_line(added['sizes'])}\n")
 
 
 # PROVISIONAL: how long the menu reads the state of a study job it has just started, so that a study
@@ -4991,24 +5437,44 @@ STUDY_START_WAIT_S = 5.0
 
 
 def start_background_study(project: str, run: str) -> bool:
-    """The entry "Add mesh sizes in the background" (GM.20.3.b1): the same sizes questions as the
-    foreground entry, then `fea start-study <project> <run> --sizes=<text>` (job_body; never
-    --force). A live job of this run or of another one is said BEFORE any question. True when a job
-    was started (the submenu then closes and the run screen follows). No line about an END is
-    printed here: the run screen prints it (job_ended_lines)."""
+    """The entry "Add mesh sizes in the background" (GM.20.3.b1): the same questions as the
+    foreground entry (ask_study_sizes), then `fea start-study <project> <run> --sizes=<text>
+    [--watch=<item> ...] [--allow=<item> ...]` (job_body; never --force; G6.5.3.c: one --watch word
+    per watched item of the whole list, one --allow word per limit handed on, so a job of sizes
+    alone has exactly the one word of before). A live job of this run or of another one is said
+    BEFORE any question. Before the job starts, one line names each typed quantity that is new to a
+    study keeping sizes this job does not solve: those sizes get no value of it from the job. True
+    when a job was started (the submenu then closes and the run screen follows); the Started line
+    names the job as core/run_job.study_description does. No line about an END is printed here: the
+    run screen prints it (job_ended_lines)."""
     import time
 
-    from core import job_json
+    from core import job_json, run_job
 
     job = job_state(project, run)
     if print_busy_line(project, run, job if job_running(job) else None):
         return False
-    sizes = ask_study_sizes(project, run)
-    if sizes is None:
+    words = ask_study_sizes(project, run)
+    if words is None:
         return False
-    text = ",".join(sizes)
+    text = ",".join(words["sizes"])
+    if words["new_names"]:
+        solving = {float(size) for size in words["sizes"]}
+        kept = [record["element_size"] for record in
+                (_convergence_manifest(project, run) or {}).get("records") or []
+                if record["element_size"] not in solving]
+        if kept:
+            listed = ", ".join(f"{size:g}" for size in kept)
+            print()
+            for name in words["new_names"]:
+                print(_question_lines(f"{name} is new to this study: the sizes already solved "
+                                      f"({listed} mm) get no value of it from this job. Choose "
+                                      f"'Watch another quantity' when the job has ended (no solve)."))
+    job_words = [f"--sizes={text}", *(f"--watch={item}" for item in words["watch"]),
+                 *(f"--allow={item}" for item in words["allow"] or [])]
+    described = run_job.study_description({"sizes": text, "watch": words["watch"]})
     print("\n  Starting the background study ...", flush=True)
-    body = job_body("start-study", project, run, f"--sizes={text}")
+    body = job_body("start-study", project, run, *job_words)
     if body["status"] != job_json.STARTED:
         if not (body["status"] == job_json.BUSY
                 and print_busy_line(project, run, body if body["job"] else None)):
@@ -5022,7 +5488,7 @@ def start_background_study(project: str, run: str) -> bool:
         if time.monotonic() >= deadline:
             break
         time.sleep(0.25)
-    print(f"\n  Started in the background: convergence study, sizes {text}. It keeps running when "
+    print(f"\n  Started in the background: convergence study, {described}. It keeps running when "
           f"the menu is closed. To see how far it is: \"Follow the background study\".\n")
     return True
 
@@ -5051,6 +5517,11 @@ def convergence_menu(project: str, run: str) -> None:
     G6.5.3.a: each time the screen is shown with a stored study whose record holds points, the
     study's verdict block (tools.convergence.study_verdict_lines: largest displacement, peak
     stress, each stored watched quantity) is printed above the title, from the record alone.
+
+    G6.5.3.c: both "Add mesh sizes" entries ask, after the sizes, the limits of the two verdicts and
+    what to watch besides them, with an allowable change per typed quantity (StudyQuestions); the
+    study's stored watched quantities and limits are kept. With a record that holds points, "Watch
+    another quantity (no solve)" stands third: the add form of `fea converge` (watch_another_quantity).
     """
     from core.logging_setup import PipelineError
     from tools import convergence
@@ -5077,6 +5548,10 @@ def convergence_menu(project: str, run: str) -> None:
         if background_run_offered():
             actions.append(("create_background", "Add mesh sizes in the background"))
         if manifest is not None:
+            records = manifest.get("records")
+            if isinstance(records, list) and records:
+                # G6.5.3.c: shown only when the verdict block can show (a record with points)
+                actions.append(("watch", "Watch another quantity (no solve)"))
             actions.append(("delete", "Delete study"))
             actions.append(("view", "View results"))
             actions.append(("view_one", "View individual result"))
@@ -5091,26 +5566,21 @@ def convergence_menu(project: str, run: str) -> None:
                 # question; the convergence screen comes back.
                 if refused_not_static(project, run, convergence.DOOR_CONVERGE):
                     continue
-                sizes = ask_study_sizes(project, run)
-                if sizes is None:
+                words = ask_study_sizes(project, run)
+                if words is None:
                     continue
-                try:
-                    outcome = convergence.run_convergence_study(
-                        project_dir=PROJECTS_DIR / project,
-                        run_name=run,
-                        sizes=[float(size) for size in sizes],
-                    )
-                except PipelineError as exc:
-                    print(f"\n{exc}\n")
-                else:
-                    if outcome["failed"]:
-                        print(convergence.failure_summary(outcome["failed"]))
+                study_in_menu(project, run, words)
 
             elif action == "create_background":
                 if refused_not_static(project, run, convergence.DOOR_CONVERGE):
                     continue
                 if start_background_study(project, run):
                     return
+
+            elif action == "watch":
+                if refused_not_static(project, run, convergence.DOOR_CONVERGE):
+                    continue
+                watch_another_quantity(project, run)
 
             elif action == "delete":
                 print()

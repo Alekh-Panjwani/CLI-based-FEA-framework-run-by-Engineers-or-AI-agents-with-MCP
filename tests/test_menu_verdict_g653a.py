@@ -45,7 +45,9 @@ CONFIG = ('MATERIAL = "ss304"\n'
           'CONSTRAINTS = [{"target": "FIXED", "dof": [1, 2, 3]}]\n'
           'LOADS = [{"target": "LOAD", "type": "force", "vector": [0.0, -500.0, 0.0]}]\n')
 NODE_COUNT, PEAK_NODE, MID_NODE = 18, 17, 8
-VIEW = "4" if cli.background_run_offered() else "3"       # "View results" on a screen with a study
+# "View results" on a screen with a study whose record holds points: one lower since G6.5.3.c
+# ("Watch another quantity (no solve)" stands third)
+VIEW = "5" if cli.background_run_offered() else "4"
 WORDS = {"converged": "CONVERGED", "not_settled": "NOT SETTLED",
          "not_established": "CONVERGENCE NOT ESTABLISHED", None: "no verdict"}
 
@@ -312,7 +314,8 @@ class AfterAStudy(Workspace):
     def study(self, table, sizes: str, expected: list[str], mesher="tet", clean=False):
         project = self.base("menu")
         series = Series(table, mesher, clean)
-        text = self.menu(project, "1", sizes, "b", series=series)
+        # G6.5.3.c: Enter at the limits question and at the watch question after the sizes
+        text = self.menu(project, "1", sizes, "", "", "b", series=series)
         self.assertEqual(series.solves(), sorted((float(s) for s in table), reverse=True))
         self.assertEqual(text.count("Largest displacement:"), 1, text)
         self.assertEqual(text.count("Peak stress:"), 1, text)
