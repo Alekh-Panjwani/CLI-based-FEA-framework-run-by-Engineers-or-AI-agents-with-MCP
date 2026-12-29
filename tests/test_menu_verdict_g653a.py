@@ -284,14 +284,22 @@ class Workspace(unittest.TestCase):
 
     def assertSameAsJson(self, block: list[str], body: dict):
         """The second check: the words of the two lines equal --json's verdicts, and each printed
-        percent and pair of sizes is the change between the records --json holds."""
+        percent and pair of sizes is the change between the records --json holds. G6.5.2.b2: where
+        the older value of the pair is 0, --json gives null with the reason zero_value and the line
+        names the size of that zero (no division); elsewhere --json has no reason key."""
         self.assertEqual(body["status"], "ok", body["message"])
         self.assertEqual(word_of(block[1]), WORDS[body["displacement_verdict"]])
         self.assertEqual(word_of(block[2]), WORDS[body["stress_verdict"]])
         records = body["manifest"]["records"]
         stressed = [r for r in records if r.get("peak_mises") is not None]
-        for line, (older, newer, field) in ((block[1], (records[-2], records[-1], "max_displacement")),
-                                            (block[2], (stressed[-2], stressed[-1], "peak_mises"))):
+        for line, key, (older, newer, field) in (
+                (block[1], "displacement_verdict", (records[-2], records[-1], "max_displacement")),
+                (block[2], "stress_verdict", (stressed[-2], stressed[-1], "peak_mises"))):
+            if older[field] == 0:
+                self.assertEqual((body[key], body.get(f"{key}_reason")), (None, "zero_value"))
+                self.assertIn(f"no verdict: its value at {older['element_size']:g} mm is zero", line)
+                continue
+            self.assertNotIn(f"{key}_reason", body)
             change = abs((newer[field] - older[field]) / older[field])
             self.assertIn(f"({older['element_size']:g} -> {newer['element_size']:g} mm) moved it by "
                           f"{change:.2%}", line)
@@ -511,12 +519,12 @@ class Lines(unittest.TestCase):
         for field in (convergence.FIELD_DISPLACEMENT, convergence.FIELD_STRESS):
             self.assertIsNone(convergence.last_refinement(zero, field)[0])
 
-    def test_the_decision_is_unchanged_for_an_older_value_of_zero(self):
-        # Declared in the plan: the decision still reads it as 0.0 (converged) until G6.5.2.b2;
-        # only the block withholds the word.
+    def test_the_decision_gives_no_verdict_for_an_older_value_of_zero(self):
+        # G6.5.2.b2: the decision withholds the word too (it read "converged" before), so the
+        # block and `fea converge` agree.
         zero = tet_points(disp=(3.0, 0.0, 3.9), stress=(100.0, 0.0, 103.0))
-        self.assertEqual(convergence.displacement_verdict(zero), "converged")
-        self.assertEqual(convergence.stress_verdict(zero), "converged")
+        self.assertIsNone(convergence.displacement_verdict(zero))
+        self.assertIsNone(convergence.stress_verdict(zero))
 
     def test_hex_not_established_and_words(self):
         points = [point(5, 3.6, 200.0, [], (80, 4, 4)), point(3.33, 3.9, 204.0, [], (120, 6, 6)),

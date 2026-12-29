@@ -61,7 +61,7 @@ from core import run_layout, run_lock
 from core.fs_safety import remove_file, remove_tree
 from core.logging_setup import PipelineError, get_logger
 from core.study_json import (CONVERGED, NEAR_ZERO, NO_VALUE, NOT_ESTABLISHED, NOT_JUDGED,
-                             NOT_SETTLED, TOUCHES_CONDITION)
+                             NOT_SETTLED, TOUCHES_CONDITION, ZERO_VALUE)
 
 log = get_logger(__name__)
 
@@ -1942,8 +1942,11 @@ def auto_judgement(records: list[dict[str, Any]], watched: list[dict[str, Any]] 
     displacement and every watched quantity, except a watched quantity whose verdict is not_judged
     with touches_condition or near_zero (`excluded`, [{quantity, reason}]). A quantity HOLDS the
     study (`held_by`) unless its verdict is converged: not_settled, not_established, a null verdict
-    (fewer than two records) and a watched not_judged no_value all hold (fail closed). The peak
-    stress is not part of the rule. Returns {judged, held_by, excluded}; held_by [] = settled."""
+    (fewer than two records, or since G6.5.2.b2 an older value of 0 on the last refinement: no
+    verdict, reason zero_value) and a watched not_judged no_value all hold (fail closed): a
+    displacement that is exactly 0 at every step holds every step, so such a study runs to its
+    stop by max_steps, a node ceiling or the memory budget. The peak stress is not part of the
+    rule. Returns {judged, held_by, excluded}; held_by [] = settled."""
     judged, held, excluded = [STOP_RULE_DISPLACEMENT], [], []
     if displacement_verdict(records, displacement_limit) != CONVERGED:
         held.append(STOP_RULE_DISPLACEMENT)
@@ -1983,12 +1986,17 @@ def _base_node_count(base_run_dir: Path, where: str, project: str, run: str) -> 
 
 def _auto_change_text(name: str, records: list[dict[str, Any]], watched: list[dict[str, Any]] | None,
                       displacement_limit: float) -> str:
-    """One holding quantity of a non-settled stop, with its last change and limit."""
+    """One holding quantity of a non-settled stop, with its last change and limit. The change of
+    the displacement is last_refinement's; for an older value of 0 there is none, and the text
+    says that the displacement has no verdict (G6.5.2.b2), never a percent."""
     if name == STOP_RULE_DISPLACEMENT:
-        if len(records) < 2:
+        last = last_refinement(records, FIELD_DISPLACEMENT)
+        if last is None:
             return "displacement (fewer than two steps were recorded)"
-        before, after = records[-2]["max_displacement"], records[-1]["max_displacement"]
-        change = abs((after - before) / before) if before else 0.0
+        change, older, _ = last
+        if change is None:
+            return (f"displacement has no verdict: its value at {older['element_size']:g} mm is "
+                    f"zero")
         return (f"displacement changed {change * 100:.6g}% on the last refinement (limit "
                 f"{percent_text(displacement_limit)})")
     for entry in watched or []:
@@ -2883,9 +2891,10 @@ def last_refinement(records: list[dict[str, Any]],
     records have one.
 
     change: |new - old| / |old| as a fraction, or None when the older value is 0 (no relative
-    change can be taken from it). displacement_verdict and stress_verdict take their change from
-    here (and still read None as 0.0, until G6.5.2.b2); the menu's verdict block
-    (study_verdict_lines) takes the change and the two sizes from here."""
+    change can be taken from it). study_verdict (so displacement_verdict and stress_verdict) takes
+    its change from here and gives no verdict, reason zero_value, for None (G6.5.2.b2); the menu's
+    verdict block (study_verdict_lines), build_report and the --auto stop text take the change and
+    the two sizes from here."""
     if len(records) < 2:
         return None
     if field == FIELD_DISPLACEMENT:
@@ -2900,39 +2909,57 @@ def last_refinement(records: list[dict[str, Any]],
     return change, older, newer
 
 
+def study_verdict(records: list[dict[str, Any]], field: str,
+                  limit: float) -> tuple[str | None, str | None]:
+    """THE decision of a study's own verdict on one quantity (FIELD_DISPLACEMENT or FIELD_STRESS):
+    (word, reason), the word one of core/study_json.py VERDICT_WORDS or None, the reason None or
+    ZERO_VALUE. Every reader of the two verdicts takes them from here: displacement_verdict,
+    stress_verdict, build_report's two headlines and the body of `fea converge --json`
+    (_study_body), which carries the reason as displacement_verdict_reason / stress_verdict_reason.
+
+    In this order, on last_refinement's pair:
+      no pair (fewer than two records; the stress: none on the finest record, or fewer than two
+          records with one)                        -> (None, None)
+      the older value is exactly 0 (G6.5.2.b2)    -> (None, ZERO_VALUE): no relative change can be
+          taken, so no verdict; tested BEFORE the limit and the hex rule, on tet and hex alike
+      the change is above limit                   -> (NOT_SETTLED, None), whatever the mesh type
+      a hex study whose last refinement did not raise all three counts
+                                                  -> (NOT_ESTABLISHED, None)
+      else                                        -> (CONVERGED, None)
+    limit (G6.5.2.c): the allowable change, a fraction (--allow; defaults DISPLACEMENT_TOLERANCE,
+    STRESS_TOLERANCE). Exact 0 only: a record holds no peak of its field, so there is no
+    "millionth of the field" rule here (the watched quantities' near_zero has one)."""
+    last = last_refinement(records, field)
+    if last is None:
+        return None, None
+    change = last[0]
+    if change is None:
+        return None, ZERO_VALUE
+    if change > limit:
+        return NOT_SETTLED, None
+    # Hex: "converged" only when the last refinement raised all three counts.
+    return (NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED), None
+
+
 def displacement_verdict(records: list[dict[str, Any]],
                          limit: float = DISPLACEMENT_TOLERANCE) -> str | None:
     """The verdict word for displacement (core/study_json.py: converged, not_settled,
-    not_established), or None with fewer than two records. build_report takes its DISPLACEMENT
-    headline from this word: ONE decision for the report and for `fea converge --json`.
+    not_established), or None: fewer than two records, or (G6.5.2.b2) the older value of the last
+    refinement is 0, so no relative change can be taken. The word of study_verdict: ONE decision
+    for the report's DISPLACEMENT headline and for `fea converge --json`.
     limit (G6.5.2.c): the allowable change, a fraction (--allow disp=PCT; default
-    DISPLACEMENT_TOLERANCE). A change above it is not_settled, whatever the mesh type.
-    The change is last_refinement's; an older value of 0 is still read as a change of 0.0 here
-    (G6.5.2.b2 is queued to change that)."""
-    last = last_refinement(records, FIELD_DISPLACEMENT)
-    if last is None:
-        return None
-    final_change = last[0] if last[0] is not None else 0.0
-    if final_change > limit:
-        return NOT_SETTLED
-    # Hex: "converged" only when the last refinement raised all three counts.
-    return NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED
+    DISPLACEMENT_TOLERANCE). A change above it is not_settled, whatever the mesh type."""
+    return study_verdict(records, FIELD_DISPLACEMENT, limit)[0]
 
 
 def stress_verdict(records: list[dict[str, Any]],
                    limit: float = STRESS_TOLERANCE) -> str | None:
-    """The verdict word for the peak stress, or None when the report gives no PEAK STRESS
-    headline (fewer than two records with a stress value, or none on the finest record).
-    build_report takes its PEAK STRESS headline from this word. limit (G6.5.2.c): the allowable
-    change, a fraction (--allow stress=PCT; default STRESS_TOLERANCE). The change is
-    last_refinement's; an older value of 0 is still read as a change of 0.0 here (G6.5.2.b2)."""
-    last = last_refinement(records, FIELD_STRESS)
-    if last is None:
-        return None
-    stress_change = last[0] if last[0] is not None else 0.0
-    if stress_change > limit:
-        return NOT_SETTLED
-    return NOT_ESTABLISHED if refined_all_directions(records) is False else CONVERGED
+    """The verdict word for the peak stress, or None: no PEAK STRESS headline (fewer than two
+    records with a stress value, or none on the finest record), or (G6.5.2.b2) the older value of
+    the pair is 0, and the headline is "PEAK STRESS: NO VERDICT". The word of study_verdict.
+    limit (G6.5.2.c): the allowable change, a fraction (--allow stress=PCT; default
+    STRESS_TOLERANCE)."""
+    return study_verdict(records, FIELD_STRESS, limit)[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -4027,8 +4054,8 @@ def _study_verdict_text(records: list[dict[str, Any]], field: str, limit: float)
         return f"{quantity}: no verdict: fewer than two sizes have a peak stress."
     change, older, newer = last
     if change is None:
-        # The decision still reads this as a change of 0.0 (G6.5.2.b2): the block gives no word
-        # and no percent the code did not compute.
+        # The decision (study_verdict) gives no word here either, reason zero_value (G6.5.2.b2):
+        # the block and `fea converge` agree, and no percent the code did not compute is given.
         return (f"{quantity}: no verdict: its value at {older['element_size']:g} mm is zero, so no "
                 f"relative change can be taken.")
     word = (stress_verdict if stress else displacement_verdict)(records, limit)
@@ -4122,7 +4149,10 @@ def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None =
     """Render the comparison and a verdict. allow (G6.5.2.c): the items of --allow (parse_allow)
     or None. The verdicts are held against study_limits(allow). The DISPLACEMENT lines print the
     limit used; the PEAK STRESS line gains "(limit X%)" only when --allow gives stress, so a study
-    without --allow prints exactly as before."""
+    without --allow prints exactly as before. Each headline is study_verdict's word; where it gives
+    no verdict for an older value of 0 (reason zero_value, G6.5.2.b2) the headline is "NO VERDICT"
+    with the size of that zero, with no percent and no advice after it. The changes printed are
+    last_refinement's."""
     displacement_limit, stress_limit = study_limits(allow)
     stress_given = allow is not None and "stress" in allow
     lines = [
@@ -4191,14 +4221,21 @@ def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None =
     lines.append("  " + "-" * 66)
 
     # ------------------------------------------------------------ verdict
-    final_change = abs(
-        (records[-1]["max_displacement"] - records[-2]["max_displacement"])
-        / records[-2]["max_displacement"]
-    ) if records[-2]["max_displacement"] else 0.0
+    displacement_last = last_refinement(records, FIELD_DISPLACEMENT)
+    final_change = displacement_last[0] if displacement_last is not None else None
 
     refinement = hex_refinement(records)
-    displacement_word = displacement_verdict(records, displacement_limit)
-    if displacement_word == NOT_ESTABLISHED:
+    displacement_word, displacement_reason = study_verdict(records, FIELD_DISPLACEMENT,
+                                                           displacement_limit)
+    if displacement_reason == ZERO_VALUE:
+        # G6.5.2.b2: no relative change can be taken from a value of 0, so no verdict and no
+        # percent the code did not compute.
+        lines += [
+            f"  DISPLACEMENT: NO VERDICT. Its value at "
+            f"{displacement_last[1]['element_size']:g} mm is zero, so no relative change can be "
+            f"taken.",
+        ]
+    elif displacement_word == NOT_ESTABLISHED:
         # Hex: "converged" and the sentence that the coarsest mesh is adequate are printed only
         # when the last refinement raised all three counts.
         lines += [
@@ -4256,16 +4293,19 @@ def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None =
             lines.append(f"  {band}")
 
     if records[-1].get("peak_mises") is not None and len(stress_records) >= 2:
-        previous_stress = stress_records[-2]["peak_mises"]
-        stress_change = abs(
-            (records[-1]["peak_mises"] - previous_stress) / previous_stress
-        ) if previous_stress else 0.0
+        stress_change, stress_older, _ = last_refinement(records, FIELD_STRESS)
 
         lines.append("")
-        stress_word = stress_verdict(records, stress_limit)
+        stress_word, stress_word_reason = study_verdict(records, FIELD_STRESS, stress_limit)
         # G6.5.2.c (A1): the limit is named only when --allow gave it.
         stress_limit_text = f"limit {percent_text(stress_limit)}" if stress_given else ""
-        if stress_word == NOT_ESTABLISHED:
+        if stress_word_reason == ZERO_VALUE:
+            # G6.5.2.b2: no verdict, no percent and no advice on where the peak sits.
+            lines.append(
+                f"  PEAK STRESS: NO VERDICT. Its value at {stress_older['element_size']:g} mm is "
+                f"zero, so no relative change can be taken."
+            )
+        elif stress_word == NOT_ESTABLISHED:
             inside = (f"{stress_limit_text}; " if stress_given else "")
             lines.append(
                 f"  PEAK STRESS: CONVERGENCE NOT ESTABLISHED, moving {stress_change:.2%} on the "
@@ -4543,10 +4583,18 @@ def _study_body(words: list[str]) -> dict:
                                  failure_summary(failed).strip())
     else:
         status, code, message = study_json.SIZE_FAILED, 2, failure_summary(failed).strip()
+    # G6.5.2.b2: word and reason from the ONE decision (study_verdict); a reason key stands only
+    # beside the null verdict the zero rule gave, so every other body keeps its keys.
+    displacement_word, displacement_reason = study_verdict(records, FIELD_DISPLACEMENT,
+                                                           displacement_limit)
+    stress_word, stress_reason = study_verdict(records, FIELD_STRESS, stress_limit)
+    for key, reason in (("displacement_verdict_reason", displacement_reason),
+                        ("stress_verdict_reason", stress_reason)):
+        if reason is not None:
+            extra[key] = reason
     return build(status, code, message, project=project, run=run, sizes=sizes, failed=failed,
                  manifest_path=relative, manifest=manifest,
-                 displacement_verdict=displacement_verdict(records, displacement_limit),
-                 stress_verdict=stress_verdict(records, stress_limit), **extra)
+                 displacement_verdict=displacement_word, stress_verdict=stress_word, **extra)
 
 
 def _limit_keys(allow: dict[str, float] | None) -> dict[str, float]:

@@ -37,7 +37,9 @@ NOT_SETTLED = "not_settled"
 NOT_ESTABLISHED = "not_established"
 VERDICT_WORDS = (CONVERGED, NOT_SETTLED, NOT_ESTABLISHED)
 """The three verdict words of a study (displacement_verdict, stress_verdict). The human report of
-tools/convergence.py takes its headline from the same word (ONE decision)."""
+tools/convergence.py takes its headline from the same word (ONE decision). A verdict of the study
+can also be null, no verdict; then the body can carry a word of VERDICT_REASONS beside it
+(G6.5.2.b2)."""
 
 NOT_JUDGED = "not_judged"
 WATCH_VERDICT_WORDS = VERDICT_WORDS + (NOT_JUDGED,)
@@ -56,6 +58,15 @@ the guard cannot be decided; for a watched reaction also a size run the reaction
 a reaction that is not a finite number, G6.5.2.b), near_zero (the old value
 is zero to a millionth of the largest value of its field)."""
 
+ZERO_VALUE = "zero_value"
+VERDICT_REASONS = (ZERO_VALUE,)
+"""Why a verdict of the STUDY (displacement_verdict, stress_verdict) is null although the study has
+the pair of records to judge it on (G6.5.2.b2): zero_value, the older value of the last refinement
+is exactly 0, so no relative change can be taken (tools.convergence.study_verdict, the one place
+the rule stands). In the body it is the key displacement_verdict_reason / stress_verdict_reason,
+beside a null verdict of the same quantity and only there. The study's verdicts keep
+VERDICT_WORDS: no fourth word."""
+
 STUDY_STATUSES = (OK, SIZE_FAILED, RESOURCE_STOP)
 """The statuses of a study that was started: only these carry the study keys."""
 
@@ -72,6 +83,7 @@ _UNSET = object()
 def build_body(status: str, exit_code: int, message: str, *, project: str | None = None,
                run: str | None = None, sizes=_UNSET, failed=_UNSET, manifest_path=_UNSET,
                manifest=_UNSET, displacement_verdict=_UNSET, stress_verdict=_UNSET,
+               displacement_verdict_reason=_UNSET, stress_verdict_reason=_UNSET,
                watched=_UNSET, hex_plan=_UNSET, displacement_limit=_UNSET,
                stress_limit=_UNSET, added_from_stored=_UNSET, auto=_UNSET, auto_note=_UNSET,
                child_exit_code: int | None = None) -> dict:
@@ -183,11 +195,25 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               refinements raised all three counts; else the word
                               hex_not_all_directions (hex_study when a record holds no
                               cell_size: a study recorded before G6.5.2.j)
-        displacement_verdict  "converged" | "not_settled" | "not_established" | null (the report
-                              gives none of the three headlines, e.g. fewer than two records)
-        stress_verdict        the same four values, for the peak stress. A plastic study has a
-                              THIRD verdict (the plastic strain away from boundaries); the body
-                              does not carry it: it stands in the report text only
+        displacement_verdict  "converged" | "not_settled" | "not_established" | null: null is no
+                              verdict (the report gives none of the three headlines). null with
+                              the key displacement_verdict_reason beside it: the study has the
+                              two records, but the older value of the last refinement is exactly
+                              0, so no relative change can be taken (G6.5.2.b2; the report says
+                              "DISPLACEMENT: NO VERDICT"). null without that key: fewer than two
+                              records, or the second shape of resource_stop
+        displacement_verdict_reason
+                              ONLY beside a null displacement_verdict that the zero rule gave
+                              (G6.5.2.b2): "zero_value" (VERDICT_REASONS); absent from every
+                              other body
+        stress_verdict        the same four values, for the peak stress (its pair is the finest
+                              record and the last record before it that has a peak stress); null
+                              without stress_verdict_reason: fewer than two records with a peak
+                              stress, none on the finest record, or the second shape of
+                              resource_stop. A plastic study has a THIRD verdict (the plastic
+                              strain away from boundaries); the body does not carry it: it stands
+                              in the report text only
+        stress_verdict_reason the same as displacement_verdict_reason, for stress_verdict
         watched               ONLY when the command was given --watch: the watched quantities in
                               the order typed (an add call: the stored quantities in their stored
                               order, then the typed ones), a list of objects {quantity, kind, tag, unit, limit,
@@ -320,7 +346,9 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
 
     Raises ValueError for anything outside the schema: an unknown status word, an exit code that
     does not belong to the status, a message with ok or none without it, a study key with a status
-    that has none or a missing one, an unknown verdict word, failed empty with resource_stop."""
+    that has none or a missing one, an unknown verdict word, a verdict reason that is not one of
+    VERDICT_REASONS, stands beside a verdict that is not null or in the second shape of
+    resource_stop, failed empty with resource_stop."""
     if not isinstance(status, str) or status not in EXIT_CODES:
         raise ValueError(f"unknown status word {status!r}")
     if type(exit_code) is not int or exit_code != EXIT_CODES[status]:
@@ -341,7 +369,10 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
             "project": project, "run": run}
     if status not in STUDY_STATUSES:
         given = [key for key, value in study_keys.items() if value is not _UNSET]
-        given += [key for key, value in (("watched", watched), ("hex_plan", hex_plan),
+        given += [key for key, value in (("displacement_verdict_reason",
+                                          displacement_verdict_reason),
+                                         ("stress_verdict_reason", stress_verdict_reason),
+                                         ("watched", watched), ("hex_plan", hex_plan),
                                          ("displacement_limit", displacement_limit),
                                          ("stress_limit", stress_limit),
                                          ("added_from_stored", added_from_stored),
@@ -358,6 +389,20 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         for key in ("displacement_verdict", "stress_verdict"):
             if study_keys[key] is not None and study_keys[key] not in VERDICT_WORDS:
                 raise ValueError(f"{key} {study_keys[key]!r} is not one of {VERDICT_WORDS} or null")
+        # G6.5.2.b2: a reason only beside a null verdict of the same quantity, never in the second
+        # shape of resource_stop (its null is "not known"), and only a word of VERDICT_REASONS.
+        for key, reason in (("displacement_verdict", displacement_verdict_reason),
+                            ("stress_verdict", stress_verdict_reason)):
+            if reason is _UNSET:
+                continue
+            if not isinstance(reason, str) or reason not in VERDICT_REASONS:
+                raise ValueError(f"{key}_reason {reason!r} is not one of {VERDICT_REASONS}")
+            if study_keys[key] is not None:
+                raise ValueError(f"{key}_reason {reason!r} with {key} {study_keys[key]!r}: a "
+                                 f"reason belongs to a null verdict and only to it")
+            if failed is None:
+                raise ValueError(f"{key}_reason {reason!r} in the second shape of resource_stop, "
+                                 f"where the verdicts are not known")
         if failed is not None and not isinstance(failed, (list, tuple)):
             raise ValueError(f"failed must be a list or null, not {failed!r}")
         if failed is None and status != RESOURCE_STOP:
@@ -393,7 +438,11 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
         body["manifest_path"] = manifest_path
         body["manifest"] = manifest
         body["displacement_verdict"] = displacement_verdict
+        if displacement_verdict_reason is not _UNSET:
+            body["displacement_verdict_reason"] = displacement_verdict_reason
         body["stress_verdict"] = stress_verdict
+        if stress_verdict_reason is not _UNSET:
+            body["stress_verdict_reason"] = stress_verdict_reason
         if watched is not _UNSET:
             body["watched"] = None if watched is None else [dict(entry) for entry in watched]
         if hex_plan is not _UNSET:

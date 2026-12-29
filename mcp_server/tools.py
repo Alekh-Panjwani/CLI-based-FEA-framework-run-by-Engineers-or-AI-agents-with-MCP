@@ -143,6 +143,16 @@ _RUN_WORD_JOB = (
 
 # The job of a run may be its convergence study (GM.20.2.b2: `fea start-study`; GM.20.2.b3: the
 # tool start_convergence_study), said once for each of the three job tools.
+# The values of the study's two verdicts and when null comes with a reason (G6.5.2.b2), said once
+# for run_status and start_convergence_study.
+_STUDY_VERDICT_VALUES = (
+    " data.result.displacement_verdict and data.result.stress_verdict are each 'converged', "
+    "'not_settled', 'not_established' or null (no verdict). null WITH the key "
+    "data.result.displacement_verdict_reason (for the stress data.result.stress_verdict_reason) "
+    "'zero_value' beside it: the older value of the last refinement is exactly 0, so no relative "
+    "change can be taken; that key stands only then. null WITHOUT it: fewer than two recorded "
+    "sizes (for the stress: fewer than two with a peak stress, or none on the finest size), or a "
+    "resource stop that left the study with no outcome.")
 _STUDY_JOB_START = (
     " The job of a run can also be its CONVERGENCE STUDY, started with the tool "
     "start_convergence_study or at the terminal with `fea start-study`: while that study runs, "
@@ -161,7 +171,8 @@ _STUDY_JOB_STATUS = (
     "not recorded; data.result.failed names it), 'refused' (exit_code 1: the study was refused "
     "before anything was built; data.result.message is the reason) or 'error'. data.result is "
     "then the whole answer of the job's `fea converge --json` and data.result.command is "
-    "'converge'. The first report, run or mesh build of the run after it removes this answer "
+    "'converge'." + _STUDY_VERDICT_VALUES + " The first report, run or mesh build of the run "
+    "after it removes this answer "
     "('no_job'): the study's manifest is the lasting record. data.result.manifest holds the key "
     "replaced_not_completed (a list of element sizes) ONLY when a size that was on record was "
     "begun again by a study and not recorded: such a size is not a point of the study any more.")
@@ -811,7 +822,8 @@ DESCRIPTIONS = {
         "data.status 'ok' says that every size of this call was solved and recorded, "
         "data.result.displacement_verdict and data.result.stress_verdict what the study says "
         "about convergence (run_status data.status 'ok' says that every size was solved and "
-        "recorded, NOT that the study converged). The first report, run or mesh build of the "
+        "recorded, NOT that the study converged)." + _STUDY_VERDICT_VALUES + " The first report, "
+        "run or mesh build of the "
         "run afterwards removes that answer from run_status: the study's manifest, the record "
         "it writes under the run, is the lasting record. ONE background job per run and ONE "
         "per workspace at a time, the solve of a run and a study alike (the memory budget is "
