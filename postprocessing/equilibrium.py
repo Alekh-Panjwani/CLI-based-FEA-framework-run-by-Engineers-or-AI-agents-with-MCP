@@ -45,10 +45,41 @@ displacement followed value x factor. Its text has one head, one line per time
 (and one driven-value line per time), and the full block of check_equilibrium
 for the first time that does not balance only. Nothing here is wired into
 `fea run` yet (run.py refuses every history before the mesh; G8.2.2.g).
+
+SUPPORTS HELD IN LOCAL AXES (G7.2.2.e)
+--------------------------------------
+A constraint entry may name a system of local axes (its key "system", G7.2.2.a);
+its dofs 1, 2, 3 are then the local x', y', z' (r, t, z of a cylindrical
+system) of each of its nodes. The printed nodal force RF is taken in GLOBAL
+axes, as the parser gives it. For such a run (any entry names a system) the
+held part of RF is formed per node, in that node's own frame Q (rows x', y', z',
+solving.local_axes; one frame per node for a cylindrical system):
+
+    held force of a node  =  P f,   P = Q^T diag(m) Q
+
+with m the UNION of the local dofs that every entry of the node's system holds
+there, so a node-DOF held by two entries counts once; a node that a global
+entry holds in all three dofs has P = I (held in every direction, whatever the
+frame). Nodes held only by global entries keep the global rule (P = diag of the
+held global dofs). The reaction, the gravity load on the held node-DOFs and the
+moments about the origin are summed from these per-node held forces, back in
+global axes; ConstrainedReaction.mask is then None (no global mask describes a
+local hold) and its held_force / held_part give the held part per node. Each
+entry's own row is the sum of Q^T diag(m_e) Q f over its own nodes and dofs, and
+the reaction scale of a driven run takes, for an entry in local axes, the SUM OF
+THE MAGNITUDES of those per-node held forces (around a ring their vector sum
+cancels; a global entry keeps the norm of its sum). The frames come from the
+build metadata, metadata["local_axes"] of solving/pygccx_builder.py, handed in
+as `local_axes`; an entry whose system or tag that record does not hold, a
+cylindrical system without node coordinates, and every node the node rules of
+solving.local_axes refuse (two systems on a node, a node on the axis, a local
+node with a global entry of fewer than three dofs or a value) are refused in
+one line (LocalAxesRefused), never read in global axes. Runs whose entries name
+no system take the path above unchanged.
 """
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -68,6 +99,67 @@ MOMENT_ABSOLUTE_FLOOR = 1.0
 imbalance. Force and moment are different units (N versus N*mm), so this
 needs its own floor rather than reusing ABSOLUTE_FLOOR - a force-scale
 floor would be meaningless applied to a moment."""
+
+
+# ---------------------------------------------------------------------------------------------
+# G7.2.2.e: supports held in local axes (module docstring, SUPPORTS HELD IN LOCAL AXES)
+# ---------------------------------------------------------------------------------------------
+
+class LocalAxesRefused(PipelineError):
+    """G7.2.2.e (PLAN.md E2, E5): a sum over held node-DOFs that cannot be formed as given for a
+    constraint entry held in local axes (it names a system): refused in ONE line (no line break),
+    never read in global axes. The reaction probe answers it with its reason word local_axes_run."""
+
+
+MOMENT_MASK_LOCAL_TEXT = (
+    "Moment check: a constraint entry is held in local axes, and no mask of global dofs describes a "
+    "local hold, so the reaction moment is not formed from a mask; it needs the held force per node "
+    "(constrained_reaction with the run's local axes). Refusing to compute it.")
+"""The one line of reaction_moment_about_origin on a run with local axes given no held_force."""
+
+TAG_LOCAL_TEXT = (
+    "Tag {tag} is held in local axes {systems}. The reaction of one tag (fea reaction) reads the DOFs "
+    "a tag holds in global axes only in this version, so the reaction of this tag is not given. "
+    "Refused.")
+"""The one line of tag_resultant (and of the reaction probe, reason local_axes_run) for a tag whose
+own constraint entries name a system of local axes."""
+
+_LOCAL_TYPE_WORD = {"R": "rectangular", "C": "cylindrical"}
+"""metadata["local_axes"] "type" letter (CalculiX's *TRANSFORM TYPE) -> the word of
+solving.local_axes_options (its LETTERS)."""
+
+
+def names_local_axes(constraints: Any) -> bool:
+    """True when any constraint entry holds the key "system" (solving.local_axes_options.SYSTEM_KEY),
+    whatever its value: a run with local axes by its entries (G7.2.2.e)."""
+    from solving.local_axes_options import SYSTEM_KEY
+
+    return any(isinstance(entry, dict) and SYSTEM_KEY in entry for entry in (constraints or ()))
+
+
+def entry_system(entry: dict[str, Any]) -> str | None:
+    """The upper-case name of the system of local axes a constraint entry names (its "system", as
+    solving.local_axes_options.name_of stores it), or None for an entry in global axes (no key). An
+    entry whose "system" is not a usable name is refused (LocalAxesRefused): never read in global
+    axes."""
+    from solving.local_axes_options import SYSTEM_KEY, name_of
+
+    if not isinstance(entry, dict) or SYSTEM_KEY not in entry:
+        return None
+    name = name_of(entry[SYSTEM_KEY])
+    if name is None:
+        raise LocalAxesRefused(
+            f"Equilibrium check: the constraint entry on {str(entry.get('target', '?')).upper()} has "
+            f"\"system\" {entry[SYSTEM_KEY]!r:.60}, which names no system of local axes; it is never "
+            f"read in global axes. Refusing to check it.")
+    return name
+
+
+def refuse_local_entries(constraints: Any, text: str) -> None:
+    """LocalAxesRefused(text) when any constraint entry names a system of local axes: the one-line
+    refusal of a reader that sums or reads held dofs in global axes only (G7.2.2.e, PLAN.md E2)."""
+    if names_local_axes(constraints):
+        raise LocalAxesRefused(text)
 
 
 def applied_resultant(
@@ -237,6 +329,8 @@ def reaction_moment_about_origin(
     node_sets: dict[str, list[int]],
     constraints: list[dict[str, Any]],
     mask: np.ndarray | None = None,
+    *,
+    held_force: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Sum r x F over every held node-DOF, about the global origin - the moment
@@ -246,6 +340,12 @@ def reaction_moment_about_origin(
     boolean `mask` (the one constrained_reaction builds) is used, or built here from the
     same rule when not given. Only held components contribute; an unconstrained component
     is an internal force that cancels against neighbouring elements.
+
+    held_force (G7.2.2.e): the held part of the nodal force per node in global axes
+    (ConstrainedReaction.held_force); when given it is the force summed, and `mask` is not
+    read. A run whose entries name a system of local axes MUST give it: no mask of global
+    dofs describes a local hold, so this function never builds or takes one for such a run
+    (LocalAxesRefused, one line).
 
     Raises PipelineError when node coordinates or nodal forces are missing: the caller only
     uses this when the moment check is required, so a data gap is never a zero moment.
@@ -259,6 +359,10 @@ def reaction_moment_about_origin(
     node_ids = parsed["node_ids"]
     coordinates = np.asarray(parsed["coordinates"], dtype=float)
     forces = parsed["nodal_force"]
+    if held_force is not None:
+        return np.cross(coordinates, np.asarray(held_force, dtype=float)).sum(axis=0)
+    if names_local_axes(constraints):
+        raise LocalAxesRefused(MOMENT_MASK_LOCAL_TEXT)
     if mask is None:
         index_of = {int(n): i for i, n in enumerate(node_ids)}
         mask = np.zeros_like(forces)
@@ -375,12 +479,15 @@ def _gravity_applied_moment(loads: list[dict[str, Any]], grav: dict[str, Any]) -
 
 
 
-def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correction,
+def _gravity_lines(parsed, loads, grav, held, forces, index_of, reaction, correction,
                    corrected, other_loads, moment_floor=None, facts=None) -> list[str]:
     """The gravity block and the moment check of a gravity run, appended after
     the force report. New line labels do not start with "Applied load" or
     "Residual" (viewing/report_writer.py parses those by label).
 
+    held: the ConstrainedReaction of the run; the reaction moment is summed from the held part
+    of (printed force - gravity load) per node (held.held_part: the global mask of a run in
+    global axes, P = Q^T diag(m) Q per node on a run with local axes, G7.2.2.e).
     moment_floor: None = MOMENT_ABSOLUTE_FLOOR (every run without a history: the text is as it
     always was); a number = the moment floor of a load history (G8.2.2.e); where that floor
     governs, the verdict line gives the residual and the floor in N*mm, not a percentage.
@@ -414,7 +521,7 @@ def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correc
         row = index_of.get(node)
         if row is not None:
             correction_array[row] = vec
-    corrected_forces = (forces - correction_array) * mask
+    corrected_forces = held.held_part(forces - correction_array)
     reaction_moment = np.cross(coordinates, corrected_forces).sum(axis=0)
     applied_moment = _gravity_applied_moment(loads, grav)
     moment_total = applied_moment + reaction_moment
@@ -430,7 +537,7 @@ def _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction, correc
     if facts is not None:
         facts.update(moment_checked=True, applied_moment=applied_moment,
                      moment_residual=moment_residual, moment_tolerance=moment_tolerance,
-                     moment_balanced=moment_balanced)
+                     moment_balanced=moment_balanced, reaction_moment=reaction_moment)
 
     any_eccentric = has_eccentric_load(loads)
     lines.append("")
@@ -501,9 +608,20 @@ class ConstrainedReaction:
     correction (equal to reaction without gravity); the value to balance
     against the applied load. per_constraint: (name, per-entry sum, node count)
     for entries that matched nodes in the result.
+
+    G7.2.2.e (a run whose entries name a system of local axes, `local_axes` True): mask is
+    None (no mask of global dofs describes a local hold; a reader that needs one refuses the
+    run in one line), and the held part per node is held_force (n x 3, global axes, P f per
+    node with P = Q^T diag(m) Q, m the union of the local dofs held there; module docstring).
+    held_part(vectors) applies the same per-node selection to any per-node vectors (the gravity
+    load on the held node-DOFs, the moment arm sums). On every run held_force is the held part
+    (forces * mask on a run in global axes). per_constraint_scale: parallel to per_constraint,
+    the reaction scale of each entry (the norm of its sum; for an entry in local axes the sum
+    of the magnitudes of its per-node held forces, PLAN.md Amendment A2). local_system_types:
+    {system name: "R" or "C"} of the systems the entries name (empty on a global run).
     """
 
-    mask: np.ndarray
+    mask: np.ndarray | None
     reaction: np.ndarray
     reaction_for_balance: np.ndarray
     gravity_correction: np.ndarray | None
@@ -516,6 +634,26 @@ class ConstrainedReaction:
     # that matched no node in the result (a driven entry that cannot be read).
     per_constraint_entry: list[dict[str, Any]] = field(default_factory=list)
     missing_driven: list[str] = field(default_factory=list)
+    # G7.2.2.e (defaults keep every old caller unchanged):
+    local_axes: bool = False
+    held_force: np.ndarray | None = None
+    projector_rows: np.ndarray | None = None
+    projectors: np.ndarray | None = None
+    per_constraint_scale: list[float] = field(default_factory=list)
+    local_system_types: dict[str, str] = field(default_factory=dict)
+
+    def held_part(self, vectors: Any) -> np.ndarray:
+        """The held part of per-node vectors (one row per node of the result, in global axes):
+        vectors x mask on a run in global axes; on a run with local axes P v at every held node
+        (P = Q^T diag(m) Q, or I where a global entry holds all three dofs) and 0 elsewhere."""
+        if self.mask is not None:
+            return vectors * self.mask
+        values = np.asarray(vectors, dtype=float)
+        out = np.zeros_like(values)
+        if self.projector_rows is not None and len(self.projector_rows):
+            out[self.projector_rows] = np.einsum("kij,kj->ki", self.projectors,
+                                                 values[self.projector_rows])
+        return out
 
 
 def _is_driven(entry: Any) -> bool:
@@ -528,6 +666,7 @@ def constrained_reaction(
     node_sets: dict[str, list[int]],
     constraints: list[dict[str, Any]],
     gravity: dict[str, Any] | None = None,
+    local_axes: dict[str, Any] | None = None,
 ) -> ConstrainedReaction:
     """
     The single place where the constrained node-DOF mask, the reaction sum and
@@ -537,11 +676,21 @@ def constrained_reaction(
 
     gravity: build_metadata["gravity"] or None. Needs parsed["nodal_force"] and
     parsed["node_ids"]; raises PipelineError if gravity is malformed.
+
+    local_axes (G7.2.2.e): build_metadata["local_axes"] of the run (solving/pygccx_builder.py:
+    {SYSTEM: {"type": "R" or "C", "a", "b", "tags", "node_counts"}}), or None. Read only when an
+    entry names a system (names_local_axes): the held part is then formed per node in its own
+    frame (_local_reaction; module docstring, SUPPORTS HELD IN LOCAL AXES) and mask is None. Such
+    a run is refused in one line (LocalAxesRefused) when an entry's system or tag is not in that
+    record, a cylindrical system has no node coordinates, or a node breaks the node rules. A run
+    whose entries name no system takes the path below, unchanged (`local_axes` is not read).
     """
     grav = validated_gravity(gravity) if gravity is not None else None
     node_ids = parsed["node_ids"]
     forces = parsed["nodal_force"]
     index_of = {int(n): i for i, n in enumerate(node_ids)}
+    if names_local_axes(constraints):
+        return _local_reaction(parsed, node_sets, constraints, grav, local_axes, index_of)
 
     # A node held in only one direction has a true reaction in that direction
     # only. Its other two force components are internal forces, which cancel
@@ -551,6 +700,7 @@ def constrained_reaction(
     mask = np.zeros_like(forces)
     per_constraint: list[tuple[str, np.ndarray, int]] = []
     per_constraint_entry: list[dict[str, Any]] = []
+    per_constraint_scale: list[float] = []
     missing_driven: list[str] = []
 
     for entry in constraints:
@@ -569,8 +719,10 @@ def constrained_reaction(
             mask[rows, dof] = 1.0
         per_constraint.append((name, contribution, len(rows)))
         per_constraint_entry.append(entry)
+        per_constraint_scale.append(float(np.linalg.norm(contribution)))
 
-    reaction = (forces * mask).sum(axis=0)
+    held_force = forces * mask
+    reaction = held_force.sum(axis=0)
     reaction_for_balance = reaction
     gravity_correction = None
     if grav is not None:
@@ -592,7 +744,197 @@ def constrained_reaction(
         per_constraint=per_constraint,
         per_constraint_entry=per_constraint_entry,
         missing_driven=missing_driven,
+        held_force=held_force,
+        per_constraint_scale=per_constraint_scale,
     )
+
+
+def _local_entry_rows(constraints, node_sets, index_of) -> list[list[int]]:
+    """The result rows of each entry's node set (nodes not in the result left out), in entry order."""
+    return [[index_of[int(n)] for n in node_sets.get(str(entry["target"]).upper(), []) if int(n) in index_of]
+            for entry in constraints]
+
+
+def _local_systems(constraints: list[dict[str, Any]], local_axes: Any) -> dict[str, tuple]:
+    """{system: (type letter, a, b)} of every system an entry names, as metadata["local_axes"] records
+    it. Refused in one line (LocalAxesRefused): no record given; a named system the record does not
+    hold; an entry's tag that the record of its system does not list among its tags (no *TRANSFORM
+    of the deck carries it, so the solver read that entry in global axes: Critic N-5); a type that
+    is not "R" or "C". The points themselves are judged by solving.local_axes (node_conflicts)."""
+    systems: dict[str, tuple] = {}
+    for entry in constraints:
+        name = entry_system(entry)
+        if name is None:
+            continue
+        tag = str(entry["target"]).upper()
+        if not isinstance(local_axes, dict):
+            raise LocalAxesRefused(
+                f"Equilibrium check: the constraint entry on {tag} is held in local axes {name}, and "
+                f"no local axes of the run's build metadata were given (metadata['local_axes']), so "
+                f"the frame of its nodes is not known; it is never read in global axes. Refusing to "
+                f"check it.")
+        record = local_axes.get(name)
+        if not isinstance(record, dict):
+            held = ", ".join(str(key) for key in local_axes) or "none"
+            raise LocalAxesRefused(
+                f"Equilibrium check: the constraint entry on {tag} is held in local axes {name}, and "
+                f"the local axes of the run's build metadata hold no system {name} (they hold: "
+                f"{held}); it is never read in global axes. Refusing to check it.")
+        tags = record.get("tags")
+        listed = [str(t).upper() for t in tags] if isinstance(tags, (list, tuple)) else []
+        if tag not in listed:
+            raise LocalAxesRefused(
+                f"Equilibrium check: the constraint entry on {tag} names local axes {name}, and the "
+                f"build metadata of {name} lists no *TRANSFORM for the tag {tag} (its tags: "
+                f"{', '.join(listed) or 'none'}), so the solver did not read that entry in {name}. "
+                f"Refusing to check it.")
+        if name not in systems:
+            letter = record.get("type")
+            if letter not in _LOCAL_TYPE_WORD:
+                raise LocalAxesRefused(
+                    f"Equilibrium check: local axes {name} of the run's build metadata has the type "
+                    f"{letter!r:.40}, not \"R\" (rectangular) or \"C\" (cylindrical). Refusing to check it.")
+            systems[name] = (letter, record.get("a"), record.get("b"))
+    return systems
+
+
+def _frames_at(name: str, system: tuple, coordinates: np.ndarray | None, rows: Any) -> np.ndarray:
+    """The frames (k, 3, 3), rows x', y', z' in global components, of `system` at the result rows
+    `rows` (solving.local_axes: one frame for "R", one per node for "C")."""
+    from solving import local_axes as frames
+
+    letter, a, b = system
+    rows = np.asarray(rows, dtype=int)
+    try:
+        if letter == "R":
+            return np.broadcast_to(frames.rectangular_frame(a, b), (rows.size, 3, 3))
+        return frames.cylindrical_frames(a, b, coordinates[rows])
+    except PipelineError as error:
+        raise LocalAxesRefused(f"Equilibrium check: local axes {name}: {error} Refusing to check it.") \
+            from error
+
+
+def _local_reaction(parsed: dict[str, Any], node_sets: dict[str, list[int]],
+                    constraints: list[dict[str, Any]], grav: dict[str, Any] | None,
+                    local_axes: Any, index_of: dict[int, int]) -> ConstrainedReaction:
+    """constrained_reaction of a run whose entries name a system of local axes (G7.2.2.e, PLAN.md E1,
+    E4, E5 with Amendment A1, A2). Per node ONE projector P = Q^T diag(m) Q, m the union of the
+    local dofs every entry of its system holds there; P = I where a global entry holds all three
+    dofs; P = diag(held global dofs) at a node held by global entries only. The node rules of
+    solving.local_axes (node_conflicts: two systems on a node, a node on a cylinder axis, a local
+    node with a global entry of fewer than three dofs or a value) refuse the run in one line, so a
+    node never gets two frames. Each entry's row: the sum over its own nodes of Q^T diag(m_e) Q f
+    (its own dofs), its scale the sum of the magnitudes of those per-node held forces (a global
+    entry: its global sum and the norm of it, as on a run in global axes)."""
+    from solving import local_axes as frames
+
+    node_ids = parsed["node_ids"]
+    forces = np.asarray(parsed["nodal_force"], dtype=float)
+    count = len(node_ids)
+    systems = _local_systems(constraints, local_axes)
+    rows_of = _local_entry_rows(constraints, node_sets, index_of)
+    cylindrical = [entry_system(entry) for entry in constraints
+                   if systems.get(entry_system(entry), ("",))[0] == "C"]
+    cylinder_rows = sorted({row for entry, rows in zip(constraints, rows_of)
+                            if entry_system(entry) in cylindrical for row in rows})
+    coordinates = None
+    if cylinder_rows:
+        if "coordinates" not in parsed:
+            raise LocalAxesRefused(
+                f"Equilibrium check: local axes {cylindrical[0]} are cylindrical, so the frame turns "
+                f"from node to node, and the result holds no node coordinates (no solver input beside "
+                f"the result file), so no frame can be formed. Refusing to check it.")
+        coordinates = np.asarray(parsed["coordinates"], dtype=float)
+
+    # The node rules of the deck (solving.local_axes.node_conflicts), on the nodes in the result.
+    nodes_by_tag: dict[str, list[int]] = {}
+    rule_entries = []
+    for entry, rows in zip(constraints, rows_of):
+        tag = str(entry["target"]).upper()
+        nodes_by_tag.setdefault(tag, [])
+        nodes_by_tag[tag].extend(int(node_ids[row]) for row in rows)
+        rule_entries.append((tag, entry_system(entry), [int(d) for d in entry["dof"]], _is_driven(entry)))
+    points = {int(node_ids[row]): coordinates[row] for row in cylinder_rows}
+    try:
+        conflicts = frames.node_conflicts(nodes_by_tag, points, systems, rule_entries)
+    except PipelineError as error:
+        raise LocalAxesRefused(f"Equilibrium check (local axes): {error} Refusing to check it.") from error
+    if conflicts:
+        raise LocalAxesRefused("Equilibrium check (local axes): "
+                               + " ".join(conflict.message for conflict in conflicts)
+                               + " Refusing to check it.")
+
+    global_mask = np.zeros((count, 3))
+    local_mask = {name: np.zeros((count, 3)) for name in systems}
+    for entry, rows in zip(constraints, rows_of):
+        name = entry_system(entry)
+        for dof in [int(d) - 1 for d in entry["dof"]]:
+            if rows:
+                (global_mask if name is None else local_mask[name])[rows, dof] = 1.0
+    every_dof = global_mask.sum(axis=1) == 3.0
+    projectors = np.zeros((count, 3, 3))
+    diagonal = np.arange(3)
+    projectors[:, diagonal, diagonal] = global_mask
+    for name, system in systems.items():
+        rows = np.nonzero(local_mask[name].any(axis=1))[0]
+        if rows.size == 0:
+            continue
+        frame = _frames_at(name, system, coordinates, rows)
+        part = np.einsum("kji,kj,kjl->kil", frame, local_mask[name][rows], frame)
+        part[every_dof[rows]] = np.eye(3)
+        projectors[rows] = part
+    held_rows = np.nonzero(np.any(projectors != 0.0, axis=(1, 2)))[0]
+    held_projectors = projectors[held_rows]
+    held_force = np.zeros((count, 3))
+    held_force[held_rows] = np.einsum("kij,kj->ki", held_projectors, forces[held_rows])
+
+    per_constraint: list[tuple[str, np.ndarray, int]] = []
+    per_constraint_entry: list[dict[str, Any]] = []
+    per_constraint_scale: list[float] = []
+    missing_driven: list[str] = []
+    for entry, rows in zip(constraints, rows_of):
+        tag = str(entry["target"]).upper()
+        if not rows:
+            if _is_driven(entry):
+                missing_driven.append(tag)
+            continue
+        dofs = [int(d) - 1 for d in entry["dof"]]
+        name = entry_system(entry)
+        if name is None:
+            contribution = np.zeros(3)
+            for dof in dofs:
+                contribution[dof] = forces[rows, dof].sum()
+            scale = float(np.linalg.norm(contribution))
+        else:
+            frame = _frames_at(name, systems[name], coordinates, rows)
+            kept = np.zeros(3)
+            kept[dofs] = 1.0
+            local = np.einsum("kij,kj->ki", frame, forces[rows]) * kept
+            contribution = np.einsum("kji,kj->ki", frame, local).sum(axis=0)
+            scale = float(np.sum(np.linalg.norm(local, axis=1)))
+        per_constraint.append((tag, contribution, len(rows)))
+        per_constraint_entry.append(entry)
+        per_constraint_scale.append(scale)
+
+    reaction = held_force.sum(axis=0)
+    held = ConstrainedReaction(
+        mask=None, reaction=reaction, reaction_for_balance=reaction, gravity_correction=None,
+        per_constraint=per_constraint, per_constraint_entry=per_constraint_entry,
+        missing_driven=missing_driven, local_axes=True, held_force=held_force,
+        projector_rows=held_rows, projectors=held_projectors, per_constraint_scale=per_constraint_scale,
+        local_system_types={name: system[0] for name, system in systems.items()},
+    )
+    if grav is None:
+        return held
+    # E4: the gravity load on the held node-DOFs, by the same per-node selection.
+    correction_array = np.zeros((count, 3))
+    for node, vec in grav["node_loads"].items():
+        row = index_of.get(node)
+        if row is not None:
+            correction_array[row] = vec
+    gravity_correction = held.held_part(correction_array).sum(axis=0)
+    return replace(held, gravity_correction=gravity_correction,
+                   reaction_for_balance=reaction - gravity_correction)
 
 
 @dataclass(frozen=True)
@@ -660,11 +1002,19 @@ def tag_resultant(
     reference_point: None = the tag's bounding-box centre (tag_bounding_box_centre); otherwise
     three numbers, used as given. Raises PipelineError when the tag has no entry or no node in the
     result (the caller decides what to refuse: nothing is guessed here).
+
+    G7.2.2.e: a tag whose own entries name a system of local axes is refused in one line
+    (LocalAxesRefused, TAG_LOCAL_TEXT), before any sum: its mask and its dofs_held would be read in
+    global axes. A tag in global axes on a run with local axes is summed as before (its own entries
+    name no system, so constrained_reaction takes the global path).
     """
     name = str(tag).upper()
     own = [e for e in constraints if str(e.get("target", "")).upper() == name]
     if not own:
         raise PipelineError(f"Tag {name} has no constraint entry: it holds no DOF, so it has no reaction.")
+    if names_local_axes(own):
+        systems = sorted({entry_system(e) or "?" for e in own if isinstance(e, dict) and "system" in e})
+        raise LocalAxesRefused(TAG_LOCAL_TEXT.format(tag=name, systems=", ".join(systems)))
     held = constrained_reaction(parsed, node_sets, own)
     index_of = {int(n): i for i, n in enumerate(parsed["node_ids"])}
     rows = [index_of[int(n)] for n in node_sets.get(name, []) if int(n) in index_of]
@@ -692,9 +1042,61 @@ def tag_resultant(
 def _reaction_scale(held: ConstrainedReaction) -> float:
     """The reaction scale of a prescribed-displacement run: the largest reaction of one entry
     (the norm of each entry's own sum), in N. The ONE rule, read by _displacement_report and by
-    check_history_equilibrium for the peak over the output times."""
+    check_history_equilibrium for the peak over the output times.
+
+    G7.2.2.e (PLAN.md Amendment A2): the reaction of an entry in local axes is the SUM OF THE
+    MAGNITUDES of its per-node held forces (held.per_constraint_scale), never the norm of a vector
+    sum that cancels around a ring; a global entry keeps the norm of its sum (the same number as
+    before)."""
+    if held.per_constraint_scale:
+        return max(held.per_constraint_scale)
     return max(float(np.linalg.norm(total)) for (_, total, _), _ in
                zip(held.per_constraint, held.per_constraint_entry))
+
+
+def _letters_of(letter: str) -> tuple[str, ...]:
+    """The names of the dofs 1, 2, 3 in a system of type `letter` ("R": x', y', z'; "C": r, t, z;
+    solving.local_axes_options.LETTERS)."""
+    from solving.local_axes_options import LETTERS
+
+    return LETTERS[_LOCAL_TYPE_WORD[letter]]
+
+
+def _local_letters(held: ConstrainedReaction, name: str) -> tuple[str, ...] | None:
+    """The names of the dofs 1, 2, 3 in system `name` of a run with local axes, or None when the run
+    does not hold that system."""
+    letter = held.local_system_types.get(name)
+    return _letters_of(letter) if letter in _LOCAL_TYPE_WORD else None
+
+
+def _entry_words(entry: dict[str, Any], held: ConstrainedReaction) -> str:
+    """A driven entry in words: solving.displacement_options.describe_entry for an entry in global
+    axes (unchanged: "prescribed 0.1 mm in x"); for an entry in local axes the value and the dofs
+    in its system's own letters (G7.2.2.e): "prescribed 0.05 mm in r in local axes BORE"."""
+    from solving.displacement_options import UNIT, describe_entry
+
+    name = entry_system(entry)
+    if name is None:
+        return describe_entry(entry)
+    letters = _local_letters(held, name) or ("1", "2", "3")
+    dofs = ", ".join(letters[int(d) - 1] for d in entry.get("dof", []))
+    return f"prescribed {format(float(entry['value']), '.10g')} {UNIT} in {dofs} in local axes {name}"
+
+
+def _local_suffix(entry: dict[str, Any]) -> str:
+    """'   in local axes NAME' after the row of an entry in local axes (its sum in global axes); ''
+    for an entry in global axes (the row as it always was)."""
+    name = entry_system(entry)
+    return "" if name is None else f"   in local axes {name}"
+
+
+LOCAL_HELD_LINES = (
+    "  A node held in local axes contributes its force along the local directions it is held in",
+    "  (its own frame, each node-DOF once), turned back to global axes; an entry in local axes is",
+    "  shown by its sum in global axes.",
+)
+"""G7.2.2.e: the lines a balance text of a run with local axes adds under "Each node contributes
+only the directions it is actually held in." (none starts with a label the report parses)."""
 
 
 def _displacement_report(held: ConstrainedReaction, zero_time: bool = False,
@@ -727,9 +1129,13 @@ def _displacement_report(held: ConstrainedReaction, zero_time: bool = False,
     max(ABSOLUTE_FLOOR, HISTORY_FLOOR_FRACTION x the largest reaction scale over the output
     times), PROVISIONAL. Every other time keeps the rule above. facts: a dict that receives the
     figures of the verdict, or None.
-    """
-    from solving.displacement_options import describe_entry
 
+    G7.2.2.e, a run with local axes (held.local_axes): a driven entry in local axes is named in its
+    system's letters (_entry_words), each entry in local axes is shown by its sum in global axes
+    with "in local axes NAME" after it, and the reaction scale of such an entry is the sum of the
+    magnitudes of its per-node held forces (_reaction_scale), said in one line under the scale.
+    The text of a run in global axes is as it was.
+    """
     entries = list(zip(held.per_constraint, held.per_constraint_entry))
     scale = _reaction_scale(held)
     reaction = held.reaction
@@ -756,28 +1162,32 @@ def _displacement_report(held: ConstrainedReaction, zero_time: bool = False,
         "This run is driven by a prescribed displacement and has no applied load, so",
         "the reactions at all held node-DOFs, driven entries included, must add up to",
         "zero. Each node contributes only the directions it is actually held in.",
+        *(LOCAL_HELD_LINES if held.local_axes else ()),
         "",
         "Driven entries (the reaction is REPORTED: it is what the displacement causes):",
     ]
     for (name, total, count), entry in entries:
         if _is_driven(entry):
             lines.append(
-                f"  {name:<14} {describe_entry(entry)}: ({total[0]:>12.4g}, {total[1]:>12.4g}, "
+                f"  {name:<14} {_entry_words(entry, held)}: ({total[0]:>12.4g}, {total[1]:>12.4g}, "
                 f"{total[2]:>12.4g}) N   over {count} nodes"
             )
-    plain = [(n, t, c) for (n, t, c), e in entries if not _is_driven(e)]
+    plain = [(n, t, c, e) for (n, t, c), e in entries if not _is_driven(e)]
     if plain:
         lines.append("Supports (held at zero):")
-        for name, total, count in plain:
+        for name, total, count, entry in plain:
             lines.append(
                 f"  {name:<14} ({total[0]:>12.4g}, {total[1]:>12.4g}, "
-                f"{total[2]:>12.4g}) N   over {count} nodes"
+                f"{total[2]:>12.4g}) N   over {count} nodes{_local_suffix(entry)}"
             )
     lines += [
         "",
         _vector_line("Net force, all held DOFs", reaction, "N", 30),
         f"{'Reaction scale':<30} {scale:.6g} N   (the largest reaction of one entry)",
     ]
+    if held.local_axes:
+        lines.append(f"{'':<30} (an entry in local axes: the sum of the magnitudes of its nodes' "
+                     f"held forces)")
     if zero_time:
         lines.append(
             f"{'Tolerance':<30} {tolerance:.4g} N   (a floor in place of {RELATIVE_TOLERANCE:.1%} "
@@ -860,6 +1270,7 @@ def check_equilibrium(
     floor_moment: float | None = None,
     driven_zero_time: bool = False,
     driven_zero_floor: float | None = None,
+    local_axes: dict[str, Any] | None = None,
 ) -> str:
     """
     Sum the reactions at the constrained nodes and compare to the applied load.
@@ -883,13 +1294,21 @@ def check_equilibrium(
     = ABSOLUTE_FLOOR); refused on a run without a driven entry. A floor is None or a finite number
     of at least 0, else refused.
 
+    local_axes (G7.2.2.e): build_metadata["local_axes"] of the run, read when a constraint entry
+    names a system of local axes (constrained_reaction; module docstring, SUPPORTS HELD IN LOCAL
+    AXES): the held part is then taken per node in its own frame, the moment about the origin and
+    the gravity block from the same held part, and a run whose record lacks a system or tag an
+    entry names is refused in one line (LocalAxesRefused). None, or a run whose entries name no
+    system: the text is as it always was. `fea run` does not pass it yet (G7.2.2.g wires it; run.py
+    stops a run with local axes before the mesh in this version).
+
     Returns:
         A report for the summary. Empty if reaction data is unavailable.
     """
     return _equilibrium_state(
         parsed, node_sets, constraints, loads, manifest_tags, gravity, floor_force=floor_force,
         floor_moment=floor_moment, driven_zero_time=driven_zero_time,
-        driven_zero_floor=driven_zero_floor,
+        driven_zero_floor=driven_zero_floor, local_axes=local_axes,
     )[0]
 
 
@@ -905,6 +1324,7 @@ def _equilibrium_state(
     floor_moment: float | None,
     driven_zero_time: bool,
     driven_zero_floor: float | None,
+    local_axes: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """
     check_equilibrium's text and the figures behind its verdicts (G8.2.2.e): the ONE body of the
@@ -913,7 +1333,8 @@ def _equilibrium_state(
     reactions are reported without a comparison); otherwise it holds driven, applied, how,
     gravity_correction, force_residual, force_tolerance, force_balanced, moment_checked and, when
     the moment is checked, applied_moment, moment_residual, moment_tolerance, moment_balanced
-    (a driven run: zero_time, reaction_scale, scale_usable in place of the applied figures).
+    (a driven run: zero_time, reaction_scale, scale_usable in place of the applied figures), and
+    reaction_moment (N*mm, the moment of the held reactions about the origin; G7.2.2.e).
     """
     floor_force = _checked_floor(floor_force, "force")
     floor_moment = _checked_floor(floor_moment, "moment")
@@ -965,8 +1386,7 @@ def _equilibrium_state(
     forces = parsed["nodal_force"]
     index_of = {int(n): i for i, n in enumerate(node_ids)}
 
-    held = constrained_reaction(parsed, node_sets, constraints, gravity)
-    mask = held.mask
+    held = constrained_reaction(parsed, node_sets, constraints, gravity, local_axes=local_axes)
     per_constraint = held.per_constraint
 
     if displacement_run and (not per_constraint or held.missing_driven):
@@ -1015,13 +1435,14 @@ def _equilibrium_state(
         f"{'Reaction at constraints':<26} "
         f"({reaction[0]:>12.4g}, {reaction[1]:>12.4g}, {reaction[2]:>12.4g}) N",
         "  Each node contributes only the directions it is actually held in.",
+        *(LOCAL_HELD_LINES if held.local_axes else ()),
     ]
 
     if len(per_constraint) > 1:
-        for name, total, count in per_constraint:
+        for (name, total, count), entry in zip(per_constraint, held.per_constraint_entry):
             lines.append(
                 f"  {name:<24} ({total[0]:>12.4g}, {total[1]:>12.4g}, "
-                f"{total[2]:>12.4g}) N   over {count} nodes"
+                f"{total[2]:>12.4g}) N   over {count} nodes{_local_suffix(entry)}"
             )
 
     if grav is not None and has_pressure:
@@ -1117,14 +1538,18 @@ def _equilibrium_state(
     )
 
     if grav is not None:
-        lines += _gravity_lines(parsed, loads, grav, mask, forces, index_of, reaction,
+        lines += _gravity_lines(parsed, loads, grav, held, forces, index_of, reaction,
                                 gravity_correction, reaction_for_balance, applied_force_total,
                                 moment_floor=floor_moment, facts=facts)
         return "\n".join(lines), facts
 
     applied_moment, any_eccentric = applied_moment_about_origin(loads)
     if any_eccentric:
-        reaction_moment = reaction_moment_about_origin(parsed, node_sets, constraints, mask)
+        if held.mask is not None:
+            reaction_moment = reaction_moment_about_origin(parsed, node_sets, constraints, held.mask)
+        else:       # G7.2.2.e: a run with local axes, from the same held part per node
+            reaction_moment = reaction_moment_about_origin(parsed, node_sets, constraints,
+                                                           held_force=held.held_force)
         moment_total = applied_moment + reaction_moment
         moment_residual = float(np.linalg.norm(moment_total))
         applied_moment_magnitude = float(np.linalg.norm(applied_moment))
@@ -1138,7 +1563,7 @@ def _equilibrium_state(
         moment_floor_words = _floor_governs(floor_moment, applied_moment_magnitude)
         facts.update(moment_checked=True, applied_moment=applied_moment,
                      moment_residual=moment_residual, moment_tolerance=moment_tolerance,
-                     moment_balanced=moment_balanced)
+                     moment_balanced=moment_balanced, reaction_moment=reaction_moment)
 
         lines += [
             "",
@@ -1521,23 +1946,49 @@ def _applied_and_moment(loads: list, gravity: dict | None, manifest_tags: dict,
 
 
 def _driven_value_check(frame: dict, node_sets: dict, driven: list, values: list,
-                        factors: tuple, own_max: list) -> dict:
+                        factors: tuple, own_max: list, local_axes: dict | None = None) -> dict:
     """The driven-value check at one time: at every driven node (of the entry's node set, in the
     result) and every dof of the entry, |u - value x f| <= DRIVEN_VALUE_FRACTION x |value| x
     the largest |f| of the entry's own curve. Reported at the node and dof with the largest
-    difference / tolerance (a difference that is not a finite number counts as the largest)."""
+    difference / tolerance (a difference that is not a finite number counts as the largest).
+
+    G7.2.2.e (PLAN.md E3 with Amendment A4): for an entry that names a system of local axes, u is
+    the LOCAL component (Q u)[dof] of the node's displacement (Q the node's frame from `local_axes`,
+    build_metadata["local_axes"]; the frame's "coordinates" for a cylindrical system), and the
+    report names the dof in the system's letters ("dof r of local axes BORE"); an entry whose
+    system or tag `local_axes` does not hold, or a cylindrical frame without coordinates, is
+    refused in one line (LocalAxesRefused), never judged in global axes. Its only production caller,
+    check_history_equilibrium, refuses a run with local axes first (a load history with local axes
+    is refused at set-up), so this path is reached by a direct call only."""
     index_of = {int(n): i for i, n in enumerate(frame["node_ids"])}
     displacement = np.asarray(frame["displacement"], dtype=float)
     ok, worst, checked = True, None, 0
     for (_, entry), value, factor, top in zip(driven, values, factors, own_max):
         expected = value * factor + 0.0
         tolerance = DRIVEN_VALUE_FRACTION * abs(value) * top
-        for node in node_sets.get(str(entry["target"]).upper(), []):
-            row = index_of.get(int(node))
-            if row is None:
-                continue
+        name = entry_system(entry)
+        members = [(int(node), index_of[int(node)]) for node in node_sets.get(str(entry["target"]).upper(), [])
+                   if int(node) in index_of]
+        moved_by_row = displacement
+        words = None
+        if name is not None and members:
+            system = _local_systems([entry], local_axes)[name]
+            coordinates = None
+            if system[0] == "C":
+                if "coordinates" not in frame:
+                    raise LocalAxesRefused(
+                        f"Driven value check: local axes {name} are cylindrical, and the result holds "
+                        f"no node coordinates, so the frame of a driven node cannot be formed. "
+                        f"Refusing to check it.")
+                coordinates = np.asarray(frame["coordinates"], dtype=float)
+            rows = [row for _, row in members]
+            local = np.einsum("kij,kj->ki", _frames_at(name, system, coordinates, rows), displacement[rows])
+            moved_by_row = dict(zip(rows, local))
+            letters = _letters_of(system[0])
+            words = {int(d): f"dof {letters[int(d) - 1]} of local axes {name}" for d in entry["dof"]}
+        for node, row in members:
             for dof in entry["dof"]:
-                moved = float(displacement[row, int(dof) - 1])
+                moved = float(moved_by_row[row][int(dof) - 1])
                 difference = abs(moved - expected)
                 passed = difference <= tolerance
                 if not math.isfinite(difference):
@@ -1551,7 +2002,8 @@ def _driven_value_check(frame: dict, node_sets: dict, driven: list, values: list
                 if worst is None or ratio > worst["ratio"]:
                     worst = {"ratio": ratio, "node": int(node), "dof": int(dof), "moved": moved,
                              "expected": expected, "difference": difference,
-                             "tolerance": tolerance}
+                             "tolerance": tolerance, "local": words is not None,
+                             "dof_words": words[int(dof)] if words else f"dof {int(dof)}"}
     if not checked:
         raise HistoryEquilibriumError(
             "not_checked", "No driven node of the history is in the result, so the driven value "
@@ -1587,11 +2039,13 @@ def _time_line(time: float, facts: dict, balanced: bool) -> str:
 
 
 def _value_line(time: float, worst: dict) -> str:
+    where = f" at node {worst['node']} {worst['dof_words']}" if worst.get("local") else ""
     if worst["ok"]:
         return (f"Driven value at t = {_t(time)}: every driven node and dof follows value x factor "
-                f"(largest difference {_g(worst['difference'])} mm, tolerance "
+                f"(largest difference {_g(worst['difference'])} mm{where}, tolerance "
                 f"{_g(worst['tolerance'])} mm).")
-    return (f"{DRIVEN_VALUE_WRONG} at t = {_t(time)}: node {worst['node']} dof {worst['dof']} moved "
+    dof_words = worst.get("dof_words", f"dof {worst['dof']}")
+    return (f"{DRIVEN_VALUE_WRONG} at t = {_t(time)}: node {worst['node']} {dof_words} moved "
             f"{_g(worst['moved'])} mm, expected {_g(worst['expected'])} mm (difference "
             f"{_g(worst['difference'])} mm, tolerance {_g(worst['tolerance'])} mm).")
 
@@ -1665,9 +2119,15 @@ def check_history_equilibrium(
 
     Not done here (named): the pressure sign (by magnitude, as without a history); wiring into
     `fea run` (G8.2.2.g; run.py refuses every history before the mesh).
+
+    G7.2.2.e: a history whose CONSTRAINTS name a system of local axes is refused first, in one line
+    (LocalAxesRefused, the words of solving.local_axes_options.RUN_TEXTS["with_history"]): a load
+    history with local axes is refused at set-up, and this check never reads one in global axes.
     """
     from solving.history_options import CURVE_KEY
+    from solving.local_axes_options import RUN_TEXTS
 
+    refuse_local_entries(constraints, RUN_TEXTS["with_history"])
     times, built = _history_times(curves, history)
     if not isinstance(frames, (list, tuple)):
         raise HistoryEquilibriumError(

@@ -42,6 +42,13 @@ REASON CODES of a refusal (the "reason" field):
   loaded_tag        the tag carries a load: its RF is the load passing through the coupling,
                     not a support reaction
   no_held_dof       the tag carries no boundary condition: its RF is an internal-force sum
+  local_axes_run    the tag's own constraint entries name a system of local axes (G7.2.2.e): the
+                    probe reads the DOFs a tag holds in global axes only in this version (G7.2.2.f
+                    reads local axes), so it is refused, asked in tag_refusal right after
+                    no_held_dof (config_refusal gives it too); the probe's arithmetic refuses such a
+                    tag too (postprocessing.equilibrium.LocalAxesRefused), answered with this word,
+                    never with no_nodes_in_result. A tag held in global axes on a run with local
+                    axes is answered as before.
   dof_held_twice    a node-DOF of the tag's own mask is also held by another constraint entry:
                     CalculiX prints RF = 0 at such a node-DOF, so the sum would be an undercount
   no_nodes_in_result  none of the tag's nodes is in the result
@@ -53,8 +60,8 @@ nothing is imported from run.py or tools/convergence.py. The arithmetic is
 postprocessing.equilibrium.tag_resultant, which reuses constrained_reaction's mask.
 
 The refusals that need ONLY run_config.py (gravity_run, centrifugal_run, nonlinear_run, loaded_tag,
-no_held_dof) are made by run_refusal and tag_refusal, from the one reading read_config_terms;
-probe() calls them where those checks have always stood (run_refusal after no_results and the
+no_held_dof, local_axes_run) are made by run_refusal and tag_refusal, from the one reading
+read_config_terms; probe() calls them where those checks have always stood (run_refusal after no_results and the
 reading, tag_refusal after no_input and unknown_tag), so its answers and their order are as
 before. config_refusal gives the same ones from run_config.py alone, in the same order, for a
 caller that must refuse before anything is solved: the convergence study's `--watch reaction:TAG`
@@ -138,7 +145,12 @@ def read_node_sets(inp_path: Path) -> dict[str, list[int]]:
 def _doubly_held(tag: str, node_sets: dict[str, list[int]],
                  constraints: list[dict]) -> dict[tuple[str, int], set[int]]:
     """Node-DOFs of the tag's own mask that ANOTHER constraint entry also holds (valued or plain).
-    Returns {(other tag, dof): the node ids}. CalculiX prints RF = 0 at such a node-DOF."""
+    Returns {(other tag, dof): the node ids}. CalculiX prints RF = 0 at such a node-DOF.
+    G7.2.2.e: reached only for a tag in global axes (a tag held in local axes is refused before,
+    local_axes_run). Its dof numbers meet those of a local entry of another tag on a SHARED node
+    only, where the solver reads every dof of every entry in the local axes of that node (the node
+    rules of solving.local_axes allow there only a global entry of all three dofs), so the numbers
+    compare in one frame."""
     found: dict[tuple[str, int], set[int]] = {}
     own = [e for e in constraints if str(e.get("target", "")).upper() == tag]
     for mine in own:
@@ -202,24 +214,37 @@ def run_refusal(terms: dict[str, Any]) -> tuple[str, str] | None:
 
 def tag_refusal(tag_name: str, terms: dict[str, Any]) -> tuple[str, str] | None:
     """(reason, message) of the refusals of the tag, in this order: loaded_tag (the tag, in upper
-    case, is the target of a load), no_held_dof (no constraint entry targets it); None when neither
-    holds. `tag_name` in upper case; `terms`: read_config_terms."""
+    case, is the target of a load), no_held_dof (no constraint entry targets it), local_axes_run
+    (G7.2.2.e: one of its own constraint entries names a system of local axes, the key "system");
+    None when none holds. `tag_name` in upper case; `terms`: read_config_terms."""
     loaded = {str(e.get("target", "")).upper() for e in terms["loads"]}
     if tag_name in loaded:
         return ("loaded_tag", f"Tag {tag_name} carries a load. The nodal force at a loaded face is the "
                 "load passing through its coupling, not a support reaction (it sums to the applied "
                 "force although the face holds nothing). Probe a tag that holds DOFs instead.")
-    if not any(str(e.get("target", "")).upper() == tag_name for e in terms["constraints"]):
+    own = [e for e in terms["constraints"] if str(e.get("target", "")).upper() == tag_name]
+    if not own:
         return ("no_held_dof", f"Tag {tag_name} holds no DOF (it carries no boundary condition). Its "
                 "nodal force is an internal-force sum, not a reaction. Probe a tag that has a "
                 "constraint.")
+    if equilibrium.names_local_axes(own):
+        return ("local_axes_run", local_axes_text(tag_name, own))
     return None
+
+
+def local_axes_text(tag_name: str, own: list[dict]) -> str:
+    """The message of local_axes_run (G7.2.2.e): equilibrium.TAG_LOCAL_TEXT with the tag and the
+    system names its own entries give (as written; upper case)."""
+    from solving.local_axes_options import SYSTEM_KEY, name_of
+
+    names = sorted({name_of(e.get(SYSTEM_KEY)) or repr(e.get(SYSTEM_KEY)) for e in own if SYSTEM_KEY in e})
+    return equilibrium.TAG_LOCAL_TEXT.format(tag=tag_name, systems=", ".join(names))
 
 
 def config_refusal(config_path: Path, tag: str) -> tuple[str, str] | None:
     """(reason, message) of the first refusal of the probe that needs ONLY run_config.py, in the
-    probe's own order: gravity_run, centrifugal_run, nonlinear_run, loaded_tag, no_held_dof; None
-    when none holds.
+    probe's own order: gravity_run, centrifugal_run, nonlinear_run, loaded_tag, no_held_dof,
+    local_axes_run; None when none holds.
     ("no_config", the reader's text) when the file cannot be read. Nothing else is read: no result
     file, no solver input, so a tag that is no node set of the run is not told apart here from a
     tag that carries no condition (both give no_held_dof): the caller checks the tag first
@@ -239,7 +264,10 @@ def _vec(v: Any) -> list[float]:
 
 def _shared_nodes(tag: str, node_sets: dict[str, list[int]], rows_ids: set[int],
                   constraints: list[dict], loads: list[dict]) -> dict[str, Any]:
-    """Nodes of this tag that another node set of the run (another tag) also contains."""
+    """Nodes of this tag that another node set of the run (another tag) also contains. G7.2.2.e:
+    reached for a tag in global axes only, after dof_held_twice: a tag in local axes that shares a
+    node with it holds a dof there that this tag's three global dofs hold too (the node rules), so
+    that answer is dof_held_twice and no local tag is listed here."""
     own_dofs = {int(d) for e in constraints if str(e["target"]).upper() == tag for d in e["dof"]}
     others: dict[str, dict[str, Any]] = {}
     loaded = {str(e.get("target", "")).upper() for e in loads}
@@ -368,6 +396,8 @@ def probe(project_dir: Path, run: str, tag: str, about: list[float] | None = Non
         parsed = {k: np.array(data[k]) for k in ("node_ids", "nodal_force", "coordinates")}
     try:
         res = equilibrium.tag_resultant(parsed, node_sets, constraints, tag_name, about)
+    except equilibrium.LocalAxesRefused as exc:      # G7.2.2.e: never swallowed as no_nodes_in_result
+        return _refused("local_axes_run", str(exc), **base, source_files=sources)
     except PipelineError as exc:
         reason = "bad_reference_point" if "reference point" in str(exc) else "no_nodes_in_result"
         return _refused(reason, str(exc), **base, source_files=sources)

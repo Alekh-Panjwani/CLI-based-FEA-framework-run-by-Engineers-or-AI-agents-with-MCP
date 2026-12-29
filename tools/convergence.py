@@ -3548,6 +3548,11 @@ def _guarded_conditions(base_run_dir: Path, where: str,
     except Exception as exc:         # any fault of the file: refused, never read as "no condition"
         raise StudyRefused(WATCH_NO_CONFIG.format(where=where, why=f"{type(exc).__name__}: {exc}")) \
             from None
+    from solving import local_axes_options
+    if local_axes_options.has_local_axes(getattr(module, "LOCAL_AXES", None), constraints, loads):
+        # G7.2.2.e: the held directions below are read as global x, y, z; a run with local axes is
+        # refused in the study's own one line (G7.2.2.a), never guarded in the wrong axes.
+        raise StudyRefused(local_axes_options.study_line(where))
 
     def place(target: str) -> tuple[str, Any]:
         named = _tags_named(tags, target)

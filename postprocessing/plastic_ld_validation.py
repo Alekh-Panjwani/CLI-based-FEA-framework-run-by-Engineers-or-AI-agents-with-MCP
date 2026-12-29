@@ -1116,7 +1116,13 @@ def complete_spec(spec: dict[str, Any], constraints: list[dict[str, Any]], loads
                   nlgeom: bool, plasticity: bool, project_dir: Path) -> dict[str, Any]:
     """The VALIDATION spec plus what the validator must take from the run's own files, never from the
     VALIDATION block: nlgeom, plasticity, this run's force along y, the clamp's constrained DOFs, and
-    (role plastic_nlgeom) the twin's and the control's own configuration facts."""
+    (role plastic_nlgeom) the twin's and the control's own configuration facts. A run whose
+    constraints name a system of local axes is refused in one line (G7.2.2.e): the clamp's DOFs are
+    read as global axes here and in reaction_summary."""
+    from postprocessing import equilibrium
+    from solving.local_axes_options import RUN_TEXTS
+
+    equilibrium.refuse_local_entries(constraints, RUN_TEXTS["with_validation"])
     out = dict(spec)
     target = str(spec["target"]).upper()
     clamp = str(spec["clamp_target"]).upper()

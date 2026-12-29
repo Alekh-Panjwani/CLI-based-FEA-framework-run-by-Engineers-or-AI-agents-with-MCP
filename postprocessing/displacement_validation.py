@@ -175,11 +175,14 @@ def validate_bar_prescribed_displacement(
     """
     from postprocessing import equilibrium
     from solving import displacement_options
+    from solving.local_axes_options import RUN_TEXTS
 
     if analytical_spec.get("loads"):
         raise PipelineError("Prescribed-displacement validation needs a run with no LOADS; run.py "
                             "refuses this before meshing, so this call did not come from run.py.")
     constraints = list(analytical_spec.get("constraints") or [])
+    # G7.2.2.e: the driven axis and the sums below are global; a run held in local axes is refused.
+    equilibrium.refuse_local_entries(constraints, RUN_TEXTS["with_validation"])
     driven_entries = displacement_options.valued_entries(constraints)
     if len(driven_entries) != 1 or len(driven_entries[0].get("dof", [])) != 1:
         raise PipelineError("Prescribed-displacement validation needs exactly one driven constraint "

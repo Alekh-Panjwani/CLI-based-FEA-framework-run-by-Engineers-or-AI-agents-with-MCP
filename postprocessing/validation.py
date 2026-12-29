@@ -2733,8 +2733,12 @@ def _self_weight_geometry(parsed: dict[str, Any], gravity_meta: dict[str, Any]) 
 
 def _held_axial_plane(held, parsed: dict[str, Any], geo: dict[str, Any]) -> float:
     """Mean long-axis coordinate of the nodes held along the long axis. Refuses when
-    there are none, or when they do not sit at one end of the part."""
+    there are none, or when they do not sit at one end of the part. A run held in local axes has
+    no mask of global dofs (G7.2.2.e): refused in one line, never read as unheld."""
     axis = geo["long_axis_index"]
+    if held.mask is None:
+        raise _refuse_self_weight("a support is held in local axes, and this case reads the held "
+                                  "dofs in global axes only.")
     rows = np.nonzero(held.mask[:, axis])[0]
     if rows.size == 0:
         raise _refuse_self_weight(
@@ -2766,6 +2770,8 @@ def _self_weight_common(
         if key not in spec or not spec[key]:
             raise PipelineError(f"Self-weight validation needs '{key}' in its spec (run.py builds it "
                                 f"from the run's own GRAVITY and CONSTRAINTS); got none.")
+    from solving.local_axes_options import RUN_TEXTS
+    equilibrium.refuse_local_entries(spec["constraints"], RUN_TEXTS["with_validation"])   # G7.2.2.e
     for needed in ("nodal_force", "node_ids", "displacement"):
         if needed not in parsed:
             raise PipelineError(f"Self-weight validation needs '{needed}' in the parsed results.")
