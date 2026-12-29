@@ -131,6 +131,8 @@ PROVOKE = {
                                       validation_spec={"case": "hanging_bar_self_weight", "target": ""}),
     "GRAVITY_WITH_NON_GRAVITY_CASE": dict(loads=[], gravity_spec=GRAV,
                                           validation_spec={"case": "cantilever_end_load"}),
+    # G7.1.2.b: a centrifugal load with a validation block (check 4b)
+    "CENTRIFUGAL_WITH_VALIDATION_CASE": dict(centrifugal_spec=CENT, validation_spec={"case": "cantilever_end_load"}),
     "BAR_CASE_VALUED_ENTRY_COUNT": dict(loads=[], validation_spec=BAR),
     "BAR_CASE_DOF_COUNT": dict(constraints=[PLAIN, {"target": "LOAD_FACE", "dof": [1, 2], "value": 0.1}],
                                loads=[], validation_spec=BAR),
@@ -179,6 +181,7 @@ PROVOKE = {
     "MODAL_MATERIAL_PLASTIC": dict(loads=[], material_name="benchmark_plastic", analysis_spec=MODAL),
     "MODAL_WITH_LOADS": dict(analysis_spec=MODAL),
     "MODAL_WITH_GRAVITY": dict(loads=[], gravity_spec=GRAV, analysis_spec=MODAL),
+    "MODAL_WITH_CENTRIFUGAL": dict(loads=[], centrifugal_spec=CENT, analysis_spec=MODAL),      # G7.1.2.b
     "MODAL_WITH_PRESCRIBED_DISPLACEMENT": dict(constraints=[PLAIN, DRIVEN], loads=[], analysis_spec=MODAL),
     "MODAL_WITH_SYMMETRY_PLANE": dict(loads=[], symmetry_plane="XZ", analysis_spec=MODAL),
     "MODAL_WITHOUT_SUPPORT": dict(constraints=[], loads=[], analysis_spec=MODAL),
@@ -198,6 +201,7 @@ PROVOKE = {
     "BUCKLING_WITHOUT_LOAD": dict(loads=[], analysis_spec=BUCK),
     "BUCKLING_WITH_PRESCRIBED_DISPLACEMENT": dict(constraints=[PLAIN, DRIVEN], analysis_spec=BUCK),
     "BUCKLING_WITH_GRAVITY": dict(gravity_spec=GRAV, analysis_spec=BUCK),
+    "BUCKLING_WITH_CENTRIFUGAL": dict(centrifugal_spec=CENT, analysis_spec=BUCK),               # G7.1.2.b
     "BUCKLING_WITH_SYMMETRY_PLANE": dict(symmetry_plane="XZ", analysis_spec=BUCK),
     "BUCKLING_WITHOUT_SUPPORT": dict(constraints=[], analysis_spec=BUCK),
     "BUCKLING_WITH_VALIDATION": dict(validation_spec={"case": "cantilever_end_load"}, analysis_spec=BUCK),
@@ -230,6 +234,13 @@ PROVOKE = {
     "DISPLACEMENT_COMBINATION": dict(constraints=[PLAIN, DRIVEN], loads=[], analysis_spec={"nlgeom": True}),
     "GRAVITY_WITH_NLGEOM_OR_PLASTICITY": dict(loads=[], gravity_spec=GRAV, analysis_spec={"nlgeom": True}),
     "GRAVITY_WITH_PRESSURE_LOAD": dict(loads=[PRESSURE], gravity_spec=GRAV),
+    # G7.1.2.b: a centrifugal load on a static run, one id per refused combination
+    "CENTRIFUGAL_WITH_PRESCRIBED_DISPLACEMENT": dict(constraints=[PLAIN, DRIVEN], loads=[], centrifugal_spec=CENT),
+    "CENTRIFUGAL_WITH_NLGEOM": dict(loads=[], centrifugal_spec=CENT, analysis_spec={"nlgeom": True}),
+    "CENTRIFUGAL_WITH_PLASTICITY": dict(loads=[], material_name="benchmark_plastic", centrifugal_spec=CENT,
+                                        analysis_spec={"plasticity": True}),
+    "CENTRIFUGAL_WITH_PRESSURE_LOAD": dict(loads=[PRESSURE], centrifugal_spec=CENT),
+    "CENTRIFUGAL_WITH_SYMMETRY_PLANE": dict(loads=[], symmetry_plane="XY", centrifugal_spec=CENT),
     "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD": dict(loads=[PRESSURE, dict(
         target="LOAD_FACE", type="force", vector=[0, 0, -1], pilot_position=[0, 0, 0], offset=[0, 1, 0])]),
     "NLGEOM_UNSUPPORTED_FEATURES": dict(loads=[PRESSURE], analysis_spec={"nlgeom": True}),
@@ -265,6 +276,7 @@ PROVOKE = {
     "HISTORY_WITH_PLASTICITY": hist(material_name="benchmark_plastic", analysis_spec={"plasticity": True}),
     "HISTORY_WITH_NLGEOM": hist(analysis_spec={"nlgeom": True}),
     "HISTORY_WITH_SYMMETRY_PLANE": hist(symmetry_plane="XZ"),
+    "HISTORY_WITH_CENTRIFUGAL": hist(centrifugal_spec=CENT),                                    # G7.1.2.b
 }
 
 # The ids as they were first shipped. A change here is a change of contract: it must be deliberate.
@@ -279,6 +291,8 @@ PINNED_IDS = (
     "SYMMETRY_PLANE_INVALID", "NO_CONSTRAINTS_OR_LOADS",
     "GRAVITY_CASE_NEEDS_GRAVITY", "GRAVITY_CASE_WITH_LOADS", "GRAVITY_CASE_EXTRA_KEYS",
     "GRAVITY_CASE_TARGET_MISSING", "GRAVITY_CASE_TARGET_EMPTY", "GRAVITY_WITH_NON_GRAVITY_CASE",
+    # G7.1.2.b (a deliberate change of contract: a centrifugal load with a validation case, after the pairing)
+    "CENTRIFUGAL_WITH_VALIDATION_CASE",
     "BAR_CASE_VALUED_ENTRY_COUNT", "BAR_CASE_DOF_COUNT", "BAR_CASE_UNKNOWN_KEYS", "BAR_CASE_MISSING_KEYS",
     "BAR_CASE_NOT_FINITE", "BAR_CASE_DELTA_ZERO", "BAR_CASE_NOT_POSITIVE",
     "VALIDATION_LOAD_MISMATCH", "MATERIAL_NOT_NAMED", "MATERIAL_UNUSABLE",
@@ -294,13 +308,18 @@ PINNED_IDS = (
     "ANALYSIS_FREQUENCY_RANGE_WITH_BUCKLING", "ANALYSIS_BUCKLING_WITH_NLGEOM", "ANALYSIS_BUCKLING_WITH_PLASTICITY",
     "ANALYSIS_BUCKLING_WITH_STRAIN",
     "MODAL_MATERIAL_NO_DENSITY", "MODAL_MATERIAL_PLASTIC", "MODAL_WITH_LOADS", "MODAL_WITH_GRAVITY",
+    # G7.1.2.b (a deliberate change of contract: a centrifugal load on a modal run, after the gravity)
+    "MODAL_WITH_CENTRIFUGAL",
     "MODAL_WITH_PRESCRIBED_DISPLACEMENT", "MODAL_WITH_SYMMETRY_PLANE", "MODAL_WITHOUT_SUPPORT",
     "MODAL_WITH_VALIDATION",
     # G5.1.2.g (a deliberate change of contract: the ids of the modal validation case)
     "MODAL_CASE_ON_STATIC_RUN", "MODAL_CASE_MODES", "MODAL_CASE_RANGE", "MODAL_CASE_SUPPORT", "MODAL_CASE_KEYS",
     # G5.2.2.a (a deliberate change of contract: the ids of a buckling run)
     "BUCKLING_MATERIAL_PLASTIC", "BUCKLING_WITHOUT_LOAD", "BUCKLING_WITH_PRESCRIBED_DISPLACEMENT",
-    "BUCKLING_WITH_GRAVITY", "BUCKLING_WITH_SYMMETRY_PLANE", "BUCKLING_WITHOUT_SUPPORT", "BUCKLING_WITH_VALIDATION",
+    "BUCKLING_WITH_GRAVITY",
+    # G7.1.2.b (a deliberate change of contract: a centrifugal load on a buckling run, after the gravity)
+    "BUCKLING_WITH_CENTRIFUGAL",
+    "BUCKLING_WITH_SYMMETRY_PLANE", "BUCKLING_WITHOUT_SUPPORT", "BUCKLING_WITH_VALIDATION",
     # G5.2.2.b2 (a deliberate change of contract: the id of an offset force on a buckling run)
     "BUCKLING_WITH_OFFSET_FORCE",
     # G5.2.2.j (a deliberate change of contract: the ids of the buckling validation case)
@@ -313,6 +332,9 @@ PINNED_IDS = (
     # G7.1.2.a (the density of a run with a centrifugal load, right after GRAVITY's)
     "CENTRIFUGAL_MATERIAL_DENSITY",
     "DISPLACEMENT_COMBINATION", "GRAVITY_WITH_NLGEOM_OR_PLASTICITY", "GRAVITY_WITH_PRESSURE_LOAD",
+    # G7.1.2.b (a deliberate change of contract: a centrifugal load on a static run, after the gravity ids)
+    "CENTRIFUGAL_WITH_PRESCRIBED_DISPLACEMENT", "CENTRIFUGAL_WITH_NLGEOM", "CENTRIFUGAL_WITH_PLASTICITY",
+    "CENTRIFUGAL_WITH_PRESSURE_LOAD", "CENTRIFUGAL_WITH_SYMMETRY_PLANE",
     "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD",
     "NLGEOM_UNSUPPORTED_FEATURES", "PLASTICITY_UNSUPPORTED_FEATURES", "LD_VALIDATION_CONFIG",
     "VALIDATION_CASE_NEEDS_ANALYSIS", "VALIDATION_BLOCK_INVALID",
@@ -326,6 +348,8 @@ PINNED_IDS = (
     "HISTORY_OUTPUT_TIMES_REFUSED", "HISTORY_RESPONSE_INVALID", "HISTORY_RESPONSE_UNCHECKED",
     "HISTORY_WITH_ANALYSIS_TYPE", "HISTORY_WITH_VALIDATION", "HISTORY_WITH_PLASTICITY", "HISTORY_WITH_NLGEOM",
     "HISTORY_WITH_SYMMETRY_PLANE",
+    # G7.1.2.b (a deliberate change of contract: a load history beside a centrifugal load, the last history id)
+    "HISTORY_WITH_CENTRIFUGAL",
 )
 
 

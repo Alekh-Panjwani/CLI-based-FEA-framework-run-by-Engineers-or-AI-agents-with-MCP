@@ -33,7 +33,8 @@ or "-".
 
 THIS VERSION judges a load history for a linear static run only: it is refused with a modal or a
 buckling analysis, with any validation case, with plasticity, with large deflection (nlgeom) and
-with a symmetry plane. `fea run` refuses a run that holds HISTORY or CURVES with NOT_BUILT_TEXT,
+with a symmetry plane, and (G7.1.2.b) with a centrifugal load (spin-up on a curve is not
+validated). `fea run` refuses a run that holds HISTORY or CURVES with NOT_BUILT_TEXT,
 after its pre-solve checks and before the mesh is looked at; solving a load history is a later
 leaf. The curve parameters shape a factor of the load the analyst gives, so they are not physical
 values: a default of a curve parameter is filled in also under --no-physical-defaults.
@@ -82,10 +83,11 @@ BRANCHES = (
     "curve_on_support", "unknown_curve", "unused_curve", "history_without_curve", "duration_invalid",
     "output_count_invalid", "output_times_refused", "response_invalid", "response_unchecked",
     "with_analysis_type", "with_validation", "with_plasticity", "with_nlgeom", "with_symmetry_plane",
+    "with_centrifugal",
 )
 """Every branch history_problems can give, in the order it gives them (curve_refused also after the
 duration: a corner merge of the output times). csv_relative is given at set-up only, through
-read_csv_curves."""
+read_csv_curves. G7.1.2.b: with_centrifugal, last."""
 
 NOT_BUILT_TEXT = ("This run has a load history (HISTORY/CURVES): solving a load history is not built "
                   "in this version yet. Nothing was meshed or solved.")
@@ -195,7 +197,8 @@ def _history_text(error: LoadCurveError) -> str:
 
 def history_problems(*, curves: Any, history: Any, loads: Any, constraints: Any, gravity: Any,
                      analysis: Any = None, validation: Any = None, symmetry_plane: Any = None,
-                     tag_names: Any = None, refused_curves: dict | None = None) -> list[tuple[str, str]]:
+                     tag_names: Any = None, refused_curves: dict | None = None,
+                     centrifugal: Any = None) -> list[tuple[str, str]]:
     """
     Every problem of the load history of one run, as (branch, message) with the branch one of
     BRANCHES; [] when the run holds none of CURVES, HISTORY and a "curve" key (it is then judged as
@@ -217,7 +220,9 @@ def history_problems(*, curves: Any, history: Any, loads: Any, constraints: Any,
     loads name no curve; the duration and the output count (the module's own rules); each curve's
     corners and peaks against the duration and the output times of the history (only when the
     duration, the count and every curve passed); the response place; then a history with a modal
-    or buckling analysis, a validation case, plasticity, large deflection and a symmetry plane.
+    or buckling analysis, a validation case, plasticity, large deflection and a symmetry plane;
+    G7.1.2.b: last, a history beside a centrifugal load (`centrifugal`: the raw CENTRIFUGAL /
+    "centrifugal", any value but None; default None, every caller that does not pass it is unchanged).
     """
     items = _items(loads, constraints, gravity)
     keyed = [item for item in items if CURVE_KEY in item[2]]
@@ -387,6 +392,12 @@ def history_problems(*, curves: Any, history: Any, loads: Any, constraints: Any,
         add("with_symmetry_plane",
             f"This version has not validated a symmetry plane ({_shown(symmetry_plane)}) on a load "
             f"history, so the two are refused together: remove the symmetry plane or the history.")
+    if centrifugal is not None:
+        add("with_centrifugal",
+            "This version has not validated a load history beside a centrifugal load (spin-up on a "
+            "curve, or the other loads on a curve beside a steady spin), so the two are refused "
+            "together rather than drop either in silence: remove the history, or remove the "
+            "centrifugal load.")
     return found
 
 

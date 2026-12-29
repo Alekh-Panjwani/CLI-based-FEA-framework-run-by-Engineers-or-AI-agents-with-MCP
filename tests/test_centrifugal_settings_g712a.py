@@ -562,20 +562,23 @@ class StopTests(_Fixture):
                               "along (0, 0, 1) (whole part; not solved in this version)", summary)
 
     def test_u7_x15_modal_buckling_and_history_runs_with_the_block_stop(self):
+        """CHANGED ON PURPOSE (G7.1.2.b, PLAN Amendment A4): such a run now ends on the pre-solve id of
+        its type (MODAL_/BUCKLING_/HISTORY_WITH_CENTRIFUGAL), before the stop lines; still exit 1, no
+        solver file, no mesh read or built."""
         modal = ('MATERIAL = "ss304"\nCONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3]}]\nLOADS = []\n'
                  'ANALYSIS = {"type": "modal", "modes": 10}\n')
         buckling = BASE_TEXT + 'ANALYSIS = {"type": "buckling", "modes": 3}\n'
         history = ('MATERIAL = "ss304"\nCONSTRAINTS = [{"target": "FIXED_END", "dof": [1, 2, 3]}]\n'
                    'LOADS = [{"target": "LOAD_FACE", "type": "force", "vector": [0.0, -500.0, 0.0], "curve": "r"}]\n'
                    'CURVES = {"r": {"shape": "ramp", "end": 1}}\nHISTORY = {"duration": 1, "output_count": 4}\n')
-        from solving import history_options
-        for label, text, line in (("modal", modal, co.NOT_BUILT_TEXT), ("buckling", buckling, co.NOT_BUILT_TEXT),
-                                  ("history", history, history_options.NOT_BUILT_TEXT)):
+        for label, text, check_id in (("modal", modal, "MODAL_WITH_CENTRIFUGAL"),
+                                      ("buckling", buckling, "BUCKLING_WITH_CENTRIFUGAL"),
+                                      ("history", history, "HISTORY_WITH_CENTRIFUGAL")):
             with self.subTest(label):
                 write_hand_run(self.project, label, text + f"CENTRIFUGAL = {source(CENT)}\n", mesher="tet")
                 error, record = self.run_record(label)
-                self.assertNotIsInstance(error, pc.PresolveRefusal)
-                self.assertEqual(str(error), line)
+                self.assertIsInstance(error, pc.PresolveRefusal)
+                self.assertEqual(error.check_id, check_id)
                 self.assertEqual(record.get("exit_code"), 1)
                 self.assert_not_solved(label)
 

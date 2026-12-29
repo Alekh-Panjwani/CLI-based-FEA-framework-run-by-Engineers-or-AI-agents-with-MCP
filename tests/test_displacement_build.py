@@ -375,12 +375,15 @@ class RunPyWiringTests(unittest.TestCase):
         # pre-solve check list, which passes them on to the same rule (unsupported_problems).
         # G5.2.1.b1: since G5.2.2.a check 11 hands None for gravity and constraints on a buckling run
         # only (the buckling ids refuse both, in buckling words); every other run still hands them.
+        # G7.1.2.b (a literal moved on purpose, named in its PLAN): check 11 also hands whether a
+        # centrifugal load stands on a static run (centrifugal_static).
         from solving import presolve_checks
         source = " ".join(inspect.getsource(run_module._run_core).split())
         self.assertIn("presolve_checks.require_presolve( constraints=constraints,", source)
         rule = " ".join(inspect.getsource(presolve_checks._evaluate).split())
         self.assertIn("unsupported_problems( analysis, loads, symmetry_plane, "
-                      "None if buckling else parsed.gravity, None if buckling else constraints):", rule)
+                      "None if buckling else parsed.gravity, None if buckling else constraints, "
+                      "centrifugal_present=centrifugal_static):", rule)
 
     def test_the_temporary_stop_is_gone_a_valued_run_goes_on_to_the_mesh_stage(self):
         # no refusal for a valid valued run: it reaches the mesh-state check (no mesh was built in this

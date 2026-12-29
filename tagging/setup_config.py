@@ -58,6 +58,13 @@ matched without regard to letter case); it needs a material with a density. Its 
 conversion to omega and the one unit direction are solving/centrifugal_options.py's. It is written
 as CENTRIFUGAL after GRAVITY, compared in the read-back, and the message of a written run carries
 its read-back lines (centrifugal_options.readback_lines). `fea run` does not solve it yet.
+G7.1.2.b: a centrifugal load stands with supports, forces (an offset too) and gravity. Refused, each
+in its own words, by the same rules as the pre-solve checks: a prescribed displacement, nlgeom,
+plasticity, a pressure load or a symmetry plane (analysis_options.refuse_unsupported with
+centrifugal_present), any validation block (analysis_options.centrifugal_validation_problem), a modal
+run (modal_with_centrifugal), a buckling run (buckling_with_centrifugal) and a load history
+(history_options, with_centrifugal). The load is present when "centrifugal" is given and not null,
+also when its block is refused (so every combination is named at once).
 
 The "tags" setting says where the run's tags come from (tags live inside each run):
 
@@ -112,6 +119,7 @@ from solving.analysis_options import (
     buckling_case_problems,
     buckling_problems,
     case_analysis_problem,
+    centrifugal_validation_problem,
     check_material_matches_analysis,
     is_buckling,
     is_modal,
@@ -564,6 +572,9 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
             centrifugal_options.require_material_density(material)
         except PipelineError as exc:
             problems.append(str(exc))
+    # G7.1.2.b: the load is PRESENT for the combination rules when the key is given and not null, also
+    # when its block is refused (the pre-solve checks read the raw CENTRIFUGAL the same way)
+    centrifugal_present = config.get("centrifugal") is not None
     if "loads" in config:
         _check_loads(config["loads"], tags, problems, gravity, config.get("constraints"),
                      modal=modal or buckling, centrifugal=centrifugal)
@@ -605,7 +616,7 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
                         f"switch plasticity on ({{\"plasticity\": true}}); a plastic material is never "
                         f"solved as elastic.")
     loads_ok = isinstance(config.get("loads"), list) and all(isinstance(e, dict) for e in config["loads"])
-    if (gravity is not None or centrifugal is not None or modal) and "loads" not in config:
+    if (gravity is not None or centrifugal_present or modal) and "loads" not in config:
         loads_ok = True          # gravity-only, centrifugal-only or modal: the load list is simply empty
     loads_list = config.get("loads") or []
     # A valued constraint (prescribed displacement) must always reach the check (L2.2-C2a2):
@@ -622,10 +633,13 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
                                    loads_list, symmetry_plane, None, None)
             except PipelineError as exc:
                 problems.append(str(exc))
-    elif loads_ok and (options is not None or gravity is not None or valued):
+    elif loads_ok and (options is not None or gravity is not None or valued or centrifugal_present):
+        # G7.1.2.b: a centrifugal load reaches the rule with or without an "analysis" key; on a modal
+        # run it is not handed on (modal_with_centrifugal below refuses it in modal words)
         try:
             refuse_unsupported(options if options is not None else AnalysisOptions(),
-                               loads_list, symmetry_plane, gravity, constraints_list)
+                               loads_list, symmetry_plane, gravity, constraints_list,
+                               centrifugal_present=centrifugal_present and not modal)
         except PipelineError as exc:
             problems.append(str(exc))
 
@@ -639,7 +653,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
             validation=config.get("validation"),
             material_name=config.get("material"),
             has_density=None if material is None else material_loader.DENSITY_KEY in material,
-            is_plastic=None if material is None else material_loader.has_plasticity(material)))
+            is_plastic=None if material is None else material_loader.has_plasticity(material),
+            centrifugal_present=centrifugal_present))
     # G5.2.2.a: a buckling run against the rest of its configuration, every rule that applies
     if buckling:
         problems.extend(message for _, message in buckling_problems(
@@ -649,7 +664,8 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
             gravity_present=config.get("gravity") is not None,
             validation=config.get("validation"),
             material_name=config.get("material"),
-            is_plastic=None if material is None else material_loader.has_plasticity(material)))
+            is_plastic=None if material is None else material_loader.has_plasticity(material),
+            centrifugal_present=centrifugal_present))
     # G5.1.2.g: the modal validation case against the run (a static run too), the same rule and text
     # as the pre-solve checks MODAL_CASE_* (the face test with the tag dimensions known here); not on
     # a buckling run (G5.2.2.a: buckling_with_validation says it)
@@ -709,16 +725,25 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
         block = validation_block_problem(validation)
         if block:
             problems.append(block)
+    # G7.1.2.b: a centrifugal load takes no validation case, a gravity case neither (none judges a
+    # spinning body): the same rule and text as the pre-solve check CENTRIFUGAL_WITH_VALIDATION_CASE.
+    # Not on a modal or a buckling run (modal_/buckling_with_centrifugal refuse the load there).
+    if centrifugal_present and not modal and not buckling:
+        found = centrifugal_validation_problem(config.get("validation"))
+        if found is not None:
+            problems.append(found[1])
 
     # G8.2.2.b: the load history ("curves", "history" and the "curve" a load names): every problem
     # of the ONE rule module, solving.history_options, after all the others; none at all for a
     # configuration without these keys. The response place is held against the tags known here.
+    # G7.1.2.b: with the "centrifugal" given (with_centrifugal, last).
     problems.extend(message for _, message in history_options.history_problems(
         curves=config.get("curves"), history=config.get("history"), loads=config.get("loads"),
         constraints=config.get("constraints"), gravity=config.get("gravity"),
         analysis=config.get("analysis"), validation=config.get("validation"),
         symmetry_plane=config.get("symmetry_plane"),
-        tag_names=None if tags is None else list(tags), refused_curves=refused_curves))
+        tag_names=None if tags is None else list(tags), refused_curves=refused_curves,
+        centrifugal=config.get("centrifugal")))
     return problems
 
 

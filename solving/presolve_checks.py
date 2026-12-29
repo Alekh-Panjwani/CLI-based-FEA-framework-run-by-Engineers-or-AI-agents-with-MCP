@@ -78,6 +78,18 @@ centrifugal_options.require_material_density). Both give nothing for a run witho
 every other run is judged as before. A run that passes is still not solved: run.py ends it with
 centrifugal_options.NOT_BUILT_TEXT (not a check).
 
+G7.1.2.b (what a centrifugal load may stand with; forces, supports and GRAVITY are allowed): each
+refused combination under its OWN id, all evaluated when the run's CENTRIFUGAL (raw) is not None,
+also when the block itself is refused. Check 4b, right after the gravity pairing: a validation block
+(CENTRIFUGAL_WITH_VALIDATION_CASE, analysis_options.centrifugal_validation_problem); 8b and 8b': the
+modal and buckling rules get centrifugal_present (MODAL_WITH_CENTRIFUGAL right after
+MODAL_WITH_GRAVITY, BUCKLING_WITH_CENTRIFUGAL right after BUCKLING_WITH_GRAVITY); check 11 gets
+centrifugal_present (CENTRIFUGAL_WITH_PRESCRIBED_DISPLACEMENT, _WITH_NLGEOM, _WITH_PLASTICITY,
+_WITH_PRESSURE_LOAD, _WITH_SYMMETRY_PLANE, right after the gravity ids); check 15 gets the raw
+CENTRIFUGAL (HISTORY_WITH_CENTRIFUGAL, the last history id, owner G822B as every history id). On a
+modal or a buckling run checks 4b and 11 are not handed the load: the type's own id refuses it, in
+its own words. Owner of the other new ids: G712B (_G712B_IDS).
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 CENTRIFUGAL_MATERIAL_DENSITY, LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four
@@ -116,6 +128,7 @@ from solving.analysis_options import (
     buckling_problems,
     buckling_case_problems,
     case_analysis_problem,
+    centrifugal_validation_problem,
     is_buckling,
     is_modal,
     material_analysis_problem,
@@ -148,6 +161,7 @@ G522B2 = "G5.2.2.b2 buckling offset force"
 G522J = "G5.2.2.j buckling validation case"
 G822B = "G8.2.2.b load history"
 G712A = "G7.1.2.a centrifugal load"
+G712B = "G7.1.2.b centrifugal load combinations"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -182,6 +196,10 @@ _PAIRING_IDS = {
     "target_empty": "GRAVITY_CASE_TARGET_EMPTY",
     "non_gravity_case": "GRAVITY_WITH_NON_GRAVITY_CASE",
 }
+_CENTRIFUGAL_CASE_IDS = {
+    "centrifugal_with_validation_case": "CENTRIFUGAL_WITH_VALIDATION_CASE",
+}
+"""G7.1.2.b: the branch of analysis_options.centrifugal_validation_problem (check 4b)."""
 _BAR_IDS = {
     "valued_entry_count": "BAR_CASE_VALUED_ENTRY_COUNT",
     "dof_count": "BAR_CASE_DOF_COUNT",
@@ -234,6 +252,8 @@ _MODAL_IDS = {
     "modal_material_plastic": "MODAL_MATERIAL_PLASTIC",
     "modal_with_loads": "MODAL_WITH_LOADS",
     "modal_with_gravity": "MODAL_WITH_GRAVITY",
+    # G7.1.2.b: a centrifugal load on a modal run (owner G712B)
+    "modal_with_centrifugal": "MODAL_WITH_CENTRIFUGAL",
     "modal_with_prescribed_displacement": "MODAL_WITH_PRESCRIBED_DISPLACEMENT",
     "modal_with_symmetry_plane": "MODAL_WITH_SYMMETRY_PLANE",
     "modal_without_support": "MODAL_WITHOUT_SUPPORT",
@@ -252,6 +272,8 @@ _BUCKLING_IDS = {
     "buckling_without_load": "BUCKLING_WITHOUT_LOAD",
     "buckling_with_prescribed_displacement": "BUCKLING_WITH_PRESCRIBED_DISPLACEMENT",
     "buckling_with_gravity": "BUCKLING_WITH_GRAVITY",
+    # G7.1.2.b: a centrifugal load on a buckling run (owner G712B)
+    "buckling_with_centrifugal": "BUCKLING_WITH_CENTRIFUGAL",
     "buckling_with_symmetry_plane": "BUCKLING_WITH_SYMMETRY_PLANE",
     "buckling_without_support": "BUCKLING_WITHOUT_SUPPORT",
     "buckling_with_validation": "BUCKLING_WITH_VALIDATION",
@@ -287,6 +309,12 @@ _UNSUPPORTED_IDS = {
     "displacement_combination": "DISPLACEMENT_COMBINATION",
     "gravity_with_nlgeom_or_plasticity": "GRAVITY_WITH_NLGEOM_OR_PLASTICITY",
     "gravity_with_pressure_load": "GRAVITY_WITH_PRESSURE_LOAD",
+    # G7.1.2.b: a centrifugal load on a static run (analysis_options._centrifugal_combination_problems)
+    "centrifugal_with_prescribed_displacement": "CENTRIFUGAL_WITH_PRESCRIBED_DISPLACEMENT",
+    "centrifugal_with_nlgeom": "CENTRIFUGAL_WITH_NLGEOM",
+    "centrifugal_with_plasticity": "CENTRIFUGAL_WITH_PLASTICITY",
+    "centrifugal_with_pressure_load": "CENTRIFUGAL_WITH_PRESSURE_LOAD",
+    "centrifugal_with_symmetry_plane": "CENTRIFUGAL_WITH_SYMMETRY_PLANE",
     "eccentric_force_with_pressure_load": "ECCENTRIC_FORCE_WITH_PRESSURE_LOAD",
     "nlgeom_unsupported_features": "NLGEOM_UNSUPPORTED_FEATURES",
     "plasticity_unsupported_features": "PLASTICITY_UNSUPPORTED_FEATURES",
@@ -314,9 +342,17 @@ _HISTORY_IDS = {
     "with_plasticity": "HISTORY_WITH_PLASTICITY",
     "with_nlgeom": "HISTORY_WITH_NLGEOM",
     "with_symmetry_plane": "HISTORY_WITH_SYMMETRY_PLANE",
+    # G7.1.2.b: a load history beside a centrifugal load (owner G822B, as every history id)
+    "with_centrifugal": "HISTORY_WITH_CENTRIFUGAL",
 }
 """G8.2.2.b: one id per branch of solving.history_options.history_problems that a run_config.py can give
 (every branch of history_options.BRANCHES but csv_relative, which only the set-up's CSV reading gives)."""
+_G712B_IDS = {"CENTRIFUGAL_WITH_VALIDATION_CASE", "MODAL_WITH_CENTRIFUGAL", "BUCKLING_WITH_CENTRIFUGAL",
+              "CENTRIFUGAL_WITH_PRESCRIBED_DISPLACEMENT", "CENTRIFUGAL_WITH_NLGEOM",
+              "CENTRIFUGAL_WITH_PLASTICITY", "CENTRIFUGAL_WITH_PRESSURE_LOAD",
+              "CENTRIFUGAL_WITH_SYMMETRY_PLANE"}
+"""The ids G7.1.2.b added in the modal, buckling and combination tables and check 4b (their owner
+feature). HISTORY_WITH_CENTRIFUGAL keeps owner G822B."""
 
 CHECKS: tuple[tuple[str, str], ...] = (
     *((i, L1) for i in _GRAVITY_IDS.values()),
@@ -324,6 +360,7 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("SYMMETRY_PLANE_INVALID", EARLIER),
     ("NO_CONSTRAINTS_OR_LOADS", EARLIER),
     *((i, L1) for i in _PAIRING_IDS.values()),
+    *((i, G712B) for i in _CENTRIFUGAL_CASE_IDS.values()),
     *((i, L2_BAR) for i in _BAR_IDS.values()),
     ("VALIDATION_LOAD_MISMATCH", EARLIER),
     ("MATERIAL_NOT_NAMED", EARLIER),
@@ -331,9 +368,10 @@ CHECKS: tuple[tuple[str, str], ...] = (
     *((i, O1 if i == "ANALYSIS_STRAIN_WITH_PLASTICITY" else G512A if i in _G512A_ANALYSIS_IDS
        else G522A if i in _G522A_ANALYSIS_IDS else EARLIER)
       for i in _ANALYSIS_IDS.values()),
-    *((i, G512A) for i in _MODAL_IDS.values()),
+    *((i, G712B if i in _G712B_IDS else G512A) for i in _MODAL_IDS.values()),
     *((i, G512G) for i in _MODAL_CASE_IDS.values()),
-    *((i, G522B2 if i in _G522B2_BUCKLING_IDS else G522A) for i in _BUCKLING_IDS.values()),
+    *((i, G522B2 if i in _G522B2_BUCKLING_IDS else G712B if i in _G712B_IDS else G522A)
+      for i in _BUCKLING_IDS.values()),
     *((i, G522J) for i in _BUCKLING_CASE_IDS.values()),
     *((i, EARLIER) for i in _MATERIAL_ANALYSIS_IDS.values()),
     ("GRAVITY_MATERIAL_DENSITY", L1),
@@ -341,6 +379,11 @@ CHECKS: tuple[tuple[str, str], ...] = (
     ("DISPLACEMENT_COMBINATION", L2),
     ("GRAVITY_WITH_NLGEOM_OR_PLASTICITY", L1),
     ("GRAVITY_WITH_PRESSURE_LOAD", L1),
+    ("CENTRIFUGAL_WITH_PRESCRIBED_DISPLACEMENT", G712B),
+    ("CENTRIFUGAL_WITH_NLGEOM", G712B),
+    ("CENTRIFUGAL_WITH_PLASTICITY", G712B),
+    ("CENTRIFUGAL_WITH_PRESSURE_LOAD", G712B),
+    ("CENTRIFUGAL_WITH_SYMMETRY_PLANE", G712B),
     ("ECCENTRIC_FORCE_WITH_PRESSURE_LOAD", G2132),
     ("NLGEOM_UNSUPPORTED_FEATURES", EARLIER),
     ("PLASTICITY_UNSUPPORTED_FEATURES", EARLIER),
@@ -439,6 +482,11 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
     modal = is_modal(analysis_spec)
     # G5.2.2.a: likewise for a buckling run
     buckling = is_buckling(analysis_spec)
+    # G7.1.2.b: a centrifugal load is PRESENT when the raw CENTRIFUGAL is not None (also when the
+    # block is refused, so every combination is named at once); on a modal or buckling run the
+    # static rules (4b, 11) are not handed it: MODAL_/BUCKLING_WITH_CENTRIFUGAL refuse it there
+    centrifugal_present = centrifugal_spec is not None
+    centrifugal_static = centrifugal_present and not modal and not buckling
 
     # 1. GRAVITY parse (L1)
     if gravity_spec is not None:
@@ -496,6 +544,14 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
             c.add(_PAIRING_IDS[found[0]], found[1] + PAIRING_SUFFIX)
     c.guard(_pairing)
 
+    # 4b. G7.1.2.b: a centrifugal load takes no validation case (none judges a spinning body)
+    if centrifugal_static:
+        def _centrifugal_case():
+            found = centrifugal_validation_problem(validation_spec)
+            if found is not None:
+                c.add(_CENTRIFUGAL_CASE_IDS[found[0]], found[1])
+        c.guard(_centrifugal_case)
+
     # 5. the bar_prescribed_displacement case
     def _bar():
         found = displacement_options.bar_validation_branch(validation_spec, constraints)
@@ -548,7 +604,8 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
                     gravity_present=gravity_spec is not None, validation=validation_spec,
                     material_name=material_name,
                     has_density=None if material is None else material_loader.DENSITY_KEY in material,
-                    is_plastic=None if material is None else material_loader.has_plasticity(material)):
+                    is_plastic=None if material is None else material_loader.has_plasticity(material),
+                    centrifugal_present=centrifugal_present):
                 c.add(_MODAL_IDS[branch], message)
         c.guard(_modal)
 
@@ -560,7 +617,8 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
                     constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                     gravity_present=gravity_spec is not None, validation=validation_spec,
                     material_name=material_name,
-                    is_plastic=None if material is None else material_loader.has_plasticity(material)):
+                    is_plastic=None if material is None else material_loader.has_plasticity(material),
+                    centrifugal_present=centrifugal_present):
                 c.add(_BUCKLING_IDS[branch], message)
         c.guard(_buckling)
 
@@ -610,11 +668,13 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
     # 11. unsupported combinations (L2 displacement, L1 gravity, large deflection, plasticity). On a
     # buckling run only the rule of an eccentric force beside a pressure is left (no gravity and no
     # constraints handed): the others are refused there by the buckling ids, in buckling words.
+    # G7.1.2.b: a centrifugal load is handed on a static run only (centrifugal_static).
     if analysis is not None:
         def _unsupported():
             for branch, message in unsupported_problems(
                     analysis, loads, symmetry_plane,
-                    None if buckling else parsed.gravity, None if buckling else constraints):
+                    None if buckling else parsed.gravity, None if buckling else constraints,
+                    centrifugal_present=centrifugal_static):
                 c.add(_UNSUPPORTED_IDS[branch], message)
         c.guard(_unsupported)
 
@@ -668,12 +728,12 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
     # 15. G8.2.2.b: the load history (CURVES, HISTORY and the "curve" of every entry and of GRAVITY),
     # every problem of history_options.history_problems, each under its own id. It gives nothing for a
     # run without these names. Inside the guard, so a value it cannot read can never replace a first
-    # message.
+    # message. G7.1.2.b: with the raw CENTRIFUGAL (HISTORY_WITH_CENTRIFUGAL, last).
     def _history():
         for branch, message in history_options.history_problems(
                 curves=curves_spec, history=history_spec, loads=loads, constraints=constraints,
                 gravity=gravity_spec, analysis=analysis_spec, validation=validation_spec,
-                symmetry_plane=symmetry_plane, tag_names=tag_names):
+                symmetry_plane=symmetry_plane, tag_names=tag_names, centrifugal=centrifugal_spec):
             c.add(_HISTORY_IDS[branch], message)
     c.guard(_history)
 

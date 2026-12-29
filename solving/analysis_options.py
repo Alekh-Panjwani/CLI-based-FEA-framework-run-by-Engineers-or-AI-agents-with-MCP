@@ -56,6 +56,18 @@ that test after its two result-file tests and before the type word; a door whose
 or "no input" test stands before that guard asks run_has_history first (refuse_history_run). The
 cross-run readers of the validation cases ask validation_sibling_history (pre-solve check
 VALIDATION_CONTROL_RUN_HAS_HISTORY) and sibling_history_line.
+
+G7.1.2.b: what a CENTRIFUGAL load (solving.centrifugal_options) may stand with. Allowed: supports,
+forces (with or without an offset, as a static run takes them) and GRAVITY (both body loads act; their
+validation is queued). Refused, each by its OWN branch and message, never by dropping the load in
+silence: on a static run a prescribed displacement, large deflection (nlgeom), plasticity, a pressure
+load and a symmetry plane (_centrifugal_combination_problems, reached through unsupported_problems
+with centrifugal_present=True), and any validation block (centrifugal_validation_problem); on a modal
+run modal_with_centrifugal (prestressed modal is not validated) and on a buckling run
+buckling_with_centrifugal (buckling under spin is not validated), each behind the keyword
+centrifugal_present (default False: every caller that does not pass it is unchanged). The load
+history refusal stands in solving.history_options (branch with_centrifugal). "Present" means the
+run's CENTRIFUGAL (raw) is not None, also when the block itself is refused.
 """
 
 from __future__ import annotations
@@ -685,7 +697,8 @@ def _names(entries: Any, key: str = "target") -> str:
 
 def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_present: bool,
                    validation: Any, material_name: Any = None, has_density: bool | None = None,
-                   is_plastic: bool | None = None) -> list[tuple[str, str]]:
+                   is_plastic: bool | None = None,
+                   centrifugal_present: bool = False) -> list[tuple[str, str]]:
     """
     G5.1.2.a: the rules of a MODAL run against the rest of its configuration, every one that applies,
     as (branch, message). The caller applies them only when is_modal(raw ANALYSIS) holds, also when
@@ -694,6 +707,9 @@ def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity
     material could not be loaded (then the two material rules are not evaluated).
     G5.1.2.g: a validation block whose case, lower-cased, is MODAL_CASE is not refused here (its own
     rules stand in modal_case_problems); every other case, and a block with no readable case, is.
+    G7.1.2.b: `centrifugal_present` (the run's CENTRIFUGAL is not None) gives modal_with_centrifugal,
+    right after modal_with_gravity: prestressed modal is not validated. Default False: a caller that
+    does not pass it is unchanged (the guided setup and copy-run until their own leaves).
     """
     found: list[tuple[str, str]] = []
     name = material_name if isinstance(material_name, str) else "?"
@@ -720,6 +736,14 @@ def modal_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity
             "A modal analysis (a frequency step) ignores GRAVITY: the self-weight would have no "
             "effect on the natural frequencies or the mode shapes, so the run is refused rather "
             "than drop it in silence. Remove the gravity for a modal run."))
+    if centrifugal_present:
+        found.append((
+            "modal_with_centrifugal",
+            "A modal analysis with a centrifugal load would be a prestressed modal analysis (the "
+            "stress of the spinning part changes its natural frequencies), and prestressed modal is "
+            "not validated in this version, so the run is refused rather than drop the load in "
+            "silence. Remove the centrifugal load for a modal run (the natural frequencies of the part "
+            "at rest), or run the centrifugal load as a linear static analysis."))
     valued = [e for e in constraints if isinstance(e, dict) and "value" in e] \
         if isinstance(constraints, list) else []
     if valued:
@@ -830,7 +854,8 @@ def _offset_forces(loads: Any) -> list[dict[str, Any]]:
 
 def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_present: bool,
                       validation: Any, material_name: Any = None,
-                      is_plastic: bool | None = None) -> list[tuple[str, str]]:
+                      is_plastic: bool | None = None,
+                      centrifugal_present: bool = False) -> list[tuple[str, str]]:
     """
     G5.2.2.a: the rules of a BUCKLING run against the rest of its configuration, every one that
     applies, as (branch, message), in the order of their pre-solve ids. The caller applies them only
@@ -846,6 +871,10 @@ def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, grav
     pressure, ECCENTRIC_FORCE_WITH_PRESSURE_LOAD, is given as well).
     G5.2.2.j: buckling_with_validation no longer refuses a block whose case, lower-cased, is
     BUCKLING_CASE (its own rules stand in buckling_case_problems); every other block still is.
+    G7.1.2.b: `centrifugal_present` (the run's CENTRIFUGAL is not None) gives buckling_with_centrifugal,
+    right after buckling_with_gravity: buckling under spin is not validated. Default False: a caller
+    that does not pass it is unchanged (the guided setup and edit, copy-run and the solver-input
+    builder until their own leaves). buckling_with_offset_force stays the last branch.
     """
     found: list[tuple[str, str]] = []
     name = material_name if isinstance(material_name, str) else "?"
@@ -875,6 +904,13 @@ def buckling_problems(*, constraints: Any, loads: Any, symmetry_plane: Any, grav
             "GRAVITY (the self-weight) is not validated for buckling in this version: no buckling "
             "case with a self-weight has been checked, so the run is refused. Remove the gravity "
             "for a buckling run and apply the loads as forces or pressures."))
+    if centrifugal_present:
+        found.append((
+            "buckling_with_centrifugal",
+            "A centrifugal load cannot be part of a buckling run in this version: buckling under spin "
+            "(the spinning load scaled with the buckling factors, or held as a preload beside them) is "
+            "not validated, so the run is refused rather than drop the load in silence. Remove the "
+            "centrifugal load for a buckling run, or run it as a linear static analysis."))
     if symmetry_plane:
         found.append((
             "buckling_with_symmetry_plane",
@@ -1308,6 +1344,81 @@ def _gravity_combination_problems(options: AnalysisOptions,
     return found
 
 
+CENTRIFUGAL_COMBINATION_BRANCHES = (
+    "centrifugal_with_prescribed_displacement", "centrifugal_with_nlgeom", "centrifugal_with_plasticity",
+    "centrifugal_with_pressure_load", "centrifugal_with_symmetry_plane")
+"""G7.1.2.b: every branch _centrifugal_combination_problems can give (a static run with a centrifugal
+load), in the order it gives them; each is one pre-solve id (solving.presolve_checks)."""
+
+
+def _centrifugal_combination_problems(options: AnalysisOptions, loads: Any, symmetry_plane: Any,
+                                      constraints: Any) -> list[tuple[str, str]]:
+    """G7.1.2.b: a CENTRIFUGAL load on a static run is validated with supports, forces and GRAVITY only.
+    (branch, message) for each other combination, every one that applies, in the order of
+    CENTRIFUGAL_COMBINATION_BRANCHES, each in its own words (one id each, never one shared message).
+    Never raises: an entry that is not a dictionary is not read here (other rules say what it is)."""
+    found: list[tuple[str, str]] = []
+    valued = displacement_options.valued_entries(constraints)
+    if valued:
+        targets = _names(valued)
+        found.append((
+            "centrifugal_with_prescribed_displacement",
+            f"A prescribed displacement (the constraint \"value\" on {targets or 'a constraint'}) is not "
+            f"validated together with a centrifugal load in this version: a prescribed displacement has "
+            f"been checked only on a run driven by the displacement alone, so the run is refused rather "
+            f"than risk a wrong answer. Remove the \"value\" (a constraint without a value is a "
+            f"support), or remove the centrifugal load."))
+    if getattr(options, "nlgeom", False):
+        found.append((
+            "centrifugal_with_nlgeom",
+            "A centrifugal load is not validated with large deflection (nlgeom) in this version: under "
+            "large deflection the spinning load follows the deforming part (spin softening and load "
+            "stiffness), and no such run has been checked, so the run is refused rather than risk a "
+            "wrong answer. Turn large deflection off, or remove the centrifugal load."))
+    if getattr(options, "plasticity", False):
+        found.append((
+            "centrifugal_with_plasticity",
+            "A centrifugal load is not validated with plasticity in this version: no spinning part that "
+            "yields has been checked, so the run is refused rather than risk a wrong answer. Use a "
+            "material without a plasticity curve with plasticity off, or remove the centrifugal load."))
+    entries = loads if isinstance(loads, (list, tuple)) else ()
+    if any(isinstance(e, dict) and str(e.get("type", "force")).lower() == "pressure" for e in entries):
+        found.append((
+            "centrifugal_with_pressure_load",
+            "A centrifugal load together with a pressure load is not supported yet: the equilibrium "
+            "check can compare a pressure load by magnitude only (its direction comes from the CAD "
+            "face normal and is not reliable), so it cannot be balanced against the spinning body "
+            "load. Use a force load instead of the pressure, or remove the centrifugal load."))
+    if symmetry_plane:
+        found.append((
+            "centrifugal_with_symmetry_plane",
+            f"SYMMETRY_PLANE {symmetry_plane!r} is not validated with a centrifugal load in this "
+            f"version: the spinning load is symmetric about a plane only when the plane contains the "
+            f"rotation axis or is normal to it, nothing checks that yet, and no half model with a "
+            f"centrifugal load has been checked, so the run is refused. Remove the symmetry plane and "
+            f"model the whole part, or remove the centrifugal load."))
+    return found
+
+
+def centrifugal_validation_problem(validation: Any) -> tuple[str, str] | None:
+    """G7.1.2.b: THE rule of a validation block on a run with a centrifugal load, as (branch, message),
+    or None when `validation` (the raw VALIDATION / "validation") is None. Every case is refused, the
+    gravity cases too: no validation case of this version judges a spinning body (each closed form
+    knows nothing of the centrifugal load). Used by solving.presolve_checks (id
+    CENTRIFUGAL_WITH_VALIDATION_CASE) and tagging.setup_config, so both give the same text; the caller
+    applies it only on a run that holds the load and is neither modal nor buckling (there
+    modal_with_centrifugal and buckling_with_centrifugal refuse the load in their own words)."""
+    if validation is None:
+        return None
+    case = validation.get("case") if isinstance(validation, dict) else None
+    named = f"Validation case {case!r}" if case is not None else "The validation block"
+    return ("centrifugal_with_validation_case",
+            f"{named} cannot be used on a run with a centrifugal load: no validation case of this "
+            f"version judges a spinning body (its closed form knows nothing of the centrifugal load), so "
+            f"its verdict would be meaningless and the run is refused. Remove the validation block, or "
+            f"remove the centrifugal load.")
+
+
 def _eccentric_force_pressure_problems(loads: list[dict[str, Any]]) -> list[tuple[str, str]]:
     """G2.13.2.a: an eccentric (offset) force load together with a pressure load is refused. The
     moment check cannot compute the moment of a pressure load (its resultant depends on the CAD
@@ -1351,10 +1462,14 @@ def _refuse_gravity_combinations(options: AnalysisOptions,
 
 def unsupported_problems(options: AnalysisOptions, loads: list[dict[str, Any]],
                          symmetry_plane: str | None, gravity: Any = None,
-                         constraints: Any = None) -> list[tuple[str, str]]:
+                         constraints: Any = None, *,
+                         centrifugal_present: bool = False) -> list[tuple[str, str]]:
     """The rules of refuse_unsupported in (branch, message) form, ALL that apply, in the order the
     legacy code raised them (the first entry is the one refuse_unsupported raises). The displacement
-    combination sentences stay ONE entry, joined with " " as before (one legacy message)."""
+    combination sentences stay ONE entry, joined with " " as before (one legacy message).
+    G7.1.2.b: centrifugal_present (the run's CENTRIFUGAL is not None; default False, every caller
+    that does not pass it is unchanged) adds the branches of _centrifugal_combination_problems right
+    after the gravity ones, each in its own words."""
     found: list[tuple[str, str]] = []
     displacement_problems = displacement_options.combination_problems(
         constraints, options, loads, symmetry_plane, gravity)
@@ -1367,6 +1482,14 @@ def unsupported_problems(options: AnalysisOptions, loads: list[dict[str, Any]],
     if gravity is not None:
         try:
             found.extend(_gravity_combination_problems(options, loads))
+        except Exception:
+            if not found:
+                raise
+            return found
+    if centrifugal_present:
+        # never raises (it reads dictionaries only); the guard keeps the rule of the branches above
+        try:
+            found.extend(_centrifugal_combination_problems(options, loads, symmetry_plane, constraints))
         except Exception:
             if not found:
                 raise
@@ -1451,7 +1574,7 @@ def case_analysis_problem(case: Any, options: AnalysisOptions) -> str | None:
 
 def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
                        symmetry_plane: str | None, gravity: Any = None,
-                       constraints: Any = None) -> None:
+                       constraints: Any = None, *, centrifugal_present: bool = False) -> None:
     """Version 1 scope limits: validated or refused, never silently wrong.
 
     Large deflection and plasticity are each validated on their own, narrow
@@ -1475,9 +1598,16 @@ def refuse_unsupported(options: AnalysisOptions, loads: list[dict[str, Any]],
     is refused with nlgeom, plasticity, GRAVITY, any load or a symmetry plane, each with
     its own message.
 
+    centrifugal_present (G7.1.2.b, keyword only): True when the run holds a CENTRIFUGAL
+    load; then a prescribed displacement, nlgeom, plasticity, a pressure load and a symmetry
+    plane are each refused with the centrifugal load in its own words. Default False: every
+    caller that does not pass it is unchanged (the solver-input builder, copy-run and the
+    guided setup pass it in their own leaves).
+
     The rules and their text are in unsupported_problems; this raises the first one.
     """
-    found = unsupported_problems(options, loads, symmetry_plane, gravity, constraints)
+    found = unsupported_problems(options, loads, symmetry_plane, gravity, constraints,
+                                 centrifugal_present=centrifugal_present)
     if found:
         raise PipelineError(found[0][1])
 
