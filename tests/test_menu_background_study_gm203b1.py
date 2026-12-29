@@ -136,7 +136,8 @@ class PlaceTests(_Menu):
         text, _ = self.submenu("/b")
         shown = entries(text.split("Mesh Convergence  -  proj / run1", 1)[1].split("mesh state:")[0],
                         "----\n")
-        self.assertEqual(shown, {FIRST: 1, ENTRY: 2})
+        self.assertEqual(shown, {FIRST: 1, ENTRY: 2, "Refine until settled": 3,
+                                 "Refine until settled in the background": 4})     # G6.5.3.b: 3, 4
         run_entries = entries(self.run_screen()[0])
         self.assertNotIn(ENTRY, run_entries)                        # the run screen is unchanged
         self.assertNotIn("Check mesh convergence", entries(self.run_screen(run="run2")[0]))

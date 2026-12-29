@@ -3254,6 +3254,10 @@ def study_ended_lines(job: dict, sizes: str, described: str | None = None) -> li
     if not isinstance(result, dict):
         return [f"{name}: {job['message']}"]
     word = result.get("status")
+    if word == job_json.OK and isinstance(result.get("auto"), dict):
+        line = _auto_ended_line(result, described if described is not None else f"sizes {sizes}")
+        if line is not None:
+            return [line]
     if word == job_json.OK:
         return [f"{name} finished: every size was solved and recorded. Its verdict: "
                 f"\"Check mesh convergence\"."]
@@ -3268,6 +3272,31 @@ def study_ended_lines(job: dict, sizes: str, described: str | None = None) -> li
             job_json.RESOURCE_STOP: f"{name} stopped at a resource limit",
             }.get(word, f"{name} ended: {word}")
     return [head + (f": {said[0]}" if said else ".")]
+
+
+def _auto_ended_line(result: dict, described: str) -> str | None:
+    """G6.5.3.b: the ended line of a background --auto study that ended ok, naming its stop from the
+    stored body with the door's own head (tools.convergence.auto_stop_head; for node_ceiling and
+    memory_budget the clause made from the stored stop_detail, as the body does not hold the door's
+    clause) and, at a stop other than settled, the door's "The study did not settle: ..." sentence
+    (auto_held_text) where the body holds what it needs. None when the stored auto record cannot
+    give a head: the line of before is then printed."""
+    from tools import convergence
+    auto = result["auto"]
+    try:
+        head = convergence.auto_stop_head(auto)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    held = ""
+    if auto.get("stop") != "settled":
+        try:
+            records = (result.get("manifest") or {}).get("records") or []
+            limit = auto["limits"][convergence.STOP_RULE_DISPLACEMENT]
+            held = " " + convergence.auto_held_text(auto, records, result.get("watched"), limit)
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            held = ""
+    return (f"Background study, {described}, finished: {head}{held} Its verdict: \"Check mesh "
+            f"convergence\".")
 
 
 def job_ended_lines(job: dict, study: str | None = None, check: bool = False,
@@ -4944,6 +4973,19 @@ prints that line without it (nothing was started), after "Not accepted: "."""
 WATCH_KINDS_LINE = ("Kinds: disp (displacement magnitude), ux, uy, uz (displacement in one "
                     "direction), mises (von Mises stress), reaction (reaction force at a support)")
 
+AUTO_STOP_RULE_LINE = ("The study stops when the largest displacement and every judged watched "
+                       "quantity are within their limits; the peak stress is judged but does not "
+                       "stop it (to steer by a stress, watch one away from supports and loads: "
+                       "mises:TAG).")
+"""G6.5.3.b: the line under the limits question of "Refine until settled" (the stop rule of
+tools.convergence.auto_judgement: a watched quantity not judged because it touches a support or a
+load, or is near zero, is left out of the rule)."""
+
+AUTO_HELD_LINE = ("This run already holds a convergence study. Refine until settled starts a new "
+                  "one: take 'Delete study' first, then this entry.")
+"""G6.5.3.b: the line of "Refine until settled" on a run that holds a study (the door refuses
+--auto there: tools.convergence.AUTO_HELD); nothing is asked."""
+
 
 def _question_lines(text: str, indent: str = "  ") -> str:
     """One line of a question of the Mesh Convergence entries, wrapped at the width of the verdict
@@ -5035,11 +5077,16 @@ class StudyQuestions:
     then the typed ones, by the add form's rule (tools.convergence.merged_watch_items): a quantity
     typed again keeps its place and is not refused, and its limit question offers its present
     limit. Enter at the limits question keeps the limits the study stores (none stored: none is
-    handed on); a limit not typed keeps its stored value."""
+    handed on); a limit not typed keeps its stored value.
 
-    def __init__(self, project: str, run: str, with_sizes: bool):
+    auto=True (G6.5.3.b, "Refine until settled" and its background twin, on a run with no study):
+    the refinement ratio and the most steps (each judged by tools.convergence.parse_auto; Enter =
+    not handed on, the door's default), then the limits, with one line on what stops the study,
+    and the watched quantities as above."""
+
+    def __init__(self, project: str, run: str, with_sizes: bool, auto: bool = False):
         from tools import convergence
-        self.project, self.run, self.with_sizes = project, run, with_sizes
+        self.project, self.run, self.with_sizes, self.auto = project, run, with_sizes, auto
         self.where = f"{project}/{run}"
         self.stored = _stored_study(project, run)
         self.stored_limits = {self.key(item): item["limit"] for item in self.stored["items"]}
@@ -5047,6 +5094,8 @@ class StudyQuestions:
         self.present = (convergence.existing_study_sizes(PROJECTS_DIR / project, run)
                         if with_sizes else set())
         self.sizes_answer: str | None = None
+        self.ratio_answer: str | None = None
+        self.steps_answer: str | None = None
         self.typed_sizes: list[tuple[float, str]] = []
         self.resolve: dict[tuple[int, float], bool] = {}
         self.limits_answer: str | None = None
@@ -5067,6 +5116,16 @@ class StudyQuestions:
     def steps(self) -> list[tuple[str, object]]:
         """The questions, as far as the answers so far decide them, in the order they are asked."""
         seq: list[tuple[str, object]] = []
+        if self.auto:
+            seq.append(("ratio", None))
+            if self.ratio_answer is None:
+                return seq
+            seq.append(("max_steps", None))
+            if self.steps_answer is None:
+                return seq
+            seq.append(("limits", None))
+            if self.limits_answer is None:
+                return seq
         if self.with_sizes:
             seq.append(("sizes", None))
             if self.sizes_answer is None:
@@ -5114,6 +5173,81 @@ class StudyQuestions:
             index += 1
 
     # ---- the questions (True: the entry ends here, its line printed) ----
+
+    def ratio_example(self) -> str:
+        """The ratio question's first line (G6.5.3.b): what the ratio does on this run's mesh, with
+        the first three steps of the default ratio (a tet: the element sizes; a hex: the division
+        counts, each ceil(R x n) as the study makes them). Nothing more when the mesh record
+        cannot give them (the study then says why itself)."""
+        import math
+        from fractions import Fraction
+
+        from meshing import mesh_run_state
+        from tools import convergence
+        default = convergence.AUTO_RATIO_DEFAULT
+        ratio = Fraction(default)
+        try:
+            state = mesh_run_state.load_built_state(run_dir_of(self.project, self.run)) or {}
+        except PipelineError:
+            state = {}
+        if state.get("mesher_type") == mesh_run_state.MESHER_HEX:
+            stats = state.get("stats") or {}
+            counts = [stats.get(key) for key in ("divisions_axial", "divisions_cross_a",
+                                                 "divisions_cross_b")]
+            shown = ""
+            if all(isinstance(count, int) and count >= 1 for count in counts):
+                steps = []
+                for _ in range(2):
+                    counts = [int(math.ceil(ratio * count)) for count in counts]
+                    steps.append(" x ".join(str(count) for count in counts))
+                now = " x ".join(str(stats[key]) for key in ("divisions_axial", "divisions_cross_a",
+                                                             "divisions_cross_b"))
+                shown = f" (your current mesh has {now} divisions; {default} gives {', '.join(steps)}, ...)"
+            return f"Refinement ratio: each step multiplies the divisions by it, rounded up{shown}."
+        size = state.get("element_size")
+        shown = ""
+        if isinstance(size, (int, float)) and size > 0:
+            sizes = ", ".join(f"{float(Fraction(size) / ratio ** step):.3g}" for step in (1, 2, 3))
+            shown = f" (your current run uses {float(size):g} mm; {default} gives {sizes}, ... mm)"
+        return f"Refinement ratio: each step divides the element size by it{shown}."
+
+    def ask_ratio(self, _key) -> bool:
+        from tools import convergence
+        earlier = self.ratio_answer
+        floor = f"{float(convergence.AUTO_RATIO_FLOOR):g}"
+        offered = (f"{earlier} (your earlier answer)" if earlier else
+                   f"{convergence.AUTO_RATIO_DEFAULT}, the provisional default")
+        while True:
+            print()
+            print(_question_lines(self.ratio_example()))
+            print(_question_lines(f"{floor} or more. Enter = {offered}:"))
+            raw = (prompts.read_answer("  > ") or (earlier or "")).strip()
+            try:
+                convergence.parse_auto(True, False, False, raw or None, None)
+            except PipelineError as exc:
+                print(_not_accepted(exc))
+                continue
+            self.ratio_answer = raw
+            return False
+
+    def ask_max_steps(self, _key) -> bool:
+        from tools import convergence
+        earlier = self.steps_answer
+        low, high = convergence.AUTO_MAX_STEPS_RANGE
+        offered = (f"{earlier} (your earlier answer)" if earlier else
+                   f"{convergence.AUTO_MAX_STEPS_DEFAULT}, the provisional default")
+        while True:
+            print()
+            print(_question_lines(f"At most how many finer meshes to solve, {low} to {high}? "
+                                  f"Enter = {offered}:"))
+            raw = (prompts.read_answer("  > ") or (earlier or "")).strip()
+            try:
+                convergence.parse_auto(True, False, False, self.ratio_answer or None, raw or None)
+            except PipelineError as exc:
+                print(_not_accepted(exc))
+                continue
+            self.steps_answer = raw
+            return False
 
     def ask_sizes(self, _key) -> bool:
         current_size = _current_element_size(self.project, self.run)
@@ -5168,14 +5302,15 @@ class StudyQuestions:
 
     def ask_limits(self, _key) -> bool:
         from tools import convergence
-        texts = self.sizes_to_solve()
-        if not texts:
-            print("  Nothing to solve.\n")
-            return True
-        if self.manifest is None and len(texts) < 2:
-            print("  A convergence study needs at least two mesh sizes "
-                  "the first time - enter two or more.\n")
-            return True
+        if not self.auto:
+            texts = self.sizes_to_solve()
+            if not texts:
+                print("  Nothing to solve.\n")
+                return True
+            if self.manifest is None and len(texts) < 2:
+                print("  A convergence study needs at least two mesh sizes "
+                      "the first time - enter two or more.\n")
+                return True
         stored = self.stored["allow"]
         if stored:
             now = (f"{convergence.percent_text(stored['disp'])} and "
@@ -5187,6 +5322,8 @@ class StudyQuestions:
         while True:
             print()
             print(_question_lines(f"Limits of the largest displacement and the peak stress: {now}."))
+            if self.auto:
+                print(_question_lines(AUTO_STOP_RULE_LINE))
             if earlier:
                 print(_question_lines(f"Enter = {earlier} (your earlier answer); type keep to keep "
                                       f"them, or type new ones:"))
@@ -5329,13 +5466,14 @@ class StudyQuestions:
                 name += f"@{_percent_word(fraction)}"
             texts[key] = name
         words = {"sizes": self.sizes_to_solve() if self.with_sizes else None, "allow": None,
+                 "ratio": self.ratio_answer or None, "max_steps": self.steps_answer or None,
                  "watch": [texts[self.key(item)] for item in self.merged],
                  "typed": [texts[key] for key in typed_keys],
                  "new": [texts[key] for key in typed_keys if key not in self.stored_limits],
                  "new_names": [self.names.get(key, texts[key].split("@")[0])
                                for key in typed_keys if key not in self.stored_limits]}
         present = self.stored["allow"]
-        if self.with_sizes and self.limits_answer:
+        if (self.with_sizes or self.auto) and self.limits_answer:
             allow = []
             for piece in self.limits_answer.split(","):
                 name, _, value = piece.partition("=")
@@ -5350,11 +5488,11 @@ class StudyQuestions:
         return words
 
 
-def _ask_study_words(project: str, run: str, with_sizes: bool) -> dict | None:
+def _ask_study_words(project: str, run: str, with_sizes: bool, auto: bool = False) -> dict | None:
     """StudyQuestions(...).ask(), or None after the one line of a study manifest that cannot be
     read (its watched list or its limits)."""
     try:
-        questions = StudyQuestions(project, run, with_sizes)
+        questions = StudyQuestions(project, run, with_sizes, auto)
     except PipelineError as exc:
         print(f"\n  {exc}\n")
         return None
@@ -5447,9 +5585,7 @@ def start_background_study(project: str, run: str) -> bool:
     when a job was started (the submenu then closes and the run screen follows); the Started line
     names the job as core/run_job.study_description does. No line about an END is printed here: the
     run screen prints it (job_ended_lines)."""
-    import time
-
-    from core import job_json, run_job
+    from core import run_job
 
     job = job_state(project, run)
     if print_busy_line(project, run, job if job_running(job) else None):
@@ -5473,6 +5609,18 @@ def start_background_study(project: str, run: str) -> bool:
     job_words = [f"--sizes={text}", *(f"--watch={item}" for item in words["watch"]),
                  *(f"--allow={item}" for item in words["allow"] or [])]
     described = run_job.study_description({"sizes": text, "watch": words["watch"]})
+    return _start_study_job(project, run, job_words, described)
+
+
+def _start_study_job(project: str, run: str, job_words: list[str], described: str) -> bool:
+    """`fea start-study <project> <run> <job_words>` (job_body) for the two background entries of
+    the Mesh Convergence screen: its refusal or busy line, or, when the job did not end within
+    STUDY_START_WAIT_S, the Started line that names the job as core/run_job.study_description does
+    (`described`). True when a job was started."""
+    import time
+
+    from core import job_json
+
     print("\n  Starting the background study ...", flush=True)
     body = job_body("start-study", project, run, *job_words)
     if body["status"] != job_json.STARTED:
@@ -5491,6 +5639,61 @@ def start_background_study(project: str, run: str) -> bool:
     print(f"\n  Started in the background: convergence study, {described}. It keeps running when "
           f"the menu is closed. To see how far it is: \"Follow the background study\".\n")
     return True
+
+
+def refine_in_menu(project: str, run: str) -> str | None:
+    """The entry "Refine until settled" (G6.5.3.b), on a run with no study: its questions
+    (StudyQuestions with auto), then the study in the foreground, `fea converge <project> <run>
+    --auto [--ratio R] [--max-steps N] [--watch <item> ...] [--allow <item> ...]`
+    (tools.convergence.run_convergence_study with sizes [] and auto = parse_auto of the typed
+    texts; a text not typed is not handed on). Returns the text to print after the verdict block:
+    the study's own stop lines (outcome["auto_stop"], the door's text) and then the failed step,
+    if any; None when nothing was started (a refusal prints its one line here)."""
+    from tools import convergence
+    words = _ask_study_words(project, run, False, auto=True)
+    if words is None:
+        return None
+    call = {"project_dir": PROJECTS_DIR / project, "run_name": run, "sizes": []}
+    try:
+        call["auto"] = convergence.parse_auto(True, False, False, words["ratio"], words["max_steps"])
+        if words["watch"]:
+            call["watch"] = convergence.parse_watch(words["watch"])
+        if words["allow"]:
+            call["allow"] = convergence.parse_allow(words["allow"])
+        outcome = convergence.run_convergence_study(**call)
+    except PipelineError as exc:
+        print(f"\n{exc}\n")
+        return None
+    text = outcome.get("auto_stop") or ""
+    if outcome.get("failed"):
+        text += convergence.failure_summary(outcome["failed"])
+    return text or None
+
+
+def start_background_auto(project: str, run: str) -> bool:
+    """The entry "Refine until settled in the background" (G6.5.3.b), on a run with no study: a
+    live job is said BEFORE any question (as "Add mesh sizes in the background"), then the
+    questions of "Refine until settled" and `fea start-study <project> <run> --auto
+    [--ratio=R] [--max-steps=N] [--watch=<item> ...] [--allow=<item> ...]` (a ratio or a number of
+    steps not typed is not handed on: the study's default). True when a job was started."""
+    from core import run_job
+
+    job = job_state(project, run)
+    if print_busy_line(project, run, job if job_running(job) else None):
+        return False
+    words = _ask_study_words(project, run, False, auto=True)
+    if words is None:
+        return False
+    job_words, record = ["--auto"], {"auto": True, "watch": words["watch"]}
+    if words["ratio"] is not None:
+        job_words.append(f"--ratio={words['ratio']}")
+        record["ratio"] = words["ratio"]
+    if words["max_steps"] is not None:
+        job_words.append(f"--max-steps={words['max_steps']}")
+        record["max_steps"] = words["max_steps"]
+    job_words += [*(f"--watch={item}" for item in words["watch"]),
+                  *(f"--allow={item}" for item in words["allow"] or [])]
+    return _start_study_job(project, run, job_words, run_job.study_description(record))
 
 
 def convergence_menu(project: str, run: str) -> None:
@@ -5522,10 +5725,18 @@ def convergence_menu(project: str, run: str) -> None:
     what to watch besides them, with an allowable change per typed quantity (StudyQuestions); the
     study's stored watched quantities and limits are kept. With a record that holds points, "Watch
     another quantity (no solve)" stands third: the add form of `fea converge` (watch_another_quantity).
+
+    G6.5.3.b: "Refine until settled" (refine_in_menu, `fea converge --auto`) and, where "Add mesh
+    sizes in the background" stands, "Refine until settled in the background"
+    (start_background_auto, `fea start-study --auto`): on a run with no study straight after the two
+    "Add mesh sizes" entries; on a run with a study they stand last and say only AUTO_HELD_LINE. The
+    stop lines of a study refined here are printed once, after the verdict block, just above the
+    entries.
     """
     from core.logging_setup import PipelineError
     from tools import convergence
 
+    stop_lines: str | None = None
     while True:
         manifest = _convergence_manifest(project, run)
 
@@ -5542,11 +5753,21 @@ def convergence_menu(project: str, run: str) -> None:
             verdict = [f"  {exc}"]
         if verdict:
             print(("" if replaced else "\n") + "\n".join(verdict))
+        if stop_lines:
+            # G6.5.3.b: the stop lines of the study refined just now (the door's own text)
+            print(stop_lines, end="")
+            stop_lines = None
 
         actions: list[tuple[str, str]] = [("create", "Add mesh sizes to study")]
         # WINDOWS-UNTESTED [W-GM203B1-1]: on win32 the submenu does not show "Add mesh sizes in the background" (start-study is refused there, W-GM42B-2); the submenu was not run on Windows | RISK: LOW | VERIFY: on Windows open "Check mesh convergence" of a solved run: the second entry is not the background one
-        if background_run_offered():
+        offered = background_run_offered()
+        if offered:
             actions.append(("create_background", "Add mesh sizes in the background"))
+        refine = [("auto", "Refine until settled")]
+        if offered:
+            refine.append(("auto_background", "Refine until settled in the background"))
+        if manifest is None:
+            actions += refine
         if manifest is not None:
             records = manifest.get("records")
             if isinstance(records, list) and records:
@@ -5555,12 +5776,18 @@ def convergence_menu(project: str, run: str) -> None:
             actions.append(("delete", "Delete study"))
             actions.append(("view", "View results"))
             actions.append(("view_one", "View individual result"))
+            actions += refine          # G6.5.3.b: last, so the entries above keep their numbers
 
         action = choose(f"Mesh Convergence  -  {project} / {run}", actions)
         if action is None:
             return
 
         try:
+            if action in ("auto", "auto_background") and manifest is not None:
+                # G6.5.3.b: --auto refuses a run that holds a study (AUTO_HELD); nothing is asked
+                print("\n" + _question_lines(AUTO_HELD_LINE) + "\n")
+                continue
+
             if action == "create":
                 # G5.1.2.d1: a run whose ANALYSIS is not static is refused before the sizes
                 # question; the convergence screen comes back.
@@ -5575,6 +5802,17 @@ def convergence_menu(project: str, run: str) -> None:
                 if refused_not_static(project, run, convergence.DOOR_CONVERGE):
                     continue
                 if start_background_study(project, run):
+                    return
+
+            elif action == "auto":
+                if refused_not_static(project, run, convergence.DOOR_CONVERGE):
+                    continue
+                stop_lines = refine_in_menu(project, run)
+
+            elif action == "auto_background":
+                if refused_not_static(project, run, convergence.DOOR_CONVERGE):
+                    continue
+                if start_background_auto(project, run):
                     return
 
             elif action == "watch":

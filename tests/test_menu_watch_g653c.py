@@ -401,12 +401,16 @@ class Entries(Workspace):
     def test_p9(self):
         first = ["Add mesh sizes to study"] + (["Add mesh sizes in the background"] if OFFERED else [])
         rest = ["Delete study", "View results", "View individual result"]
-        self.assertEqual(entries(self.menu(self.base("none"), "b")), first)
+        # G6.5.3.b: "Refine until settled" (and its background twin) third on a screen with no
+        # study, last on a screen with one
+        refine = ["Refine until settled"] + (["Refine until settled in the background"] if OFFERED else [])
+        self.assertEqual(entries(self.menu(self.base("none"), "b")), first + refine)
         no_points = {"sizes": [{"run_name": run_layout.child_ref(RUN, 5), "size": 5}]}
-        self.assertEqual(entries(self.menu(self.root / "proj", "b", manifest=no_points)), first + rest)
+        self.assertEqual(entries(self.menu(self.root / "proj", "b", manifest=no_points)),
+                         first + rest + refine)
         with_points = g653a.record_of(*g653a.tet_points())
         self.assertEqual(entries(self.menu(self.root / "proj", "b", manifest=with_points)),
-                         first + ["Watch another quantity (no solve)"] + rest)
+                         first + ["Watch another quantity (no solve)"] + rest + refine)
 
 
 @unittest.skipUnless(OFFERED, "a background job needs a POSIX process group")

@@ -1089,7 +1089,7 @@ class ZEntry(_Rows):
             self.assertEqual(head[part], readers[part], part)
         self.assertEqual(sorted(head["hand_options"]), ["json_takers", "pairs"])
         self.assertEqual(head["status"], TABLE_T)
-        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (84, 11))     # 79 before G6.5.2.g (five words of start-study); 10 takers before G6.3.2.a (tools/hex_check.py); 74 before GM.20.2.c1 (`--picture`); 69 before GM.6.2.b (cli.mcp_command); 70 and 9 before GM.20.2.b; 72 before GM.20.2.b2
+        self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (85, 11))     # 84 before G6.5.3.b (`--auto` of cli.start_background_auto); 79 before G6.5.2.g (five words of start-study); 10 takers before G6.3.2.a (tools/hex_check.py); 74 before GM.20.2.c1 (`--picture`); 69 before GM.6.2.b (cli.mcp_command); 70 and 9 before GM.20.2.b; 72 before GM.20.2.b2
         self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
         self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
                          (14, 82))     # 75 before G8.2.2.b ("curves", "history", "curve" in five tables); 74 before G5.2.2.j ("buckling_euler_column"); 73 before G5.1.2.g ("modal_cantilever"); 70 before G5.1.2.a ("type", "modes", "frequency_range")

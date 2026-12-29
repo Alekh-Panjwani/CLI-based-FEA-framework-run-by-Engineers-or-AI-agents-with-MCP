@@ -929,6 +929,9 @@
           "--results": {"handed_on": "The menu can put this word into the word list it starts view.py with."},
           "--report-only": {"handed_on": "The menu can put this word into the word list it starts view.py with."}
         },
+        "start_background_auto": {
+          "--auto": {"handed_on": "The menu can put this word into the word list it starts `fea start-study` with (cli.job_body, the entry \"Refine until settled in the background\"; the tool start_convergence_study has no parameter for it yet)."}
+        },
         "main": {
           "--help": {"parsed": ["help"]},
           "--step": {"parsed": ["new"]},

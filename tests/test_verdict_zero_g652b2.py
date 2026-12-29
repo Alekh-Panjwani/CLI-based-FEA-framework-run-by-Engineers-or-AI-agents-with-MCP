@@ -252,7 +252,8 @@ class H1toH7(Case):
     def test_h7_the_menu_block_and_json_agree(self):
         project = self.fresh("menu")
         series = Zeros(H1, "tet")
-        text = self.menu(project, "1", "6,5,4", "b", series=series)
+        # G6.5.3.c (6c1148d) asks the limits and the watched quantities after the sizes: Enter, Enter
+        text = self.menu(project, "1", "6,5,4", "", "", "b", series=series)
         self.assertEqual(series.solves(), [6.0, 5.0, 4.0])
         expected = [g653a.HEAD_TET, MENU_DISP_NO.format("5"),
                     "    Peak stress: CONVERGED: the last refinement (5 -> 4 mm) moved it by 1.92%, "

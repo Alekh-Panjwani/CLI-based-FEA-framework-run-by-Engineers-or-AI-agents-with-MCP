@@ -2018,35 +2018,73 @@ def auto_stop_text(auto: dict[str, Any], stop_line: str, records: list[dict[str,
                    watched: list[dict[str, Any]] | None, displacement_limit: float) -> str:
     """The human stop lines of --auto (G6.5.2.f), printed after the report: the stop word, then at
     every stop but settled 'The study did not settle:' with each holding quantity's last change
-    and limit, then the watched quantities left out of the stop rule."""
-    stop, steps = auto["stop"], auto["steps"]
-    ratio = auto["ratio"]
-    lines = []
-    if stop == "settled":
-        lines.append(f"Stopped: settled at step {steps} (ratio {ratio:g}): the displacement and every "
-                     f"judged watched quantity changed within their limits on the last refinement.")
-    else:
-        head = {
-            "max_steps": f"Stopped: max_steps, after {auto['max_steps']} steps (ratio {ratio:g}).",
-            "node_ceiling": f"Stopped: node_ceiling after step {steps}: {stop_line}; nothing of "
-                            f"that step was built.",
-            "memory_budget": f"Stopped: memory_budget after step {steps}: {stop_line}; nothing of "
-                             f"that step was built.",
-            "resource_stop": f"Stopped: resource_stop: a resource stop inside step "
-                             f"{len(auto['predicted_nodes'])} (the failed size below).",
-            "size_failed": f"Stopped: size_failed: the solve of step "
-                           f"{len(auto['predicted_nodes'])} failed (the failed size below).",
-        }[stop]
-        lines.append(head)
-        held = "; ".join(_auto_change_text(name, records, watched, displacement_limit)
-                         for name in auto["held_by"])
-        lines.append(f"The study did not settle: {held}. The verdicts above are each quantity's "
-                     f"own last change.")
+    and limit, then the watched quantities left out of the stop rule. The head and the
+    not-settled sentence are auto_stop_head and auto_held_text (G6.5.3.b: the menu's ended line of
+    a background --auto study uses the same two)."""
+    lines = [f"Stopped: {auto_stop_head(auto, stop_line)}"]
+    if auto["stop"] != "settled":
+        lines.append(f"{auto_held_text(auto, records, watched, displacement_limit)} The verdicts "
+                     f"above are each quantity's own last change.")
     if auto["excluded"]:
         lines.append("Not part of the stop rule: " + ", ".join(
             f"{entry['quantity']} (not_judged, {entry['reason']})" for entry in auto["excluded"])
             + ".")
     return "\n" + "\n".join(f"  {line}" for line in lines) + "\n"
+
+
+def auto_stop_head(auto: dict[str, Any], stop_line: str | None = None) -> str:
+    """The head of the stop lines of --auto without its "Stopped: " (G6.5.2.f; one source, G6.5.3.b,
+    of the door's stop lines and of the menu's ended line of a background --auto study). stop_line:
+    the door's own clause of a node_ceiling or memory_budget stop. None (a stored body, which does
+    not hold that clause): it is made from auto["stop_detail"] {which, limit, predicted}
+    (auto_detail_clause), so this one text differs from the door's by that clause."""
+    stop, steps = auto["stop"], auto["steps"]
+    ratio = auto["ratio"]
+    if stop == "settled":
+        return (f"settled at step {steps} (ratio {ratio:g}): the displacement and every judged "
+                f"watched quantity changed within their limits on the last refinement.")
+    if stop_line is None and stop in ("node_ceiling", "memory_budget"):
+        stop_line = auto_detail_clause(auto)
+    return {
+        "max_steps": f"max_steps, after {auto['max_steps']} steps (ratio {ratio:g}).",
+        "node_ceiling": f"node_ceiling after step {steps}: {stop_line}; nothing of that step was "
+                        f"built.",
+        "memory_budget": f"memory_budget after step {steps}: {stop_line}; nothing of that step was "
+                         f"built.",
+        "resource_stop": f"resource_stop: a resource stop inside step "
+                         f"{len(auto['predicted_nodes'])} (the failed size below).",
+        "size_failed": f"size_failed: the solve of step {len(auto['predicted_nodes'])} failed (the "
+                       f"failed size below).",
+    }[stop]
+
+
+def auto_detail_clause(auto: dict[str, Any]) -> str:
+    """The clause of a node_ceiling or memory_budget stop made from the stored stop_detail
+    {which, limit, predicted} (G6.5.3.b): the step after the last recorded one, its predicted node
+    count rounded UP as the run guard is given it (_auto_study), the limit in nodes, or for the
+    memory budget in bytes. A stop_detail that cannot be read gives a clause that says so."""
+    detail = auto.get("stop_detail")
+    try:
+        nodes = math.ceil(detail["predicted"])
+        limit = int(detail["limit"])
+        which = detail["which"]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return "the next step was above a limit (the stored record does not say which)"
+    step = auto["steps"] + 1
+    if auto["stop"] == "memory_budget":
+        return (f"step {step} would have {nodes:,} nodes (predicted), above the run guard's memory "
+                f"budget of {limit:,} bytes")
+    where = "the study's ceiling" if which == "study" else "the run guard's node ceiling"
+    return f"step {step} would have {nodes:,} nodes (predicted), above {where} of {limit:,} nodes"
+
+
+def auto_held_text(auto: dict[str, Any], records: list[dict[str, Any]],
+                   watched: list[dict[str, Any]] | None, displacement_limit: float) -> str:
+    """'The study did not settle: <each holding quantity's last change and limit>.' (G6.5.2.f; one
+    source, G6.5.3.b, of the door's stop lines and of the menu's ended line)."""
+    held = "; ".join(_auto_change_text(name, records, watched, displacement_limit)
+                     for name in auto["held_by"])
+    return f"The study did not settle: {held}."
 
 
 def _auto_study(project_dir: Path, run_name: str, base_run_dir: Path, base_state: dict[str, Any],
@@ -2231,6 +2269,9 @@ def _auto_study(project_dir: Path, run_name: str, base_run_dir: Path, base_state
                    "manifest_path": run_layout.study_manifest_file(base_run_dir)}
     outcome["sizes"] = sizes
     outcome["auto"] = study.auto
+    # G6.5.3.b: the stop lines alone, for the menu (printed after the verdict block); not a key of
+    # the --json body (_study_body copies named keys) nor of the manifest.
+    outcome["auto_stop"] = stop_text
     if hex_base:
         outcome["hex_plan"] = hex_plan
     if watch is not None:

@@ -132,6 +132,7 @@ TABLE_W = {
     (CLI, "generate_report_menu", "--fields"): (H, None),
     (CLI, "convergence_menu", "--results"): (H, None),
     (CLI, "convergence_menu", "--report-only"): (H, None),
+    (CLI, "start_background_auto", "--auto"): (H, None),                                # G6.5.3.b
     # cli.py, main: 11 pairs
     (CLI, "main", "--help"): (P, ("help",)),
     (CLI, "main", "--step"): (P, ("new",)),
@@ -164,9 +165,9 @@ TABLE_W = {
     (PLASTIC, "mesh_runs", "--size"): (H, None),
 }
 PAIRS_W = set(TABLE_W)
-PAIRS_OF_FILE = {CLI: 70, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1, CONVERGENCE: 1,
+PAIRS_OF_FILE = {CLI: 71, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1, CONVERGENCE: 1,     # CLI 70 before G6.5.3.b
                  PICTURE: 1}
-CLASSES_OF_FILE = {(CLI, P): 43, (CLI, H): 26, (CONVERGENCE, P): 1, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,
+CLASSES_OF_FILE = {(CLI, P): 43, (CLI, H): 27, (CONVERGENCE, P): 1, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,     # (CLI, H) 26 before G6.5.3.b
                    (PICK, T): 2, (CHECK, P): 2, (PLASTIC, H): 1, (PICTURE, P): 1}
 
 # Table H: the pairs (command or door, word) parsed by hand: 36 under 18 command words and 1 door.
@@ -470,9 +471,9 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_literals(self):
         """The hand-written tables agree with their own counts (no reader, no manifest)."""
-        self.assertEqual(len(TABLE_W), 84)     # 79 before G6.5.2.g (five words of start-study); 74 before GM.20.2.c1 (`--picture` of core/picture_json.py); 66 before GM.4.2.b (cli.job_command); 69 before GM.6.2.b (cli.mcp_command); 70 before GM.20.2.b (`--json` of converge); 72 before GM.20.2.b2 (`--sizes`, `--force` of start-study)
+        self.assertEqual(len(TABLE_W), 85)     # 84 before G6.5.3.b (`--auto` of cli.start_background_auto); 79 before G6.5.2.g (five words of start-study); 74 before GM.20.2.c1 (`--picture` of core/picture_json.py); 66 before GM.4.2.b (cli.job_command); 69 before GM.6.2.b (cli.mcp_command); 70 before GM.20.2.b (`--json` of converge); 72 before GM.20.2.b2 (`--sizes`, `--force` of start-study)
         self.assertEqual({file: sum(1 for pair in TABLE_W if pair[0] == file) for file in PAIRS_OF_FILE}, PAIRS_OF_FILE)
-        self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 35)     # 34 before GM.20.2.c1
+        self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 36)     # 35 before G6.5.3.b; 34 before GM.20.2.c1
         self.assertEqual(len({word for _, _, word in TABLE_W}), 49)     # 44 before G6.5.2.g; 40 before GM.20.2.c1 (`--picture`); 39 before GM.20.2.b2 (`--sizes`)
         self.assertEqual(sum(1 for _, _, word in TABLE_W if word == "--json"), 17)
         counts = {}
@@ -480,7 +481,7 @@ class OnTheTree(_Rows):
             counts[(file, key)] = counts.get((file, key), 0) + 1
             self.assertEqual(names is None, key != P)
         self.assertEqual(counts, CLASSES_OF_FILE)
-        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [50, 30, 4])     # [45, 30, 4] before G6.5.2.g
+        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [50, 31, 4])     # [50, 30, 4] before G6.5.3.b; [45, 30, 4] before G6.5.2.g
         given = {(name, word) for (_, _, word), (key, names) in TABLE_W.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
         self.assertEqual((len(TABLE_H), len(H1)), (67, 23))     # (62, 23) before G6.5.2.g
@@ -497,7 +498,7 @@ class OnTheTree(_Rows):
         pairs = self.pairs(ROOT)
         self.assertEqual(sorted(pairs - PAIRS_W), [], "pairs the reader lists and Table W does not hold")
         self.assertEqual(sorted(PAIRS_W - pairs), [], "pairs of Table W the reader does not list")
-        self.assertEqual(len(pairs), 84)     # 79 before G6.5.2.g
+        self.assertEqual(len(pairs), 85)     # 84 before G6.5.3.b; 79 before G6.5.2.g
         self.assertEqual({file: sum(1 for pair in pairs if pair[0] == file) for file in {pair[0] for pair in pairs}},
                          PAIRS_OF_FILE)
         self.assertEqual(len(self.files()), 120)     # 118 before G6.3.2.a (tools/hex_check.py, core/hex_check_json.py); 117 before G8.2.2.b (solving/history_options.py); 116 before G8.2.2.a (core/load_curves.py); 115 before G5.2.2.j (postprocessing/buckling_validation.py); 114 before G5.1.2.g (postprocessing/modal_validation.py); 113 before G5.1.2.c (postprocessing/modal_results.py); 112 before GM.20.2.c3 (core/check_json.py); 111 before GM.20.2.c1 (core/picture_json.py); 110 before GM.20.2.b (core/study_json.py);     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py); 109 before GM.6.2.a (mcp_server/manual.py)
@@ -530,7 +531,7 @@ class OnTheTree(_Rows):
                     held[(file, function, word)] = (key, tuple(sorted(value)) if key == P else None)
         expected = {pair: (key, None if names is None else tuple(sorted(names))) for pair, (key, names) in TABLE_W.items()}
         self.assertEqual(held, expected)
-        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [50, 30, 4])     # [45, 30, 4] before G6.5.2.g
+        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [50, 31, 4])     # [50, 30, 4] before G6.5.3.b; [45, 30, 4] before G6.5.2.g
         given = {(name, word) for (_, _, word), (key, names) in held.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
         self.assertEqual(len(given), 67)     # 62 before G6.5.2.g
@@ -573,7 +574,7 @@ class OnTheTree(_Rows):
                               cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
         answer = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual((answer["pairs"], answer["distinct"]), (84, 84))     # (79, 79) before G6.5.2.g
+        self.assertEqual((answer["pairs"], answer["distinct"]), (85, 85))     # (84, 84) before G6.5.3.b; (79, 79) before G6.5.2.g
         self.assertEqual(answer["takers"], sorted(TABLE_J))
         self.assertEqual(answer["problems"], [])
         self.assertIn("mcp_server", answer["loaded"])
