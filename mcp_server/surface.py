@@ -500,14 +500,15 @@ are those of commit a00a8db.
     postprocessing/validation.py:437, :508, :696, :1000, :2280;
     postprocessing/plastic_ld_validation.py:578).
   - The module names MATERIAL, CONSTRAINTS, LOADS, ANALYSIS, SYMMETRY_PLANE, VALIDATION,
-    GRAVITY and (G7.1.2.a) CENTRIFUGAL of the run_config.py form are text literals of `getattr`
-    calls (run.py:355-388; tools/presolve_check.py:88-94) and are not read.
+    GRAVITY, (G7.1.2.a) CENTRIFUGAL and (G7.2.2.a) LOCAL_AXES of the run_config.py form are text
+    literals of `getattr` calls (run.py:355-388; tools/presolve_check.py:88-94) and are not read.
   - The names PROJECT_NAME, DEFAULT_ELEMENT_SIZE and CURVATURE_ELEMENTS of a project_config.py
     stand inside the text that core/project_files.py:34-40 writes and are not read.
   - Hand-kept: which table stands under which top-level key; which validation case a flat table
     under `validation` belongs to; that the two tables of RUN_CONFIG_TOP_LEVEL are the lists of
     the top-level keys (tagging/setup_config.py:351).
-  - RUN_CONFIG_TABLES is a hand-kept tuple of 16 table ids (14 before G7.1.2.a added the two of
+  - RUN_CONFIG_TABLES is a hand-kept tuple of 18 table ids (16 before G7.2.2.a added the two of
+    solving/local_axes_options.py; 14 before G7.1.2.a added the two of
     solving/centrifugal_options.py), the four of RUN_CONFIG_TOP_LEVEL and
     RUN_CONFIG_TWINS among them; check_run_config does not use it.
   - Of the two tables of RUN_CONFIG_TOP_LEVEL only the union is compared: a key moved from one
@@ -542,7 +543,10 @@ are those of commit a00a8db.
     and of VALIDATION_CASES are value words of one key each (`symmetry_plane`; the `case` of a
     `validation` block), and so are those of UNITS of solving/centrifugal_options.py (the `unit`
     of a `centrifugal` block, written in that spelling; the block matches a unit without regard
-    to letter case); those of KEYS_READ_BY_VALIDATOR are, for each of its cases, keys of the
+    to letter case), and so are those of SYSTEM_TYPES of solving/local_axes_options.py (the `type`
+    of one system of a `local_axes` block); those of ALLOWED_KEYS of that file are, for each type,
+    the keys of one system of a `local_axes` block (whose own keys are the analyst's system names);
+    those of KEYS_READ_BY_VALIDATOR are, for each of its cases, keys of the
     `validation` block that the validator of the case reads; those of REQUIRED_KEYS of
     solving/validation_block_options.py are, for each of its cases, keys without which that
     block is refused; those of the other tables of RUN_CONFIG_TABLES are keys that ONE object
@@ -784,6 +788,7 @@ GRAVITY_OPTIONS_FILE = "solving/gravity_options.py"
 DISPLACEMENT_OPTIONS_FILE = "solving/displacement_options.py"
 VALIDATION_BLOCK_FILE = "solving/validation_block_options.py"
 CENTRIFUGAL_OPTIONS_FILE = "solving/centrifugal_options.py"     # G7.1.2.a
+LOCAL_AXES_OPTIONS_FILE = "solving/local_axes_options.py"       # G7.2.2.a
 RUN_CONFIG_TOP_LEVEL = (f"{SETUP_CONFIG_FILE}:REQUIRED_KEYS", f"{SETUP_CONFIG_FILE}:OPTIONAL_KEYS")
 RUN_CONFIG_TWINS = (f"{SETUP_CONFIG_FILE}:CONSTRAINT_KEYS", f"{DISPLACEMENT_OPTIONS_FILE}:ALLOWED_ENTRY_KEYS")
 RUN_CONFIG_TABLES = (                # the two tuples above are parts of it
@@ -795,6 +800,7 @@ RUN_CONFIG_TABLES = (                # the two tuples above are parts of it
     RUN_CONFIG_TWINS[1], f"{DISPLACEMENT_OPTIONS_FILE}:BAR_VALIDATION_KEYS",
     f"{VALIDATION_BLOCK_FILE}:KEYS_READ_BY_VALIDATOR", f"{VALIDATION_BLOCK_FILE}:REQUIRED_KEYS",
     f"{CENTRIFUGAL_OPTIONS_FILE}:ALLOWED_KEYS", f"{CENTRIFUGAL_OPTIONS_FILE}:UNITS",
+    f"{LOCAL_AXES_OPTIONS_FILE}:ALLOWED_KEYS", f"{LOCAL_AXES_OPTIONS_FILE}:SYSTEM_TYPES",
 )
 TABLE_ID_COLON = ":"
 SETUP_ID = "setup"                   # the id of runner.commands the field `tool` is held against

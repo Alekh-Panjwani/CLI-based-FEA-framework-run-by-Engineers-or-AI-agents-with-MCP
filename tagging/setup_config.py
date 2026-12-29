@@ -26,7 +26,7 @@ JSON format (all keys lower case):
     }
 
 Required: material, constraints, loads. Optional: analysis, symmetry_plane,
-validation, tags, gravity, curves, history, centrifugal. "loads" may be absent (or empty) ONLY
+validation, tags, gravity, curves, history, centrifugal, local_axes. "loads" may be absent (or empty) ONLY
 when "gravity" or "centrifugal" is given: a run needs a face load or a body load. A modal run
 (G5.1.2.a: "analysis": {"type": "modal", "modes": N, "frequency_range": [low, high] optional, in
 Hz}) is the exception: it takes
@@ -65,6 +65,16 @@ centrifugal_present), any validation block (analysis_options.centrifugal_validat
 run (modal_with_centrifugal), a buckling run (buckling_with_centrifugal) and a load history
 (history_options, with_centrifugal). The load is present when "centrifugal" is given and not null,
 also when its block is refused (so every combination is named at once).
+
+G7.2.2.a: "local_axes": {"NAME": {"type": "rectangular", "x_direction": [..], "xy_direction": [..]} or
+{"type": "cylindrical", "axis_point": [..], "axis_direction": [..]}, ...} defines named systems of local
+axes, and a constraint entry names one with "system": "NAME" (its dofs 1, 2, 3 are then x', y', z' or
+r, t, z). Every rule is solving.local_axes_options.local_axes_problems' (the same as the pre-solve ids
+LOCAL_AXES_*): a force or a pressure may not name a system, and a run with local axes takes no modal or
+buckling type, nlgeom, plasticity, load history, validation block or centrifugal load. Names are
+matched without regard to letter case and written in upper case. It is written as LOCAL_AXES after
+CENTRIFUGAL, compared in the read-back with the "system" of every entry, and the message of a written
+run carries its read-back lines (local_axes_options.readback_lines). `fea run` does not solve it yet.
 
 The "tags" setting says where the run's tags come from (tags live inside each run):
 
@@ -133,6 +143,7 @@ from solving.analysis_options import (
 )
 from solving import displacement_options
 from solving import centrifugal_options
+from solving import local_axes_options
 from solving.gravity_options import (
     GRAVITY_VALIDATION_CASES, NO_LOADS_TEXT, STANDARD_GRAVITY_MM_S2, UNIT as GRAVITY_UNIT,
     gravity_validation_refusal, has_any_load, parse_gravity)
@@ -140,7 +151,7 @@ from solving.gravity_options import (
 log = get_logger(__name__)
 
 REQUIRED_KEYS = ("material", "constraints", "loads")
-OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity", "curves", "history", "centrifugal")
+OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity", "curves", "history", "centrifugal", "local_axes")
 
 # The PHYSICAL values this validator fills in when a configuration leaves them out: the ONE table.
 # Each row: (block key, value key, the value that is filled in, its unit). The value itself is
@@ -199,10 +210,13 @@ def available_cases_text() -> str:
                              else "")
                      for case in VALIDATION_CASES)
 
-CONSTRAINT_KEYS = {"target", "dof", "value", "curve"}   # "value": prescribed displacement in mm (L2.2)
+CONSTRAINT_KEYS = {"target", "dof", "value", "curve", "system"}   # "value": prescribed displacement in mm (L2.2)
 FORCE_KEYS = {"target", "type", "vector", "offset", "curve"}
 PRESSURE_KEYS = {"target", "type", "magnitude", "curve"}
 # "curve" (G8.2.2.b): the name of a load curve of the load history (solving/history_options.py)
+# "system" (G7.2.2.a): the name of a system of local axes (solving/local_axes_options.py). It is in no
+# load table: on a force or a pressure it is refused in its own words (force_with_system,
+# pressure_with_system), not as an unknown key.
 
 
 class ConfigRefused(PipelineError):
@@ -247,7 +261,7 @@ def _check_constraints(constraints: Any, tags: dict[str, int] | None, problems: 
         extra = sorted(set(entry) - CONSTRAINT_KEYS)
         if extra:
             problems.append(f"{label}: unknown key(s) {', '.join(map(repr, extra))}; allowed: target, dof, value, "
-                            f"curve.")
+                            f"curve, system.")
         target = entry.get("target")
         if "target" in entry:
             if not isinstance(target, str) or not target.strip():
@@ -320,14 +334,14 @@ def _check_loads(loads: Any, tags: dict[str, int] | None, problems: list[str],
                 problems.append(f"{label}: 'vector' is the zero vector.")
             if "offset" in entry and not _vector3(entry["offset"]):
                 problems.append(f"{label}: 'offset' must be three finite numbers [dx, dy, dz] in mm.")
-            extra = sorted(set(entry) - FORCE_KEYS)
+            extra = sorted(set(entry) - FORCE_KEYS - {local_axes_options.SYSTEM_KEY})
         elif kind == "pressure":
             if "magnitude" not in entry:
                 problems.append(f"{label}: missing 'magnitude' in MPa (positive acts INTO the face); "
                                 f"it is never defaulted.")
             elif not _is_number(entry["magnitude"]) or entry["magnitude"] == 0:
                 problems.append(f"{label}: 'magnitude' must be a finite non-zero number (MPa).")
-            extra = sorted(set(entry) - PRESSURE_KEYS)
+            extra = sorted(set(entry) - PRESSURE_KEYS - {local_axes_options.SYSTEM_KEY})
         else:
             extra = []
         if extra:
@@ -575,6 +589,17 @@ def validate_config(project_dir: Path, run_name: str, config: Any,
     # G7.1.2.b: the load is PRESENT for the combination rules when the key is given and not null, also
     # when its block is refused (the pre-solve checks read the raw CENTRIFUGAL the same way)
     centrifugal_present = config.get("centrifugal") is not None
+    # G7.2.2.a: local axes, every problem by the ONE rule module (solving.local_axes_options): the block,
+    # the "system" of each entry, the tag rules and what a run with local axes may not stand with (the
+    # same rule and texts as the pre-solve ids LOCAL_AXES_*). Nothing for a configuration without the
+    # key and without any "system".
+    if "local_axes" in config and config["local_axes"] is None:
+        problems.append('local_axes is null: give {"NAME": {"type": "rectangular", "x_direction": [x, y, z], '
+                        '"xy_direction": [x, y, z]}} or remove the key.')
+    problems.extend(f"local_axes: {message}" for _, message in local_axes_options.local_axes_problems(
+        config.get("local_axes"), constraints=config.get("constraints"), loads=config.get("loads"),
+        analysis=config.get("analysis"), validation=config.get("validation"),
+        centrifugal=config.get("centrifugal"), curves=config.get("curves"), history=config.get("history")))
     if "loads" in config:
         _check_loads(config["loads"], tags, problems, gravity, config.get("constraints"),
                      modal=modal or buckling, centrifugal=centrifugal)
@@ -760,7 +785,8 @@ def _normalised(config: dict[str, Any]) -> dict[str, Any]:
     """The values render_config writes and the read-back compares: the constraints and loads (each
     with its "curve" when it names one, G8.2.2.b), the curves as written (None when absent) and the
     history with its keys in HISTORY_KEYS order and the response place in upper case (None when
-    absent)."""
+    absent). G7.2.2.a: a constraint entry keeps its "system" (the name in upper case), and
+    "local_axes" is the parsed LOCAL_AXES (None when absent)."""
     constraints = []
     for e in config["constraints"]:
         entry = {"target": str(e["target"]).upper(), "dof": [int(d) for d in e["dof"]]}
@@ -768,6 +794,8 @@ def _normalised(config: dict[str, Any]) -> dict[str, Any]:
             entry["value"] = float(e["value"])
         if history_options.CURVE_KEY in e:      # G8.2.2.b: never dropped
             entry[history_options.CURVE_KEY] = e[history_options.CURVE_KEY]
+        if local_axes_options.SYSTEM_KEY in e:  # G7.2.2.a: never dropped
+            entry[local_axes_options.SYSTEM_KEY] = local_axes_options.name_of(e[local_axes_options.SYSTEM_KEY])
         constraints.append(entry)
     loads = []
     for e in config.get("loads") or []:      # absent or [] only with gravity (validated)
@@ -792,7 +820,8 @@ def _normalised(config: dict[str, Any]) -> dict[str, Any]:
     centrifugal = config.get("centrifugal")
     return {"constraints": constraints, "loads": loads,
             "curves": None if curves is None else _plain(curves), "history": history,
-            "centrifugal": None if centrifugal is None else centrifugal_options.parse_centrifugal(centrifugal)}
+            "centrifugal": None if centrifugal is None else centrifugal_options.parse_centrifugal(centrifugal),
+            "local_axes": local_axes_options.parse_local_axes(config.get("local_axes"))}
 
 
 def validation_block_source(validation: dict[str, Any]) -> str:
@@ -820,7 +849,7 @@ def render_from_config(project_dir: Path, run_name: str, config: dict[str, Any],
         symmetry_plane=symmetry.upper() if symmetry else None,
         analysis=config.get("analysis"), validation_source=validation_source,
         gravity=config.get("gravity"), curves=norm["curves"], history=norm["history"],
-        csv_sources=csv_sources, centrifugal=norm["centrifugal"],
+        csv_sources=csv_sources, centrifugal=norm["centrifugal"], local_axes=norm["local_axes"],
     )
 
 
@@ -869,6 +898,7 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any,
     # rendering fault can never reach a solve. G8.2.2.b: the curves, the history and the "curve"
     # of every entry and of GRAVITY are compared too, so a writer that drops one fails here.
     # G7.1.2.a: so is the CENTRIFUGAL block (parsed on both sides: speed, unit, point, direction).
+    # G7.2.2.a: so are LOCAL_AXES (parsed on both sides) and the "system" of every entry.
     snapshot = copy_run.read_snapshot_from_text(text)
     norm = _normalised(config)
     if (snapshot.material != config["material"] or snapshot.constraints != norm["constraints"]
@@ -876,7 +906,8 @@ def write_run_from_config(project_dir: Path, run_name: str, config: Any,
             or parse_gravity(snapshot.gravity) != parse_gravity(config.get("gravity"))
             or snapshot.curves != norm["curves"] or snapshot.history != norm["history"]
             or not _analysis_reads_back(snapshot.analysis, config.get("analysis"))
-            or not _centrifugal_reads_back(snapshot.centrifugal, norm["centrifugal"])):
+            or not _centrifugal_reads_back(snapshot.centrifugal, norm["centrifugal"])
+            or not _local_axes_read_back(snapshot.local_axes, norm["local_axes"])):
         raise PipelineError("Internal check failed: the rendered run_config.py does not read back "
                             "as the given configuration. Nothing was written.")
     # The menu lists a project only if it has project_config.py (and needs runs/):
@@ -918,6 +949,16 @@ def _centrifugal_reads_back(written: Any, sent: Any) -> bool:
         return False
 
 
+def _local_axes_read_back(written: Any, sent: Any) -> bool:
+    """G7.2.2.a: the LOCAL_AXES read back from the rendered text (the raw value) parses to the sent one
+    (`sent`: the parsed block, or None): every system's name, type and vectors equal, in the same
+    order. A written block that is absent, extra or does not parse does not read back."""
+    try:
+        return local_axes_options.parse_local_axes(written) == sent
+    except PipelineError:
+        return False
+
+
 def written_message(path: Path) -> str:
     """The message of a written run (the terminal line and the JSON "message" of `fea setup
     --config`): "Written: <path>", and for a buckling run (G5.2.2.a) a second line with
@@ -927,7 +968,9 @@ def written_message(path: Path) -> str:
     HISTORY, LOADS, CONSTRAINTS and GRAVITY of the written file read the same way. G7.1.2.a: for a
     run with a centrifugal load the lines of centrifugal_options.readback_lines follow last, from
     the CENTRIFUGAL and MATERIAL of the written file read the same way (the density from the
-    material's library file)."""
+    material's library file). G7.2.2.a: for a run with LOCAL_AXES the lines of
+    local_axes_options.readback_lines follow last, from the LOCAL_AXES and CONSTRAINTS of the
+    written file read the same way."""
     from tagging import copy_run
 
     message = f"Written: {path}"
@@ -945,6 +988,9 @@ def written_message(path: Path) -> str:
         density = centrifugal_options.require_material_density(
             material_loader.load_material(snapshot.material))
         message += "\n" + "\n".join(centrifugal_options.readback_lines(options, snapshot.material, density))
+    if snapshot.local_axes is not None:
+        systems = local_axes_options.parse_local_axes(snapshot.local_axes)
+        message += "\n" + "\n".join(local_axes_options.readback_lines(systems, snapshot.constraints))
     return message
 
 

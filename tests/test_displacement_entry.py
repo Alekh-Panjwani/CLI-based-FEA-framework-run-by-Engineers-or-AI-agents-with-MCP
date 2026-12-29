@@ -207,7 +207,7 @@ class HeadlessValidationTests(_Headless):
         cons = [FIXED[0], {"target": "LOAD_FACE", "dof": [1], "value": 0.1, "amplitude": "A1"}]
         text = self.text(config(constraints=cons))
         self.assertIn("unknown key(s) 'amplitude'", text)
-        self.assertIn("allowed: target, dof, value, curve.", text)     # G8.2.2.b added curve
+        self.assertIn("allowed: target, dof, value, curve, system.", text)     # G8.2.2.b added curve, G7.2.2.a system
 
     def test_same_tag_overlap_refused_at_config_level(self):
         cons = [{"target": "FIXED_END", "dof": [1, 2, 3]},

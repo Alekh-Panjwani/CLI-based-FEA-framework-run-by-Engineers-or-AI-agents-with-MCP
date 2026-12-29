@@ -1809,12 +1809,17 @@ def buckling_block_lines(analysis: dict) -> list[str]:
     ]
 
 
-def _constraint_lines(constraints: list[dict]) -> list[str]:
+def _constraint_lines(constraints: list[dict], local_axes: Any = None) -> list[str]:
     """The per-entry lines of the CONSTRAINTS list, as render_config() writes them. G8.2.2.b: the
     "curve" of an entry is written after its "value" only when the entry has one (a validated
-    curve name), so an entry without it is written as before."""
+    curve name), so an entry without it is written as before. G7.2.2.a: the "system" of an entry is
+    written last, only when the entry has one, and its comment names the system and the dofs in the
+    system's own letters (_local_comment; `local_axes`: the parsed LOCAL_AXES, for the letters)."""
     lines: list[str] = []
     for entry in constraints:
+        if "system" in entry:
+            lines.append(_local_constraint_line(entry, local_axes))
+            continue
         dof = entry["dof"]
         labels = "".join(AXES[d][0] for d in dof)
         if "value" in entry:
@@ -1833,6 +1838,27 @@ def _constraint_lines(constraints: list[dict]) -> list[str]:
             f"  # {comment}"
         )
     return lines
+
+
+def _local_constraint_line(entry: dict, local_axes: Any) -> str:
+    """G7.2.2.a: one CONSTRAINTS line of an entry that names a system of local axes: target, dof, the
+    "value" and "curve" when it has them, then "system"; the comment names the system and the held
+    (or driven) dofs in its own letters (x', y', z' or r, t, z), never in global x, y, z."""
+    from solving import local_axes_options
+
+    dof = entry["dof"]
+    name = entry["system"]
+    system = local_axes.get(name) if local_axes is not None else None
+    words = local_axes_options.held_words(dof, system)
+    curve, note = _curve_parts(entry)
+    if "value" in entry:
+        value = float(entry["value"])
+        return (f'    {{"target": "{entry["target"]}", "dof": {dof}, "value": {value!r}{curve}, '
+                f'"system": {_literal(name)}}},'
+                f"  # prescribed displacement {value:g} mm in {words}, local axes {name}{note}")
+    held = f"held in {words} (fully fixed)" if len(dof) == 3 else f"held in {words} only"
+    return (f'    {{"target": "{entry["target"]}", "dof": {dof}, "system": {_literal(name)}}},'
+            f"  # {held}, local axes {name}")
 
 
 def _curve_parts(entry: dict) -> tuple[str, str]:
@@ -1927,6 +1953,41 @@ def centrifugal_lines(centrifugal: Any) -> list[str]:
     ]
 
 
+def _parsed_local_axes(local_axes: Any):
+    """G7.2.2.a: a LocalAxesOptions as it is, or a raw validated block parsed
+    (solving.local_axes_options.parse_local_axes)."""
+    from solving import local_axes_options
+
+    if isinstance(local_axes, local_axes_options.LocalAxesOptions):
+        return local_axes
+    return local_axes_options.parse_local_axes(local_axes)
+
+
+def local_axes_lines(local_axes: Any) -> list[str]:
+    """G7.2.2.a: the LOCAL_AXES assignment and its docstring, as render_config() writes them.
+    `local_axes` is a validated block (a LocalAxesOptions, or its raw dictionary, parsed here by
+    solving.local_axes_options.parse_local_axes): one line per system in the order given, the name in
+    upper case, "type" first in the spelling of local_axes_options.SYSTEM_TYPES, then its two vectors,
+    every number exact (_num)."""
+    options = _parsed_local_axes(local_axes)
+    lines = ["LOCAL_AXES = {"]
+    for system in options.systems:
+        first, second = system.keys
+        lines.append(
+            f'    {_literal(system.name)}: {{"type": "{system.type}", '
+            f'"{first}": [{", ".join(_num(v) for v in system.first)}], '
+            f'"{second}": [{", ".join(_num(v) for v in system.second)}]}},')
+    lines += [
+        "}",
+        '"""Local axes: named systems that a CONSTRAINTS entry names with "system"; its dofs 1, 2, 3',
+        "are then read in that system. Rectangular: x' along \"x_direction\", y' in the plane of",
+        "\"x_direction\" and \"xy_direction\", z' = x' x y'. Cylindrical: r (radial), t (tangential)",
+        "and z along \"axis_direction\", about the axis through \"axis_point\" (mm). fea run does not",
+        'solve a run with local axes in this version - see solving/local_axes_options.py."""',
+    ]
+    return lines
+
+
 def _literal(value: Any) -> str:
     """G8.2.2.b: a validated value of a load history (a text, a number, true or false, or a list
     or dict of these) as Python source that core.config_loader executes and ast.literal_eval reads
@@ -2013,7 +2074,8 @@ def render_config(material: str,
                   curves: dict | None = None,
                   history: dict | None = None,
                   csv_sources: dict | None = None,
-                  centrifugal: Any = None) -> str:
+                  centrifugal: Any = None,
+                  local_axes: Any = None) -> str:
     """
     Render a run_config.py from the answers given.
 
@@ -2043,6 +2105,10 @@ def render_config(material: str,
             written as a CENTRIFUGAL block after GRAVITY and before the load history. None
             writes nothing - the config produced is byte-identical to before this parameter
             existed.
+        local_axes: G7.2.2.a, an optional validated LOCAL_AXES block (local_axes_lines), written
+            after CENTRIFUGAL and before the load history; the CONSTRAINTS entries that name a
+            system carry it (_constraint_lines). None writes nothing - the config produced is
+            byte-identical to before this parameter existed.
     """
     lines = [
         '"""',
@@ -2060,7 +2126,9 @@ def render_config(material: str,
         "CONSTRAINTS = [",
     ]
 
-    lines += _constraint_lines(constraints)
+    # G7.2.2.a: the call without local axes is the call it has always been
+    lines += (_constraint_lines(constraints) if local_axes is None
+              else _constraint_lines(constraints, local_axes=_parsed_local_axes(local_axes)))
 
     lines += [
         "]",
@@ -2082,6 +2150,9 @@ def render_config(material: str,
 
     if centrifugal is not None:
         lines += [""] + centrifugal_lines(centrifugal)
+
+    if local_axes is not None:
+        lines += [""] + local_axes_lines(local_axes)
 
     if curves is not None or history is not None:
         lines += [""] + history_block_lines(curves, history, csv_sources)

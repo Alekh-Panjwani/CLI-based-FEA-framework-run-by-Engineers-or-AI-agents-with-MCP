@@ -10,7 +10,7 @@ cases of the plan review (N3, N6, the form of the section, the forms of a table)
 
 One test per row, named after it. A row that holds several recipes runs each as a case of its
 own, alone on a fresh copy. Every case that changes a source file runs on a COPY made in the
-test's own temporary folder: a root that holds the six files of the tables, with the recipe
+test's own temporary folder: a root that holds the seven files of the tables, with the recipe
 applied. A case that changes the coverage document changes a fresh parse of it. No file of the
 tree is edited. A recipe that does not find its quoted text exactly once fails by assertion, and
 every changed source text is parsed before the reader is called. A U row and F5 call the reader
@@ -18,13 +18,18 @@ bare and assert the SurfaceError, its kind, its file, its table and its line. Ev
 reaches key_table and check_run_config through ONE helper each, which turns a SurfaceError (and
 any other exception) into a failed assertion that carries the error's text: a red row then
 asserts exactly the expected problems, each by its beginning and by the words it names in single
-quotes; a G row asserts the 90 names, then the empty problem list.
+quotes; a G row asserts the 101 names, then the empty problem list.
 
-The literals below (Table K, Table S, the twin pair, the 16 ids) are written out by hand: they
+The literals below (Table K, Table S, the twin pair, the 18 ids) are written out by hand: they
 are never computed from the manifest or from the reader.
 
-Row E2 compares the reader with the IMPORTED value of each of the 16 tables, taken in one child
+Row E2 compares the reader with the IMPORTED value of each of the 18 tables, taken in one child
 process per module, never in this process.
+
+G7.2.2.a (literals moved on purpose, named in its PLAN.md before the criteria): the top-level key
+"local_axes" with the two tables of solving/local_axes_options.py (ALLOWED_KEYS, keyed by the type of
+a system, and SYSTEM_TYPES), and the key "system" in the twins CONSTRAINT_KEYS and ALLOWED_ENTRY_KEYS:
+18 tables and 101 names (16 and 90 before), 12 top-level keys, 15 tables in the section with 84 names.
 
 Imports no pipeline module: the standard library, mcp_server.coverage and mcp_server.surface.
 
@@ -56,10 +61,13 @@ GRAVITY = "solving/gravity_options.py"
 DISPLACEMENT = "solving/displacement_options.py"
 BLOCK = "solving/validation_block_options.py"
 CENTRIFUGAL = "solving/centrifugal_options.py"                              # G7.1.2.a
-FILES = (SETUP, ANALYSIS, GRAVITY, DISPLACEMENT, BLOCK, CENTRIFUGAL)
+LOCAL_AXES = "solving/local_axes_options.py"                                # G7.2.2.a
+FILES = (SETUP, ANALYSIS, GRAVITY, DISPLACEMENT, BLOCK, CENTRIFUGAL, LOCAL_AXES)
 
-# Table K: the 16 key tables, each a pair (file, NAME), and their names (90 names; 14 tables and 82
-# names before G7.1.2.a added the top-level key "centrifugal" and the two tables of
+# Table K: the 18 key tables, each a pair (file, NAME), and their names (101 names; 16 tables and 90
+# names before G7.2.2.a added the top-level key "local_axes", the two tables of
+# solving/local_axes_options.py, its 6 keys of two types and its 2 types, and "system" to the twins;
+# 14 tables and 82 names before G7.1.2.a added the top-level key "centrifugal" and the two tables of
 # solving/centrifugal_options.py, its 4 keys and its 3 units; 75 before
 # G8.2.2.b added the top-level keys "curves" and "history" and the key "curve" to the constraint,
 # force, pressure, gravity and entry tables; 74 before G5.2.2.j added the case
@@ -69,21 +77,21 @@ FILES = (SETUP, ANALYSIS, GRAVITY, DISPLACEMENT, BLOCK, CENTRIFUGAL)
 TABLE_K = {
     (SETUP, "REQUIRED_KEYS"): ("material", "constraints", "loads"),
     (SETUP, "OPTIONAL_KEYS"): ("analysis", "symmetry_plane", "validation", "tags", "gravity", "curves",
-                               "history", "centrifugal"),
+                               "history", "centrifugal", "local_axes"),
     (SETUP, "SYMMETRY_PLANES"): ("XY", "YZ", "XZ"),
     (SETUP, "VALIDATION_CASES"): (
         "cantilever_end_load", "cantilever_udl", "nafems_le10", "cantilever_large_deflection",
         "bar_bilinear_plastic", "cantilever_plastic_increment", "bar_plastic_finite_strain",
         "cantilever_plastic_large_deflection", "hanging_bar_self_weight", "cantilever_self_weight",
         "bar_prescribed_displacement", "modal_cantilever", "buckling_euler_column"),
-    (SETUP, "CONSTRAINT_KEYS"): ("target", "dof", "value", "curve"),
+    (SETUP, "CONSTRAINT_KEYS"): ("target", "dof", "value", "curve", "system"),
     (SETUP, "FORCE_KEYS"): ("target", "type", "vector", "offset", "curve"),
     (SETUP, "PRESSURE_KEYS"): ("target", "type", "magnitude", "curve"),
     (ANALYSIS, "ALLOWED_KEYS"): ("nlgeom", "max_increments", "plasticity", "strain",
                                  "type", "modes", "frequency_range"),
     (GRAVITY, "ALLOWED_KEYS"): ("direction", "g", "curve"),
     (GRAVITY, "_GRAVITY_VALIDATION_KEYS"): ("case", "target"),
-    (DISPLACEMENT, "ALLOWED_ENTRY_KEYS"): ("target", "dof", "value", "curve"),
+    (DISPLACEMENT, "ALLOWED_ENTRY_KEYS"): ("target", "dof", "value", "curve", "system"),
     (DISPLACEMENT, "BAR_VALIDATION_KEYS"): ("delta", "length", "width", "height", "youngs_modulus"),
     (BLOCK, "KEYS_READ_BY_VALIDATOR"): {
         "nafems_le10": ("point", "component", "reference", "tolerance"),
@@ -95,11 +103,15 @@ TABLE_K = {
                                          "slab_half_width")},
     (CENTRIFUGAL, "ALLOWED_KEYS"): ("speed", "unit", "axis_point", "axis_direction"),
     (CENTRIFUGAL, "UNITS"): ("rpm", "rad/s", "Hz"),
+    (LOCAL_AXES, "ALLOWED_KEYS"): {
+        "rectangular": ("type", "x_direction", "xy_direction"),
+        "cylindrical": ("type", "axis_point", "axis_direction")},
+    (LOCAL_AXES, "SYSTEM_TYPES"): ("rectangular", "cylindrical"),
 }
 
-# Table S: the 11 top-level keys and the table ids of each (None: the key stands with a reason;
+# Table S: the 12 top-level keys and the table ids of each (None: the key stands with a reason;
 # G8.2.2.b added "curves" and "history", each with a reason; G7.1.2.a added "centrifugal" with two
-# tables).
+# tables; G7.2.2.a added "local_axes" with two tables).
 KEYS_S = {
     "material": None,
     "constraints": ("tagging/setup_config.py:CONSTRAINT_KEYS",),
@@ -116,10 +128,11 @@ KEYS_S = {
     "curves": None,
     "history": None,
     "centrifugal": ("solving/centrifugal_options.py:ALLOWED_KEYS", "solving/centrifugal_options.py:UNITS"),
+    "local_axes": ("solving/local_axes_options.py:ALLOWED_KEYS", "solving/local_axes_options.py:SYSTEM_TYPES"),
 }
 TOP_LEVEL = ("tagging/setup_config.py:REQUIRED_KEYS", "tagging/setup_config.py:OPTIONAL_KEYS")
 TWINS = ("tagging/setup_config.py:CONSTRAINT_KEYS", "solving/displacement_options.py:ALLOWED_ENTRY_KEYS")
-IDS_16 = (
+IDS_18 = (
     "tagging/setup_config.py:REQUIRED_KEYS", "tagging/setup_config.py:OPTIONAL_KEYS",
     "tagging/setup_config.py:SYMMETRY_PLANES", "tagging/setup_config.py:VALIDATION_CASES",
     "tagging/setup_config.py:CONSTRAINT_KEYS", "tagging/setup_config.py:FORCE_KEYS",
@@ -130,6 +143,7 @@ IDS_16 = (
     "solving/validation_block_options.py:KEYS_READ_BY_VALIDATOR",
     "solving/validation_block_options.py:REQUIRED_KEYS",
     "solving/centrifugal_options.py:ALLOWED_KEYS", "solving/centrifugal_options.py:UNITS",
+    "solving/local_axes_options.py:ALLOWED_KEYS", "solving/local_axes_options.py:SYSTEM_TYPES",
 )
 
 # The ids the rows name.
@@ -145,7 +159,8 @@ REQUIRED_ID = "solving/validation_block_options.py:REQUIRED_KEYS"
 # Row E2: the module of each file.
 MODULES = (("tagging.setup_config", SETUP), ("solving.analysis_options", ANALYSIS),
            ("solving.gravity_options", GRAVITY), ("solving.displacement_options", DISPLACEMENT),
-           ("solving.validation_block_options", BLOCK), ("solving.centrifugal_options", CENTRIFUGAL))
+           ("solving.validation_block_options", BLOCK), ("solving.centrifugal_options", CENTRIFUGAL),
+           ("solving.local_axes_options", LOCAL_AXES))
 
 # The modules of the pipeline (and the two heavy libraries) the reader must never load.
 PIPELINE = ("core", "cli", "run", "view", "tagging", "tools", "meshing", "solving", "postprocessing",
@@ -156,13 +171,13 @@ P = 'PRESSURE_KEYS = {"target", "type", "magnitude", "curve"}'              # ta
 S = 'SYMMETRY_PLANES = ("XY", "YZ", "XZ")'
 FORCE = 'FORCE_KEYS = {"target", "type", "vector", "offset", "curve"}'
 OPTIONAL = ('OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity", "curves", "history", '
-            '"centrifugal")')
-CONSTRAINT = 'CONSTRAINT_KEYS = {"target", "dof", "value", "curve"}'        # the start of its line
+            '"centrifugal", "local_axes")')
+CONSTRAINT = 'CONSTRAINT_KEYS = {"target", "dof", "value", "curve", "system"}'        # the start of its line
 LAST_CASE = '    "buckling_euler_column",'
 ANALYSIS_KEYS = ('ALLOWED_KEYS = {"nlgeom", "max_increments", "plasticity", "strain", "type", "modes", '
                  '"frequency_range"}')   # solving/analysis_options.py
 GRAVITY_KEYS = 'ALLOWED_KEYS = {"direction", "g", "curve"}'                 # solving/gravity_options.py
-ENTRY_KEYS = 'ALLOWED_ENTRY_KEYS = {"target", "dof", "value", "curve"}'     # solving/displacement_options.py
+ENTRY_KEYS = 'ALLOWED_ENTRY_KEYS = {"target", "dof", "value", "curve", "system"}'     # solving/displacement_options.py
 LE10_NAME = 'LE10_CASE = "nafems_le10"'                                     # solving/validation_block_options.py
 READ_HEAD = "KEYS_READ_BY_VALIDATOR: dict[str, frozenset[str]] = {"
 LE10_READ = '    LE10_CASE: frozenset({"point", "component", "reference", "tolerance"}),'
@@ -172,7 +187,7 @@ PLASTIC_REQUIRED = ('    PLASTIC_INCREMENT_CASE: ("role", "target", "length", "w
                     '"slab_half_width"),')
 
 UNSET = object()    # assert_refused: the line is not asserted
-_READ_ONCE = {}     # the texts of the six files, the text of the coverage file and the reading of the tree
+_READ_ONCE = {}     # the texts of the seven files, the text of the coverage file and the reading of the tree
 
 
 def plain(value):
@@ -209,14 +224,14 @@ class _Rows(unittest.TestCase):
 
     # ------------------------------------------------------------------ the tree and its copies
     def text(self, file: str) -> str:
-        """The text of one of the six files of the tree, read once for the whole file."""
+        """The text of one of the seven files of the tree, read once for the whole file."""
         if file not in _READ_ONCE:
             # WINDOWS-UNTESTED [W-067]: the recipes match whole lines that end with a line feed and count lines by splitting at line feeds, and the copies are written as the bytes of the changed text, so a tree checked out with CRLF line endings is assumed not to occur (the recipes would then fail by assertion, "does not stand exactly once") | RISK: LOW | VERIFY: a Windows run of this file passes rows F5 and U1, which find their line and compare the line number
             _READ_ONCE[file] = ROOT.joinpath(*file.split("/")).read_bytes().decode("utf-8")
         return _READ_ONCE[file]
 
     def copy(self, changed=None, removed=(), unparsed=None) -> Path:
-        """A root in the test's own temporary folder that holds the six files: `changed` =
+        """A root in the test's own temporary folder that holds the seven files: `changed` =
         {file: new text}, each parsed here before the reader is called; `removed` = files left
         out; `unparsed` = {file: text} written as it is (a text that must NOT parse)."""
         changed, unparsed = dict(changed or {}), dict(unparsed or {})
@@ -285,7 +300,7 @@ class _Rows(unittest.TestCase):
             self.fail(f"the reader raised {type(error).__name__}: {error}")
 
     def names(self, root) -> dict:
-        """{(file, NAME): what the reader gives} for the 16 pairs of Table K."""
+        """{(file, NAME): what the reader gives} for the 18 pairs of Table K."""
         return {pair: self.table(root, *pair) for pair in TABLE_K}
 
     def head(self) -> dict:
@@ -359,11 +374,11 @@ class _Rows(unittest.TestCase):
         self.assertEqual(len(problems), len(expected), problems)
 
     def assert_green(self, root=None, document=None) -> None:
-        """No SurfaceError of the reader, the 16 tables and their 90 names, then no problem.
+        """No SurfaceError of the reader, the 18 tables and their 101 names, then no problem.
         `root` None: the tree itself."""
         names = self.head() if root is None else self.names(root)
         self.assertEqual(names, NAMES_K)
-        self.assertEqual((len(names), sum(count(value) for value in names.values())), (16, 90))
+        self.assertEqual((len(names), sum(count(value) for value in names.values())), (18, 101))
         self.assertEqual(self.problems(ROOT if root is None else root, document), [])
 
     def with_setup(self, document: dict, tool) -> dict:
@@ -389,8 +404,8 @@ class OnTheTree(_Rows):
                               capture_output=True, timeout=LIMIT)
 
     def test_e1(self):
-        """On the tree the reader gives exactly Table K: 16 tables, 90 names, each list sorted."""
-        self.assertEqual((len(TABLE_K), sum(count(value) for value in TABLE_K.values())), (16, 90))
+        """On the tree the reader gives exactly Table K: 18 tables, 101 names, each list sorted."""
+        self.assertEqual((len(TABLE_K), sum(count(value) for value in TABLE_K.values())), (18, 101))
         for (file, name), expected in TABLE_K.items():
             with self.subTest(file=file, table=name):
                 given = self.table(ROOT, file, name)
@@ -406,8 +421,8 @@ class OnTheTree(_Rows):
         self.assertNotEqual(NAMES_K[(ANALYSIS, "ALLOWED_KEYS")], NAMES_K[(GRAVITY, "ALLOWED_KEYS")])
 
     def test_e2(self):
-        """The IMPORTED value of each of the 16 tables, taken in one child process per module,
-        equals what the reader gives and Table K. All 16 are compared; a child that fails, or that
+        """The IMPORTED value of each of the 18 tables, taken in one child process per module,
+        equals what the reader gives and Table K. All 18 are compared; a child that fails, or that
         writes to stderr, is a failed assertion."""
         compared = []
         for module, file in MODULES:
@@ -431,13 +446,13 @@ class OnTheTree(_Rows):
                     self.assertEqual(imported[name], self.table(ROOT, file, name), name)
                     self.assertEqual(imported[name], NAMES_K[(file, name)], name)
                     compared.append((file, name))
-        self.assertEqual(len(MODULES), 6)
+        self.assertEqual(len(MODULES), 7)
         self.assertEqual(sorted(compared), sorted(TABLE_K))
-        self.assertEqual(len(compared), 16)
+        self.assertEqual(len(compared), 18)
 
     def test_e3(self):
-        """The gate on the tree is green, and the section holds Table S: the 11 top-level keys once
-        each, 7 with their tables and 4 with a reason, the 13 tables with their names, `tool` the
+        """The gate on the tree is green, and the section holds Table S: the 12 top-level keys once
+        each, 8 with their tables and 4 with a reason, the 15 tables with their names, `tool` the
         name of the tool that the id `setup` of runner.commands carries."""
         def once(items):
             keys = [key for key, _ in items]
@@ -453,10 +468,10 @@ class OnTheTree(_Rows):
         self.assertEqual(section["tool"], "setup_run")
         self.assertEqual(document["runner"]["commands"]["setup"]["tool"], section["tool"])
         self.assertNotIn("setup", document["manifest_commands"]["excluded"])
-        # The 11 keys: the two lists of Table K, 7 with tables, 4 with a reason (10, 6 and 4 before
-        # G7.1.2.a; 8 and 2 before G8.2.2.b).
+        # The 12 keys: the two lists of Table K, 8 with tables, 4 with a reason (11, 7 and 4 before
+        # G7.2.2.a; 10, 6 and 4 before G7.1.2.a; 8 and 2 before G8.2.2.b).
         self.assertEqual(sorted(KEYS_S), sorted(TABLE_K[(SETUP, "REQUIRED_KEYS")] + TABLE_K[(SETUP, "OPTIONAL_KEYS")]))
-        self.assertEqual((len(KEYS_S), sum(ids is None for ids in KEYS_S.values())), (11, 4))
+        self.assertEqual((len(KEYS_S), sum(ids is None for ids in KEYS_S.values())), (12, 4))
         self.assertEqual(sorted(section["keys"]), sorted(KEYS_S))
         for key, ids in KEYS_S.items():
             with self.subTest(key=key):
@@ -469,12 +484,12 @@ class OnTheTree(_Rows):
                     self.assertEqual(sorted(entry), ["tables"])
                     self.assertEqual(sorted(entry["tables"]), sorted(ids))
                     self.assertEqual(len(entry["tables"]), len(ids))
-        # The 13 tables and their names (11 before G7.1.2.a); the three other tables of Table K are
-        # not in the section.
+        # The 15 tables and their names (13 before G7.2.2.a, 11 before G7.1.2.a); the three other
+        # tables of Table K are not in the section.
         named = sorted(identifier for ids in KEYS_S.values() if ids for identifier in ids)
-        self.assertEqual((len(named), len(set(named))), (13, 13))
+        self.assertEqual((len(named), len(set(named))), (15, 15))
         self.assertEqual(sorted(section["tables"]), named)
-        self.assertEqual(sorted(set(IDS_16) - set(named)), sorted(TOP_LEVEL + (ENTRY_ID,)))
+        self.assertEqual(sorted(set(IDS_18) - set(named)), sorted(TOP_LEVEL + (ENTRY_ID,)))
         held_names = 0
         for identifier in named:
             with self.subTest(table=identifier):
@@ -484,18 +499,18 @@ class OnTheTree(_Rows):
                 for names in (held.values() if isinstance(held, dict) else [held]):
                     self.assertEqual(len(names), len(set(names)))
                 held_names += count(held)
-        self.assertEqual(held_names, 75)     # 68 before G7.1.2.a (the 4 keys and 3 units of a centrifugal block); 64 before G8.2.2.b ("curve" in four tables); 63 before G5.2.2.j ("buckling_euler_column"); 62 before G5.1.2.g ("modal_cantilever")
+        self.assertEqual(held_names, 84)     # 75 before G7.2.2.a ("system" in CONSTRAINT_KEYS, the 6 keys and 2 types of a local axes block); 68 before G7.1.2.a (the 4 keys and 3 units of a centrifugal block); 64 before G8.2.2.b ("curve" in four tables); 63 before G5.2.2.j ("buckling_euler_column"); 62 before G5.1.2.g ("modal_cantilever")
 
     def test_e4(self):
-        """The reader's names of the twins are the same set: target, dof, value, curve (G8.2.2.b
-        added curve to both)."""
+        """The reader's names of the twins are the same set: target, dof, value, curve, system
+        (G8.2.2.b added curve to both, G7.2.2.a system)."""
         first, second = (self.table(ROOT, *pair_of(identifier)) for identifier in TWINS)
-        self.assertEqual(set(first), {"target", "dof", "value", "curve"})
-        self.assertEqual(set(second), {"target", "dof", "value", "curve"})
-        self.assertEqual((len(first), len(second)), (4, 4))
+        self.assertEqual(set(first), {"target", "dof", "value", "curve", "system"})
+        self.assertEqual(set(second), {"target", "dof", "value", "curve", "system"})
+        self.assertEqual((len(first), len(second)), (5, 5))
 
     def test_i1(self):
-        """A child process imports the reader, reads the 16 tables of the tree and runs the check:
+        """A child process imports the reader, reads the 18 tables of the tree and runs the check:
         no pipeline module, Gmsh or numpy is loaded, and nothing is printed. Exit 7 = a module of
         PIPELINE was loaded, 8 = the reading or the check was not the expected one."""
         code = (
@@ -508,7 +523,7 @@ class OnTheTree(_Rows):
             f"loaded = [name for name in sys.modules if name.split('.')[0] in {PIPELINE!r}]\n"
             "names = sum(len(value) if isinstance(value, list) else sum(len(item) for item in value.values())\n"
             "            for value in values)\n"
-            "wrong = len(values) != 16 or names != 90 or problems\n"
+            "wrong = len(values) != 18 or names != 101 or problems\n"
             "sys.exit(7 if loaded else 8 if wrong else 0)\n"
         )
         done = self.child(code)
@@ -544,14 +559,14 @@ class OnTheTree(_Rows):
         self.assertEqual([node for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)], [])
 
     def test_n6(self):
-        """The hand-kept tuple of the 16 table ids, by its literal; the two top-level lists and
-        the twins, by their literals, are parts of it; its ids are the 16 pairs of Table K."""
-        self.assertEqual(surface.RUN_CONFIG_TABLES, IDS_16)
+        """The hand-kept tuple of the 18 table ids, by its literal; the two top-level lists and
+        the twins, by their literals, are parts of it; its ids are the 18 pairs of Table K."""
+        self.assertEqual(surface.RUN_CONFIG_TABLES, IDS_18)
         self.assertEqual(surface.RUN_CONFIG_TOP_LEVEL, TOP_LEVEL)
         self.assertEqual(surface.RUN_CONFIG_TWINS, TWINS)
-        self.assertEqual((len(IDS_16), len(set(IDS_16))), (16, 16))
-        self.assertLessEqual(set(TOP_LEVEL) | set(TWINS), set(IDS_16))
-        self.assertEqual(sorted(pair_of(identifier) for identifier in IDS_16), sorted(TABLE_K))
+        self.assertEqual((len(IDS_18), len(set(IDS_18))), (18, 18))
+        self.assertLessEqual(set(TOP_LEVEL) | set(TWINS), set(IDS_18))
+        self.assertEqual(sorted(pair_of(identifier) for identifier in IDS_18), sorted(TABLE_K))
 
 
 class Failures(_Rows):
@@ -569,7 +584,7 @@ class Failures(_Rows):
         """A top-level key added to the code: red, the top-level key."""
         text = self.swap(self.text(SETUP), OPTIONAL,
                          'OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "gravity", "curves", '
-                         '"history", "centrifugal", "foo")')
+                         '"history", "centrifugal", "local_axes", "foo")')
         root = self.copy({SETUP: text})
         self.assertIn("foo", self.table(root, SETUP, "OPTIONAL_KEYS"))
         self.assert_red(self.problems(root), [("top-level key foo", ())])
@@ -601,7 +616,7 @@ class Failures(_Rows):
         with self.subTest(case="a"):
             text = self.swap(self.text(SETUP), OPTIONAL,
                              'OPTIONAL_KEYS = ("analysis", "symmetry_plane", "validation", "tags", "curves", "history", '
-                             '"centrifugal")')
+                             '"centrifugal", "local_axes")')
             root = self.copy({SETUP: text})
             self.assertNotIn("gravity", self.table(root, SETUP, "OPTIONAL_KEYS"))
             self.assert_red(self.problems(root), [("top-level key gravity", ())])
@@ -618,7 +633,7 @@ class Failures(_Rows):
         """The twins: a key added to the copy of the run_config.py route. ONE problem, which names
         both tables and the name."""
         text = self.swap(self.text(DISPLACEMENT), ENTRY_KEYS,
-                         'ALLOWED_ENTRY_KEYS = {"target", "dof", "value", "curve", "foo"}')
+                         'ALLOWED_ENTRY_KEYS = {"target", "dof", "value", "curve", "system", "foo"}')
         root = self.copy({DISPLACEMENT: text})
         self.assertIn("foo", self.table(root, DISPLACEMENT, "ALLOWED_ENTRY_KEYS"))
         problems = self.problems(root)
@@ -702,7 +717,7 @@ class Failures(_Rows):
         with self.subTest(case="b"):
             document = self.document()
             self.assertNotIn(ENTRY_ID, document[SECTION]["tables"])
-            document[SECTION]["tables"][ENTRY_ID] = ["target", "dof", "value", "curve"]
+            document[SECTION]["tables"][ENTRY_ID] = ["target", "dof", "value", "curve", "system"]
             self.assert_red(self.problems(ROOT, document), [(ENTRY_ID, ())])
 
     def test_f11(self):
@@ -907,7 +922,8 @@ class Refusals(_Rows):
         cases = (("REQUIRED_KEYS", 'REQUIRED_KEYS = ("material", "constraints", "loads")',
                   'REQUIRED_KEYS = {"material": ("x",), "constraints": ("x",), "loads": ("x",)}'),
                  ("CONSTRAINT_KEYS", CONSTRAINT,
-                  'CONSTRAINT_KEYS = {"target": ("x",), "dof": ("x",), "value": ("x",), "curve": ("x",)}'))
+                  'CONSTRAINT_KEYS = {"target": ("x",), "dof": ("x",), "value": ("x",), "curve": ("x",), '
+                  '"system": ("x",)}'))
         for name, old, new in cases:
             with self.subTest(table=name):
                 root = self.copy({SETUP: self.swap(self.text(SETUP), old, new)})
@@ -965,7 +981,7 @@ class Refusals(_Rows):
 
 class StaysGreen(_Rows):
     def green(self, file: str, text: str) -> None:
-        """The copy with this text of `file`: the 90 names and no problem."""
+        """The copy with this text of `file`: the 101 names and no problem."""
         self.assertNotEqual(text, self.text(file))
         self.assert_green(self.copy({file: text}))
 
@@ -989,7 +1005,7 @@ class StaysGreen(_Rows):
     def test_g3(self):
         """Another display of the same names: a set as a tuple; a tuple as a list; a set inside
         `frozenset(`; a `frozenset(` value as a tuple."""
-        cases = ((SETUP, CONSTRAINT, 'CONSTRAINT_KEYS = ("target", "dof", "value", "curve")'),
+        cases = ((SETUP, CONSTRAINT, 'CONSTRAINT_KEYS = ("target", "dof", "value", "curve", "system")'),
                  (SETUP, 'REQUIRED_KEYS = ("material", "constraints", "loads")',
                   'REQUIRED_KEYS = ["material", "constraints", "loads"]'),
                  (SETUP, P, 'PRESSURE_KEYS = frozenset({"target", "type", "magnitude", "curve"})'),
@@ -1003,7 +1019,7 @@ class StaysGreen(_Rows):
         binding of a key name with single quotes and a comment."""
         with self.subTest(case="three lines"):
             new = ("OPTIONAL_KEYS = (\n    'analysis', 'symmetry_plane', 'validation',\n    'tags', 'gravity', 'curves', "
-                   "'history', 'centrifugal',)")
+                   "'history', 'centrifugal', 'local_axes',)")
             self.green(SETUP, self.swap(self.text(SETUP), OPTIONAL, new))
         with self.subTest(case="single quotes"):
             self.green(BLOCK, self.swap(self.text(BLOCK), LE10_NAME, "LE10_CASE = 'nafems_le10'  # the case"))

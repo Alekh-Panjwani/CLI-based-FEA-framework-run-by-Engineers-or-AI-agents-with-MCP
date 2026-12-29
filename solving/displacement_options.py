@@ -17,6 +17,11 @@ a support without "value" takes no curve). The key stands in ALLOWED_ENTRY_KEYS,
 the twin of tagging/setup_config.py's CONSTRAINT_KEYS; DisplacementEntry does
 not carry it (no load history is solved in this version).
 
+G7.2.2.a: an entry may also carry "system", the name of a system of local axes
+(solving/local_axes_options.py holds its rules); it stands in ALLOWED_ENTRY_KEYS
+for the same reason, and DisplacementEntry does not carry it (a run with local
+axes is not solved in this version).
+
 Rules (D2 and R3 of the L2/O2 plan, decided before any measurement):
   * the value is a finite real number: a bool, NaN, inf or a string is refused;
   * the value 0 is REFUSED, with the message that a plain support (an entry
@@ -40,7 +45,7 @@ from typing import Any
 
 from core.logging_setup import PipelineError
 
-ALLOWED_ENTRY_KEYS = {"target", "dof", "value", "curve"}
+ALLOWED_ENTRY_KEYS = {"target", "dof", "value", "curve", "system"}
 UNIT = "mm"
 
 TEMPORARY_STOP_TEXT = "Prescribed displacement is not complete yet (L2.2 in progress)"

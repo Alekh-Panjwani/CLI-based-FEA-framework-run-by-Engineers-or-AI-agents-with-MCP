@@ -1556,8 +1556,12 @@ def _refuse_unless_static(base_run_dir: Path, project_dir: Path, run_name: str) 
     StudyRefused with the one line of centrifugal_options.study_line, before any size is meshed
     (--sizes, --auto and start-study alike: all reach this door): `fea run` would stop every size run
     after its mesh, since the solver input does not carry the load yet. A base run of another type or
-    with a load history keeps the refusal above."""
-    from solving import analysis_options, centrifugal_options
+    with a load history keeps the refusal above.
+    G7.2.2.a (PLAN.md E5, Amendment A4): then a base run with local axes (LOCAL_AXES, or any entry with
+    a "system", read as run.py reads them: solving.local_axes_options.run_has_local_axes) is
+    StudyRefused with the one line of local_axes_options.study_line, before any size is meshed, for the
+    same reason (`fea run` stops such a run)."""
+    from solving import analysis_options, centrifugal_options, local_axes_options
     try:
         analysis_options.refuse_unless_static(base_run_dir, DOOR_CONVERGE,
                                               f"{project_dir.name}/{run_name}")
@@ -1567,6 +1571,8 @@ def _refuse_unless_static(base_run_dir: Path, project_dir: Path, run_name: str) 
         raise StudyRefused(str(refusal)) from None
     if centrifugal_options.run_has_centrifugal(base_run_dir):
         raise StudyRefused(centrifugal_options.study_line(f"{project_dir.name}/{run_name}"))
+    if local_axes_options.run_has_local_axes(base_run_dir):
+        raise StudyRefused(local_axes_options.study_line(f"{project_dir.name}/{run_name}"))
 
 
 # --------------------------------------------------------------------------- #

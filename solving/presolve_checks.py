@@ -90,6 +90,14 @@ CENTRIFUGAL (HISTORY_WITH_CENTRIFUGAL, the last history id, owner G822B as every
 modal or a buckling run checks 4b and 11 are not handed the load: the type's own id refuses it, in
 its own words. Owner of the other new ids: G712B (_G712B_IDS).
 
+G7.2.2.a (local axes): check 1c, right after the CENTRIFUGAL parse, every problem of
+solving.local_axes_options.local_axes_problems on the raw LOCAL_AXES, the "system" key of every CONSTRAINTS
+and LOADS entry (the first check that reads a key of an entry) and, on a run with local axes, the raw
+ANALYSIS, VALIDATION, CENTRIFUGAL, CURVES and HISTORY; one id per branch (_LOCAL_AXES_IDS, owner G722A). It
+gives nothing for a run without LOCAL_AXES and without any "system", so every other run is judged as
+before. A run that passes is still not solved: run.py ends it with local_axes_options.NOT_BUILT_TEXT (not
+a check).
+
 Granularity: one id per branch where the rule function is split by branch (see the tables); one id
 per function where it is not (MATERIAL_UNUSABLE, GRAVITY_MATERIAL_DENSITY, VALIDATION_LOAD_MISMATCH,
 CENTRIFUGAL_MATERIAL_DENSITY, LD_VALIDATION_CONFIG, VALIDATION_CASE_NEEDS_ANALYSIS: one id for the four
@@ -119,7 +127,7 @@ from typing import Any
 
 from core.logging_setup import PipelineError
 from core.materials import material_loader
-from solving import centrifugal_options, displacement_options, history_options
+from solving import centrifugal_options, displacement_options, history_options, local_axes_options
 from solving.validation_block_options import validation_block_problem
 from solving.analysis_options import (
     AnalysisOptions,
@@ -162,6 +170,7 @@ G522J = "G5.2.2.j buckling validation case"
 G822B = "G8.2.2.b load history"
 G712A = "G7.1.2.a centrifugal load"
 G712B = "G7.1.2.b centrifugal load combinations"
+G722A = "G7.2.2.a local axes"
 
 _GRAVITY_IDS = {
     "not_dict": "GRAVITY_NOT_DICT",
@@ -188,6 +197,38 @@ _CENTRIFUGAL_IDS = {
     "direction_zero": "CENTRIFUGAL_DIRECTION_ZERO",
 }
 """G7.1.2.a: one id per branch of solving.centrifugal_options.centrifugal_problems (a centrifugal load)."""
+_LOCAL_AXES_IDS = {
+    "not_dict": "LOCAL_AXES_NOT_DICT",
+    "empty": "LOCAL_AXES_EMPTY",
+    "too_many": "LOCAL_AXES_TOO_MANY",
+    "name_invalid": "LOCAL_AXES_NAME_INVALID",
+    "name_repeated": "LOCAL_AXES_NAME_REPEATED",
+    "system_not_dict": "LOCAL_AXES_SYSTEM_NOT_DICT",
+    "type_missing": "LOCAL_AXES_TYPE_MISSING",
+    "type_unknown": "LOCAL_AXES_TYPE_UNKNOWN",
+    "unknown_key": "LOCAL_AXES_UNKNOWN_KEY",
+    "key_missing": "LOCAL_AXES_KEY_MISSING",
+    "vector_invalid": "LOCAL_AXES_VECTOR_INVALID",
+    "direction_zero": "LOCAL_AXES_DIRECTION_ZERO",
+    "directions_parallel": "LOCAL_AXES_DIRECTIONS_PARALLEL",
+    "axis_zero": "LOCAL_AXES_AXIS_ZERO",
+    "system_not_name": "LOCAL_AXES_SYSTEM_NOT_NAME",
+    "system_unknown": "LOCAL_AXES_SYSTEM_UNKNOWN",
+    "system_without_block": "LOCAL_AXES_SYSTEM_WITHOUT_BLOCK",
+    "force_with_system": "LOCAL_AXES_FORCE_WITH_SYSTEM",
+    "pressure_with_system": "LOCAL_AXES_PRESSURE_WITH_SYSTEM",
+    "tag_two_systems": "LOCAL_AXES_TAG_TWO_SYSTEMS",
+    "tag_mixed_global": "LOCAL_AXES_TAG_MIXED_GLOBAL",
+    "force_on_local_tag": "LOCAL_AXES_FORCE_ON_LOCAL_TAG",
+    "with_modal": "LOCAL_AXES_WITH_MODAL",
+    "with_buckling": "LOCAL_AXES_WITH_BUCKLING",
+    "with_nlgeom": "LOCAL_AXES_WITH_NLGEOM",
+    "with_plasticity": "LOCAL_AXES_WITH_PLASTICITY",
+    "with_history": "LOCAL_AXES_WITH_HISTORY",
+    "with_validation": "LOCAL_AXES_WITH_VALIDATION",
+    "with_centrifugal": "LOCAL_AXES_WITH_CENTRIFUGAL",
+}
+"""G7.2.2.a: one id per branch of solving.local_axes_options.local_axes_problems (local axes)."""
 _PAIRING_IDS = {
     "needs_gravity": "GRAVITY_CASE_NEEDS_GRAVITY",
     "with_loads": "GRAVITY_CASE_WITH_LOADS",
@@ -357,6 +398,7 @@ feature). HISTORY_WITH_CENTRIFUGAL keeps owner G822B."""
 CHECKS: tuple[tuple[str, str], ...] = (
     *((i, L1) for i in _GRAVITY_IDS.values()),
     *((i, G712A) for i in _CENTRIFUGAL_IDS.values()),
+    *((i, G722A) for i in _LOCAL_AXES_IDS.values()),
     ("SYMMETRY_PLANE_INVALID", EARLIER),
     ("NO_CONSTRAINTS_OR_LOADS", EARLIER),
     *((i, L1) for i in _PAIRING_IDS.values()),
@@ -425,6 +467,8 @@ class PresolveParsed:
     analysis: AnalysisOptions | None = None
     centrifugal: centrifugal_options.CentrifugalOptions | None = None
     """G7.1.2.a: the parsed CENTRIFUGAL, or None when the run has none (or it was refused)."""
+    local_axes: local_axes_options.LocalAxesOptions | None = None
+    """G7.2.2.a: the parsed LOCAL_AXES, or None when the run has none (or its block was refused)."""
 
 
 class PresolveRefusal(PipelineError):
@@ -475,7 +519,8 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
               tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
               history_spec: Any = None, tag_names: Any = None,
               sibling_history: Any = None,
-              centrifugal_spec: Any = None) -> tuple[list[FailedCheck], PresolveParsed]:
+              centrifugal_spec: Any = None,
+              local_axes_spec: Any = None) -> tuple[list[FailedCheck], PresolveParsed]:
     c = _Collector()
     parsed = PresolveParsed()
     # G5.1.2.a: read from the RAW value, so the modal rules hold also when the block fails to parse
@@ -512,6 +557,20 @@ def _evaluate(*, constraints: Any, loads: Any, symmetry_plane: Any, gravity_spec
             else:
                 parsed.centrifugal = centrifugal_options.parse_centrifugal(centrifugal_spec)
         c.guard(_centrifugal)
+
+    # 1c. G7.2.2.a: local axes (the block, the "system" of every entry, the tag rules and what a run
+    # with local axes may not stand with), every problem under its own id; nothing for a run without
+    # LOCAL_AXES and without any "system"
+    def _local_axes():
+        problems = local_axes_options.local_axes_problems(
+            local_axes_spec, constraints=constraints, loads=loads, analysis=analysis_spec,
+            validation=validation_spec, centrifugal=centrifugal_spec, curves=curves_spec,
+            history=history_spec)
+        for branch, message in problems:
+            c.add(_LOCAL_AXES_IDS[branch], message)
+        if local_axes_spec is not None and not local_axes_options.block_problems(local_axes_spec):
+            parsed.local_axes = local_axes_options.parse_local_axes(local_axes_spec)
+    c.guard(_local_axes)
 
     # 2. SYMMETRY_PLANE: a misspelled plane used to fail only AFTER the solve
     def _plane():
@@ -746,7 +805,8 @@ def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
                    tag_dims: dict[str, int] | None = None,
                    tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
                    history_spec: Any = None, tag_names: Any = None,
-                   sibling_history: Any = None, centrifugal_spec: Any = None) -> list[FailedCheck]:
+                   sibling_history: Any = None, centrifugal_spec: Any = None,
+                   local_axes_spec: Any = None) -> list[FailedCheck]:
     """Every failed pre-solve check, as FailedCheck(id, message, owner_feature), in run order.
     Empty list = all pass. The arguments are the raw values of run_config.py (CONSTRAINTS, LOADS,
     SYMMETRY_PLANE, GRAVITY, VALIDATION, MATERIAL, ANALYSIS); nothing is meshed or solved. tag_dims
@@ -757,13 +817,15 @@ def check_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
     tag_names: the names of the run's tags, read for a HISTORY response place only (None: such a
     place is refused as unchecked). sibling_history (G8.2.2.c): the lines of
     analysis_options.validation_sibling_history (None or []: nothing to refuse). centrifugal_spec
-    (G7.1.2.a): the raw CENTRIFUGAL (None: the run has none, nothing is checked)."""
+    (G7.1.2.a): the raw CENTRIFUGAL (None: the run has none, nothing is checked). local_axes_spec
+    (G7.2.2.a): the raw LOCAL_AXES (None: the run has none; a "system" of an entry is checked all the
+    same)."""
     return _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                      gravity_spec=gravity_spec, validation_spec=validation_spec,
                      material_name=material_name, analysis_spec=analysis_spec, tag_dims=tag_dims,
                      tag_geometry=tag_geometry, curves_spec=curves_spec, history_spec=history_spec,
                      tag_names=tag_names, sibling_history=sibling_history,
-                     centrifugal_spec=centrifugal_spec)[0]
+                     centrifugal_spec=centrifugal_spec, local_axes_spec=local_axes_spec)[0]
 
 
 def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None,
@@ -772,19 +834,22 @@ def require_presolve(*, constraints: Any, loads: Any, symmetry_plane: Any = None
                      on_gravity=None, tag_dims: dict[str, int] | None = None,
                      tag_geometry: dict[str, Any] | None = None, curves_spec: Any = None,
                      history_spec: Any = None, tag_names: Any = None,
-                     sibling_history: Any = None, centrifugal_spec: Any = None) -> PresolveParsed:
+                     sibling_history: Any = None, centrifugal_spec: Any = None,
+                     local_axes_spec: Any = None) -> PresolveParsed:
     """check_presolve, then raise PresolveRefusal for the first failed check; else return the parsed
     gravity, material and ANALYSIS options (and, G7.1.2.a, the parsed CENTRIFUGAL). on_gravity(gravity)
     is called with the parsed GRAVITY (when one parsed) BEFORE any raise (it is called inside _evaluate
     right after the parse), because the legacy code recorded it in the run summary before its later
     refusals and before any later crash. tag_dims, tag_geometry, curves_spec, history_spec, tag_names,
-    sibling_history, centrifugal_spec: as check_presolve."""
+    sibling_history, centrifugal_spec, local_axes_spec: as check_presolve (G7.2.2.a: the parsed
+    LOCAL_AXES is returned too)."""
     failed, parsed = _evaluate(constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
                                gravity_spec=gravity_spec, validation_spec=validation_spec,
                                material_name=material_name, analysis_spec=analysis_spec,
                                on_gravity=on_gravity, tag_dims=tag_dims, tag_geometry=tag_geometry,
                                curves_spec=curves_spec, history_spec=history_spec, tag_names=tag_names,
-                               sibling_history=sibling_history, centrifugal_spec=centrifugal_spec)
+                               sibling_history=sibling_history, centrifugal_spec=centrifugal_spec,
+                               local_axes_spec=local_axes_spec)
     if failed:
         raise PresolveRefusal(failed)
     return parsed

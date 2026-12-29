@@ -156,6 +156,9 @@ class RunSnapshot:
     by summarize (describe_centrifugal); changed only by the words --centrifugal-speed, -unit, -point
     and -direction of `fea copy-run` / `fea edit-run` (centrifugal_change, config_patch.patch_centrifugal);
     every other edit and a plain copy keep it byte for byte (centrifugal_kept guards both)."""
+    local_axes: Any = None
+    """G7.2.2.a: the run's LOCAL_AXES block as written (its named systems), or None when the run has
+    none. Read by the set-up's read-back compare and its message; a plain copy keeps it byte for byte."""
 
 
 def read_snapshot(run_config_path: Path) -> RunSnapshot:
@@ -191,6 +194,7 @@ def read_snapshot_from_text(source: str) -> RunSnapshot:
         curves=values.get("CURVES"),
         history=values.get("HISTORY"),
         centrifugal=values.get("CENTRIFUGAL"),
+        local_axes=values.get("LOCAL_AXES"),
     )
 
 

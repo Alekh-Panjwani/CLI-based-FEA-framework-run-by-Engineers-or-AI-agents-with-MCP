@@ -52,6 +52,7 @@ from core import resource_policy  # noqa: E402
 from core.resource_policy import EXIT_CODE_RESOURCE_STOP, ResourceStop  # noqa: E402
 from core.materials import material_loader  # noqa: E402
 from solving import centrifugal_options, displacement_options, history_options, presolve_checks  # noqa: E402
+from solving import local_axes_options  # noqa: E402
 from solving.gravity_options import GRAVITY_VALIDATION_CASES  # noqa: E402
 
 log = get_logger("run")
@@ -1394,6 +1395,8 @@ def _run_core(
     history_spec = getattr(run_config, "HISTORY", None)
     # G7.1.2.a: the centrifugal load (CENTRIFUGAL), read here and handed to the same ONE call
     centrifugal_spec = getattr(run_config, "CENTRIFUGAL", None)
+    # G7.2.2.a: the local axes (LOCAL_AXES), read here and handed to the same ONE call
+    local_axes_spec = getattr(run_config, "LOCAL_AXES", None)
     parsed = presolve_checks.require_presolve(
         constraints=constraints, loads=loads, symmetry_plane=symmetry_plane,
         gravity_spec=getattr(run_config, "GRAVITY", None), validation_spec=validation_spec,
@@ -1404,7 +1407,7 @@ def _run_core(
         curves_spec=curves_spec, history_spec=history_spec,
         tag_names=_history_tag_names(run_dir, history_spec),
         sibling_history=_validation_sibling_history(project_dir, validation_spec),
-        centrifugal_spec=centrifugal_spec)
+        centrifugal_spec=centrifugal_spec, local_axes_spec=local_axes_spec)
     gravity, material, analysis_options = parsed.gravity, parsed.material, parsed.analysis
     material_name = getattr(run_config, "MATERIAL", None)
     if analysis_options.type not in ("static", "modal", "buckling"):
@@ -1431,6 +1434,17 @@ def _run_core(
             rec["centrifugal"] = centrifugal_options.summary_record(parsed.centrifugal)
         rec["analysis"] = f"{analysis_options.type} with a centrifugal load (not solved in this version)"
         raise PipelineError(centrifugal_options.NOT_BUILT_TEXT)
+    if local_axes_options.has_local_axes(local_axes_spec, constraints, loads):
+        # G7.2.2.a (PLAN.md E5, Amendment A4): a run with local axes (LOCAL_AXES, or any entry with a
+        # "system") passed its pre-solve checks, but the solver input does not carry local axes yet
+        # (G7.2.2.c): ONE line, right after the centrifugal stop and BEFORE the mesh test, so it is never
+        # meshed, and never solved in global axes by mistake. Not a check id. The systems are recorded
+        # for the summary (postprocessing/run_summary.py), which names each entry's system in its own
+        # letters.
+        if parsed.local_axes is not None:
+            rec["local_axes"] = local_axes_options.summary_record(parsed.local_axes)
+        rec["analysis"] = f"{analysis_options.type} with local axes (not solved in this version)"
+        raise PipelineError(local_axes_options.NOT_BUILT_TEXT)
     # G5.1.2.e: a modal run (accepted by the pre-solve checks: supports, no load, density) shares the
     # start below with a static run (mesh test, resource check) and takes its OWN path after the
     # resource check (_run_modal): no static check is entered and nothing static is written.

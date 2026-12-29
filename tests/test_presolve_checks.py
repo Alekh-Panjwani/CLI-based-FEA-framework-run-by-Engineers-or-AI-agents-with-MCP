@@ -96,6 +96,28 @@ def ids(**changes):
     return [f.id for f in pc.check_presolve(**good(**changes))]
 
 
+# G7.2.2.a: local axes that pass every check (a rectangular and a cylindrical system, one support on the
+# tag SIDE in the cylindrical one); la(...) changes it
+RECT = {"type": "rectangular", "x_direction": [1, 1, 0], "xy_direction": [0, 1, 0]}
+CYL = {"type": "cylindrical", "axis_point": [0, 10, 10], "axis_direction": [1, 0, 0]}
+LAX = {"FRAME": RECT, "BORE": CYL}
+SIDE = {"target": "SIDE", "dof": [1], "system": "BORE"}
+
+
+def la(**changes):
+    """The changes that give good() local axes that pass, with changes on top."""
+    base = dict(local_axes_spec=LAX, constraints=[PLAIN, SIDE])
+    base.update(changes)
+    return base
+
+
+def lax(name="FRAME", **system):
+    """LAX with the system `name` replaced by `system` (None: left out), as local_axes_spec."""
+    block = dict(LAX)
+    block[name] = system.pop("spec") if "spec" in system else {**LAX.get(name, {}), **system}
+    return dict(local_axes_spec=block)
+
+
 # id -> (changes to the good configuration, ids expected FIRST). A single fault gives its own id first.
 PROVOKE = {
     "GRAVITY_NOT_DICT": dict(gravity_spec=[1]),
@@ -119,6 +141,36 @@ PROVOKE = {
     "CENTRIFUGAL_DIRECTION_MISSING": dict(centrifugal_spec=cent("axis_direction")),
     "CENTRIFUGAL_DIRECTION_INVALID": dict(centrifugal_spec=cent(axis_direction=[0, 0])),
     "CENTRIFUGAL_DIRECTION_ZERO": dict(centrifugal_spec=cent(axis_direction=[0, 0, 0])),
+    # G7.2.2.a: local axes (solving.local_axes_options.local_axes_problems, one id per branch)
+    "LOCAL_AXES_NOT_DICT": dict(local_axes_spec=[RECT]),
+    "LOCAL_AXES_EMPTY": dict(local_axes_spec={}),
+    "LOCAL_AXES_TOO_MANY": dict(local_axes_spec={f"S{i}": RECT for i in range(33)}),
+    "LOCAL_AXES_NAME_INVALID": dict(local_axes_spec={"1FRAME": RECT}),
+    "LOCAL_AXES_NAME_REPEATED": dict(local_axes_spec={"frame": RECT, "FRAME": RECT}),
+    "LOCAL_AXES_SYSTEM_NOT_DICT": lax(spec=[1, 0, 0]),
+    "LOCAL_AXES_TYPE_MISSING": lax(spec={"x_direction": [1, 0, 0], "xy_direction": [0, 1, 0]}),
+    "LOCAL_AXES_TYPE_UNKNOWN": lax(type="spherical"),
+    "LOCAL_AXES_UNKNOWN_KEY": lax(origin=[0, 0, 0]),
+    "LOCAL_AXES_KEY_MISSING": lax(spec={"type": "rectangular", "x_direction": [1, 0, 0]}),
+    "LOCAL_AXES_VECTOR_INVALID": lax(x_direction=[1, 0]),
+    "LOCAL_AXES_DIRECTION_ZERO": lax(x_direction=[0, 0, 0]),
+    "LOCAL_AXES_DIRECTIONS_PARALLEL": lax(x_direction=[1, 0, 0], xy_direction=[2, 0.001, 0]),
+    "LOCAL_AXES_AXIS_ZERO": lax("BORE", axis_direction=[0, 0, 0]),
+    "LOCAL_AXES_SYSTEM_NOT_NAME": la(constraints=[PLAIN, dict(SIDE, system=5)]),
+    "LOCAL_AXES_SYSTEM_UNKNOWN": la(constraints=[PLAIN, dict(SIDE, system="NOPE")]),
+    "LOCAL_AXES_SYSTEM_WITHOUT_BLOCK": la(local_axes_spec=None),
+    "LOCAL_AXES_FORCE_WITH_SYSTEM": la(loads=[dict(FORCE, system="FRAME")]),
+    "LOCAL_AXES_PRESSURE_WITH_SYSTEM": la(loads=[dict(PRESSURE, system="FRAME")]),
+    "LOCAL_AXES_TAG_TWO_SYSTEMS": la(constraints=[PLAIN, SIDE, {"target": "SIDE", "dof": [2], "system": "FRAME"}]),
+    "LOCAL_AXES_TAG_MIXED_GLOBAL": la(constraints=[PLAIN, SIDE, {"target": "SIDE", "dof": [2]}]),
+    "LOCAL_AXES_FORCE_ON_LOCAL_TAG": la(constraints=[PLAIN, dict(SIDE, target="LOAD_FACE")]),
+    "LOCAL_AXES_WITH_MODAL": la(analysis_spec=MODAL, loads=[]),
+    "LOCAL_AXES_WITH_BUCKLING": la(analysis_spec=BUCK),
+    "LOCAL_AXES_WITH_NLGEOM": la(analysis_spec={"nlgeom": True}),
+    "LOCAL_AXES_WITH_PLASTICITY": la(material_name="benchmark_plastic", analysis_spec={"plasticity": True}),
+    "LOCAL_AXES_WITH_HISTORY": la(**hist()),
+    "LOCAL_AXES_WITH_VALIDATION": la(validation_spec={"case": "cantilever_end_load"}),
+    "LOCAL_AXES_WITH_CENTRIFUGAL": la(centrifugal_spec=CENT),
     "SYMMETRY_PLANE_INVALID": dict(symmetry_plane="ab"),
     "NO_CONSTRAINTS_OR_LOADS": dict(constraints=[], loads=[]),
     "GRAVITY_CASE_NEEDS_GRAVITY": dict(loads=[], validation_spec={"case": "hanging_bar_self_weight"}),
@@ -288,6 +340,16 @@ PINNED_IDS = (
     "CENTRIFUGAL_UNIT_MISSING", "CENTRIFUGAL_UNIT_UNKNOWN", "CENTRIFUGAL_OMEGA_TOO_LARGE",
     "CENTRIFUGAL_OMEGA_TOO_SMALL", "CENTRIFUGAL_POINT_MISSING", "CENTRIFUGAL_POINT_INVALID",
     "CENTRIFUGAL_DIRECTION_MISSING", "CENTRIFUGAL_DIRECTION_INVALID", "CENTRIFUGAL_DIRECTION_ZERO",
+    # G7.2.2.a (a deliberate change of contract: the ids of local axes, right after CENTRIFUGAL's)
+    "LOCAL_AXES_NOT_DICT", "LOCAL_AXES_EMPTY", "LOCAL_AXES_TOO_MANY", "LOCAL_AXES_NAME_INVALID",
+    "LOCAL_AXES_NAME_REPEATED", "LOCAL_AXES_SYSTEM_NOT_DICT", "LOCAL_AXES_TYPE_MISSING", "LOCAL_AXES_TYPE_UNKNOWN",
+    "LOCAL_AXES_UNKNOWN_KEY", "LOCAL_AXES_KEY_MISSING", "LOCAL_AXES_VECTOR_INVALID", "LOCAL_AXES_DIRECTION_ZERO",
+    "LOCAL_AXES_DIRECTIONS_PARALLEL", "LOCAL_AXES_AXIS_ZERO", "LOCAL_AXES_SYSTEM_NOT_NAME",
+    "LOCAL_AXES_SYSTEM_UNKNOWN", "LOCAL_AXES_SYSTEM_WITHOUT_BLOCK", "LOCAL_AXES_FORCE_WITH_SYSTEM",
+    "LOCAL_AXES_PRESSURE_WITH_SYSTEM", "LOCAL_AXES_TAG_TWO_SYSTEMS", "LOCAL_AXES_TAG_MIXED_GLOBAL",
+    "LOCAL_AXES_FORCE_ON_LOCAL_TAG", "LOCAL_AXES_WITH_MODAL", "LOCAL_AXES_WITH_BUCKLING", "LOCAL_AXES_WITH_NLGEOM",
+    "LOCAL_AXES_WITH_PLASTICITY", "LOCAL_AXES_WITH_HISTORY", "LOCAL_AXES_WITH_VALIDATION",
+    "LOCAL_AXES_WITH_CENTRIFUGAL",
     "SYMMETRY_PLANE_INVALID", "NO_CONSTRAINTS_OR_LOADS",
     "GRAVITY_CASE_NEEDS_GRAVITY", "GRAVITY_CASE_WITH_LOADS", "GRAVITY_CASE_EXTRA_KEYS",
     "GRAVITY_CASE_TARGET_MISSING", "GRAVITY_CASE_TARGET_EMPTY", "GRAVITY_WITH_NON_GRAVITY_CASE",

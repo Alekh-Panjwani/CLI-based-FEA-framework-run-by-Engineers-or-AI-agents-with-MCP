@@ -429,11 +429,16 @@ def _describe_centrifugal(centrifugal: dict[str, Any]) -> str:
             f"({direction}) ({SCOPE}; not solved in this version)")
 
 
-def _describe_constraint(c: dict[str, Any]) -> str:
+def _describe_constraint(c: dict[str, Any], local_axes: Any = None) -> str:
     """One Constraints line. A plain entry reads exactly as it always did; an entry with a
     "value" is a prescribed displacement and is described WITH its value and direction (L2.2),
-    never as a bare "dof [1]" that reads like a zero support."""
+    never as a bare "dof [1]" that reads like a zero support. G7.2.2.a: an entry that names a
+    system of local axes is described in that system's own letters (local_axes_options.describe_entry;
+    `local_axes`: what run.py recorded, local_axes_options.summary_record), never in global x, y, z."""
     line = f"  {c.get('target')}: dof {list(c.get('dof', []))}"
+    if isinstance(c, dict) and "system" in c:
+        from solving import local_axes_options
+        return f"{line} - {local_axes_options.describe_entry(c, local_axes_options.options_of_record(local_axes))}"
     if isinstance(c, dict) and "value" in c:
         from solving.displacement_options import describe_entry
         line += f" - {describe_entry(c)}"
@@ -493,8 +498,11 @@ def build_text(rec: dict[str, Any], run_dir: Path) -> str:
         setup.append(f"Gravity        : {_describe_gravity(gravity)}")
     if centrifugal:
         setup.append(f"Centrifugal    : {_describe_centrifugal(centrifugal)}")
+    local_axes = rec.get("local_axes")          # G7.2.2.a: recorded only on a run with the block
+    if local_axes:
+        setup += [f"Local axes     : {line} (not solved in this version)" for line in local_axes.get("lines", [])]
     setup.append("Constraints (as applied):")
-    setup += [_describe_constraint(c) for c in rec.get("constraints", [])] or ["  none read"]
+    setup += [_describe_constraint(c, local_axes) for c in rec.get("constraints", [])] or ["  none read"]
     if rec.get("symmetry_plane"):
         setup.append(f"Symmetry plane : {rec['symmetry_plane']}")
     out += _lines_for("SETUP", setup)

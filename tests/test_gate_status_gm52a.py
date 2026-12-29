@@ -1092,7 +1092,7 @@ class ZEntry(_Rows):
         self.assertEqual((len(head["hand_options"]["pairs"]), len(head["hand_options"]["json_takers"])), (89, 11))     # 85 before G7.1.2.f (four --centrifugal-* words of copy-run/edit-run); 84 before G6.5.3.b (`--auto` of cli.start_background_auto); 79 before G6.5.2.g (five words of start-study); 10 takers before G6.3.2.a (tools/hex_check.py); 74 before GM.20.2.c1 (`--picture`); 69 before GM.6.2.b (cli.mcp_command); 70 and 9 before GM.20.2.b; 72 before GM.20.2.b2
         self.assertEqual(tuple(head["run_config"]), surface.RUN_CONFIG_TABLES)
         self.assertEqual((len(head["run_config"]), sum(name_count(table) for table in head["run_config"].values())),
-                         (16, 90))     # (14, 82) before G7.1.2.a ("centrifugal"; the 4 keys and 3 units of solving/centrifugal_options.py); 75 before G8.2.2.b ("curves", "history", "curve" in five tables); 74 before G5.2.2.j ("buckling_euler_column"); 73 before G5.1.2.g ("modal_cantilever"); 70 before G5.1.2.a ("type", "modes", "frequency_range")
+                         (18, 101))     # (16, 90) before G7.2.2.a ("local_axes"; "system" in the twins, the 6 keys and 2 types of solving/local_axes_options.py); (14, 82) before G7.1.2.a ("centrifugal"; the 4 keys and 3 units of solving/centrifugal_options.py); 75 before G8.2.2.b ("curves", "history", "curve" in five tables); 74 before G5.2.2.j ("buckling_euler_column"); 73 before G5.1.2.g ("modal_cantilever"); 70 before G5.1.2.a ("type", "modes", "frequency_range")
         self.assertTrue(head["commands"])
         self.assertTrue(head["parser_options"])
         for moment in ("loaded", "loaded_at_end"):

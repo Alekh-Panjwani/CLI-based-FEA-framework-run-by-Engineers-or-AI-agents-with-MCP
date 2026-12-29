@@ -802,10 +802,13 @@
       },
       "centrifugal": {
         "tables": ["solving/centrifugal_options.py:ALLOWED_KEYS", "solving/centrifugal_options.py:UNITS"]
+      },
+      "local_axes": {
+        "tables": ["solving/local_axes_options.py:ALLOWED_KEYS", "solving/local_axes_options.py:SYSTEM_TYPES"]
       }
     },
     "tables": {
-      "tagging/setup_config.py:CONSTRAINT_KEYS": ["target", "dof", "value", "curve"],
+      "tagging/setup_config.py:CONSTRAINT_KEYS": ["target", "dof", "value", "curve", "system"],
       "tagging/setup_config.py:FORCE_KEYS": ["target", "type", "vector", "offset", "curve"],
       "tagging/setup_config.py:PRESSURE_KEYS": ["target", "type", "magnitude", "curve"],
       "solving/analysis_options.py:ALLOWED_KEYS": ["nlgeom", "max_increments", "plasticity", "strain",
@@ -831,7 +834,12 @@
       "solving/gravity_options.py:_GRAVITY_VALIDATION_KEYS": ["case", "target"],
       "solving/gravity_options.py:ALLOWED_KEYS": ["direction", "g", "curve"],
       "solving/centrifugal_options.py:ALLOWED_KEYS": ["speed", "unit", "axis_point", "axis_direction"],
-      "solving/centrifugal_options.py:UNITS": ["rpm", "rad/s", "Hz"]
+      "solving/centrifugal_options.py:UNITS": ["rpm", "rad/s", "Hz"],
+      "solving/local_axes_options.py:ALLOWED_KEYS": {
+        "rectangular": ["type", "x_direction", "xy_direction"],
+        "cylindrical": ["type", "axis_point", "axis_direction"]
+      },
+      "solving/local_axes_options.py:SYSTEM_TYPES": ["rectangular", "cylindrical"]
     }
   },
   "manifest_hand_options": {
