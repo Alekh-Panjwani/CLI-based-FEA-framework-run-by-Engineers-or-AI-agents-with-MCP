@@ -36,8 +36,9 @@ STDIN_FIELD = "stdin"
 # check reads: an entry that names a check must declare every one of them.
 PRECHECK_FIELD = "precheck"
 PRECHECKS = {
-    # start-study: the study's own parsers of --auto, --watch and --allow (tools.convergence)
-    "convergence_words": ("sizes", "force", "watch", "allow", "auto", "ratio", "max_steps"),
+    # start-study: the study's own parsers of --auto, --watch and --allow (tools.convergence);
+    # change_limits is the parameter handed on as --allow (no tool parameter name holds "allow")
+    "convergence_words": ("sizes", "force", "watch", "change_limits", "auto", "ratio", "max_steps"),
 }
 ENVELOPE_WORDS = ("ok", "error", "untrusted", "resource_stop")   # "refused" never comes from a body
 REQUIRED_FIELDS = ("tool", "entry", "module", "argv", "parameters", "exclusive", "body", "statuses",

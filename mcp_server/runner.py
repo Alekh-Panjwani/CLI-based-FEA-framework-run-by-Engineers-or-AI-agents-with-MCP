@@ -291,7 +291,7 @@ def _precheck(check: str, texts: dict) -> None:
     convergence_words (start-study, G6.5.6.a): the study's OWN parsers, in the order the study
     itself runs them (tools.convergence._study_body): parse_auto on --auto with --sizes, --force,
     --ratio and --max-steps; then parse_watch on the --watch word and parse_allow on the --allow
-    word, each exactly as the command line will hold it. The module is imported here, at call time
+    word (the parameter change_limits), each exactly as the command line will hold it. The module is imported here, at call time
     (never at import time: no pipeline module then). A refusal keeps the study's own line, which
     names the command's option words (--watch for watch, --max-steps for max_steps). What the study
     can only judge with the run itself (a tag the run does not hold, a run that holds a study
@@ -305,8 +305,8 @@ def _precheck(check: str, texts: dict) -> None:
                                texts.get("ratio"), texts.get("max_steps"))
         if "watch" in texts:
             convergence.parse_watch([texts["watch"]])
-        if "allow" in texts:
-            convergence.parse_allow([texts["allow"]])
+        if "change_limits" in texts:
+            convergence.parse_allow([texts["change_limits"]])
     except convergence.StudyRefused as refusal:
         _refuse(f"refused by the study's own check of its words (tools.convergence), before any "
                 f"process: {refusal}")

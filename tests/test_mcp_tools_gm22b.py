@@ -134,12 +134,12 @@ SCHEMAS = {
                                                "sizes": {"type": "array", "items": {"type": "number"},
                                                          "minItems": 1},
                                                "force": {"type": "boolean"},
-                                               # G6.5.6.a: watch, allow, auto, ratio, max_steps
+                                               # G6.5.6.a: watch, change_limits, auto, ratio, max_steps
                                                "watch": {"type": "array", "items": {"type": "string"},
                                                          "minItems": 1},
-                                               "allow": {"type": "object",
-                                                         "additionalProperties": {"type": "number"},
-                                                         "minProperties": 1},
+                                               "change_limits": {"type": "object",
+                                                                 "additionalProperties": {"type": "number"},
+                                                                 "minProperties": 1},
                                                "auto": {"type": "boolean"}, "ratio": {"type": "number"},
                                                "max_steps": {"type": "integer"}},
                                 "required": ["project", "run"], "additionalProperties": False},

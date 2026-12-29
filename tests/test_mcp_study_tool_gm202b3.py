@@ -66,8 +66,8 @@ SCHEMA = {"type": "object",
                          "force": {"type": "boolean"},
                          # G6.5.6.a: the five words of G6.5.2.g; sizes no longer required
                          "watch": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-                         "allow": {"type": "object", "additionalProperties": {"type": "number"},
-                                   "minProperties": 1},
+                         "change_limits": {"type": "object", "additionalProperties": {"type": "number"},
+                                           "minProperties": 1},      # handed on as --allow (round 2 name)
                          "auto": {"type": "boolean"}, "ratio": {"type": "number"},
                          "max_steps": {"type": "integer"}},
           "required": ["project", "run"], "additionalProperties": False}
@@ -580,7 +580,7 @@ class TextSchemaAndDescription(unittest.TestCase):
                                          {"joined": "--sizes=", "value": "sizes"},
                                          {"flag": "force", "word": "--force"},
                                          {"joined": "--watch=", "value": "watch"},          # G6.5.6.a
-                                         {"joined": "--allow=", "value": "allow"},
+                                         {"joined": "--allow=", "value": "change_limits"},
                                          {"flag": "auto", "word": "--auto"},
                                          {"joined": "--ratio=", "value": "ratio"},
                                          {"joined": "--max-steps=", "value": "max_steps"}, "--json"])
@@ -589,7 +589,7 @@ class TextSchemaAndDescription(unittest.TestCase):
                                                "sizes": {"type": "number_list", "required": False},
                                                "force": {"type": "flag", "required": False},
                                                "watch": {"type": "watch_list", "required": False},
-                                               "allow": {"type": "allow_object", "required": False},
+                                               "change_limits": {"type": "allow_object", "required": False},
                                                "auto": {"type": "flag", "required": False},
                                                "ratio": {"type": "number", "required": False},
                                                "max_steps": {"type": "positive_int", "required": False}})

@@ -1,6 +1,7 @@
 """
 G6.5.6.a: the tool start_convergence_study takes the words G6.5.2.g gave `fea start-study`: watch
-(a list of texts, each ONE item KIND:TAG or KIND:TAG@PCT), allow (an object of percents), auto,
+(a list of texts, each ONE item KIND:TAG or KIND:TAG@PCT), change_limits (an object of percents,
+handed on as the word --allow; round 2: no tool parameter name holds "allow"), auto,
 ratio and max_steps, beside sizes (now optional) and force (mcp_server/coverage.json, the entry
 start-study; mcp_server/runner.py, the types watch_list and allow_object and the precheck
 convergence_words, which runs the study's OWN parsers before any process). The tool stays a thin
@@ -10,13 +11,13 @@ stored stop "settled at step k" (cli.study_ended_lines, cli._added_ended_line).
 
 Rows (PLAN.md of G6.5.6.a, run designer-20261230-0025):
   P1  the schema: every parameter with its type; required = project and run only
-  P2  TET through the tool (sizes 10, 5, 2.5; watch disp:LOAD and mises:FIXED; allow disp 1):
+  P2  TET through the tool (sizes 10, 5, 2.5; watch disp:LOAD and mises:FIXED; change_limits disp 1):
       data.result of run_status equals `fea converge --json` with the same words on a twin
       project, key for key (time stamps and the workspace roots masked: N1 of G6.5.2.g)
   P3  HEX through the tool (auto, ratio 1.3, max_steps 2): the same
   P4  MUST FAIL with NO process started (a Popen spy): a watch item not KIND:TAG, an unknown
       kind, a ratio of 1, a list where a number is due, a watch member with a comma, an unknown
-      allow key; each answer carries the pipeline's own line where the pipeline has one
+      change_limits key; each answer carries the pipeline's own line where the pipeline has one
   P5  a tag the run does not hold reaches the pipeline: run_status status error, data.status
       refused, the study's line
   P6  the calls of before (sizes, force) give the words of before; E4: none of sizes, watch and
@@ -77,7 +78,7 @@ SHIM = ("import os, sys\n"
 KEYS = ["ok", "exit_code", "status", "summary", "data", "paths", "stdout_tail", "next"]
 
 TET_SIZES = [10, 5, 2.5]
-TET_ARGS = {"sizes": TET_SIZES, "watch": ["disp:LOAD", "mises:FIXED"], "allow": {"disp": 1}}
+TET_ARGS = {"sizes": TET_SIZES, "watch": ["disp:LOAD", "mises:FIXED"], "change_limits": {"disp": 1}}
 TET_WORDS = ["--sizes=10,5,2.5", "--watch=disp:LOAD,mises:FIXED", "--allow=disp=1"]
 HEX_ARGS = {"auto": True, "ratio": 1.3, "max_steps": 2}
 HEX_WORDS = ["--auto", "--ratio=1.3", "--max-steps=2"]
@@ -218,7 +219,7 @@ class P1Schema(unittest.TestCase):
             "sizes": {"type": "array", "items": {"type": "number"}, "minItems": 1},
             "force": {"type": "boolean"},
             "watch": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-            "allow": {"type": "object", "additionalProperties": {"type": "number"}, "minProperties": 1},
+            "change_limits": {"type": "object", "additionalProperties": {"type": "number"}, "minProperties": 1},
             "auto": {"type": "boolean"}, "ratio": {"type": "number"}, "max_steps": {"type": "integer"}})
         entry = coverage.load()["start-study"]
         self.assertEqual(entry["precheck"], "convergence_words")
@@ -252,10 +253,11 @@ class P1Schema(unittest.TestCase):
         self.assertEqual(text, "disp:LOAD,uy:TIP@4,mises:HOLE")
         self.assertEqual([item["item"] for item in convergence.parse_watch([text])],
                          ["disp:LOAD", "uy:TIP@4", "mises:HOLE"])
-        text = runner._plain_text("allow", parameters["allow"], {"disp": 1.5, "stress": 5})
+        text = runner._plain_text("change_limits", parameters["change_limits"], {"disp": 1.5, "stress": 5})
         self.assertEqual(text, "disp=1.5,stress=5")
         self.assertEqual(convergence.parse_allow([text]), {"disp": 0.015, "stress": 0.05})
-        self.assertEqual(runner._plain_text("allow", parameters["allow"], {"stress": 3}), "stress=3")
+        self.assertEqual(runner._plain_text("change_limits", parameters["change_limits"], {"stress": 3}),
+                         "stress=3")
         self.assertEqual(runner._plain_text("ratio", parameters["ratio"], 1.35), "1.35")
 
     def test_the_values_the_description_names_are_the_study_s_own(self):
@@ -269,6 +271,8 @@ class P1Schema(unittest.TestCase):
         self.assertEqual(len(convergence.WATCH_KINDS), 6)
         self.assertEqual(convergence.ALLOW_KEYS, ("disp", "stress"))
         self.assertIn("the keys disp (the largest displacement) and stress (the peak stress)", text)
+        self.assertIn("change_limits (optional, an OBJECT", text)
+        self.assertIn("handed on as the ONE word --allow=disp=1.5,stress=5", text)
         floor = f"{float(convergence.AUTO_RATIO_FLOOR):g}"
         low, high = convergence.AUTO_MAX_STEPS_RANGE
         for words in (f"a number of {floor} or more; left out = {convergence.AUTO_RATIO_DEFAULT}, PROVISIONAL",
@@ -417,7 +421,7 @@ class P4RefusedBeforeAnyProcess(_Tool):
                 ({"auto": True, "ratio": [1.5]}, "parameter 'ratio' must be a finite number", False),
                 ({"sizes": TET_SIZES, "watch": ["disp:A,disp:B"]},
                  "parameter 'watch': the member 'disp:A,disp:B' holds a comma", False),
-                ({"sizes": TET_SIZES, "allow": {"strain": 2}},
+                ({"sizes": TET_SIZES, "change_limits": {"strain": 2}},
                  self.line(lambda: convergence.parse_allow(["strain=2"])), True)):
             with self.subTest(arguments=arguments):
                 answer = self.refused(arguments, said)
@@ -447,11 +451,13 @@ class P4RefusedBeforeAnyProcess(_Tool):
                 ({"sizes": [5, 4], "watch": ["disp:LOAD@"]}, lambda: convergence.parse_watch(["disp:LOAD@"])),
                 ({"sizes": [5, 4], "watch": [""]}, lambda: convergence.parse_watch([""])),
                 ({"sizes": [5, 4], "watch": ["disp::LOAD"]}, lambda: convergence.parse_watch(["disp::LOAD"])),
-                ({"sizes": [5, 4], "allow": {"disp": 0}}, lambda: convergence.parse_allow(["disp=0"])),
-                ({"sizes": [5, 4], "allow": {"stress": 100}}, lambda: convergence.parse_allow(["stress=100"])),
-                ({"sizes": [5, 4], "allow": {"disp": -1}}, lambda: convergence.parse_allow(["disp=-1"])),
-                ({"sizes": [5, 4], "allow": {"DISP": 1, "disp": 2}}, lambda: convergence.parse_allow(["DISP=1,disp=2"])),
-                ({"sizes": [5, 4], "allow": {"": 2}}, lambda: convergence.parse_allow(["=2"]))):
+                ({"sizes": [5, 4], "change_limits": {"disp": 0}}, lambda: convergence.parse_allow(["disp=0"])),
+                ({"sizes": [5, 4], "change_limits": {"stress": 100}},
+                 lambda: convergence.parse_allow(["stress=100"])),
+                ({"sizes": [5, 4], "change_limits": {"disp": -1}}, lambda: convergence.parse_allow(["disp=-1"])),
+                ({"sizes": [5, 4], "change_limits": {"DISP": 1, "disp": 2}},
+                 lambda: convergence.parse_allow(["DISP=1,disp=2"])),
+                ({"sizes": [5, 4], "change_limits": {"": 2}}, lambda: convergence.parse_allow(["=2"]))):
             with self.subTest(arguments=arguments):
                 self.refused(arguments, self.line(text))
         self.nothing_happened()
@@ -467,16 +473,25 @@ class P4RefusedBeforeAnyProcess(_Tool):
                 ({"sizes": [5, 4], "watch": ["disp: LOAD"]}, "parameter 'watch': the member 'disp: LOAD' holds"),
                 ({"sizes": [5, 4], "watch": ["disp:LOAD\n"]}, "parameter 'watch': the member"),
                 ({"sizes": [5, 4], "watch": ["disp:LOAD\x00"]}, "parameter 'watch': the member"),
-                ({"sizes": [5, 4], "allow": "disp=1"}, "parameter 'allow' must be an object of one or more"),
-                ({"sizes": [5, 4], "allow": {}}, "parameter 'allow' must be an object of one or more"),
-                ({"sizes": [5, 4], "allow": [["disp", 1]]}, "parameter 'allow' must be an object of one or more"),
-                ({"sizes": [5, 4], "allow": {"disp": "1"}}, "parameter 'allow': the value of 'disp' must be a finite"),
-                ({"sizes": [5, 4], "allow": {"disp": True}}, "parameter 'allow': the value of 'disp' must be a finite"),
-                ({"sizes": [5, 4], "allow": {"disp": None}}, "parameter 'allow': the value of 'disp' must be a finite"),
-                ({"sizes": [5, 4], "allow": {"disp": float("nan")}}, "parameter 'allow': the value of 'disp' must"),
-                ({"sizes": [5, 4], "allow": {"disp": float("inf")}}, "parameter 'allow': the value of 'disp' must"),
-                ({"sizes": [5, 4], "allow": {"disp=1,stress": 2}}, "parameter 'allow': the key 'disp=1,stress' holds"),
-                ({"sizes": [5, 4], "allow": {" disp": 2}}, "parameter 'allow': the key ' disp' holds"),
+                ({"sizes": [5, 4], "change_limits": "disp=1"},
+                 "parameter 'change_limits' must be an object of one or more"),
+                ({"sizes": [5, 4], "change_limits": {}}, "parameter 'change_limits' must be an object of one or more"),
+                ({"sizes": [5, 4], "change_limits": [["disp", 1]]},
+                 "parameter 'change_limits' must be an object of one or more"),
+                ({"sizes": [5, 4], "change_limits": {"disp": "1"}},
+                 "parameter 'change_limits': the value of 'disp' must be a finite"),
+                ({"sizes": [5, 4], "change_limits": {"disp": True}},
+                 "parameter 'change_limits': the value of 'disp' must be a finite"),
+                ({"sizes": [5, 4], "change_limits": {"disp": None}},
+                 "parameter 'change_limits': the value of 'disp' must be a finite"),
+                ({"sizes": [5, 4], "change_limits": {"disp": float("nan")}},
+                 "parameter 'change_limits': the value of 'disp' must"),
+                ({"sizes": [5, 4], "change_limits": {"disp": float("inf")}},
+                 "parameter 'change_limits': the value of 'disp' must"),
+                ({"sizes": [5, 4], "change_limits": {"disp=1,stress": 2}},
+                 "parameter 'change_limits': the key 'disp=1,stress' holds"),
+                ({"sizes": [5, 4], "change_limits": {" disp": 2}}, "parameter 'change_limits': the key ' disp' holds"),
+                ({"sizes": [5, 4], "allow": {"disp": 1}}, "unknown parameter 'allow'"),     # round 2: the old name
                 ({"auto": "true"}, "parameter 'auto' must be true or false"),
                 ({"auto": 1}, "parameter 'auto' must be true or false"),
                 ({"auto": True, "ratio": "1.5"}, "parameter 'ratio' must be a finite number"),
@@ -559,7 +574,7 @@ class P6TheCallsOfBefore(_Tool):
 
         with mock.patch.object(runner, "_start_and_wait", side_effect=capture):
             self.tool(TOOL, {"project": PROJECT, "run": R_TET, "max_steps": 3, "ratio": 1.35, "auto": True,
-                             "allow": {"stress": 4, "disp": 0.5}, "watch": ["uy:LOAD@4", "mises:SYM"]})
+                             "change_limits": {"stress": 4, "disp": 0.5}, "watch": ["uy:LOAD@4", "mises:SYM"]})
             self.tool(TOOL, {"project": PROJECT, "run": R_TET, "watch": ["mises:PRESS"]})
         self.assertEqual(seen, [["start-study", PROJECT, R_TET, "--watch=uy:LOAD@4,mises:SYM",
                                  "--allow=stress=4,disp=0.5", "--auto", "--ratio=1.35", "--max-steps=3", "--json"],
