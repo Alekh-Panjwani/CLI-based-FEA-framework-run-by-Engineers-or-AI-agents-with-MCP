@@ -275,10 +275,11 @@ class CaseRows(Workspace):
                 line = convergence.watch_verdict_line(entry)
                 self.assertIn(line, text)                     # the human line = the JSON word
                 self.assertIn(f"the {pct:g}% limit", line)
-        # G5: report_writer's decision from the same manifest as the --json word
+        # G5: report_writer's decision from the same manifest as the --json word (G6.5.5.a:
+        # displacement_converged is True only for converged, False for not_settled, else null)
         section = report_writer._data_convergence(run_layout.run_root(project, STUDIES[study][0]))
         self.assertEqual(section["data"]["displacement_converged"],
-                         body["displacement_verdict"] == C)
+                         {C: True, N: False}.get(body["displacement_verdict"]))
 
     def test_tet(self):
         for run_word in RUNS:
@@ -421,24 +422,37 @@ class Round2Rows(Workspace):
 
     def test_m2c_no_allow_report_as_at_cda7137(self):
         """M2c: no --allow: the report section equals the one cda7137 gave (M2C_AT_CDA7137, taken
-        at cda7137 with this study; created_at is the manifest's own stamp)."""
+        at cda7137 with this study; created_at is the manifest's own stamp). G6.5.5.a: the
+        headline is the menu's verdict block (M2C_HEADLINE) and the data hold verdict_lines and
+        verdicts besides."""
         body, section = self.run_m2([])
         self.assertEqual(body["stress_verdict"], C)
         self.assertNotIn("stress_limit", body["manifest"])
         data = dict(section["data"])
         self.assertEqual(data.pop("created_at"), body["manifest"]["created_at"])
-        self.assertEqual({"data": data, "narrative": section["narrative"]}, M2C_AT_CDA7137)
+        self.assertEqual(data.pop("verdict_lines"), M2C_HEADLINE)
+        self.assertEqual(data.pop("verdicts"),
+                         {"displacement": {"verdict": N, "reason": None, "limit": 0.02},
+                          "stress": {"verdict": C, "reason": None, "limit": 0.05}})
+        narrative = dict(section["narrative"])
+        self.assertEqual(narrative.pop("headline"), " ".join(M2C_HEADLINE))
+        golden = dict(M2C_AT_CDA7137["narrative"])
+        del golden["headline"]
+        self.assertEqual({"data": data, "narrative": narrative},
+                         {"data": M2C_AT_CDA7137["data"], "narrative": golden})
 
     def test_r2_2_displacement_narrative_follows_the_limit(self):
         """R2-2: the displacement change is 0.2 / 4.8 = 4.17 %: --allow disp=4 is not_settled and
-        disp=5 converged; report_writer's decision and headline give the same word."""
-        for pct, word, headline in ((4, N, "Displacement has not settled"),
-                                    (5, C, "Displacement has converged")):
+        disp=5 converged; report_writer's decision and headline give the same word (G6.5.5.a: the
+        headline is the menu's verdict block, its displacement line first)."""
+        for pct, word, headline in ((4, N, "Largest displacement: NOT SETTLED: "),
+                                    (5, C, "Largest displacement: CONVERGED: ")):
             with self.subTest(pct=pct):
                 body, section = self.run_m2([f"disp={pct}"])
                 self.assertEqual(body["displacement_verdict"], word)
                 self.assertEqual(section["data"]["displacement_converged"], word == C)
-                self.assertEqual(section["narrative"]["headline"], headline)
+                self.assertTrue(section["narrative"]["headline"].startswith(headline),
+                                section["narrative"]["headline"])
                 if word == N:
                     self.assertNotIn("isplacement has converged",
                                      section["narrative"]["detail"])
@@ -472,6 +486,15 @@ M2C_AT_CDA7137 = {
             "information."),
         "headline": "Displacement has not settled"},
 }
+
+# G6.5.5.a: the headline lines of the M2c study (the menu's verdict block, head left out); the
+# headline of M2C_AT_CDA7137 above is that of cda7137 and is no longer compared.
+M2C_HEADLINE = [
+    "Largest displacement: NOT SETTLED: the last refinement (10 -> 5 mm) moved it by 4.17%, above "
+    "the 2% limit (provisional default). Refine further and repeat.",
+    "Peak stress: CONVERGED: the last refinement (10 -> 5 mm) moved it by 1.50%, within the 5% "
+    "limit (provisional default).",
+]
 
 
 class Units(unittest.TestCase):

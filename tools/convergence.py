@@ -311,12 +311,6 @@ def hex_reason_lines(series: list[tuple[str | None, list[dict[str, Any]]]]) -> l
     return lines
 
 
-def _estimate(records: list[dict[str, Any]], points: list[dict[str, Any]],
-              values: list) -> dict | None:
-    """The estimate of _estimate_with_reason for the values of `points` (h = estimate_h)."""
-    return _estimate_with_reason(records, None, values, points=points)[0]
-
-
 def _estimate_with_reason(records: list[dict[str, Any]], sizes: list[float], values: list,
                           withheld: str | None = None,
                           points: list[dict[str, Any]] | None = None
@@ -598,12 +592,13 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
     `auto`; without it no such key is written (every other study keeps exactly its key set).
     The plots are written first and the manifest last, through a temporary file in the same
     folder and os.replace, so that a stop or a kill inside a write leaves the earlier whole file.
+    G6.5.5.a: the plots are drawn AFTER the extrapolations and `watched` are made, from exactly
+    those objects (generate_convergence_plots reads them, it computes no estimate of its own), and
+    with a watch `plots` also names one plot per watched quantity under watched_plot_key.
     `records` and `persisted` are in study order (coarsest first). Returns the manifest path and
     the plot paths. With no point the manifest holds no record, no plot and the list."""
     base_run_dir = Path(base_run_dir)
     manifest_path = run_layout.study_manifest_file(base_run_dir)
-    plot_paths = (generate_convergence_plots(records, run_layout.study_dir(base_run_dir))
-                  if records else {})
 
     # Extrapolation is computed here, using the exact same guarded
     # logic build_report() itself uses (never for stress unless
@@ -624,6 +619,11 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
             withheld=stress_boundary_reason(records[-1].get("peak_on_boundaries")),
             points=stress_records,
         )
+    watched = watch_assessment(base_run_dir, records, watch) if watch is not None else None
+    plot_paths = (generate_convergence_plots(records, run_layout.study_dir(base_run_dir),
+                                             displacement_extrapolation, stress_extrapolation,
+                                             watched)
+                  if records else {})
 
     manifest = {
         "run_name": run_name,
@@ -655,7 +655,7 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
     if replaced:
         manifest[REPLACED_NOT_COMPLETED] = sorted((float(size) for size in replaced), reverse=True)
     if watch is not None:
-        manifest["watched"] = watch_assessment(base_run_dir, records, watch)
+        manifest["watched"] = watched
     if allow is not None:
         manifest["displacement_limit"], manifest["stress_limit"] = study_limits(allow)
     if auto is not None:
@@ -1122,7 +1122,163 @@ def peeq_extrapolation(records: list[dict[str, Any]]) -> tuple[dict | None, str 
     return estimate, None
 
 
-def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) -> dict[str, Path]:
+# --------------------------------------------------------------------------- #
+# The plots of a study (G6.5.5.a: one plot per watched quantity; the estimates read, not made)
+# --------------------------------------------------------------------------- #
+
+WATCH_PLOT_KEY_PREFIX = "watched:"
+"""The key of a watched quantity's plot in the manifest's `plots` (G6.5.5.a): this prefix and the
+quantity as its entry names it (for example 'watched:mises:FIX'). The keys displacement, stress and
+peeq keep their names."""
+
+PLOT_VERDICT_WORDS = {CONVERGED: "CONVERGED", NOT_SETTLED: "NOT SETTLED",
+                      NOT_ESTABLISHED: "CONVERGENCE NOT ESTABLISHED", NOT_JUDGED: "NOT JUDGED"}
+"""The verdict words as the menu's verdict block prints them (watch_verdict_line), for the legend of
+a watched plot and the report page (G6.5.5.a); a null verdict reads 'no verdict'."""
+
+_FILE_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def watched_plot_key(quantity: str) -> str:
+    """The key of the plot of a watched quantity in the manifest's `plots` (G6.5.5.a)."""
+    return WATCH_PLOT_KEY_PREFIX + quantity
+
+
+def watched_plot_names(watched: list[dict[str, Any]]) -> dict[str, str]:
+    """THE file name of the plot of each watched quantity of one write (G6.5.5.a), {quantity: name}:
+    'convergence_watch_<kind>_<tag>.png', each character of kind and tag that is not an ASCII
+    letter, a digit, '_' or '-' written as '-' (no ':' in a file name: Windows). A name already
+    given in this write, compared ignoring capital letters (macOS and Windows treat two such names
+    as one file), gets '_2', '_3', ... before '.png', in the order of the list, so two quantities
+    never share a file."""
+    # WINDOWS-UNTESTED [W-G655A-1]: a watched plot is named convergence_watch_<kind>_<tag>.png with every character outside [A-Za-z0-9_-] written as '-' and names that differ only by capital letters numbered apart, so the name is legal and distinct on NTFS; a very long tag makes a long path (the 260-character limit) | RISK: LOW | VERIFY: on Windows run a study with --watch mises:<tag> on a tag with a long name and on two tags that differ only by case, and open both plots from the report
+    names: dict[str, str] = {}
+    taken: set[str] = set()
+    for entry in watched:
+        stem = (f"convergence_watch_{_FILE_UNSAFE.sub('-', str(entry['kind']))}_"
+                f"{_FILE_UNSAFE.sub('-', str(entry['tag']))}")
+        name, count = stem, 1
+        while name.lower() in taken:
+            count += 1
+            name = f"{stem}_{count}"
+        taken.add(name.lower())
+        names[entry["quantity"]] = name + ".png"
+    return names
+
+
+def touches_condition(entry: dict[str, Any]) -> bool:
+    """THE gate of every report door on a watched entry's extrapolated value and band (G6.5.5.a):
+    True when the entry names a condition its tag shares a node with, or carries the word
+    touches_condition as its reason or its extrapolation_reason. Read from the entry itself, never
+    trusting that its stored extrapolation is null: such an entry shows no extrapolated value and
+    no band on the report page, in the report data file or on its plot."""
+    return (bool(entry.get("condition")) or entry.get("reason") == TOUCHES_CONDITION
+            or entry.get("extrapolation_reason") == TOUCHES_CONDITION)
+
+
+def shown_extrapolation(entry: dict[str, Any]) -> dict | None:
+    """The extrapolation of a watched entry as the plot and the report show it (G6.5.5.a): None
+    when the entry touches a condition (touches_condition) or holds no extrapolated value, else the
+    stored object unchanged."""
+    if touches_condition(entry):
+        return None
+    estimate = entry.get("extrapolation")
+    if not isinstance(estimate, dict) or estimate.get("extrapolated_value") is None:
+        return None
+    return estimate
+
+
+def band_limits(estimate: dict | None) -> list[float] | None:
+    """[low, high] of the discretisation band of an estimate (G6.5.5.a): its finest value -/+
+    |finest value| x gci_fine, the band of band_line; None when the estimate holds no band."""
+    if not estimate or estimate.get("gci_fine") is None:
+        return None
+    finest = float(estimate["finest_value"])
+    half = abs(finest) * float(estimate["gci_fine"])
+    return [finest - half, finest + half]
+
+
+def verdict_word_shown(word: str | None) -> str:
+    """A verdict word as the menu prints it (PLOT_VERDICT_WORDS); null and an unknown word read
+    'no verdict'."""
+    return PLOT_VERDICT_WORDS.get(word, "no verdict") if word is not None else "no verdict"
+
+
+def watched_plot_data(entry: dict[str, Any]) -> dict[str, Any]:
+    """THE data of the plot of one watched quantity (G6.5.5.a), a pure function of its entry; the
+    drawing only renders it. {quantity, title, x, y, estimate, band, legend, touches}:
+    x the node count of each row, coarsest first (the axis is the node count on a log scale: the
+    typed size of a hex study is not its element size); y each row's value (null where the row has
+    none: not drawn); estimate the extrapolated value of shown_extrapolation and band its
+    band_limits, both null where the entry touches a condition or holds none; legend the label of
+    the solved values with the verdict word; touches True where the entry touches a condition,
+    whose tag the second line of the title then names."""
+    estimate = shown_extrapolation(entry)
+    touches = touches_condition(entry)
+    title = f"{entry['quantity']} ({entry['unit']})"
+    if touches:
+        condition = entry.get("condition")
+        tag = condition.get("tag") if isinstance(condition, dict) else None
+        title += (f"\n(shares a node with {tag or 'a boundary condition'}: no verdict, no "
+                  f"extrapolated value)")
+    return {
+        "quantity": entry["quantity"],
+        "title": title,
+        "x": [row["nodes"] for row in entry["rows"]],
+        "y": [row["value"] for row in entry["rows"]],
+        "estimate": estimate["extrapolated_value"] if estimate else None,
+        "band": band_limits(estimate),
+        "legend": f"solved values (verdict: {verdict_word_shown(entry.get('verdict'))})",
+        "touches": touches,
+    }
+
+
+_BAND_LABEL = "discretisation band (GCI, finest size)"
+
+
+def _draw_band_and_estimate(ax, estimate: float | None, band: list[float] | None) -> None:
+    """The shaded band and the dashed estimated value of one plot, each only where it is given."""
+    if band is not None:
+        ax.axhspan(band[0], band[1], color="#d1242f", alpha=0.12, label=_BAND_LABEL)
+    if estimate is not None:
+        ax.axhline(estimate, color="#d1242f", linestyle="--", label="estimated converged value")
+
+
+def _draw_watched_plot(plt, data: dict[str, Any], path: Path) -> None:
+    """Render watched_plot_data to a PNG: the solved values against the node count (log x, one tick
+    per node count), the band and the estimate where the data holds them."""
+    from matplotlib.ticker import NullLocator
+
+    fig, ax = plt.subplots(figsize=(7, 5))
+    pairs = [(x, y) for x, y in zip(data["x"], data["y"]) if y is not None]
+    if pairs:
+        ax.plot([p[0] for p in pairs], [p[1] for p in pairs], "o-", color="#1f6feb",
+                label=data["legend"])
+    else:
+        ax.text(0.5, 0.5, "no value was recorded", transform=ax.transAxes, ha="center",
+                va="center", color="#666666")
+    _draw_band_and_estimate(ax, data["estimate"], data["band"])
+    ax.set_xscale("log")
+    ticks = sorted({x for x in data["x"] if isinstance(x, (int, float)) and x > 0})
+    if ticks:
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([f"{tick:,}" for tick in ticks])
+        ax.xaxis.set_minor_locator(NullLocator())
+    ax.set_xlabel("Nodes (log scale; finer mesh to the right)")
+    ax.set_ylabel(data["title"].split("\n")[0])
+    ax.set_title(data["title"])
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend()
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path,
+                               displacement_extrapolation: dict | None = None,
+                               stress_extrapolation: dict | None = None,
+                               watched: list[dict[str, Any]] | None = None) -> dict[str, Path]:
     """
     Render displacement-vs-size and stress-vs-size PNG charts for a
     completed convergence study.
@@ -1133,11 +1289,22 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
         output_dir: Where to save the PNGs - the study's own folder inside
             the base run (run_layout.study_dir), next to the study manifest,
             so deleting the study removes its plots with it.
+        displacement_extrapolation, stress_extrapolation (G6.5.5.a): the two
+            objects the manifest holds (write_study_record makes them first):
+            the dashed line is READ from them, never computed here, and the
+            shaded discretisation band is drawn where the object holds
+            gci_fine (band_limits). The stress plot keeps its own gate: no
+            estimate and no band unless the finest record's
+            peak_on_boundaries is [] (confirmed away from every boundary).
+        watched (G6.5.5.a): the manifest's watched entries, or None: one plot
+            per entry (watched_plot_data, drawn AFTER `watched` is made),
+            named by watched_plot_names, under the key watched_plot_key.
 
     Returns:
         {"displacement": Path, "stress": Path} - only the "stress" key is
         present if any record actually has a peak_mises value. A plastic study
-        (records with "max_peeq") also gets "peeq".
+        (records with "max_peeq") also gets "peeq"; a study with watched
+        quantities one "watched:<quantity>" key per quantity.
     """
     import matplotlib
     matplotlib.use("Agg")  # Headless: this runs from a CLI/solver context
@@ -1153,17 +1320,14 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
     sizes = [record["element_size"] for record in records]
     displacements = [record["max_displacement"] for record in records]
 
-    # The x axis stays the element size of each record; the dashed line is the estimate of the
-    # one rule (_estimate: h = estimate_h, G6.5.2.j).
-    disp_extrap = _estimate(records, records, displacements)
+    # The x axis stays the element size of each record; the dashed line is the manifest's own
+    # estimate (G6.5.5.a: read, not recomputed), the band where it holds one.
+    disp_extrap = displacement_extrapolation
 
     fig, ax = plt.subplots(figsize=(7, 5))
     ax.plot(sizes, displacements, "o-", color="#1f6feb", label="solved values")
-    if disp_extrap is not None:
-        ax.axhline(
-            disp_extrap["extrapolated_value"], color="#d1242f", linestyle="--",
-            label="estimated converged value",
-        )
+    _draw_band_and_estimate(
+        ax, disp_extrap["extrapolated_value"] if disp_extrap else None, band_limits(disp_extrap))
     ax.set_xlabel("Element size (mm)")
     ax.set_ylabel("Max displacement (mm)")
     ax.set_title("Mesh convergence - displacement")
@@ -1188,18 +1352,15 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
         # every boundary condition (on_boundaries == [], the empty-list
         # case _clean_peak_stress produces for "checked and genuinely away
         # from all of them" - distinct from None, which means unknown or
-        # unavailable, not confirmed either way).
-        stress_extrap = (
-            _estimate(records, records, stresses) if on_boundaries == [] else None
-        )
+        # unavailable, not confirmed either way). G6.5.5.a: the estimate is
+        # the manifest's own object, read here behind the same gate.
+        stress_extrap = stress_extrapolation if on_boundaries == [] else None
 
         fig, ax = plt.subplots(figsize=(7, 5))
         ax.plot(sizes, stresses, "o-", color="#1f6feb", label="solved values")
-        if stress_extrap is not None:
-            ax.axhline(
-                stress_extrap["extrapolated_value"], color="#d1242f", linestyle="--",
-                label="estimated converged value",
-            )
+        _draw_band_and_estimate(
+            ax, stress_extrap["extrapolated_value"] if stress_extrap else None,
+            band_limits(stress_extrap))
         ax.set_xlabel("Element size (mm)")
         ax.set_ylabel("Peak von Mises stress (MPa)")
         if on_boundaries:
@@ -1249,6 +1410,13 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
         fig.savefig(peeq_path, dpi=150)
         plt.close(fig)
         paths["peeq"] = peeq_path
+
+    # G6.5.5.a: one plot per watched quantity, from its entry alone (watched_plot_data).
+    names = watched_plot_names(watched or [])
+    for entry in watched or []:
+        watch_path = output_dir / names[entry["quantity"]]
+        _draw_watched_plot(plt, watched_plot_data(entry), watch_path)
+        paths[watched_plot_key(entry["quantity"])] = watch_path
 
     return paths
 
@@ -4026,6 +4194,13 @@ _WATCH_PEAK_WORDS = {"disp_magnitude": "displacement magnitude", "mises": "nodal
                      "nodal_force": "nodal force magnitude"}
 
 
+def watch_quantity_text(entry: dict[str, Any]) -> str:
+    """'<quantity>: the <what it is> on the tag <tag>, <unit>', the head of a watched quantity's
+    table in the terminal's block (watch_report) and on the report page (G6.5.5.a)."""
+    return (f"{entry['quantity']}: the {_WATCH_KIND_WORDS[entry['kind']]} on the tag "
+            f"{entry['tag']}, {entry['unit']}")
+
+
 def watch_verdict_line(entry: dict[str, Any]) -> str:
     """The ONE plain line of a watched entry's verdict (its word is entry["verdict"]). The limit
     is printed by percent_text (G6.5.2.c: '1.5%' for 1.5, '2%' for the default)."""
@@ -4127,10 +4302,11 @@ def _study_verdict_text(records: list[dict[str, Any]], field: str, limit: float)
     return f"{text} Refine further and repeat."
 
 
-def study_verdict_lines(manifest: dict[str, Any] | None) -> list[str]:
-    """The verdict block of a stored study, as the menu's Mesh Convergence screen prints it above
-    its title (G6.5.3.a), read ONLY from the study record (the dict of read_study_record). [] when
-    there is no record, or the record holds no "records" list or an empty one.
+def study_verdict_texts(manifest: dict[str, Any] | None) -> list[str]:
+    """The lines of the verdict block of a stored study NOT wrapped (G6.5.5.a: the one source of
+    the menu's block, study_verdict_lines, and of the headline of the HTML report and its data
+    file), read ONLY from the study record (the dict of read_study_record). [] when there is no
+    record, or the record holds no "records" list or an empty one.
 
     Lines: a head with the recorded sizes in record order; the largest displacement and the peak
     stress, each judged by displacement_verdict / stress_verdict (the decision of `fea converge`
@@ -4138,8 +4314,7 @@ def study_verdict_lines(manifest: dict[str, Any] | None) -> list[str]:
     defaults, then named so); then one line per stored watched entry, in the stored order, exactly
     watch_verdict_line (none when `watched` is null, as after a dropped point, or absent). A
     watched entry that line cannot read gives one no-verdict line. A stored limit that is not a
-    fraction is manifest_limits' PipelineError. Every line is wrapped at VERDICT_WIDTH columns,
-    continuation lines indented 6 spaces."""
+    fraction is manifest_limits' PipelineError."""
     if not manifest:
         return []
     records = manifest.get("records")
@@ -4148,9 +4323,9 @@ def study_verdict_lines(manifest: dict[str, Any] | None) -> list[str]:
     displacement_limit, stress_limit = manifest_limits(manifest)
     sizes = ", ".join(f"{record['element_size']:g}" for record in records)
     noun = "size" if len(records) == 1 else "sizes"
-    lines = _wrapped(f"Verdict of this study ({len(records)} {noun}: {sizes} mm):", "  ")
-    lines += _wrapped(_study_verdict_text(records, FIELD_DISPLACEMENT, displacement_limit))
-    lines += _wrapped(_study_verdict_text(records, FIELD_STRESS, stress_limit))
+    texts = [f"Verdict of this study ({len(records)} {noun}: {sizes} mm):",
+             _study_verdict_text(records, FIELD_DISPLACEMENT, displacement_limit),
+             _study_verdict_text(records, FIELD_STRESS, stress_limit)]
     watched = manifest.get("watched")
     for entry in watched if isinstance(watched, list) else []:
         try:
@@ -4159,7 +4334,18 @@ def study_verdict_lines(manifest: dict[str, Any] | None) -> list[str]:
             name = entry.get("quantity") if isinstance(entry, dict) else None
             name = name if isinstance(name, str) and name else "A watched quantity"
             text = f"{name}: no verdict: its stored entry is incomplete."
-        lines += _wrapped(text)
+        texts.append(text)
+    return texts
+
+
+def study_verdict_lines(manifest: dict[str, Any] | None) -> list[str]:
+    """The verdict block of a stored study, as the menu's Mesh Convergence screen prints it above
+    its title (G6.5.3.a): the lines of study_verdict_texts, each wrapped at VERDICT_WIDTH columns
+    (the head indented 2 spaces, every other line 4), continuation lines indented 6 spaces. []
+    when there is no record, or the record holds no "records" list or an empty one."""
+    lines: list[str] = []
+    for index, text in enumerate(study_verdict_texts(manifest)):
+        lines += _wrapped(text, "  " if index == 0 else "    ")
     return lines
 
 
@@ -4171,8 +4357,7 @@ def watch_report(watched: list[dict[str, Any]]) -> str:
         unit = entry["unit"]
         lines += [
             "",
-            f"  {entry['quantity']}: the {_WATCH_KIND_WORDS[entry['kind']]} on the tag "
-            f"{entry['tag']}, {unit}",
+            f"  {watch_quantity_text(entry)}",
             f"  {'element size':>14}  {'nodes':>9}  {'value':>15}  {'change':>9}",
             "  " + "-" * 54,
         ]

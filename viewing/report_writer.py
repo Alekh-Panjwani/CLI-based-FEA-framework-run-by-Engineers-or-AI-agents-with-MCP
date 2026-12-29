@@ -888,6 +888,91 @@ def resolve_manifest_plot(raw: str, run_dir: Path) -> str | None:
         return None
 
 
+def _watched_report_entry(entry: Any, link_of) -> dict[str, Any]:
+    """The object of one watched quantity in the report data (G6.5.5.a), from its stored entry:
+    quantity, kind, tag, unit, limit, description, rows (copied: element_size, nodes, value,
+    change, and components for a reaction), verdict, reason, verdict_line (the menu's
+    watch_verdict_line), condition and condition_line (only where the entry touches a boundary
+    condition), extrapolation (the stored object, or null), extrapolation_reason, estimate_line,
+    band_line (band_line of the menu and the terminal) and plot_path (the link to its plot, or
+    null). MUST FAIL gate (tools.convergence.touches_condition, read from the entry, not trusting
+    the stored extrapolation): an entry that touches a boundary condition has extrapolation,
+    estimate_line and band_line null and extrapolation_reason touches_condition."""
+    from tools.convergence import (
+        TOUCHES_CONDITION, band_line, shown_extrapolation, touches_condition,
+        watch_quantity_text, watch_verdict_line, watched_plot_key)
+
+    if not isinstance(entry, dict):
+        entry = {}
+    quantity = entry.get("quantity") if isinstance(entry.get("quantity"), str) else None
+    try:
+        verdict_line = watch_verdict_line(entry)
+    except (KeyError, TypeError, IndexError, ValueError):
+        verdict_line = f"{quantity or 'A watched quantity'}: no verdict: its stored entry is incomplete."
+    try:
+        description = watch_quantity_text(entry)
+    except (KeyError, TypeError):
+        description = None
+    unit = entry.get("unit") if isinstance(entry.get("unit"), str) else ""
+    touches = touches_condition(entry)
+    shown = shown_extrapolation(entry)
+    condition = entry.get("condition") if isinstance(entry.get("condition"), dict) else None
+    condition_line = None
+    if touches:
+        held = (condition or {}).get("tag") or "a boundary condition"
+        condition_line = (f"No extrapolated value and no band are given: the tag {entry.get('tag')} "
+                          f"shares a node with {held}, which carries a boundary condition, so a "
+                          f"stress there depends on the mesh.")
+    estimate_line = None
+    if shown is not None:
+        distance = shown.get("percent_from_estimate")
+        estimate_line = (f"Extrapolated value (Richardson extrapolation of the finest three sizes): "
+                         f"{shown['extrapolated_value']:.6g} {unit}"
+                         + (f"; the finest size is {distance:.2%} from it."
+                            if isinstance(distance, (int, float)) else "."))
+    return {
+        "quantity": quantity,
+        "kind": entry.get("kind"),
+        "tag": entry.get("tag"),
+        "unit": entry.get("unit"),
+        "limit": entry.get("limit"),
+        "description": description,
+        "rows": [dict(row) for row in entry.get("rows") or [] if isinstance(row, dict)],
+        "verdict": entry.get("verdict"),
+        "reason": entry.get("reason"),
+        "verdict_line": verdict_line,
+        "condition": dict(condition) if touches and condition else None,
+        "condition_line": condition_line,
+        "extrapolation": dict(shown) if shown is not None else None,
+        "extrapolation_reason": TOUCHES_CONDITION if touches else entry.get("extrapolation_reason"),
+        "estimate_line": estimate_line,
+        "band_line": band_line(quantity, shown, unit) if shown is not None else None,
+        "plot_path": link_of(watched_plot_key(quantity)) if quantity else None,
+    }
+
+
+def _auto_stop_lines(auto: Any, records: list[dict[str, Any]],
+                     watched: list[dict[str, Any]] | None) -> tuple[str | None, str | None]:
+    """(auto_stop, auto_held) of a study made by --auto (G6.5.5.a): the stored stop as the menu's
+    ended line of a background --auto study gives it, tools.convergence.auto_stop_head of the
+    stored record (for node_ceiling and memory_budget the clause made from its stop_detail) and,
+    at a stop other than settled, auto_held_text on the records and watched entries shown, under
+    the stored displacement limit; null where the stored record cannot give it."""
+    from tools.convergence import STOP_RULE_DISPLACEMENT, auto_held_text, auto_stop_head
+
+    try:
+        head = auto_stop_head(auto)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None, None
+    held = None
+    if auto.get("stop") != "settled":
+        try:
+            held = auto_held_text(auto, records, watched, auto["limits"][STOP_RULE_DISPLACEMENT])
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            held = None
+    return head, held
+
+
 def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     """
     Read back a completed convergence study's own manifest, if one exists
@@ -903,12 +988,24 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     the narrative holds the one line that names it. With no point left the section still stands,
     with that line. Where the reader itself dropped a point, the stored extrapolated values and
     plots are not shown; the verdict words are given from the points left.
+
+    G6.5.5.a: the headline is the menu's own verdict block (tools.convergence.study_verdict_texts,
+    unwrapped, the head left out): narrative["headline"] the lines joined by one space, data
+    `verdict_lines` the list, data `verdicts` the word, reason and limit of the largest
+    displacement and of the peak stress by study_verdict (the decision of `fea converge --json`),
+    and `displacement_converged` True only for converged, False for not_settled, else null. With
+    watched quantities, data `watched` holds one object per entry (its table, verdict line,
+    condition line, extrapolation, band line and plot); a study made by --auto holds `auto_stop`
+    and `auto_held`. The extrapolated value and band of a watched entry that touches a boundary
+    condition, and the peak stress estimate unless the finest peak_on_boundaries is [], are never
+    shown, whatever the manifest holds.
     """
     from tools.convergence import (
-        DISPLACEMENT_TOLERANCE, HEX_ELEMENT_WORDS, HEX_NOT_ALL_DIRECTIONS, HEX_NULL_REASON,
-        NOT_SETTLED, REPLACED_NOT_COMPLETED, derived_withheld, hex_estimate_reason,
-        hex_reason_lines, hex_refinement, is_hex_study, manifest_limits, read_study_record,
-        refined_all_directions, replaced_line, stress_verdict)
+        CONVERGED, FIELD_DISPLACEMENT, FIELD_STRESS, HEX_ELEMENT_WORDS, HEX_NOT_ALL_DIRECTIONS,
+        HEX_NULL_REASON, NOT_SETTLED, REPLACED_NOT_COMPLETED, derived_withheld,
+        hex_estimate_reason, hex_reason_lines, hex_refinement, is_hex_study, manifest_limits,
+        read_study_record, refined_all_directions, replaced_line, stress_verdict, study_verdict,
+        study_verdict_texts)
 
     manifest = read_study_record(run_dir)
     if manifest is None:
@@ -936,6 +1033,12 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     # every boundary) - never recomputed or second-guessed here, and never
     # displayed under any framing when it is null.
     stress_extrapolation = manifest.get("stress_extrapolation")
+    if peak_on_boundaries != []:
+        # G6.5.5.a (MUST FAIL gate of this writer, not trusting the manifest): no peak stress
+        # estimate unless the finest record's peak is confirmed away from every boundary
+        # condition ([]); a list of names (the peak on a boundary condition) or null never shows
+        # one, whatever the manifest holds. The plots keep the same gate.
+        stress_extrapolation = None
     # G6.5.2.j: a hex study's estimates are shown as the manifest holds them (the study writes a
     # value only when its hex rule holds, tools.convergence.hex_estimate_reason). The reason word
     # of each series is the manifest's; a manifest written before the reason keys existed
@@ -1162,31 +1265,33 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             "plastic state and the exit code use. " + clean_text + PEEQ_PROVISIONAL_NOTE
         )
 
-    final_disp_change = None
-    if len(records) >= 2:
-        previous = records[-2]["max_displacement"]
-        current = records[-1]["max_displacement"]
-        final_disp_change = abs((current - previous) / previous) if previous else None
-    # G6.5.2.c: the limit the study was judged with: the manifest's displacement_limit (written
-    # only by a study given --allow), else DISPLACEMENT_TOLERANCE (manifest_limits).
+    # G6.5.5.a: ONE decision. The headline is the menu's own verdict block (study_verdict_texts,
+    # the head left out: largest displacement, peak stress, one line per watched entry), and the
+    # two words are study_verdict's under the limits the manifest holds (manifest_limits), as
+    # `fea converge --json` gives them; the writer's own rule of before is gone.
     displacement_limit, _ = manifest_limits(manifest)
-    inside_threshold = (
-        final_disp_change is not None and final_disp_change <= displacement_limit
-    )
-    # Hex: a change inside the threshold is "converged" only when the last refinement raised
-    # all three counts (tools.convergence.refined_all_directions; None for a tet study).
-    not_all_directions = hex_study and refined_all_directions(records) is False
-    displacement_converged = inside_threshold and not not_all_directions
-    data["displacement_converged"] = displacement_converged if final_disp_change is not None else None
+    verdict_lines = study_verdict_texts(manifest)[1:]
+    verdicts = {}
+    for key, field, limit in (("displacement", FIELD_DISPLACEMENT, displacement_limit),
+                              ("stress", FIELD_STRESS, stress_limit)):
+        word, reason = study_verdict(records, field, limit)
+        verdicts[key] = {"verdict": word, "reason": reason, "limit": limit}
+    data["verdict_lines"] = verdict_lines
+    data["verdicts"] = verdicts
+    data["displacement_converged"] = {CONVERGED: True, NOT_SETTLED: False}.get(
+        verdicts["displacement"]["verdict"])
+    headline = " ".join(verdict_lines) or "Mesh convergence study on record"
 
-    if displacement_converged:
-        headline = "Displacement has converged"
-    elif inside_threshold:
-        headline = "Displacement: convergence not established (not all directions were refined)"
-    elif final_disp_change is not None:
-        headline = "Displacement has not settled"
-    else:
-        headline = "Mesh convergence study on record"
+    watched_raw = manifest.get("watched")
+    if "watched" in manifest:
+        # Only a study with watched quantities has the key (null where the reading of the record
+        # withheld them); a study without keeps exactly its keys.
+        data["watched"] = (None if not isinstance(watched_raw, list) else
+                           [_watched_report_entry(entry, _relative_plot_path)
+                            for entry in watched_raw])
+    if "auto" in manifest:
+        data["auto_stop"], data["auto_held"] = _auto_stop_lines(
+            manifest["auto"], records, watched_raw if isinstance(watched_raw, list) else None)
 
     detail_parts = [_CONVERGENCE_DETAIL]
 
@@ -1293,12 +1398,84 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     }
 
 
+def _verdict_class(word: str | None) -> str:
+    """The banner colour of a verdict line on the page (G6.5.5.a): converged pass (green),
+    not_settled fail (red), every other word and no verdict warn (amber)."""
+    return {"converged": "pass", "not_settled": "fail"}.get(word, "warn")
+
+
+def _html_verdict_block(data: dict[str, Any]) -> str:
+    """The headline of the section on the page (G6.5.5.a): one banner per line of
+    data["verdict_lines"] (the menu's verdict block), coloured by its verdict word (the largest
+    displacement, the peak stress, then each watched entry in order), inside <div class="verdicts">."""
+    verdicts = data.get("verdicts") or {}
+    words = [(verdicts.get("displacement") or {}).get("verdict"),
+             (verdicts.get("stress") or {}).get("verdict")]
+    words += [entry.get("verdict") for entry in data.get("watched") or []]
+    parts = ['<div class="verdicts">']
+    for index, line in enumerate(data["verdict_lines"]):
+        word = words[index] if index < len(words) else None
+        parts.append(f'<div class="check {_verdict_class(word)}">{html.escape(line)}</div>')
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _html_watched_entry(entry: dict[str, Any]) -> str:
+    """One watched quantity on the page (G6.5.5.a): its heading, its table (element size, nodes,
+    value, change; the force components of a reaction), its verdict line, the boundary-condition
+    line where it touches one, the extrapolated value and the band line where they are given, and
+    its plot. Every text is the data's own (_watched_report_entry)."""
+    unit = entry.get("unit") or ""
+    title = entry.get("description") or entry.get("quantity") or "A watched quantity"
+    reaction = any("components" in row for row in entry["rows"])
+    parts = [f'<p class="check-headline">{html.escape(title)}</p>',
+             '<table class="data"><thead><tr><th>Element size (mm)</th><th>Nodes</th>'
+             f"<th>Value ({html.escape(unit)})</th><th>Change</th>"
+             + ("<th>Fx, Fy, Fz (N)</th>" if reaction else "") + "</tr></thead><tbody>"]
+    for row in entry["rows"]:
+        value, change = row.get("value"), row.get("change")
+        cells = [f"{row.get('element_size'):g}" if isinstance(row.get("element_size"), (int, float))
+                 else "-", html.escape(str(row.get("nodes"))),
+                 f"{value:.6g}" if isinstance(value, (int, float)) else "n/a",
+                 f"{change:.2%}" if isinstance(change, (int, float)) else "-"]
+        if reaction:
+            components = row.get("components")
+            cells.append(", ".join(f"{c:.6g}" for c in components)
+                         if isinstance(components, list) else "-")
+        parts.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
+    parts.append("</tbody></table>")
+    parts.append(f'<div class="check {_verdict_class(entry.get("verdict"))}">'
+                 f'{html.escape(entry["verdict_line"])}</div>')
+    for key in ("condition_line", "estimate_line", "band_line"):
+        if entry.get(key):
+            parts.append(f'<p class="narrative">{html.escape(entry[key])}</p>')
+    if entry.get("plot_path"):
+        parts.append(
+            f'<img src="{html.escape(entry["plot_path"])}" '
+            f'alt="{html.escape(str(entry.get("quantity")))} vs node count" class="render">'
+        )
+    return "\n".join(parts)
+
+
 def _html_convergence(section: dict[str, Any] | None) -> str:
     if section is None:
         return "<p><em>No mesh convergence study was run for this run.</em></p>"
 
     data = section["data"]
-    parts = [f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>']
+    parts = []
+    if data.get("verdict_lines"):
+        # G6.5.5.a: the headline (the menu's verdict block) above the detail.
+        parts.append(_html_verdict_block(data))
+    if "auto_stop" in data:
+        # G6.5.5.a: the stored stop of a study made by --auto (the menu's ended line).
+        if data["auto_stop"] is None:
+            auto_text = ("Refine until settled (--auto): the stored record of this study cannot "
+                         "give its stop.")
+        else:
+            auto_text = (f"Refine until settled (--auto). Stopped: {data['auto_stop']}"
+                         + (f" {data['auto_held']}" if data.get("auto_held") else ""))
+        parts.append(f'<p class="narrative"><strong>{html.escape(auto_text)}</strong></p>')
+    parts.append(f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>')
 
     if data.get("divisions"):
         # Hex studies only: the divisions of each mesh as built (a tet section is unchanged).
@@ -1359,6 +1536,12 @@ def _html_convergence(section: dict[str, Any] | None) -> str:
             f'<img src="{html.escape(data["peeq_plot_path"])}" '
             f'alt="Plastic strain vs mesh size" class="render">'
         )
+
+    if data.get("watched"):
+        # G6.5.5.a: one part per watched quantity, after the study's own plots.
+        parts.append("<h3>Watched quantities</h3>")
+        for entry in data["watched"]:
+            parts.append(_html_watched_entry(entry))
 
     return "\n".join(parts)
 

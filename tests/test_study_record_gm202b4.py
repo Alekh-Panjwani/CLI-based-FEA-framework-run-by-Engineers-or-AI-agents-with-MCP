@@ -486,7 +486,10 @@ class E1WriteSide(Case):
         section = self.section()
         self.assertEqual(section["data"]["sizes_mm"], [5.0])
         self.assertIsNone(section["data"]["displacement_converged"])
-        self.assertEqual(section["narrative"]["headline"], "Mesh convergence study on record")
+        # G6.5.5.a: the headline is the menu's verdict block (one size: no verdict)
+        self.assertTrue(section["narrative"]["headline"].startswith(
+            "Largest displacement: no verdict: fewer than two sizes are recorded."),
+            section["narrative"]["headline"])
         self.assertNotIn(KEY, section["data"])
         self.assertNotIn("Not a point of this study", section["narrative"]["detail"])
 

@@ -57,7 +57,9 @@ MENU_STRESS_NO = "    Peak stress: no verdict: its value at {} mm is zero, so no
 HEADLINES = ("DISPLACEMENT HAS", "DISPLACEMENT: CONVERGENCE", "PEAK STRESS HAS", "PEAK STRESS: CONVERGENCE")
 ADVICE = ("The peak sits on", "IT WILL NEVER SETTLE", "The peak is in open material",
           "Check where the peak is")
-ON_RECORD = "Mesh convergence study on record"
+# G6.5.5.a: the report headline is the menu's verdict block; its displacement line of a zero
+ZERO_HEADLINE = ("Largest displacement: no verdict: its value at {} mm is zero, so no relative "
+                 "change can be taken.")
 
 H0 = {6: (3.0, 100.0), 5: (0.0, 0.0), 4: (3.9, 103.0)}
 H0_ALL = {5: (3.0, 100.0), 3.33: (0.0, 0.0), 2.5: (3.9, 103.0)}
@@ -122,10 +124,16 @@ class Case(g653a.Workspace):
         return report_writer._data_convergence(run_layout.run_root(project, RUN))
 
     def assertOnRecord(self, project: Path):
-        """H6: the HTML report's own rule gives no verdict (as at 06ea551)."""
+        """H6: the HTML report gives no displacement verdict (as at 06ea551); since G6.5.5.a its
+        headline is the menu's verdict block, which opens with the zero line of the displacement
+        (the size of the zero as the record holds it)."""
         section = self.section(project)
         self.assertIsNone(section["data"]["displacement_converged"])
-        self.assertEqual(section["narrative"]["headline"], ON_RECORD)
+        self.assertEqual(section["data"]["verdicts"]["displacement"]["reason"], ZERO)
+        manifest = convergence.read_study_record(run_layout.run_root(project, RUN))
+        older = manifest["records"][-2]["element_size"]
+        self.assertTrue(section["narrative"]["headline"].startswith(
+            ZERO_HEADLINE.format(f"{older:g}")), section["narrative"]["headline"])
 
     def assertWords(self, body, displacement, stress):
         """The two words and the reason keys: a reason exactly beside a null of the zero rule."""
