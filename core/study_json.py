@@ -173,7 +173,16 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               else one word of tools.convergence.EXTRAPOLATION_REASONS (also null,
                               with the extrapolation, where read_study_record withholds it). A
                               plastic study's peeq_extrapolation holds e_a21 and gci_fine too; its
-                              null reason keeps its own words
+                              null reason keeps its own words.
+                              HEX (G6.5.2.j): each record of a hex study holds cell_size, mm,
+                              (V / N)^(1/3) (Celik et al. 2008 eq. (1); V the volume of the hex
+                              block, N the product of the record's divisions), the h of its
+                              extrapolation; finest_size of a hex estimate is the finest record's
+                              cell_size. A hex study gives a value and a band by the same
+                              arithmetic when, of the finest three by cell_size, each of the two
+                              refinements raised all three counts; else the word
+                              hex_not_all_directions (hex_study when a record holds no
+                              cell_size: a study recorded before G6.5.2.j)
         displacement_verdict  "converged" | "not_settled" | "not_established" | null (the report
                               gives none of the three headlines, e.g. fewer than two records)
         stress_verdict        the same four values, for the peak stress. A plastic study has a
@@ -227,11 +236,13 @@ def build_body(status: str, exit_code: int, message: str, *, project: str | None
                               no_value one line that names the size and the cause; extrapolation
                               (G6.5.2.e) null, or the object of displacement_extrapolation (e_a21
                               and gci_fine inside) from the finest three sizes; extrapolation_reason
-                              null exactly when gci_fine is a number, else hex_study, the verdict's
-                              own reason with not_judged, no_value when one of the finest three
-                              values is null, or a word of the arithmetic
-                              (tools.convergence.EXTRAPOLATION_REASONS). The watched verdicts do
-                              not change status or exit_code
+                              null exactly when gci_fine is a number, else the verdict's own
+                              reason with not_judged, no_value when one of the finest three
+                              values is null, on a hex study hex_study, fewer_than_three or
+                              hex_not_all_directions, or a word of the arithmetic
+                              (tools.convergence.EXTRAPOLATION_REASONS; the finest three by
+                              cell_size on hex). The watched verdicts do not change status or
+                              exit_code
         hex_plan              only for a hex base run: the plan of the size runs, a list of
                               {size, divisions [along, across a, across b], nodes}; with --auto
                               the attempted steps only (size = the nominal size base_size / R^k)

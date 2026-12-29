@@ -30,8 +30,10 @@ BEAM = {"axial_length": 400.0, "side_a_length": 20.0, "side_b_length": 20.0,
         "side_a_tag": 1, "side_b_tag": 2}
 HEX_STATE = {"element_size": 20.0 / 3.0, "mesher_type": "hex", "stats": {"nodes": 3665}}
 TET_STATE = {"element_size": 3.5, "mesher_type": "tet"}
-NO_ESTIMATE = ("No extrapolated value is given for a hex study: the typed sizes are not the "
-               "refinement ratio of a hex mesh.")
+# G6.5.2.j: the line of the reason hex_study only (records with no cell_size, as _hex_record).
+NO_ESTIMATE = ("This hex study was recorded before hex studies stored their element counts, so "
+               "it gives no extrapolated value; any new `fea converge ... --sizes` call on it "
+               "records them for every size.")
 
 
 class Doors:
@@ -125,8 +127,8 @@ class T1HexBaseBuildsHexChildren(ProjectCase):
                                             "stress_extrapolation", "stress_extrapolation_reason",
                                             "updated_at"])
         self.assertEqual([sorted(r) for r in manifest["records"]], [
-            ["divisions", "element_size", "max_displacement", "mesher_type", "nodes", "peak_mises",
-             "peak_node", "peak_on_boundaries", "run_name"]] * 2)
+            ["cell_size", "divisions", "element_size", "max_displacement", "mesher_type", "nodes",
+             "peak_mises", "peak_node", "peak_on_boundaries", "run_name"]] * 2)   # G6.5.2.j: + 1
         self.assertEqual([(r["element_size"], r["mesher_type"], r["divisions"])
                           for r in manifest["records"]],
                          [(10.0, "hex", [40, 4, 4]), (5.0, "hex", [80, 4, 4])])
@@ -361,16 +363,25 @@ class T7VerdictAndEstimate(ProjectCase):
         self.assertIsNone(manifest["stress_extrapolation"])
         self.assertEqual([r["divisions"] for r in manifest["records"]],
                          [[40, 4, 4], [80, 4, 4], [100, 4, 4]])
-        self.assertEqual(outcome["report"].count(NO_ESTIMATE), 1)
+        # G6.5.2.j: these records carry cell_size; the finest three are refined along the length
+        # only, so the reason is hex_not_all_directions and its line stands, not the hex_study one.
+        direction = convergence.hex_direction_line(manifest["records"])
+        self.assertIn("(40x4x4 -> 80x4x4 -> 100x4x4)", direction)
+        self.assertEqual(manifest["displacement_extrapolation_reason"], "hex_not_all_directions")
+        self.assertEqual(outcome["report"].count(NO_ESTIMATE), 0)
+        self.assertEqual(outcome["report"].count(direction), 1)
         section = report_writer._data_convergence(run_layout.run_root(self.project, BASE_RUN))
         detail = section["narrative"]["detail"]
-        self.assertEqual(detail.count(NO_ESTIMATE), 1)
+        self.assertEqual(detail.count(NO_ESTIMATE), 0)
+        self.assertEqual(detail.count(direction), 1)
         self.assertIn("20-node hexahedra", detail)
         self.assertIn("Refined along the length only (80 -> 100 elements", detail)
         self.assertNotIn("true converged", detail)
         self.assertNotIn("good outcome", detail)
         self.assertNotIn("one or two more mesh sizes", detail)
-        self.assertEqual(section["data"]["stress_extrapolation_null_reason"], "hex_study")
+        # G6.5.2.j: the stand-in solves give no stress (peak_on_boundaries null): the withheld word
+        self.assertEqual(section["data"]["stress_extrapolation_null_reason"],
+                         "boundary_status_unknown")
         self.assertIsNone(section["data"]["displacement_extrapolated_mm"])
         self.assertEqual(section["data"]["divisions"], [[40, 4, 4], [80, 4, 4], [100, 4, 4]])
         # the last refinement (80 -> 100 along the length only): the flag and the headline

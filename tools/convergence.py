@@ -151,12 +151,30 @@ unchanged and the verdicts are judged again."""
 HEX_ELEMENT_WORDS = "20-node hexahedra"
 """The element type of the size runs of a hex study, as the summary and the report name it."""
 
-HEX_NO_ESTIMATE_LINE = ("No extrapolated value is given for a hex study: the typed sizes are not "
-                        "the refinement ratio of a hex mesh.")
-"""The one line a hex study prints in place of every extrapolated value (G6.8.2.a)."""
+HEX_NO_ESTIMATE_LINE = ("This hex study was recorded before hex studies stored their element "
+                        "counts, so it gives no extrapolated value; any new `fea converge ... "
+                        "--sizes` call on it records them for every size.")
+"""The one line a hex study prints in place of its extrapolated values ONLY for the reason
+hex_study (G6.8.2.a; G6.5.2.j): a point of the series holds no `divisions` or no `cell_size` (a
+hex study recorded before G6.5.2.j). A `--sizes` call writes `cell_size` on every hex record it
+keeps (_study), so after it the study gives its values by the rule of hex_estimate_reason."""
 
 HEX_NULL_REASON = "hex_study"
-"""Why an estimate is null in a hex study (manifest `peeq_extrapolation_null_reason`, report data)."""
+"""Why an estimate is null in a hex study whose points hold no element counts (`divisions`) or no
+`cell_size` (a study recorded before G6.5.2.j): EXTRAPOLATION_REASONS, the manifest
+`peeq_extrapolation_null_reason`, the report data."""
+
+HEX_NOT_ALL_DIRECTIONS = "hex_not_all_directions"
+"""Why an estimate is null in a hex study (G6.5.2.j): of the three points whose h enters the
+arithmetic (the finest three by estimate_h), the two refinements between them (coarsest -> middle,
+middle -> finest) did not EACH raise all three element counts (along the length, across a, across
+b) strictly. Only then is h = (V/N)^(1/3) one refinement measure of the three meshes."""
+
+HEX_NOT_ALL_DIRECTIONS_LINE = ("No extrapolated value or band: the last two refinements did not "
+                               "each raise all three element counts ({meshes}); a hex study is "
+                               "extrapolated only then (h = (V/N)^(1/3), Celik et al. 2008).")
+"""The one line of the reason hex_not_all_directions (G6.5.2.j); {meshes} names the three meshes
+of the two refinements, coarsest first, as 'AxBxC -> AxBxC -> AxBxC' (hex_direction_line)."""
 
 GCI_SAFETY_FACTOR = 1.25
 """The factor of safety of the Grid Convergence Index of three sizes: GCI_fine21 =
@@ -174,53 +192,152 @@ EXTRAPOLATED_ZERO = "extrapolated_zero"
 FINEST_ZERO = "finest_zero"
 NOT_FINITE = "not_finite"
 BOUNDARY_STATUS_UNKNOWN = "boundary_status_unknown"
-EXTRAPOLATION_REASONS = (HEX_NULL_REASON, TOUCHES_CONDITION, NO_VALUE, NEAR_ZERO,
-                         BOUNDARY_STATUS_UNKNOWN, FEWER_THAN_THREE, ZERO_DIFFERENCE, OSCILLATORY,
-                         NOT_MONOTONE, ORDER_OUT_OF_RANGE, EXTRAPOLATED_ZERO, FINEST_ZERO, NOT_FINITE)
+EXTRAPOLATION_REASONS = (TOUCHES_CONDITION, NO_VALUE, NEAR_ZERO, BOUNDARY_STATUS_UNKNOWN,
+                         HEX_NULL_REASON, FEWER_THAN_THREE, HEX_NOT_ALL_DIRECTIONS,
+                         ZERO_DIFFERENCE, OSCILLATORY, NOT_MONOTONE, ORDER_OUT_OF_RANGE,
+                         EXTRAPOLATED_ZERO, FINEST_ZERO, NOT_FINITE)
 """Why an extrapolated value has no discretisation band (G6.5.2.e), in the one order they are
-checked (_estimate_with_reason): hex_study (a hex study: no estimate); for a watched quantity whose
-verdict is not_judged its own reason word (touches_condition, no_value, near_zero), and no_value
-also when one of the finest three values is null; for the peak stress the boundary state of the
-last record (boundary_status_unknown: peak_on_boundaries null, the raw peak with no clean figure;
-touches_condition: a list of names, a legacy record shape); then the arithmetic
+checked (_estimate_with_reason), ONE order for tet and hex (G6.5.2.j): the withheld words first:
+for a watched quantity whose verdict is not_judged its own reason word (touches_condition,
+no_value, near_zero), and no_value also when one of the finest three values is null; for the peak
+stress the boundary state of the last record (boundary_status_unknown: peak_on_boundaries null, the
+raw peak with no clean figure; touches_condition: a list of names, a legacy record shape); then, on
+a hex study only (hex_estimate_reason), hex_study (a point holds no `divisions` or no `cell_size`:
+a study recorded before G6.5.2.j), fewer_than_three, hex_not_all_directions (the two refinements
+between the finest three did not each raise all three counts); then the arithmetic
 (extrapolate_with_reason): fewer_than_three, zero_difference (a difference of the finest three is
 0), oscillatory (the two differences change sign), not_monotone (|eps21| >= |eps32|),
 order_out_of_range (the iteration fails, a bad denominator, p not finite, <= 0 or > 20),
 extrapolated_zero (the extrapolated value is 0), not_finite (the extrapolated value or its distance
 not finite) - each of these with no estimate; then, with the estimate kept, finest_zero (the finest
 value is 0, e_a21 undefined) and not_finite (e_a21 or gci_fine not finite). The plastic estimate
-keeps its own words (peeq_extrapolation)."""
+keeps its own words (peeq_extrapolation), with the hex words of hex_estimate_reason."""
 
 
 def is_hex_study(records: list[dict[str, Any]]) -> bool:
     """THE one rule on which study is a hex study: a record that says `mesher_type` "hex".
 
-    Every site that would give an extrapolated value asks here (through `_estimate`): the
-    manifest, the summary, the plots, plastic strain and the report. A tet record holds no
-    `mesher_type` key (a tet manifest keeps exactly its earlier keys).
+    Every site that gives an extrapolated value asks here (through `_estimate_with_reason` and
+    peeq_extrapolation): the manifest, the summary, the plots, plastic strain and the report. A tet
+    record holds no `mesher_type` key (a tet manifest keeps exactly its earlier keys).
     """
     return any(record.get("mesher_type") == "hex" for record in records)
 
 
-def _estimate(records: list[dict[str, Any]], sizes: list[float], values: list[float]) -> dict | None:
-    """richardson_extrapolate, and None for a hex study: there the typed sizes are not the
-    refinement ratio of the meshes (the counts across a slender part stay at 4 while the size
-    halves), so no extrapolated value is given (see HEX_NO_ESTIMATE_LINE)."""
-    return _estimate_with_reason(records, sizes, values)[0]
+def hex_cell_size(geometry: dict[str, Any], divisions) -> float:
+    """The representative cell size of a hex mesh (G6.5.2.j), mm: h = (V / N)^(1/3), Celik et al.
+    2008 eq. (1) in 3-D (h = [(1/N) sum dV_i]^(1/3)), with V = L a b the volume of the one hex block
+    the mesher fills (the lengths of meshing.mesh_sizing.hex_geometry: axial_length, side_a_length,
+    side_b_length) and N = nx ny nz the product of the mesh's own division counts (one
+    transfinite block: every element is one of those cells). Written in every hex record of a
+    study as `cell_size` when the record is made (_solve_size) and on every hex record a --sizes
+    call keeps (_study); never on the add path, which reads no geometry."""
+    volume = (float(geometry["axial_length"]) * float(geometry["side_a_length"])
+              * float(geometry["side_b_length"]))
+    count = int(divisions[0]) * int(divisions[1]) * int(divisions[2])
+    return float(math.cbrt(volume / count))
+
+
+def estimate_h(record: dict[str, Any]) -> float | None:
+    """THE one h of a point of a study for its extrapolated value and band (G6.5.2.j): on a tet
+    record its `element_size` (the typed size, or the nominal size of --auto); on a hex record its
+    `cell_size` = (V/N)^(1/3) (hex_cell_size), or None when the record holds none (a hex study
+    recorded before G6.5.2.j: hex_estimate_reason then gives hex_study). Every estimate site takes
+    its h here: the manifest (both series), the watched quantities, plastic strain, the plots and
+    the report."""
+    if record.get("mesher_type") == "hex":
+        size = record.get("cell_size")
+        if isinstance(size, bool) or not isinstance(size, (int, float)):
+            return None
+        return float(size) if math.isfinite(size) and size > 0 else None
+    return record["element_size"]
+
+
+def _counts_of(record: dict[str, Any]) -> list[int] | None:
+    """The three division counts of a hex record, or None when it holds none that can be read."""
+    divisions = record.get("divisions")
+    if not isinstance(divisions, (list, tuple)) or len(divisions) != 3:
+        return None
+    if not all(_is_int(count) and count >= 1 for count in divisions):
+        return None
+    return [int(count) for count in divisions]
+
+
+def _finest_three(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The three points whose h enters extrapolate_with_reason, COARSEST FIRST: the finest three by
+    estimate_h, picked as that function picks them (a stable sort by h)."""
+    order = sorted(range(len(points)), key=lambda index: estimate_h(points[index]))[:3]
+    return [points[index] for index in reversed(order)]
+
+
+def hex_estimate_reason(points: list[dict[str, Any]]) -> str | None:
+    """THE hex rule of an extrapolated value (G6.5.2.j), on exactly the points of one series (the
+    records of the largest displacement, the subset with a peak stress, a watched quantity's
+    finest three, the plastic records), in this order: hex_study when a point holds no
+    `divisions` or no `cell_size`; fewer_than_three below three points; hex_not_all_directions
+    when of the finest three by estimate_h the refinement coarsest -> middle or middle -> finest
+    did not raise ALL THREE counts strictly; else None (the arithmetic decides, fed h =
+    estimate_h). Records[-2:] of the study's order is never the test."""
+    if any(_counts_of(point) is None or estimate_h(point) is None for point in points):
+        return HEX_NULL_REASON
+    if len(points) < 3:
+        return FEWER_THAN_THREE
+    three = _finest_three(points)
+    for before, after in zip(three, three[1:]):
+        if not all(new > old for old, new in zip(_counts_of(before), _counts_of(after))):
+            return HEX_NOT_ALL_DIRECTIONS
+    return None
+
+
+def hex_direction_line(points: list[dict[str, Any]]) -> str:
+    """The one line of hex_not_all_directions for the points of one series: the three meshes of the
+    finest three by estimate_h, coarsest first ('10x4x4 -> 32x4x4 -> 80x4x4')."""
+    meshes = " -> ".join("x".join(str(count) for count in _counts_of(point))
+                         for point in _finest_three(points))
+    return HEX_NOT_ALL_DIRECTIONS_LINE.format(meshes=meshes)
+
+
+def hex_reason_lines(series: list[tuple[str | None, list[dict[str, Any]]]]) -> list[str]:
+    """The human lines of the hex reasons of a study's series ((reason, points) pairs), each line
+    once, in order: HEX_NO_ESTIMATE_LINE for hex_study, hex_direction_line for
+    hex_not_all_directions; nothing for any other word (G6.5.2.j)."""
+    lines: list[str] = []
+    for reason, points in series:
+        line = (HEX_NO_ESTIMATE_LINE if reason == HEX_NULL_REASON else
+                hex_direction_line(points) if reason == HEX_NOT_ALL_DIRECTIONS else None)
+        if line is not None and line not in lines:
+            lines.append(line)
+    return lines
+
+
+def _estimate(records: list[dict[str, Any]], points: list[dict[str, Any]],
+              values: list) -> dict | None:
+    """The estimate of _estimate_with_reason for the values of `points` (h = estimate_h)."""
+    return _estimate_with_reason(records, None, values, points=points)[0]
 
 
 def _estimate_with_reason(records: list[dict[str, Any]], sizes: list[float], values: list,
-                          withheld: str | None = None) -> tuple[dict | None, str | None]:
+                          withheld: str | None = None,
+                          points: list[dict[str, Any]] | None = None
+                          ) -> tuple[dict | None, str | None]:
     """THE one place that yields an estimate, its discretisation band and the reason for no band
-    (G6.5.2.e), in the order of EXTRAPOLATION_REASONS: (None, "hex_study") for a hex study (the
-    arithmetic is not called); (None, withheld) when the caller gives a word of its own (a watched
-    quantity's not_judged reason or null value, the peak stress's boundary state); else
-    extrapolate_with_reason(sizes, values). The reason is not null exactly when the answer holds no
-    band (gci_fine not a number)."""
-    if is_hex_study(records):
-        return None, HEX_NULL_REASON
+    (G6.5.2.e), in the order of EXTRAPOLATION_REASONS, one order for tet and hex (G6.5.2.j):
+    (None, withheld) when the caller gives a word of its own (a watched quantity's not_judged
+    reason or null value, the peak stress's boundary state); on a hex study (is_hex_study of
+    `records`) (None, word) when hex_estimate_reason of the points gives one (the arithmetic is
+    not called); else extrapolate_with_reason(sizes, values). `points` (every site of the
+    pipeline gives them): the records of the values, in their order; then sizes = estimate_h of
+    each (the typed size on tet, cell_size on hex) and `sizes` is not read. A hex study given no
+    points has no points to judge: hex_study. The reason is not null exactly when the answer holds
+    no band (gci_fine not a number)."""
+    if points is not None:
+        sizes = [estimate_h(point) for point in points]
     if withheld is not None:
         return None, withheld
+    if is_hex_study(records):
+        reason = HEX_NULL_REASON if points is None else hex_estimate_reason(points)
+        if reason is not None:
+            return None, reason
     return extrapolate_with_reason(sizes, values)
 
 
@@ -426,9 +543,9 @@ def read_study_record(base_run_dir: Path) -> dict[str, Any] | None:
     point, the stored values that were made with it are withheld: `plots`,
     `displacement_extrapolation`, `stress_extrapolation`, their two `*_extrapolation_reason` keys
     (G6.5.2.e) and, where the manifest holds them,
-    `peeq_extrapolation`, its null reason (kept in a hex study), `refinement_note` and `watched`
-    (the watched quantities, G6.5.2.a) are null (`derived_withheld`). Nothing is computed and
-    nothing is written."""
+    `peeq_extrapolation`, its null reason (on a hex study too since G6.5.2.j: the hex reason
+    depends on the points), `refinement_note` and `watched` (the watched quantities, G6.5.2.a)
+    are null (`derived_withheld`). Nothing is computed and nothing is written."""
     base_run_dir = Path(base_run_dir)
     manifest_path = run_layout.study_manifest_file(base_run_dir)
     if not manifest_path.is_file():
@@ -444,11 +561,9 @@ def read_study_record(base_run_dir: Path) -> dict[str, Any] | None:
         manifest["plots"] = None
         for key in ("displacement_extrapolation", "stress_extrapolation", "peeq_extrapolation",
                     "displacement_extrapolation_reason", "stress_extrapolation_reason",
-                    "refinement_note", "watched"):
+                    "peeq_extrapolation_null_reason", "refinement_note", "watched"):
             if key in manifest:
                 manifest[key] = None
-        if "peeq_extrapolation_null_reason" in manifest and not is_hex_study(manifest["records"]):
-            manifest["peeq_extrapolation_null_reason"] = None
     named = sorted({float(size) for size in manifest.get(REPLACED_NOT_COMPLETED) or []}
                    | {float(size) for size in dropped}, reverse=True)
     manifest.pop(REPLACED_NOT_COMPLETED, None)
@@ -499,17 +614,14 @@ def write_study_record(base_run_dir: Path, run_name: str, base_size: float,
     displacement_extrapolation = stress_extrapolation = None
     displacement_reason = stress_reason = FEWER_THAN_THREE
     if records:
+        # G6.5.2.j: each series gives its own points; h = estimate_h of each (cell_size on hex).
         displacement_extrapolation, displacement_reason = _estimate_with_reason(
-            records,
-            [record["element_size"] for record in records],
-            [record["max_displacement"] for record in records],
-        )
+            records, None, [record["max_displacement"] for record in records], points=records)
         stress_records = [r for r in records if r.get("peak_mises") is not None]
         stress_extrapolation, stress_reason = _estimate_with_reason(
-            records,
-            [record["element_size"] for record in stress_records],
-            [record["peak_mises"] for record in stress_records],
+            records, None, [record["peak_mises"] for record in stress_records],
             withheld=stress_boundary_reason(records[-1].get("peak_on_boundaries")),
+            points=stress_records,
         )
 
     manifest = {
@@ -975,22 +1087,28 @@ def peeq_extrapolation(records: list[dict[str, Any]]) -> tuple[dict | None, str 
     ALL-NODE series is never extrapolated: it is known not to converge at a clamp,
     and a Richardson fit of a weak divergence can look plausible (see
     richardson_extrapolate's own note). PROVISIONAL (rule validated on one geometry).
+
+    G6.5.2.j: on a hex study the rule of hex_estimate_reason on the plastic records (hex_study,
+    fewer_than_three, hex_not_all_directions) comes after not_ok_status and before the tet rules,
+    the order of EXTRAPOLATION_REASONS; richardson_extrapolate is fed h = estimate_h (the same h
+    as every other estimate: cell_size on hex).
     """
     plastic = [r for r in records if "max_peeq" in r]
     if not plastic:
         return None, None
-    if is_hex_study(records):
-        # No extrapolated value for a hex study (is_hex_study, HEX_NO_ESTIMATE_LINE).
-        return None, HEX_NULL_REASON
     if len(plastic) != len(records):
         # A plastic study that also holds records made without plastic output (older
         # code or a non-plastic child): the series is not one quantity, so no estimate.
         return None, "mixed_plastic_and_non_plastic_records"
     if any(r.get("peeq_clean_status") != "ok" or r.get("peeq_clean") is None for r in plastic):
         return None, "not_ok_status"
+    if is_hex_study(records):
+        hex_reason = hex_estimate_reason(plastic)
+        if hex_reason is not None:
+            return None, hex_reason
     if len(plastic) < 3:
         return None, "fewer_than_three"
-    estimate = richardson_extrapolate([r["element_size"] for r in plastic],
+    estimate = richardson_extrapolate([estimate_h(r) for r in plastic],
                                       [r["peeq_clean"] for r in plastic])
     if estimate is None:
         return None, "not_monotone"
@@ -1034,7 +1152,9 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
     sizes = [record["element_size"] for record in records]
     displacements = [record["max_displacement"] for record in records]
 
-    disp_extrap = _estimate(records, sizes, displacements)
+    # The x axis stays the element size of each record; the dashed line is the estimate of the
+    # one rule (_estimate: h = estimate_h, G6.5.2.j).
+    disp_extrap = _estimate(records, records, displacements)
 
     fig, ax = plt.subplots(figsize=(7, 5))
     ax.plot(sizes, displacements, "o-", color="#1f6feb", label="solved values")
@@ -1069,7 +1189,7 @@ def generate_convergence_plots(records: list[dict[str, Any]], output_dir: Path) 
         # from all of them" - distinct from None, which means unknown or
         # unavailable, not confirmed either way).
         stress_extrap = (
-            _estimate(records, sizes, stresses) if on_boundaries == [] else None
+            _estimate(records, records, stresses) if on_boundaries == [] else None
         )
 
         fig, ax = plt.subplots(figsize=(7, 5))
@@ -1670,6 +1790,9 @@ def _solve_size(study: _StudyPoints, index: int, total: int, size: float,
         # Hex records only (a tet record keeps exactly its earlier keys).
         record["mesher_type"] = mesh_run_state.MESHER_HEX
         record["divisions"] = list(planned["divisions"])
+        # G6.5.2.j: the h of the extrapolation, (V/N)^(1/3) from the lengths of the hex block and
+        # this mesh's own counts (hex_cell_size, Celik et al. 2008 eq. (1)).
+        record["cell_size"] = hex_cell_size(hex_geometry, planned["divisions"])
 
     # Plastic children only: the all-node and boundary-excluded max PEEQ, read
     # from the child's own report files. An elastic child adds nothing.
@@ -2402,6 +2525,15 @@ def _study(
     failed = study.failed
     points = study.points
     replaced = study.replaced
+    if hex_base:
+        # G6.5.2.j (A6): every hex record this call KEEPS gets its cell_size from its stored
+        # divisions and the geometry read above, so a --sizes call on a hex study recorded
+        # before cell_size existed records it for every size (a record with no readable
+        # divisions gets none: hex_study).
+        for record in points.values():
+            counts = _counts_of(record)
+            if counts is not None:
+                record["cell_size"] = hex_cell_size(hex_geometry, counts)
     # G6.5.2.f: a study made by --auto loses its `auto` record when sizes are added by hand (every
     # write below is made without it), and the report says so in one line.
     auto_dropped = existing_manifest is not None and "auto" in existing_manifest
@@ -3675,8 +3807,10 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
     extrapolation (G6.5.2.e): the estimate of the finest three sizes with its discretisation band
     (the dict of richardson_extrapolate, e_a21 and gci_fine inside), by _estimate_with_reason, or
     null; extrapolation_reason: null exactly when the dict holds a band, else the word
-    (EXTRAPOLATION_REASONS): hex_study; with not_judged the verdict's own reason; no_value when one
-    of the finest three values is null; else the word of the arithmetic. Every kind alike."""
+    (EXTRAPOLATION_REASONS): with not_judged the verdict's own reason; no_value when one of the
+    finest three values is null; on a hex study the word of hex_estimate_reason (G6.5.2.j); else
+    the word of the arithmetic. Every kind alike. The finest three are the finest by estimate_h
+    (cell_size on hex)."""
     entries = []
     for quantity in watch.quantities:
         readings = [watch.reading(_size_run_dir(base_run_dir, record["element_size"]))
@@ -3687,15 +3821,23 @@ def watch_assessment(base_run_dir: Path, records: list[dict[str, Any]],
 
 def _assess(records, readings, watch: WatchPlan, quantity: dict[str, str]) -> dict[str, Any]:
     """The watched entry: the verdict (_judge), then on every path its extrapolation and
-    extrapolation_reason (G6.5.2.e), never the verdict's `reason` key."""
+    extrapolation_reason (G6.5.2.e), never the verdict's `reason` key. The finest three are taken
+    by estimate_h (G6.5.2.j); a hex record with no cell_size has none, so all the points go to
+    _estimate_with_reason, which gives hex_study for them."""
     entry = _judge(records, readings, watch, quantity)
     withheld = entry["reason"] if entry["verdict"] == NOT_JUDGED else None
-    finest = sorted(zip((record["element_size"] for record in records),
-                        (row["value"] for row in entry["rows"])), key=lambda pair: pair[0])[:3]
-    if withheld is None and len(finest) == 3 and any(value is None for _, value in finest):
-        withheld = NO_VALUE
-    estimate, reason = _estimate_with_reason(records, [size for size, _ in finest],
-                                             [value for _, value in finest], withheld=withheld)
+    values = [row["value"] for row in entry["rows"]]
+    sizes = [estimate_h(record) for record in records]
+    if any(size is None for size in sizes):
+        points, series = list(records), values
+    else:
+        finest = sorted(range(len(records)), key=lambda index: sizes[index])[:3]
+        points = [records[index] for index in finest]
+        series = [values[index] for index in finest]
+        if withheld is None and len(finest) == 3 and any(value is None for value in series):
+            withheld = NO_VALUE
+    estimate, reason = _estimate_with_reason(records, None, series, withheld=withheld,
+                                             points=points)
     entry["extrapolation"] = estimate
     entry["extrapolation_reason"] = reason
     return entry
@@ -3950,14 +4092,24 @@ def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None =
 
     if refinement:
         lines += ["", f"  {refinement['note']}"]
-    if hex_study:
-        lines += ["", f"  {HEX_NO_ESTIMATE_LINE}"]
 
-    disp_extrap = _estimate(
-        records,
-        [record["element_size"] for record in records],
-        [record["max_displacement"] for record in records],
-    )
+    # G6.5.2.j: both estimates of the report by the one rule (h = estimate_h), computed here so
+    # that a hex study prints the line of its reason once: HEX_NO_ESTIMATE_LINE only for
+    # hex_study, the direction line for hex_not_all_directions (each line once).
+    disp_extrap, disp_reason = _estimate_with_reason(
+        records, None, [record["max_displacement"] for record in records], points=records)
+    stress_records = [r for r in records if r.get("peak_mises") is not None]
+    on_boundaries = records[-1].get("peak_on_boundaries")
+    stress_extrap = stress_reason = None
+    if (records[-1].get("peak_mises") is not None and len(stress_records) >= 2
+            and on_boundaries == []):
+        stress_extrap, stress_reason = _estimate_with_reason(
+            records, None, [record["peak_mises"] for record in stress_records],
+            points=stress_records)
+    if hex_study:
+        for line in hex_reason_lines([(disp_reason, records), (stress_reason, stress_records)]):
+            lines += ["", f"  {line}"]
+
     if disp_extrap is not None:
         lines += [
             "",
@@ -3970,14 +4122,11 @@ def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None =
         if band:
             lines.append(f"  {band}")
 
-    stress_records = [r for r in records if r.get("peak_mises") is not None]
     if records[-1].get("peak_mises") is not None and len(stress_records) >= 2:
         previous_stress = stress_records[-2]["peak_mises"]
         stress_change = abs(
             (records[-1]["peak_mises"] - previous_stress) / previous_stress
         ) if previous_stress else 0.0
-
-        on_boundaries = records[-1].get("peak_on_boundaries")
 
         lines.append("")
         stress_word = stress_verdict(records, stress_limit)
@@ -4035,12 +4184,8 @@ def build_report(records: list[dict[str, Any]], allow: dict[str, float] | None =
         # sequence that is genuinely diverging toward a singularity would
         # itself be exactly the confident wrong number this project exists
         # to prevent.
+        # (stress_extrap is computed above, only when on_boundaries == [].)
         if on_boundaries == []:
-            stress_extrap = _estimate(
-                records,
-                [record["element_size"] for record in stress_records],
-                [record["peak_mises"] for record in stress_records],
-            )
             if stress_extrap is not None:
                 lines += [
                     "",

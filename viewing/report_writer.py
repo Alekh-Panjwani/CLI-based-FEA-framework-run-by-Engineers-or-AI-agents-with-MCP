@@ -905,9 +905,10 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     plots are not shown; the verdict words are given from the points left.
     """
     from tools.convergence import (
-        DISPLACEMENT_TOLERANCE, HEX_ELEMENT_WORDS, HEX_NO_ESTIMATE_LINE, HEX_NULL_REASON,
-        NOT_SETTLED, REPLACED_NOT_COMPLETED, derived_withheld, hex_refinement, is_hex_study,
-        manifest_limits, read_study_record, refined_all_directions, replaced_line, stress_verdict)
+        DISPLACEMENT_TOLERANCE, HEX_ELEMENT_WORDS, HEX_NOT_ALL_DIRECTIONS, HEX_NULL_REASON,
+        NOT_SETTLED, REPLACED_NOT_COMPLETED, derived_withheld, hex_estimate_reason,
+        hex_reason_lines, hex_refinement, is_hex_study, manifest_limits, read_study_record,
+        refined_all_directions, replaced_line, stress_verdict)
 
     manifest = read_study_record(run_dir)
     if manifest is None:
@@ -935,12 +936,26 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     # every boundary) - never recomputed or second-guessed here, and never
     # displayed under any framing when it is null.
     stress_extrapolation = manifest.get("stress_extrapolation")
-    # A hex study gives no extrapolated value (tools.convergence.is_hex_study is the one rule;
-    # the study writes null there): nothing a manifest holds is shown as an estimate.
+    # G6.5.2.j: a hex study's estimates are shown as the manifest holds them (the study writes a
+    # value only when its hex rule holds, tools.convergence.hex_estimate_reason). The reason word
+    # of each series is the manifest's; a manifest written before the reason keys existed
+    # (G6.5.2.e) gets the word of the hex rule on its records (hex_study for records with no
+    # cell_size).
     hex_study = is_hex_study(records)
-    if hex_study:
-        displacement_extrapolation = None
-        stress_extrapolation = None
+    stress_points = [record for record in records if record.get("peak_mises") is not None]
+
+    def _hex_word(key: str, points: list[dict[str, Any]]) -> str | None:
+        if not hex_study:
+            return None
+        return manifest[key] if key in manifest else hex_estimate_reason(points)
+
+    displacement_hex_word = _hex_word("displacement_extrapolation_reason", records)
+    stress_hex_word = _hex_word("stress_extrapolation_reason", stress_points)
+    # The line of each hex reason (HEX_NO_ESTIMATE_LINE only for hex_study, the direction line for
+    # hex_not_all_directions), as the terminal prints them, each once.
+    hex_lines = (hex_reason_lines([(displacement_hex_word, records),
+                                   (stress_hex_word, stress_points)])
+                 if hex_study and not withheld else [])
 
     plots = manifest.get("plots") or {}
     run_dir_resolved = Path(run_dir).resolve()
@@ -963,17 +978,19 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     displacement_apparent_order = (
         displacement_extrapolation["apparent_order"] if displacement_extrapolation else None
     )
+    # On hex (G6.5.2.j) the order is not judged against the tet ranges below (they are those of
+    # a C3D10 mesh; no source for the 20-node hexahedra is cited): null.
     displacement_apparent_order_reasonable = (
         DISPLACEMENT_APPARENT_ORDER_RANGE[0] <= displacement_apparent_order
         <= DISPLACEMENT_APPARENT_ORDER_RANGE[1]
-        if displacement_apparent_order is not None else None
+        if displacement_apparent_order is not None and not hex_study else None
     )
     stress_apparent_order = (
         stress_extrapolation["apparent_order"] if stress_extrapolation else None
     )
     stress_apparent_order_reasonable = (
         STRESS_APPARENT_ORDER_RANGE[0] <= stress_apparent_order <= STRESS_APPARENT_ORDER_RANGE[1]
-        if stress_apparent_order is not None else None
+        if stress_apparent_order is not None and not hex_study else None
     )
 
     # WHY stress_extrapolation is null, when it is - distinguishing a
@@ -992,16 +1009,19 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
     # reads exactly as before.
     _, stress_limit = manifest_limits(manifest)
     stress_extrapolation_null_reason: str | None = None
-    if hex_study:
-        # In place of the reasons below: they speak of a trend that a hex study never fits.
-        stress_extrapolation_null_reason = HEX_NULL_REASON
-    elif withheld or not records:
+    if withheld or not records:
         # The estimate on record was made with a point that is not shown (or no point is left):
         # none of the reasons below is the reason, so none is given; the line says why.
         stress_extrapolation_null_reason = None
     elif stress_extrapolation is None:
         if is_singularity:
             stress_extrapolation_null_reason = "boundary_singularity"
+        elif hex_study and peak_on_boundaries == []:
+            # G6.5.2.j (A3): on a hex study the manifest's own word, BEFORE the flat/trend chain
+            # below (hex_study and hex_not_all_directions get their line, as the terminal); the
+            # chain's sentences speak of a trend that the hex rule did not judge, so a hex study
+            # never reads "already converged", "a good outcome" or "one or two more mesh sizes".
+            stress_extrapolation_null_reason = stress_hex_word or HEX_NULL_REASON
         elif peak_on_boundaries == []:
             if (stress_percent_spread is not None and stress_percent_spread <= FLAT_SPREAD_THRESHOLD
                     and stress_verdict(records, stress_limit) != NOT_SETTLED):
@@ -1059,7 +1079,9 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
         data["divisions"] = [record.get("divisions") for record in records]
         data["refinement_note"] = manifest.get("refinement_note") or (
             refinement["note"] if refinement else None)
-        data["extrapolation_note"] = HEX_NO_ESTIMATE_LINE
+        # G6.5.2.j: the line of the hex reason (HEX_NO_ESTIMATE_LINE only for hex_study), or null
+        # when the study gives its values.
+        data["extrapolation_note"] = " ".join(hex_lines) or None
         # True only when all three counts rose on the last refinement; null with fewer than
         # two records. `displacement_converged` below is never true while this is false.
         data["refined_all_directions"] = refined_all_directions(records)
@@ -1190,12 +1212,14 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             f"true converged displacement "
             f"({displacement_extrapolation['extrapolated_value']:.6g} mm)."
         )
-        detail_parts.append(
-            _apparent_order_note(
-                displacement_apparent_order, DISPLACEMENT_APPARENT_ORDER_RANGE,
-                "displacement",
+        if not hex_study:
+            # The ranges are those of the tet (C3D10) mesh; a hex study gets no range sentence.
+            detail_parts.append(
+                _apparent_order_note(
+                    displacement_apparent_order, DISPLACEMENT_APPARENT_ORDER_RANGE,
+                    "displacement",
+                )
             )
-        )
 
     if stress_percent_spread is not None:
         detail_parts.append(
@@ -1219,11 +1243,12 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             f"converged peak stress "
             f"({stress_extrapolation['extrapolated_value']:.6g} MPa)."
         )
-        detail_parts.append(
-            _apparent_order_note(
-                stress_apparent_order, STRESS_APPARENT_ORDER_RANGE, "stress",
+        if not hex_study:
+            detail_parts.append(
+                _apparent_order_note(
+                    stress_apparent_order, STRESS_APPARENT_ORDER_RANGE, "stress",
+                )
             )
-        )
     elif stress_extrapolation_null_reason == "already_flat":
         detail_parts.append(
             f"Peak stress has not been extrapolated: it is already "
@@ -1243,9 +1268,18 @@ def _data_convergence(run_dir: Path) -> dict[str, Any] | None:
             "singularity - it may simply need one or two more mesh sizes "
             "before a trend is clear."
         )
+    elif (hex_study and stress_extrapolation_null_reason is not None
+          and stress_extrapolation_null_reason not in ("boundary_singularity",
+                                                       "boundary_status_unknown",
+                                                       HEX_NULL_REASON, HEX_NOT_ALL_DIRECTIONS)):
+        # G6.5.2.j: a hex study's own word; hex_study and hex_not_all_directions have their line
+        # below (the lines of the terminal).
+        detail_parts.append(
+            f"Peak stress has not been extrapolated "
+            f"({stress_extrapolation_null_reason})."
+        )
 
-    if hex_study:
-        detail_parts.append(HEX_NO_ESTIMATE_LINE)
+    detail_parts.extend(hex_lines)
 
     if peeq_sentence is not None:
         detail_parts.append(peeq_sentence)

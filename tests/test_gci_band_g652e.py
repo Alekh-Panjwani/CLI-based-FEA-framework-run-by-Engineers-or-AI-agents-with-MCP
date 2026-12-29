@@ -283,8 +283,9 @@ class A8Precedence(unittest.TestCase):
 
     def test_order(self):
         good = ([16.0, 9.0, 4.0], [t1_disp(h) for h in T1_SIZES])
+        # G6.5.2.j (PLAN.md Amendment A2): one order for tet and hex, the withheld word first.
         self.assertEqual(convergence._estimate_with_reason(self.HEX, *good, withheld="no_value"),
-                         (None, "hex_study"))
+                         (None, "no_value"))
         self.assertEqual(convergence._estimate_with_reason(self.TET, *good, withheld="near_zero"),
                          (None, "near_zero"))
         self.assertEqual(convergence._estimate_with_reason(self.TET, [9.0, 4.0], [1.0, 2.0],
@@ -376,7 +377,11 @@ class StandinStudies(g652a.Workspace):
             self.assertEqual(body["manifest"]["watched"], body["watched"])
             for entry in body["watched"]:
                 with self.subTest(study=name, quantity=entry["quantity"]):
-                    want = "hex_study" if mesher == "hex" else expect[entry["quantity"]]
+                    want = expect[entry["quantity"]]
+                    if mesher == "hex" and want is None:
+                        # G6.5.2.j: HEX-A 40x4x4 -> 80x4x4 -> 160x8x8, the first refinement
+                        # along the length only; the withheld words keep their place (A2).
+                        want = "hex_not_all_directions"
                     self.assertEqual(entry["extrapolation_reason"], want)
                     if want is None:
                         values = [row["value"] for row in entry["rows"]]
