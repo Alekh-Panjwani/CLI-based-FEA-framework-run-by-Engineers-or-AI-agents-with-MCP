@@ -23,6 +23,10 @@ different sides so that a swap of two axes shows):
   C3D6    one wedge (only to be refused).
 Node sets: FIXED_END = the nodes at x = 0, LOAD_FACE = the nodes at x = 2 (two faces with no node in
 common, so a prescribed displacement on LOAD_FACE beside the support on FIXED_END builds).
+G7.2.2.c (tests/test_transform_deck_g722c.py) adds two keywords, each passed or made ONLY when a test
+gives it, so that the golden decks stay as they are (its CRITIC_PLAN.md N-4): `local_axes` (handed to
+build_model) and `extra_sets` ({name: rule(x, y, z) -> bool}: more node sets, made after the two
+above); and the Deck field `transforms` (the *TRANSFORM keywords of the model, read back).
 
 Run the tests with:
     python -m unittest tests.test_centrifugal_deck_g712d -v
@@ -35,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from pygccx import enums
+from pygccx.model_keywords.transform import Transform
 from pygccx.step_keywords.dload import Dload
 
 from core import pipeline_config as cfg
@@ -149,7 +154,8 @@ class Deck:
     """What one build gave: the deck text ("" when none was written), the .inp files left in the
     folder, the PipelineError raised (or None), the build metadata (or None), every (load type name,
     params) of the Dload keywords of the model's steps, the number of steps and the number of model
-    keywords added to the model."""
+    keywords added to the model; G7.2.2.c: every *TRANSFORM keyword of the model as (node set name,
+    pnt_a, pnt_b, type letter), the points as handed to pygccx (unrounded)."""
 
     text: str
     left: list
@@ -158,18 +164,22 @@ class Deck:
     dloads: list
     steps: int
     keywords: int
+    transforms: list = None
 
 
 def build_deck(type_name: str, analysis=None, material=None, loads=(), constraints=None,
-               gravity=None, centrifugal=None) -> Deck:
+               gravity=None, centrifugal=None, local_axes=None, extra_sets=None) -> Deck:
     """Build the mesh of `type_name` into a real pygccx model, fill it with the pipeline's builder
-    (keyword `centrifugal` passed only when given), write the deck into a temporary folder and read
-    it back. A PipelineError is caught and returned; any other error is raised."""
+    (keywords `centrifugal` and `local_axes` passed only when given; the node sets of `extra_sets`
+    made only when given), write the deck into a temporary folder and read it back. A PipelineError
+    is caught and returned; any other error is raised."""
     nodes, elements = MESHES[type_name]()
     etype = getattr(enums.EEtypes, type_name)
     kwargs = {"analysis": analysis, "gravity": gravity}
     if centrifugal is not None:
         kwargs["centrifugal"] = centrifugal
+    if local_axes is not None:
+        kwargs["local_axes"] = local_axes
     with tempfile.TemporaryDirectory() as tmp:
         error = metadata = None
         with pygccx_builder.create_model(cfg.CCX_PATH, cfg.CGX_PATH, "t", Path(tmp)) as model:
@@ -182,6 +192,8 @@ def build_deck(type_name: str, analysis=None, material=None, loads=(), constrain
             mesh.add_set("FIXED_END", enums.ESetTypes.NODE, [n for n, p in nodes.items() if p[0] == 0.0])
             mesh.add_set("LOAD_FACE", enums.ESetTypes.NODE,
                          [n for n, p in nodes.items() if p[0] == BOX_SIZE[0]])
+            for name, rule in (extra_sets or {}).items():
+                mesh.add_set(name, enums.ESetTypes.NODE, [n for n, p in nodes.items() if rule(*p)])
             try:
                 metadata = pygccx_builder.build_model(
                     model, MATERIAL if material is None else material,
@@ -196,10 +208,12 @@ def build_deck(type_name: str, analysis=None, material=None, loads=(), constrain
                       for load in keyword.loads]
             steps = len(model.steps)
             keywords = len(model.model_keywords)
+            transforms = [(k.nset.name, tuple(k.pnt_a), tuple(k.pnt_b), k.system.value[0])
+                          for k in model.model_keywords if isinstance(k, Transform)]
         left = sorted(p.name for p in Path(tmp).glob("*.inp"))
         # WINDOWS-UNTESTED [W-089]: pygccx writes the deck with open(..., 'w') (os line ends) and it is read back here with read_text() (universal newlines), as the golden files are by the tests, so '\r\n' on Windows reads as '\n' on both sides | RISK: LOW | VERIFY: on Windows tests.test_centrifugal_deck_g712d GoldenDeckTests passes
         text = (Path(tmp) / "t.inp").read_text() if "t.inp" in left else ""
-    return Deck(text, left, error, metadata, dloads, steps, keywords)
+    return Deck(text, left, error, metadata, dloads, steps, keywords, transforms)
 
 
 def golden_cases() -> dict[str, dict[str, Any]]:

@@ -3,7 +3,8 @@ Local axes (G7.2.2.b; feature G7.2, FreeCAD row C08): the frame of a node for a 
 cylindrical CalculiX *TRANSFORM, vectors from global to local axes and back, and the node rules that
 keep a node-DOF from being written in the wrong frame. Pure: no I/O, no solver, no mesher, and no
 import of the deck builder, tagging or viewing code (numpy, and PipelineError from core.logging_setup,
-only). It has no caller yet: the run settings (G7.2.2.a) and the deck writer (G7.2.2.c) import it.
+only). Its callers: the run settings (G7.2.2.a, the frame of a rectangular system) and the deck writer
+(G7.2.2.c, solving/pygccx_builder.py: the node rules before the first keyword of a run with local axes).
 
 THE SOURCE: the CalculiX manual, keyword *TRANSFORM (CalculiX CrunchiX User's Manual, version 2.18,
 https://www.feacluster.com/CalculiX/ccx_2.18/doc/ccx/node342.html, read 2026-12-30), word for word:
@@ -88,10 +89,16 @@ NODE RULES (node_conflicts; PLAN.md E5 with Amendment A4, D-designer-20261230-00
                   conflict; the user puts that tag in the local system too. A plain global entry that
                   holds all three dofs is no conflict: held at zero in all three is the same in every
                   frame.
+    coupling_face (G7.2.2.c, PLAN.md E4 with Amendment A2 N-3) a node of a local entry that is also a
+                  node of the face of a force, given as coupling_faces {force tag: node ids}, the
+                  force tag's WHOLE node set: the deck writer applies every force through a
+                  distributing coupling of its face, and CalculiX does not allow a *TRANSFORM on the
+                  nodes of a distributing coupling (G7.2.2.a Amendment A1).
   Entries are compared in pairs, never grouped by tag first, so one tag in two systems, or one tag in
   a local and in a global entry, is found too. One conflict per kind and pair of (tag, system), with
-  the union of the shared nodes; conflicts come in the order two_systems, on_axis, mixed_global, each
-  in the order of the entries. This module checks frames only: two entries on one node-DOF are
+  the union of the shared nodes (for coupling_face: per local (tag, system) and force tag); conflicts
+  come in the order two_systems, on_axis, mixed_global, coupling_face, each in the order of the
+  entries. This module checks frames only: two entries on one node-DOF are
   displacement_options.node_dof_conflicts' rule.
 """
 
@@ -126,7 +133,8 @@ ON_AXIS_SCALE_FLOOR_MM = 1.0
 TWO_SYSTEMS = "two_systems"
 ON_AXIS = "on_axis"
 MIXED_GLOBAL = "mixed_global"
-CONFLICT_KINDS = (TWO_SYSTEMS, ON_AXIS, MIXED_GLOBAL)
+COUPLING_FACE = "coupling_face"
+CONFLICT_KINDS = (TWO_SYSTEMS, ON_AXIS, MIXED_GLOBAL, COUPLING_FACE)
 """The kinds of NodeConflict, in the order node_conflicts returns them."""
 
 _SHOWN_MAX = 80     # characters of a refused value shown in a message
@@ -142,10 +150,12 @@ class NodeConflict:
     """One finding of node_conflicts.
 
     kind: one of CONFLICT_KINDS. tags: the tags concerned, two for two_systems and mixed_global (for
-    mixed_global the local tag first, then the global one), one for on_axis. systems: the system name
-    of each tag, in the same order (None = global axes). entries: the indexes, in the given entry list,
-    of every entry that contributed. node_count: the number of nodes concerned (shared nodes, or nodes
-    too close to the axis). example_node: the smallest of their ids. message: the refusal sentence.
+    mixed_global the local tag first, then the global one; for coupling_face the local tag first, then
+    the force tag), one for on_axis. systems: the system name of each tag, in the same order (None =
+    global axes; None for the force tag). entries: the indexes, in the given entry list, of every entry
+    that contributed (a force tag is no entry). node_count: the number of nodes concerned (shared
+    nodes, or nodes too close to the axis). example_node: the smallest of their ids. message: the
+    refusal sentence.
     """
 
     kind: str
@@ -425,15 +435,35 @@ def _entry(index: int, entry: Any, systems: Mapping[str, Any], nodes_by_tag: Map
     if tag not in nodes_by_tag:
         raise LocalAxesError(f"{where} names the tag {tag!r}, which has no node set (tags are matched "
                              f"exactly, case included). It is refused, not read as empty.")
-    raw = nodes_by_tag[tag]
+    ids = _node_ids(nodes_by_tag[tag], f"the node set of tag {tag!r}")
+    return _Entry(index, tag, system, frozenset(int(d) for d in dofs), bool(driven), frozenset(ids))
+
+
+def _node_ids(raw: Any, what: str) -> list[int]:
+    """The node ids of a node set given as an iterable of integers; refused otherwise."""
     if isinstance(raw, (str, bytes)) or not isinstance(raw, Iterable):
-        raise LocalAxesError(f"the node set of tag {tag!r} must be a list of node ids, got {_shown(raw)}.")
+        raise LocalAxesError(f"{what} must be a list of node ids, got {_shown(raw)}.")
     ids = []
     for n in raw:
         if not isinstance(n, numbers.Integral) or isinstance(n, (bool, np.bool_)):
-            raise LocalAxesError(f"the node set of tag {tag!r} holds {_shown(n)}, which is not a node id.")
+            raise LocalAxesError(f"{what} holds {_shown(n)}, which is not a node id.")
         ids.append(int(n))
-    return _Entry(index, tag, system, frozenset(int(d) for d in dofs), bool(driven), frozenset(ids))
+    return ids
+
+
+def _faces(coupling_faces: Any) -> list[tuple[str, frozenset]]:
+    """(force tag, node ids) of every coupling face given, in the order given; [] for None."""
+    if coupling_faces is None:
+        return []
+    if not isinstance(coupling_faces, Mapping):
+        raise LocalAxesError(f"the coupling faces must be a mapping {{force tag: node ids}}, got "
+                             f"{_shown(coupling_faces)}.")
+    faces = []
+    for tag, raw in coupling_faces.items():
+        if not isinstance(tag, str) or not tag:
+            raise LocalAxesError(f"a coupling face must be named by its force tag, got {_shown(tag)}.")
+        faces.append((tag, frozenset(_node_ids(raw, f"the coupling face of tag {tag!r}"))))
+    return faces
 
 
 def _dof_words(dofs: frozenset) -> str:
@@ -441,11 +471,14 @@ def _dof_words(dofs: frozenset) -> str:
 
 
 def node_conflicts(nodes_by_tag: Mapping[str, Any], coordinates: Mapping[int, Any],
-                   systems: Mapping[str, Any], entries: Sequence[Any]) -> list[NodeConflict]:
+                   systems: Mapping[str, Any], entries: Sequence[Any],
+                   coupling_faces: Mapping[str, Any] | None = None) -> list[NodeConflict]:
     """The node rules (module docstring, NODE RULES): every conflict of the entries, as NodeConflict
     items (empty when there is none). Raises LocalAxesError for an input it cannot judge: a system
     that is refused, an entry that is malformed, names an unknown system or a tag with no node set,
-    and a node of a cylindrical entry without usable coordinates."""
+    a node of a cylindrical entry without usable coordinates, and coupling faces that are not
+    {force tag: node ids}. `coupling_faces` (G7.2.2.c): the node set of the tag of every force, the
+    whole set; None (the default) checks no coupling face."""
     if not isinstance(systems, Mapping):
         raise LocalAxesError(f"the systems must be a mapping {{name: (type, a, b)}}, got {_shown(systems)}.")
     checked: dict[str, tuple[str, np.ndarray, np.ndarray]] = {}
@@ -464,6 +497,7 @@ def node_conflicts(nodes_by_tag: Mapping[str, Any], coordinates: Mapping[int, An
     if not isinstance(entries, (list, tuple)):
         raise LocalAxesError(f"the entries must be a list, got {_shown(entries)}.")
     rows = [_entry(i, entry, systems, nodes_by_tag) for i, entry in enumerate(entries)]
+    faces = _faces(coupling_faces)
 
     groups: dict[tuple, dict] = {}
 
@@ -518,6 +552,14 @@ def node_conflicts(nodes_by_tag: Mapping[str, Any], coordinates: Mapping[int, An
                 add((MIXED_GLOBAL, row.tag, row.system, glob.tag), (row.tag, glob.tag), (row.system, None),
                     (row.index, glob.index), shared, glob=glob)
 
+    # (iv) a node of a local entry on the face of a force (its distributing coupling)
+    for face_tag, face_nodes in faces:
+        for row in local:
+            shared = row.nodes & face_nodes
+            if shared:
+                add((COUPLING_FACE, row.tag, row.system, face_tag), (row.tag, face_tag), (row.system, None),
+                    (row.index,), shared)
+
     found: list[NodeConflict] = []
     order = {kind: k for k, kind in enumerate(CONFLICT_KINDS)}
     keyed = sorted(groups.items(), key=lambda item: (order[item[0][0]], min(item[1]["entries"])))
@@ -541,7 +583,7 @@ def node_conflicts(nodes_by_tag: Mapping[str, Any], coordinates: Mapping[int, An
                     f"axis where the tolerance is {tau:.3g} mm: 1e-4 x the largest coordinate size, at "
                     f"least 1 mm). The radial direction is not defined at the axis. Leave the axis out "
                     f"of this tag.")
-        else:
+        elif kind == MIXED_GLOBAL:
             globs = {extra["glob"].index: extra["glob"] for extra in group["extra"]}
             held = "; ".join(f"{_dof_words(g.dofs)}{' with a value' if g.driven else ''}"
                              for _, g in sorted(globs.items()))
@@ -550,6 +592,12 @@ def node_conflicts(nodes_by_tag: Mapping[str, Any], coordinates: Mapping[int, An
                     f"local axes the solver reads every dof in those axes, so the global dof would act "
                     f"along a local axis. Nothing is converted: put tag {tags[1]!r} in local axes "
                     f"{names[0]!r} too, or hold all three of its dofs without a value.")
+        else:
+            text = (f"Tag {tags[0]!r} (local axes {names[0]!r}) shares {count} node(s) with tag "
+                    f"{tags[1]!r}, the face of a force (for example node {example}). The solver applies a "
+                    f"force through a distributing coupling of its face, and CalculiX does not allow local "
+                    f"axes on the nodes of such a coupling. Put the force on another face, or hold tag "
+                    f"{tags[0]!r} in global axes.")
         found.append(NodeConflict(kind=kind, tags=tags, systems=names,
                                   entries=tuple(sorted(group["entries"])), node_count=count,
                                   example_node=example, message=text))

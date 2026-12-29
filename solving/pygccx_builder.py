@@ -57,9 +57,11 @@ from solving.analysis_options import (
     modal_problems,
     refuse_unsupported,
 )
-from solving import body_force, centrifugal_load, displacement_options
+from solving import body_force, centrifugal_load, displacement_options, local_axes_options
+from solving import local_axes as local_frames
 from solving.centrifugal_options import CentrifugalOptions, require_material_density
 from solving.gravity_options import NO_LOADS_TEXT, GravityOptions, has_any_load
+from solving.local_axes_options import LocalAxesOptions
 
 log = get_logger(__name__)
 
@@ -88,6 +90,24 @@ Formatted with step=the step word."""
 
 _CENTRIFUGAL_STEP_WORDS = {MODAL: "frequency", BUCKLING: "buckling"}
 
+LOCAL_AXES_NOT_PARSED_TEXT = ("The local axes handed to the solver input must be the parsed LOCAL_AXES "
+                              "(solving.local_axes_options.parse_local_axes), got {kind}. Nothing was "
+                              "written.")
+"""G7.2.2.c: build_model's refusal of a `local_axes` that is not a LocalAxesOptions (a raw dictionary
+would match system names in another way). Formatted with kind=the type name."""
+
+LOCAL_AXES_EMPTY_TAG_TEXT = ("Tag {tag!r} is held in local axes {system!r} but its node set holds no node: "
+                             "its *TRANSFORM card would name a node set the solver input does not hold. "
+                             "Nothing was written.")
+"""G7.2.2.c: a tag of a constraint entry that names a system and has no node (pygccx writes no *NSET
+for an empty set). Formatted with tag=, system=."""
+
+LOCAL_AXES_FORCE_SET_TEXT = ("The force on {tag!r} needs a node set of that name, to check its coupling "
+                             "face against the local axes, and the mesh has none. Nothing was written.")
+"""G7.2.2.c: a force tag without a node set on a run with local axes. Formatted with tag=."""
+
+_ORIENTATION = {"R": enums.EOrientationSystems.RECTANGULAR, "C": enums.EOrientationSystems.CYLINDRICAL}
+
 
 def _refuse_centrifugal_step(options: AnalysisOptions, centrifugal: CentrifugalOptions | None) -> None:
     """G7.1.2.d: the second guard (the first are the modal and buckling rules of G7.1.2.b, which
@@ -98,6 +118,151 @@ def _refuse_centrifugal_step(options: AnalysisOptions, centrifugal: CentrifugalO
     if centrifugal is not None and options.type != STATIC:
         step = _CENTRIFUGAL_STEP_WORDS.get(options.type, str(options.type))
         raise PipelineError(CENTRIFUGAL_STEP_TEXT.format(step=step))
+
+
+def _refuse_local_axes_run(options: AnalysisOptions, local_axes: LocalAxesOptions | None,
+                           constraints: list[dict[str, Any]], loads: list[dict[str, Any]],
+                           centrifugal: CentrifugalOptions | None) -> None:
+    """
+    G7.2.2.c (PLAN.md E5 with Amendment A1 and A2): the builder's own second guard of a RUN WITH
+    LOCAL AXES (local_axes_options.has_local_axes: `local_axes` given, OR any constraint or load entry
+    with the key "system"), before any rule and before the first keyword. It reads only the entries
+    and the options (no mesh), and calls neither the set-up rules (local_axes_options.
+    local_axes_problems) nor the analysis rules, so it fires on every route into build_model, also
+    on run.py's modal and buckling calls, which pass no `local_axes`. Refused, in G7.2.2.a's words
+    (local_axes_options.constraint_system_problem, load_system_problem, RUN_TEXTS), all problems in
+    ONE PipelineError ending "Nothing was written.":
+      a "system" on a constraint entry that is not a name, that names no system of `local_axes`, or
+          any "system" while `local_axes` is None (never written as a global *BOUNDARY in silence);
+      a "system" on any load (force or pressure);
+      a modal or a buckling run, nlgeom, plasticity, and a centrifugal load.
+    """
+    if local_axes is not None and not isinstance(local_axes, LocalAxesOptions):
+        raise PipelineError(LOCAL_AXES_NOT_PARSED_TEXT.format(kind=type(local_axes).__name__))
+    defined = sorted(system.name for system in local_axes.systems) if local_axes is not None else None
+    problems: list[str] = []
+    for index, entry in enumerate(constraints):
+        found = local_axes_options.constraint_system_problem(index, entry, local_axes is not None, defined)
+        if found is not None:
+            problems.append(found[1])
+    for index, entry in enumerate(loads):
+        found = local_axes_options.load_system_problem(index, entry)
+        if found is not None:
+            problems.append(found[1])
+    texts = local_axes_options.RUN_TEXTS
+    if options.type == MODAL:
+        problems.append(texts["with_modal"])
+    if options.type == BUCKLING:
+        problems.append(texts["with_buckling"])
+    if options.nlgeom:
+        problems.append(texts["with_nlgeom"])
+    if options.plasticity:
+        problems.append(texts["with_plasticity"])
+    if centrifugal is not None:
+        problems.append(texts["with_centrifugal"])
+    if problems:
+        raise PipelineError(" ".join(problems) + " Nothing was written.")
+
+
+@dataclass(frozen=True)
+class _TransformCard:
+    """One *TRANSFORM card of a run with local axes: the tag (its node set), the system name, and
+    the CalculiX TYPE letter and the points a and b written on it."""
+
+    tag: str
+    system: str
+    letter: str
+    a: tuple[float, float, float]
+    b: tuple[float, float, float]
+
+
+def _plan_local_axes(mesh, local_axes: LocalAxesOptions, constraints: list[dict[str, Any]],
+                     loads: list[dict[str, Any]]) -> tuple[list[_TransformCard], dict[str, Any]]:
+    """
+    G7.2.2.c (PLAN.md E2, E4, E6 with Amendment A2): the *TRANSFORM cards of a run with local axes and
+    its metadata record, after the node rules, BEFORE the first keyword (nothing is added to the
+    model here, and no set or surface is made).
+
+    Cards: ONE per tag of a constraint entry that names a system (support or driven), in the order of
+    the entries. Points: local_axes_options.LocalSystem.calculix_points, THE one source: TYPE=R gets the
+    unit x' and y' of the module's frame as a and b; TYPE=C gets a = axis_point and b = axis_point +
+    unit direction x L, ONE L per system: max(1 mm, the largest |coordinate| of axis_point, the
+    largest extent along the axis of the system's tags). The node rules, every card and the metadata
+    use these same numbers.
+
+    Node rules (solving.local_axes.node_conflicts): every constraint entry, global ones included, as
+    (TAG, SYSTEM or None, dofs, driven = displacement_options.has_value), the tags' node sets (upper
+    case on both sides) and the node coordinates; coupling_faces = the WHOLE node set of the tag of
+    every force (not a pressure). Any conflict is refused in the rule's words, all in ONE
+    PipelineError ending "Nothing was written."; a local tag with no node is refused too
+    (LOCAL_AXES_EMPTY_TAG_TEXT).
+
+    The record (metadata["local_axes"], for the balance of G7.2.2.e): {SYSTEM: {"type": "R" or "C",
+    "a": [x, y, z], "b": [x, y, z] (as written on its cards; for a system no entry names, the points
+    its card would carry), "tags": [TAG, ...] (its cards, in order), "node_counts": {TAG: n}}} for
+    every system of `local_axes`, in the order given.
+    """
+    nodes_by_tag: dict[str, list[int]] = {}
+    for entry in constraints:
+        tag = str(entry["target"]).upper()
+        try:
+            nodes_by_tag[tag] = sorted(int(n) for n in mesh.get_node_set_by_name(tag).ids)
+        except ValueError:
+            pass        # node_conflicts refuses a tag with no node set, in its own words
+    entries = []
+    cards_of: dict[str, list[str]] = {system.name: [] for system in local_axes.systems}
+    for entry in constraints:
+        tag = str(entry["target"]).upper()
+        name = local_axes_options.name_of(entry.get(local_axes_options.SYSTEM_KEY))
+        entries.append((tag, name, sorted(int(d) for d in entry["dof"]),
+                        displacement_options.has_value(entry)))
+        if name is not None and tag not in cards_of[name]:
+            cards_of[name].append(tag)
+    faces: dict[str, list[int]] = {}
+    for entry in loads:
+        if str(entry.get("type", "force")).strip().lower() == "pressure":
+            continue
+        tag = str(entry["target"]).upper()
+        try:
+            faces[tag] = sorted(int(n) for n in mesh.get_node_set_by_name(tag).ids)
+        except ValueError as exc:
+            raise PipelineError(LOCAL_AXES_FORCE_SET_TEXT.format(tag=tag)) from exc
+
+    points: dict[str, tuple[str, tuple, tuple]] = {}
+    for system in local_axes.systems:
+        if system.type == local_axes_options.CYLINDRICAL:
+            extent = 0.0
+            for tag in cards_of[system.name]:
+                coords = [mesh.nodes[n] for n in nodes_by_tag.get(tag, ()) if n in mesh.nodes]
+                extent = max(extent, system.axial_extent(coords))
+            points[system.name] = system.calculix_points(extent=float(extent))
+        else:
+            points[system.name] = system.calculix_points()
+
+    conflicts = local_frames.node_conflicts(nodes_by_tag, mesh.nodes, points, entries, coupling_faces=faces)
+    if conflicts:
+        raise PipelineError(" ".join(conflict.message for conflict in conflicts) + " Nothing was written.")
+
+    cards: list[_TransformCard] = []
+    record: dict[str, Any] = {}
+    for system in local_axes.systems:
+        letter, a, b = points[system.name]
+        for tag in cards_of[system.name]:
+            if not nodes_by_tag[tag]:
+                raise PipelineError(LOCAL_AXES_EMPTY_TAG_TEXT.format(tag=tag, system=system.name))
+        record[system.name] = {
+            "type": letter, "a": [float(c) for c in a], "b": [float(c) for c in b],
+            "tags": list(cards_of[system.name]),
+            "node_counts": {tag: len(nodes_by_tag[tag]) for tag in cards_of[system.name]},
+        }
+    for entry in constraints:
+        name = local_axes_options.name_of(entry.get(local_axes_options.SYSTEM_KEY))
+        tag = str(entry["target"]).upper()
+        if name is not None and all(card.tag != tag for card in cards):
+            letter, a, b = points[name]
+            cards.append(_TransformCard(tag, name, letter, tuple(float(c) for c in a),
+                                        tuple(float(c) for c in b)))
+    return cards, record
 
 
 def _settings_block(options: AnalysisOptions) -> dict[str, Any]:
@@ -355,6 +520,7 @@ def build_model(
     analysis: AnalysisOptions | None = None,
     gravity: GravityOptions | None = None,
     centrifugal: CentrifugalOptions | None = None,
+    local_axes: LocalAxesOptions | None = None,
 ) -> dict[str, Any]:
     """
     Populate a pygccx model with material, constraints, loads and a static step.
@@ -403,6 +569,29 @@ def build_model(
             the force cards, and metadata["centrifugal"] records the load
             (_centrifugal_metadata). run.py passes none in this version (it
             stops a run with a centrifugal load before any mesh).
+        local_axes: Optional parsed LOCAL_AXES (solving.local_axes_options.
+            parse_local_axes, G7.2.2.c). None, with no entry that carries the
+            key "system", is the existing path, UNCHANGED (the .inp is
+            byte-identical and the mesh is not read for it). A RUN WITH LOCAL
+            AXES is one where `local_axes` is given OR any constraint or load
+            entry has "system" (local_axes_options.has_local_axes). On such a
+            run, before any rule and before the first keyword, the builder's
+            own guard (_refuse_local_axes_run) refuses a "system" on a
+            constraint entry while `local_axes` is None or naming no system of
+            it, a "system" on any load, and a modal or buckling run, nlgeom,
+            plasticity or a centrifugal load; then the node rules
+            (_plan_local_axes: solving.local_axes.node_conflicts, with the
+            faces of the forces) refuse a node in two systems, a node on a
+            cylinder axis, a node shared with a global entry of fewer than
+            three dofs or a driven one, and a node of a force's coupling face.
+            The model then gets ONE `*TRANSFORM,NSET=<tag>,TYPE=R|C` card per
+            tag of a constraint entry that names a system, after the material
+            and before the first *BOUNDARY (CalculiX reads the axes of a
+            node's SPCs from the *TRANSFORM cards read before them: INFERRED,
+            measured by G7.2.1.b); the *BOUNDARY lines keep their form, their
+            dofs read in the local axes. metadata["local_axes"] records each
+            system (_plan_local_axes). run.py passes none in this version (it
+            stops a run with local axes before any mesh).
 
     A MODAL run (analysis.type "modal", G5.1.2.b) gets one plain *STEP (no NLGEOM parameter) with
     *FREQUENCY (the mode count, and the range in Hz when given), the material's *DENSITY, the
@@ -435,6 +624,12 @@ def build_model(
     # G7.1.2.d: the builder's own guard against a centrifugal load in a frequency or a buckle step,
     # FIRST, before the modal and buckling rules below (which name the load in their own words too).
     _refuse_centrifugal_step(options, centrifugal)
+    # G7.2.2.c: a run with local axes (the argument OR any entry with "system", Amendment A1): the
+    # builder's own guard, before the analysis rules (which do not know local axes) and the first
+    # keyword. Reads only the entries and the options: a run without local axes never reaches it.
+    local_run = local_axes_options.has_local_axes(local_axes, constraints, loads)
+    if local_run:
+        _refuse_local_axes_run(options, local_axes, constraints, loads, centrifugal)
     if options.type != STATIC:
         # G5.1.2.b: refused here, before the first model.add_model_keywords (defence in depth:
         # set-up and the pre-solve checks refuse the same first).
@@ -478,6 +673,11 @@ def build_model(
         # body must be one whose centrifugal load is computed independently (solving.centrifugal_load).
         density = require_material_density(material)
         _check_centrifugal_element_types(mesh)
+
+    transform_cards: list[_TransformCard] = []
+    if local_run:
+        # G7.2.2.c (E4): the node rules, before the first keyword; the cards are added below.
+        transform_cards, metadata["local_axes"] = _plan_local_axes(mesh, local_axes, constraints, loads)
 
     model.add_model_keywords(
         mk.Heading("FEA_pipeline_modal_frequency" if modal
@@ -544,6 +744,13 @@ def build_model(
         if conflicts:
             raise PipelineError(" ".join(conflicts) + " Nothing was built.")
 
+    # G7.2.2.c (E2): one *TRANSFORM per local tag, after the material and before the first *BOUNDARY.
+    for card in transform_cards:
+        node_set = mesh.get_node_set_by_name(card.tag)
+        model.add_model_keywords(mk.Transform(node_set, card.a, card.b, system=_ORIENTATION[card.letter]))
+        log.info("Local axes: *TRANSFORM TYPE=%s on '%s' (%d nodes), system %s, a %s, b %s",
+                 card.letter, card.tag, len(node_set.ids), card.system, list(card.a), list(card.b))
+
     constrained_nodes: set[int] = set()
     held_pairs: set[tuple[int, int]] = set()   # (node, dof 1-3) of every constraint entry (G7.1.2.d)
     driven_boundary: Any = None   # the ONE step-level *BOUNDARY of all valued entries
@@ -585,6 +792,11 @@ def build_model(
                 )
             )
         label = "".join(_DOF_LABELS[d] for d in dofs)
+        system_name = local_axes_options.name_of(entry.get(local_axes_options.SYSTEM_KEY))
+        if system_name is not None:
+            # G7.2.2.c: a local entry's dofs are the local ones (log only; the *BOUNDARY text is unchanged).
+            letters = local_axes.get(system_name).letters
+            label = f"{', '.join(letters[d - 1] for d in dofs)} of local axes {system_name}"
         metadata["constraints"].append(constraint_metadata(entry, name, dofs))
         constrained_nodes.update(int(n) for n in node_set.ids)
         if centrifugal is not None:
@@ -896,10 +1108,15 @@ def build_model(
 def constraint_metadata(entry: dict, name: str, dofs: list[int]) -> dict[str, Any]:
     """The build-metadata record of one constraint entry: {"target", "dof"} for a plain support
     (unchanged), plus "value" (mm, as given) for a prescribed displacement, so a later reader
-    of metadata["constraints"] never mistakes a driven entry for a zero hold (L2.2)."""
+    of metadata["constraints"] never mistakes a driven entry for a zero hold (L2.2), plus "system"
+    (the upper-case name) for an entry in local axes (G7.2.2.c), so a later reader never takes its
+    dofs for global ones (metadata["local_axes"] holds the system)."""
     record: dict[str, Any] = {"target": name, "dof": dofs}
     if displacement_options.has_value(entry):
         record["value"] = entry["value"]
+    system_name = local_axes_options.name_of(entry.get(local_axes_options.SYSTEM_KEY))
+    if system_name is not None:
+        record["system"] = system_name
     return record
 
 

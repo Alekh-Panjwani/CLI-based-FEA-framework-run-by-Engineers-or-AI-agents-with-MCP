@@ -20,7 +20,9 @@ and a CONSTRAINTS entry names one with the key "system":
                   letter case (in the block and in "system") and written in upper case, as tag names
                   are. At most MAX_SYSTEMS systems (PROVISIONAL).
   rectangular     x' along "x_direction"; y' the part of "xy_direction" at right angles to x'; z' =
-                  x' x y'. Exactly CalculiX's *TRANSFORM TYPE=R with a = x_direction, b = xy_direction.
+                  x' x y'. The frame of CalculiX's *TRANSFORM TYPE=R with a = x_direction, b =
+                  xy_direction; the solver input carries the unit x' and y' of solving/local_axes.py as
+                  a and b, never the directions as entered (calculix_points; G7.2.2.c E2).
                   Refused: a direction that is the zero vector, and the two directions parallel, that
                   is the sine of the angle between them below RECTANGULAR_PARALLEL_LIMIT (1e-3,
                   PROVISIONAL, Amendment A3: the solver input prints 8 significant digits, which then
@@ -30,9 +32,10 @@ and a CONSTRAINTS entry names one with the key "system":
                   one normalisation of an axis direction): x' radial, y' tangential, z' axial (the dofs
                   1, 2, 3 read as r, t, z). Refused: an axis direction shorter than AXIS_ZERO_RELATIVE
                   (1e-9) of max(1 mm, the largest |coordinate| of the point). The two CalculiX points
-                  are a = axis_point and b = axis_point + the unit direction x max(1 mm, the largest
-                  |coordinate| of axis_point) (calculix_points; Amendment A3: the direction is never
-                  written at the length it was given).
+                  are a = axis_point and b = axis_point + the unit direction x L, L = max(1 mm, the
+                  largest |coordinate| of axis_point, the extent along the axis of the tags the system
+                  holds) (calculix_points; Amendment A3 and G7.2.2.c E2 with its Amendment A2: one L per
+                  system; the direction is never written at the length it was given).
 
 Which entries may name a system (PLAN.md B3 with Amendment A1): a plain support and a driven
 displacement (a CONSTRAINTS entry), in either type. Refused, each in its own words: a FORCE (every
@@ -147,6 +150,29 @@ the components of a unit vector)."""
 
 _SHOWN_MAX = 80     # characters of a refused value shown in a message
 
+RUN_TEXTS = {
+    "with_modal": ("A modal run with local axes is refused: local axes are checked for a linear static run "
+                   "only (no modal run with local supports has been validated)."),
+    "with_buckling": ("A buckling run with local axes is refused: local axes are checked for a linear static "
+                      "run only (no buckling run with local supports has been validated)."),
+    "with_nlgeom": ("Large deflection (nlgeom) with local axes is refused: whether the solver turns the "
+                    "local axes with the part is not established, and local axes are checked for a linear "
+                    "static run only."),
+    "with_plasticity": ("Plasticity with local axes is refused: local axes are checked for a linear elastic "
+                        "static run only."),
+    "with_history": ("A load history with local axes is refused: a load history is not solved yet, and "
+                     "local axes are checked for one static step only."),
+    "with_validation": ("A validation case with local axes is refused: every validation case reads "
+                        "displacements and reactions in global axes, and none judges a run with local "
+                        "supports."),
+    "with_centrifugal": ("A centrifugal load with local axes is refused: the share of the centrifugal load "
+                         "taken by held dofs is computed in global axes only, and it is not converted into "
+                         "local axes in this version."),
+}
+"""The words of each refusal of the rest of a run with local axes (branch -> text, in BRANCHES order):
+local_axes_problems (set-up and pre-solve) and the deck writer's second guard
+(solving/pygccx_builder.py, G7.2.2.c) both take them from here."""
+
 
 # --------------------------------------------------------------------------- #
 # Small helpers
@@ -231,6 +257,55 @@ def _entries(value: Any) -> list:
     return list(value) if isinstance(value, (list, tuple)) else []
 
 
+def entry_label(kind: str, index: int, entry: dict) -> str:
+    """How a message names an entry: "constraints[0] (tag 'FIXED_END')" (kind "constraints" or
+    "loads")."""
+    return _label(kind, index, entry)
+
+
+def constraint_system_problem(index: int, entry: Any, has_block: bool,
+                              defined: list | None) -> tuple[str, str] | None:
+    """The problem of the "system" key of ONE CONSTRAINTS entry, as (branch, message), or None (no
+    "system", or a name the block defines). `has_block`: the run has LOCAL_AXES; `defined`: the
+    upper-case names it defines, sorted (None when the block is not a dictionary: no verdict on the
+    name then). Used by local_axes_problems and by the deck writer's second guard (G7.2.2.c)."""
+    if not isinstance(entry, dict) or SYSTEM_KEY not in entry:
+        return None
+    label = entry_label("constraints", index, entry)
+    name = name_of(entry[SYSTEM_KEY])
+    if name is None:
+        return ("system_not_name",
+                f"{label}: \"system\" must be the name of a system of LOCAL_AXES (a text), got "
+                f"{_shown(entry[SYSTEM_KEY])}; an entry in global axes has no \"system\".")
+    if not has_block:
+        return ("system_without_block",
+                f"{label} names the system {name!r}, but the run has no LOCAL_AXES block that defines it.")
+    if defined is not None and name not in defined:
+        return ("system_unknown",
+                f"{label} names the system {name!r}, which LOCAL_AXES does not define (defined: "
+                f"{', '.join(defined) or 'none'}).")
+    return None
+
+
+def load_system_problem(index: int, entry: Any) -> tuple[str, str] | None:
+    """The problem of the "system" key of ONE LOADS entry, as (branch, message), or None (no "system"):
+    any "system" on a pressure or on a force is refused. Used by local_axes_problems and by the deck
+    writer's second guard (G7.2.2.c)."""
+    if not isinstance(entry, dict) or SYSTEM_KEY not in entry:
+        return None
+    label = entry_label("loads", index, entry)
+    if str(entry.get("type", "force")).strip().lower() == "pressure":
+        return ("pressure_with_system",
+                f"{label}: a pressure may not name a system of local axes: it acts normal to its "
+                f"face in every frame, so a system adds nothing. Remove \"system\".")
+    return ("force_with_system",
+            f"{label}: a force may not name a system of local axes in this version. Its "
+            f"\"vector\" (and \"offset\") are read in global axes by every check and report, "
+            f"and the solver applies a force through a distributing coupling of its face, where "
+            f"CalculiX does not allow local axes. Remove \"system\" and give the vector in "
+            f"global axes.")
+
+
 def has_local_axes(spec: Any, constraints: Any = None, loads: Any = None) -> bool:
     """A RUN WITH LOCAL AXES (Amendment A4): LOCAL_AXES is not None, or any CONSTRAINTS or LOADS entry
     holds the key "system" (whatever its value)."""
@@ -269,16 +344,39 @@ class LocalSystem:
         first, second = self.keys
         return {"type": self.type, first: list(self.first), second: list(self.second)}
 
-    def calculix_points(self) -> tuple[str, tuple[float, float, float], tuple[float, float, float]]:
-        """(TYPE, a, b) of the CalculiX *TRANSFORM card of this system: ("R", x_direction,
-        xy_direction), or ("C", axis_point, axis_point + unit direction x max(1 mm, the largest
-        |coordinate| of axis_point)) (Amendment A3). The form solving/local_axes.py takes."""
+    def calculix_points(self, extent: float = 0.0) -> tuple[str, tuple[float, float, float],
+                                                             tuple[float, float, float]]:
+        """THE points of the CalculiX *TRANSFORM card of this system, (TYPE, a, b), the form
+        solving/local_axes.py takes (G7.2.2.c E2 with its Amendment A2; the deck writer, its node
+        rules and its metadata use these numbers and no others):
+          ("R", x', y'): the unit x' and y' of solving/local_axes.rectangular_frame (orthonormal), never
+              the directions as entered (G7.2.2.b CRITIC_WORK N-1: near-parallel directions printed at
+              8 digits could tilt y' in the solver);
+          ("C", axis_point, axis_point + unit direction x L), L = max(1 mm, the largest |coordinate| of
+              axis_point, `extent`) (Amendment A3), `extent` the largest extent (mm) along the axis of
+              the tags the system holds (axial_extent; 0 when none is known).
+        Raises PipelineError for an extent that is not a finite number of at least 0."""
         if self.type == RECTANGULAR:
-            return _CALCULIX_TYPE[RECTANGULAR], self.first, self.second
+            x, y, _ = self.rectangular_axes()
+            return _CALCULIX_TYPE[RECTANGULAR], (x[0], x[1], x[2]), (y[0], y[1], y[2])
+        span = _finite(extent)
+        if span is None or span < 0.0:
+            raise PipelineError(f"Local axes {self.name!r}: the extent along the axis must be a finite number "
+                                f"of at least 0 mm, got {_shown(extent)}.")
         unit = centrifugal_options.unit_direction(self.second)
-        scale = max(B_SCALE_FLOOR_MM, max(abs(c) for c in self.first))
+        scale = max(B_SCALE_FLOOR_MM, max(abs(c) for c in self.first), span)
         b = tuple(p + u * scale for p, u in zip(self.first, unit))
         return _CALCULIX_TYPE[CYLINDRICAL], self.first, (b[0], b[1], b[2])
+
+    def axial_extent(self, points) -> float:
+        """The extent (mm) of `points` (x, y, z) along the axis of a cylindrical system: the largest
+        minus the smallest (p - axis_point) . z' (z' = unit_axis); 0.0 for no points. Raises
+        PipelineError on a rectangular system."""
+        if self.type != CYLINDRICAL:
+            raise PipelineError(f"Local axes {self.name!r} is rectangular: it has no axis.")
+        unit = self.unit_axis()
+        along = [sum((float(p[i]) - self.first[i]) * unit[i] for i in range(3)) for p in points]
+        return max(along) - min(along) if along else 0.0
 
     def rectangular_axes(self) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]:
         """x', y', z' of a rectangular system in global components, from solving/local_axes.py
@@ -419,37 +517,13 @@ def _entry_problems(spec: Any, constraints: list, loads: list) -> list[tuple[str
         defined = sorted({raw.strip().upper() for raw in spec if isinstance(raw, str) and raw.strip()})
     found: list[tuple[str, str]] = []
     for index, entry in enumerate(constraints):
-        if not isinstance(entry, dict) or SYSTEM_KEY not in entry:
-            continue
-        label = _label("constraints", index, entry)
-        name = name_of(entry[SYSTEM_KEY])
-        if name is None:
-            found.append(("system_not_name",
-                          f"{label}: \"system\" must be the name of a system of LOCAL_AXES (a text), got "
-                          f"{_shown(entry[SYSTEM_KEY])}; an entry in global axes has no \"system\"."))
-        elif spec is None:
-            found.append(("system_without_block",
-                          f"{label} names the system {name!r}, but the run has no LOCAL_AXES block that "
-                          f"defines it."))
-        elif defined is not None and name not in defined:
-            found.append(("system_unknown",
-                          f"{label} names the system {name!r}, which LOCAL_AXES does not define (defined: "
-                          f"{', '.join(defined) or 'none'})."))
+        problem = constraint_system_problem(index, entry, spec is not None, defined)
+        if problem is not None:
+            found.append(problem)
     for index, entry in enumerate(loads):
-        if not isinstance(entry, dict) or SYSTEM_KEY not in entry:
-            continue
-        label = _label("loads", index, entry)
-        if str(entry.get("type", "force")).strip().lower() == "pressure":
-            found.append(("pressure_with_system",
-                          f"{label}: a pressure may not name a system of local axes: it acts normal to its "
-                          f"face in every frame, so a system adds nothing. Remove \"system\"."))
-        else:
-            found.append(("force_with_system",
-                          f"{label}: a force may not name a system of local axes in this version. Its "
-                          f"\"vector\" (and \"offset\") are read in global axes by every check and report, "
-                          f"and the solver applies a force through a distributing coupling of its face, where "
-                          f"CalculiX does not allow local axes. Remove \"system\" and give the vector in "
-                          f"global axes."))
+        problem = load_system_problem(index, entry)
+        if problem is not None:
+            found.append(problem)
     return found
 
 
@@ -527,36 +601,19 @@ def _run_problems(analysis: Any, validation: Any, centrifugal: Any, curves: Any,
 
     found: list[tuple[str, str]] = []
     if analysis_options.is_modal(analysis):
-        found.append(("with_modal",
-                      "A modal run with local axes is refused: local axes are checked for a linear static run "
-                      "only (no modal run with local supports has been validated)."))
+        found.append(("with_modal", RUN_TEXTS["with_modal"]))
     if analysis_options.is_buckling(analysis):
-        found.append(("with_buckling",
-                      "A buckling run with local axes is refused: local axes are checked for a linear static "
-                      "run only (no buckling run with local supports has been validated)."))
+        found.append(("with_buckling", RUN_TEXTS["with_buckling"]))
     if isinstance(analysis, dict) and analysis.get("nlgeom") is True:
-        found.append(("with_nlgeom",
-                      "Large deflection (nlgeom) with local axes is refused: whether the solver turns the "
-                      "local axes with the part is not established, and local axes are checked for a linear "
-                      "static run only."))
+        found.append(("with_nlgeom", RUN_TEXTS["with_nlgeom"]))
     if isinstance(analysis, dict) and analysis.get("plasticity") is True:
-        found.append(("with_plasticity",
-                      "Plasticity with local axes is refused: local axes are checked for a linear elastic "
-                      "static run only."))
+        found.append(("with_plasticity", RUN_TEXTS["with_plasticity"]))
     if history_options.has_history(curves, history):
-        found.append(("with_history",
-                      "A load history with local axes is refused: a load history is not solved yet, and "
-                      "local axes are checked for one static step only."))
+        found.append(("with_history", RUN_TEXTS["with_history"]))
     if validation is not None:
-        found.append(("with_validation",
-                      "A validation case with local axes is refused: every validation case reads "
-                      "displacements and reactions in global axes, and none judges a run with local "
-                      "supports."))
+        found.append(("with_validation", RUN_TEXTS["with_validation"]))
     if centrifugal is not None:
-        found.append(("with_centrifugal",
-                      "A centrifugal load with local axes is refused: the share of the centrifugal load "
-                      "taken by held dofs is computed in global axes only, and it is not converted into "
-                      "local axes in this version."))
+        found.append(("with_centrifugal", RUN_TEXTS["with_centrifugal"]))
     return found
 
 

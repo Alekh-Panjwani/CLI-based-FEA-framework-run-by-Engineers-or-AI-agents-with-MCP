@@ -548,6 +548,43 @@ class NodeRules(unittest.TestCase):
         self.assertEqual(str(caught.exception), f"local axes system 'AX': {la.C_SAME_TEXT}")
 
 
+class CouplingFaceRule(unittest.TestCase):
+    """G7.2.2.c (PLAN.md E4, Amendment A2 N-3): a node of a local entry on the face of a force (the
+    force tag's whole node set) is a conflict of the kind coupling_face; a global entry on the same
+    face is not judged by this rule (it has no *TRANSFORM)."""
+
+    def test_local_tag_touching_a_force_face(self):
+        found = la.node_conflicts(TAGS, COORDS, SYSTEMS, [("BORE", "CYL", [1])], coupling_faces={"END0": TAGS["END0"]})
+        self.assertEqual(summary(found), [("coupling_face", ("BORE", "END0"), ("CYL", None), 3, 1)])
+        self.assertEqual(found[0].entries, (0,))
+        for words in ("'BORE'", "'END0'", "'CYL'", "shares 3 node(s)", "distributing coupling",
+                      "Put the force on another face"):
+            self.assertIn(words, found[0].message)
+
+    def test_apart_or_global_is_no_conflict(self):
+        self.assertEqual(la.node_conflicts(TAGS, COORDS, SYSTEMS, [("END50", "ROT", [1])],
+                                           coupling_faces={"END0": TAGS["END0"]}), [])
+        self.assertEqual(la.node_conflicts(TAGS, COORDS, SYSTEMS, [("BORE", None, [1, 2, 3])],
+                                           coupling_faces={"END0": TAGS["END0"]}), [])
+        self.assertEqual(la.node_conflicts(TAGS, COORDS, SYSTEMS, [("BORE", "CYL", [1])]), [])
+
+    def test_last_in_the_order_of_kinds(self):
+        found = la.node_conflicts(TAGS, COORDS, SYSTEMS, [("BORE", "CYL", [1]), ("END0", None, [1])],
+                                  coupling_faces={"END50": TAGS["END50"]})
+        self.assertEqual([c.kind for c in found], ["mixed_global", "coupling_face"])
+        self.assertEqual(found[1].tags, ("BORE", "END50"))
+
+    def test_refused_faces(self):
+        for faces, words in (([1, 2], "the coupling faces must be a mapping"),
+                             ({"": [1]}, "named by its force tag"),
+                             ({"F": "12"}, "the coupling face of tag 'F' must be a list of node ids"),
+                             ({"F": [1.5]}, "the coupling face of tag 'F' holds 1.5")):
+            with self.subTest(faces=faces):
+                with self.assertRaises(LocalAxesError) as caught:
+                    la.node_conflicts(TAGS, COORDS, SYSTEMS, [("BORE", "CYL", [1])], coupling_faces=faces)
+                self.assertIn(words, str(caught.exception))
+
+
 # ------------------------------------------------------------------- the source and C6
 class Source(unittest.TestCase):
     BARRED = ("pygccx", "gmsh", "tagging", "viewing", "meshing", "solving.pygccx_builder")
@@ -585,7 +622,8 @@ class Source(unittest.TestCase):
     def test_constants(self):
         self.assertEqual((la.PARALLEL_LIMIT_RAD, la.ON_AXIS_RELATIVE, la.ON_AXIS_SCALE_FLOOR_MM), (1e-9, 1e-4, 1.0))
         self.assertEqual(la.SYSTEM_TYPES, ("R", "C"))
-        self.assertEqual(la.CONFLICT_KINDS, ("two_systems", "on_axis", "mixed_global"))
+        # ("two_systems", "on_axis", "mixed_global") before G7.2.2.c added coupling_face (its PLAN.md E4)
+        self.assertEqual(la.CONFLICT_KINDS, ("two_systems", "on_axis", "mixed_global", "coupling_face"))
 
 
 if __name__ == "__main__":

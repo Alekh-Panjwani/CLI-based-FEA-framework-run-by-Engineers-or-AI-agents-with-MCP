@@ -309,8 +309,13 @@ class ModuleTests(unittest.TestCase):
                 self.assertEqual((letter, a), ("C", tuple(float(c) for c in point)))
                 for g, w in zip(got, b):
                     self.assertAlmostEqual(g, w, delta=1e-12)
-        self.assertEqual(lo.parse_local_axes({"F": RECT}).get("F").calculix_points(),
-                         ("R", (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)))
+        # G7.2.2.c E2 (G7.2.2.b CRITIC_WORK N-1): a rectangular card carries the unit x' and y', no longer
+        # the directions as entered (this literal was ("R", (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)) before G7.2.2.c)
+        letter, a, b = lo.parse_local_axes({"F": RECT}).get("F").calculix_points()
+        half = math.sqrt(0.5)
+        self.assertEqual(letter, "R")
+        for got, want in zip(a + b, (half, half, 0.0, -half, half, 0.0)):
+            self.assertAlmostEqual(got, want, delta=1e-12)
 
     def test_c2_the_parallel_threshold_is_1e_3_a3(self):
         def branches(xy):
