@@ -2999,3 +2999,649 @@ def validate_cantilever_self_weight(
     log.info("Validation: cantilever self-weight, tip %.6g mm vs Euler-Bernoulli %.6g mm (%+.3f%%) -> %s",
              along, euler, tip_check.relative_error * 100.0, result.status)
     return result
+
+
+# --------------------------------------------------------------------------- #
+# Known-answer case "spinning_rod" (centrifugal load): the judging core (G7.1.2.h)
+# --------------------------------------------------------------------------- #
+# A straight prismatic rod of length L and cross-section area A is clamped on its end face and
+# spins at omega about an axis through the centre p of that face, perpendicular to the rod. With
+# K = rho*omega^2 and s the distance of a section from p along the rod, the body force along the
+# rod is K*s per unit volume, and the equilibrium of the part beyond s (slender-rod theory) gives
+#     axial stress         sigma(s) = K*(L^2 - s^2)/2           mid-length (s = L/2): 3*K*L^2/8
+#     axial displacement   u(s) = K*(L^2*s - s^3/3)/(2*E)        tip (s = L): K*L^3/(3*E)
+#     root reaction on the body, along the rod (outward positive): -K*A*L^2/2 (toward the axis)
+#     lateral reaction 0, and moment of the reaction about p 0.
+# The last two hold when the centroid of the section lies on the rod axis through p and the spin
+# axis lies along a symmetry axis of the section (the 400 x 20 x 20 beam spinning about z: yes).
+# Units: mm, N, MPa, tonne/mm^3, s; omega^2 in (rad/s)^2. omega^2 is an INPUT: the caller takes it
+# from the one conversion of a speed (solving/centrifugal_options.omega_squared); this code imports
+# nothing from solving. The reaction force and its moment about p are INPUTS too (the caller's
+# held-node corrected reaction of the run); p is the centre of the clamped face, taken from the
+# geometry, never the run's CENTRIFUGAL axis_point.
+#
+# EVERY quantity gates and every comparison is SIGNED: (measured - expected) / expected for the
+# root axial reaction, the tip displacement and the mid-length stress (a value of the wrong sign
+# is about -200 % off); each lateral reaction component and each moment component about p against
+# a bound scaled by the EXPECTED |root reaction| (times L for a moment), never by the measured one.
+# A quantity that cannot be measured (too few nodes in its band, a value that is not a finite
+# number) is NOT ESTABLISHED, and so is the whole result: never a pass.
+#
+# Not wired yet: no run names this case (its set-up pairing and its judging in run.py are a later
+# step); spinning_rod_expected, measure_spinning_rod and judge_spinning_rod are its core. Limits:
+# a straight prismatic rod; the bands are taken from the node coordinates; node means are not area
+# weighted.
+
+SPINNING_ROD_CASE = "spinning_rod"
+SPINNING_ROD_REFUSAL_PREFIX = "Spinning-rod validation refused: "
+
+SPINNING_ROD_REACTION_REL_TOL = 0.0025
+"""PROVISIONAL (set before any solve; no measured error yet). Root axial reaction: the signed
+(measured - expected) / expected within +-0.25 %. Source: PLAN.md E4 of leaf G7.1.2.h (run
+designer-20261230-0025), taken from BENCHMARK.md T1-T4 of that leaf, whose basis was written there
+before any centrifugal solve."""
+
+SPINNING_ROD_TIP_REL_TOL = 0.03
+"""PROVISIONAL, same source as SPINNING_ROD_REACTION_REL_TOL. Tip axial displacement: the signed
+(measured - expected) / expected within +-3 %."""
+
+SPINNING_ROD_STRESS_REL_TOL = 0.03
+"""PROVISIONAL, same source as SPINNING_ROD_REACTION_REL_TOL. Mid-length axial stress: the signed
+(measured - expected) / expected within +-3 %."""
+
+SPINNING_ROD_LATERAL_REL_TOL = 1e-3
+"""PROVISIONAL, same source as SPINNING_ROD_REACTION_REL_TOL. Each lateral reaction component (frame
+y, frame z): |measured| at most 1e-3 x |EXPECTED root axial reaction|."""
+
+SPINNING_ROD_MOMENT_REL_TOL = 1e-4
+"""PROVISIONAL, same source as SPINNING_ROD_REACTION_REL_TOL. Each component of the moment of the
+reaction about p (frame x, y, z): |measured| at most 1e-4 x |EXPECTED root axial reaction| x L."""
+
+SPINNING_ROD_TIP_BAND_MM = 1e-3
+"""PROVISIONAL. The tip face is the nodes within this distance (mm) of s = L along the rod; it is also
+the slack of the refusal of a node outside 0 <= s <= L. Source: PLAN.md E3 of leaf G7.1.2.h."""
+
+SPINNING_ROD_TIP_MIN_NODES = 3
+"""PROVISIONAL. Fewer tip-face nodes than this: the tip displacement is NOT ESTABLISHED. Source:
+PLAN.md E3 of leaf G7.1.2.h."""
+
+SPINNING_ROD_MID_BAND_MM = 2.5
+"""PROVISIONAL. The mid-length band is the nodes within this distance (mm) of s = L/2. Source: PLAN.md
+E3 of leaf G7.1.2.h."""
+
+SPINNING_ROD_MID_MIN_NODES = 4
+"""PROVISIONAL. Fewer mid-length band nodes than this: the mid-length stress is NOT ESTABLISHED.
+Source: PLAN.md E3 of leaf G7.1.2.h."""
+
+SPINNING_ROD_FRAME_ORTHOGONALITY_TOL = 1e-9
+"""PROVISIONAL, a check of the caller's arithmetic and no physical tolerance: the cosine of the angle
+between the rod direction and the lateral direction of a SpinningRodFrame may not exceed this. The
+frame is given by the caller, never fitted or corrected here."""
+
+_SPINNING_ROD_SHOWN_MAX = 80     # characters of a refused value shown in a message
+_SPINNING_ROD_STATES = ("FAIL", "NOT ESTABLISHED", "PASS")   # the order of the blocks of the report
+
+
+def _spinning_rod_refuse(reason: str) -> PipelineError:
+    return PipelineError(SPINNING_ROD_REFUSAL_PREFIX + reason)
+
+
+def _spinning_rod_shown(value: Any) -> str:
+    """repr(value), cut to _SPINNING_ROD_SHOWN_MAX characters."""
+    text = repr(value)
+    if len(text) <= _SPINNING_ROD_SHOWN_MAX:
+        return text
+    return f"{text[:_SPINNING_ROD_SHOWN_MAX - 20]}... ({len(text)} characters)"
+
+
+def _spinning_rod_positive(value: Any, label: str) -> float:
+    """`value` as a float when it is a finite real number greater than zero (a bool is refused);
+    else a refusal that names `label`."""
+    number = None
+    if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_)):
+        try:
+            number = float(value)
+        except OverflowError:
+            number = None
+    if number is None or not math.isfinite(number) or not number > 0:
+        raise _spinning_rod_refuse(
+            f"{label} must be a finite number greater than zero, got {_spinning_rod_shown(value)}.")
+    return number
+
+
+def _spinning_rod_triple(value: Any, label: str, finite: bool) -> np.ndarray:
+    """`value` as three floats; refused when it is not three numbers, or (finite=True) when one of
+    them is not a finite number. With finite=False a value that is not finite is kept: it is a
+    result, judged NOT ESTABLISHED by the measure, never refused."""
+    try:
+        array = np.asarray(value, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        array = None
+    if array is None or array.shape != (3,) or (finite and not np.all(np.isfinite(array))):
+        kind = "three finite numbers" if finite else "three numbers"
+        raise _spinning_rod_refuse(f"{label} must be {kind} [x, y, z], got {_spinning_rod_shown(value)}.")
+    return array
+
+
+def _spinning_rod_rows(value: Any, columns: int, label: str, rows: int | None = None) -> np.ndarray:
+    """`value` as a float array of shape (n, columns) with n >= 1 (n == rows when given); else a
+    refusal that names `label`."""
+    try:
+        array = np.asarray(value, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        array = None
+    if (array is None or array.ndim != 2 or array.shape[1] != columns or array.shape[0] < 1
+            or (rows is not None and array.shape[0] != rows)):
+        found = "a value that is not an array of numbers" if array is None else f"shape {array.shape}"
+        wanted = f"({rows if rows is not None else 'n >= 1'}, {columns})"
+        raise _spinning_rod_refuse(f"{label} must be an array of numbers of shape {wanted}, got {found}.")
+    return array
+
+
+def _spinning_rod_unit(vector: tuple[float, float, float], label: str) -> np.ndarray:
+    """The unit vector along `vector` (three finite floats), sign kept: divided first by its largest
+    absolute component, then by its length. The zero vector is refused."""
+    array = np.asarray(vector, dtype=float)
+    largest = float(np.max(np.abs(array)))
+    if largest == 0.0:
+        raise _spinning_rod_refuse(f"{label} is the zero vector; it needs a direction.")
+    scaled = array / largest
+    return scaled / float(np.linalg.norm(scaled))
+
+
+@dataclass(frozen=True)
+class SpinningRodFrame:
+    """
+    The rod frame of a spinning-rod check, given by the caller from the geometry. `origin` is p, the
+    centre of the clamped end face (mm): the moment point, never the run's CENTRIFUGAL axis_point.
+    Frame x is `rod_direction` (along the rod, from the clamped end toward the free end), frame y is
+    `lateral_direction` (across the rod), frame z = x cross y. The directions are used as unit
+    vectors, their sign kept. The 400 x 20 x 20 beam on x 0..400: origin (0, 10, 10) with the default
+    directions (global x and y), so that the frame components are the global ones.
+
+    Refused (PipelineError): a value that is not three finite numbers, a zero direction, and two
+    directions that are not perpendicular (cosine above SPINNING_ROD_FRAME_ORTHOGONALITY_TOL).
+    """
+
+    origin: tuple[float, float, float]
+    rod_direction: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    lateral_direction: tuple[float, float, float] = (0.0, 1.0, 0.0)
+
+    def __post_init__(self) -> None:
+        for name, label in (("origin", "the frame origin p (mm)"), ("rod_direction", "the rod direction"),
+                            ("lateral_direction", "the lateral direction")):
+            array = _spinning_rod_triple(getattr(self, name), label, finite=True)
+            object.__setattr__(self, name, tuple(float(c) for c in array))
+        x = _spinning_rod_unit(self.rod_direction, "the rod direction")
+        y = _spinning_rod_unit(self.lateral_direction, "the lateral direction")
+        cosine = float(np.dot(x, y))
+        if abs(cosine) > SPINNING_ROD_FRAME_ORTHOGONALITY_TOL:
+            raise _spinning_rod_refuse(
+                f"the rod direction {list(self.rod_direction)} and the lateral direction "
+                f"{list(self.lateral_direction)} are not perpendicular (cosine {cosine:.3g}, at most "
+                f"{SPINNING_ROD_FRAME_ORTHOGONALITY_TOL:g} is accepted); the frame is given, never corrected.")
+
+    @property
+    def axes(self) -> np.ndarray:
+        """3 x 3 array whose rows are the unit vectors of frame x, y and z in global components."""
+        x = _spinning_rod_unit(self.rod_direction, "the rod direction")
+        y = _spinning_rod_unit(self.lateral_direction, "the lateral direction")
+        return np.array([x, y, np.cross(x, y)])
+
+
+@dataclass(frozen=True)
+class SpinningRodExpected:
+    """The known answer of the spinning rod, made by spinning_rod_expected: its inputs, and the
+    expected values in the rod frame, signed (frame x along the rod, outward positive; tension
+    positive). Each lateral reaction component and each moment component about p is expected 0."""
+
+    rho: float
+    youngs_modulus: float
+    omega_squared: float
+    length: float
+    area: float
+    root_axial_reaction: float
+    tip_axial_displacement: float
+    mid_axial_stress: float
+    lateral_reaction: float = 0.0
+    moment_about_p: float = 0.0
+
+    def as_data(self) -> dict[str, float]:
+        """Plain numbers, each key with its unit."""
+        return {
+            "rho_tonne_per_mm3": float(self.rho), "youngs_modulus_mpa": float(self.youngs_modulus),
+            "omega_squared_rad2_per_s2": float(self.omega_squared), "length_mm": float(self.length),
+            "area_mm2": float(self.area), "root_axial_reaction_n": float(self.root_axial_reaction),
+            "tip_axial_displacement_mm": float(self.tip_axial_displacement),
+            "mid_axial_stress_mpa": float(self.mid_axial_stress),
+            "lateral_reaction_n": float(self.lateral_reaction),
+            "moment_about_p_nmm": float(self.moment_about_p),
+        }
+
+
+def spinning_rod_expected(rho: Any, youngs_modulus: Any, omega_squared: Any, length: Any,
+                          area: Any) -> SpinningRodExpected:
+    """
+    The known answer of the spinning rod (the head of this section derives it). With K = rho*omega^2:
+        root axial reaction on the body   -K*A*L^2/2    N    (toward the axis)
+        tip axial displacement            K*L^3/(3*E)   mm   (outward)
+        mid-length axial stress           3*K*L^2/8     MPa  (tension)
+        each lateral reaction component 0 N; each moment component about p 0 N mm.
+
+    Args:
+        rho: The material's density, tonne/mm^3.
+        youngs_modulus: E, MPa.
+        omega_squared: omega^2 in (rad/s)^2, from the one conversion of a speed
+            (solving/centrifugal_options.omega_squared). No speed is converted here.
+        length: L, mm, from the clamped face to the free end.
+        area: A, mm^2, the cross-section.
+
+    Raises:
+        PipelineError: For an input that is not a finite number greater than zero (one message per
+            input, naming it), and for expected values that are not finite numbers, or are zero.
+    """
+    rho = _spinning_rod_positive(rho, "the density rho (tonne/mm^3)")
+    youngs_modulus = _spinning_rod_positive(youngs_modulus, "Young's modulus E (MPa)")
+    omega_squared = _spinning_rod_positive(omega_squared, "omega^2 ((rad/s)^2)")
+    length = _spinning_rod_positive(length, "the rod length L (mm)")
+    area = _spinning_rod_positive(area, "the cross-section area A (mm^2)")
+    k = rho * omega_squared
+    root = -k * area * length * length / 2.0
+    tip = k * length ** 3 / (3.0 * youngs_modulus)
+    mid = 3.0 * k * length * length / 8.0
+    if not all(math.isfinite(v) and v != 0.0 for v in (root, tip, mid)):
+        raise _spinning_rod_refuse(
+            f"the expected values are not finite numbers other than zero (root reaction {root!r} N, tip "
+            f"displacement {tip!r} mm, mid-length stress {mid!r} MPa): the inputs are out of range.")
+    return SpinningRodExpected(rho=rho, youngs_modulus=youngs_modulus, omega_squared=omega_squared,
+                               length=length, area=area, root_axial_reaction=root,
+                               tip_axial_displacement=tip, mid_axial_stress=mid)
+
+
+@dataclass(frozen=True)
+class SpinningRodMeasured:
+    """What measure_spinning_rod read from a result, in the rod frame. A value is None when it was
+    not established; `not_established` then holds the reason (one sentence per quantity)."""
+
+    root_axial_reaction: float | None
+    lateral_reaction: tuple[float | None, float | None]
+    moment_about_p: tuple[float | None, float | None, float | None]
+    tip_axial_displacement: float | None
+    mid_axial_stress: float | None
+    tip_nodes: int
+    mid_nodes: int
+    length: float
+    not_established: tuple[str, ...] = ()
+
+    @property
+    def established(self) -> bool:
+        return not self.not_established
+
+
+def measure_spinning_rod(coordinates: Any, displacement: Any, stress: Any, length: Any,
+                         frame: SpinningRodFrame, reaction_force: Any,
+                         reaction_moment: Any) -> SpinningRodMeasured:
+    """
+    Measure a spinning-rod result in the rod frame. s is the frame-x coordinate of a node,
+    (X - p) . x, with p and x from `frame`.
+        tip axial displacement   the node mean of u . x over the nodes with |s - L| at most
+                                 SPINNING_ROD_TIP_BAND_MM; fewer than SPINNING_ROD_TIP_MIN_NODES such
+                                 nodes: NOT ESTABLISHED.
+        mid-length axial stress  the node mean of the stress along the rod (x . sigma . x) over the
+                                 nodes with |s - L/2| at most SPINNING_ROD_MID_BAND_MM; fewer than
+                                 SPINNING_ROD_MID_MIN_NODES such nodes: NOT ESTABLISHED.
+        root axial reaction, lateral reaction (frame y, z), moment about p (frame x, y, z):
+                                 `reaction_force` (N, the reaction on the body) and `reaction_moment`
+                                 (N mm, about p), both given in global components by the caller,
+                                 resolved into the frame. This function computes no reaction.
+    A value that is not a finite number is NOT ESTABLISHED. Means are unweighted node means.
+
+    Args:
+        coordinates: (n, 3) node coordinates, mm.
+        displacement: (n, 3) node displacements, mm.
+        stress: (n, 6) node stresses, MPa, ordered xx yy zz xy yz zx (as postprocessing/frd_parser).
+        length: L, mm (the same number the expected values are made with).
+        frame: The SpinningRodFrame (p and the rod directions).
+        reaction_force: The reaction force on the body, three numbers, N.
+        reaction_moment: Its moment about p, three numbers, N mm.
+
+    Raises:
+        PipelineError: For inputs of the wrong form (shapes, a length or a frame that is not one),
+            node coordinates that are not finite numbers, and a node outside 0 <= s <= L by more than
+            SPINNING_ROD_TIP_BAND_MM (the frame or the length does not fit the part).
+    """
+    length = _spinning_rod_positive(length, "the rod length L (mm)")
+    if not isinstance(frame, SpinningRodFrame):
+        raise _spinning_rod_refuse(f"the frame must be a SpinningRodFrame, got {_spinning_rod_shown(frame)}.")
+    coords = _spinning_rod_rows(coordinates, 3, "the node coordinates (mm)")
+    count = coords.shape[0]
+    disp = _spinning_rod_rows(displacement, 3, "the node displacements (mm)", rows=count)
+    sigma = _spinning_rod_rows(stress, 6, "the node stresses (MPa, xx yy zz xy yz zx)", rows=count)
+    force = _spinning_rod_triple(reaction_force, "the reaction force (N)", finite=False)
+    moment = _spinning_rod_triple(reaction_moment, "the reaction moment about p (N mm)", finite=False)
+    if not np.all(np.isfinite(coords)):
+        raise _spinning_rod_refuse("the node coordinates hold a value that is not a finite number.")
+
+    axes = frame.axes
+    rod = axes[0]
+    s = (coords - np.asarray(frame.origin)) @ rod
+    slack = SPINNING_ROD_TIP_BAND_MM
+    if float(s.min()) < -slack or float(s.max()) > length + slack:
+        raise _spinning_rod_refuse(
+            f"the nodes lie from s = {float(s.min()):.6g} to {float(s.max()):.6g} mm along the rod, outside "
+            f"0 to L = {length:.6g} mm (slack {slack:g} mm): the frame or the length does not fit the part.")
+
+    reasons: list[str] = []
+
+    def finite_or_none(value: float, name: str) -> float | None:
+        if math.isfinite(value):
+            return float(value)
+        reasons.append(f"the {name} is not a finite number ({value!r}).")
+        return None
+
+    tip_rows = np.nonzero(np.abs(s - length) <= SPINNING_ROD_TIP_BAND_MM)[0]
+    tip = None
+    if tip_rows.size < SPINNING_ROD_TIP_MIN_NODES:
+        reasons.append(
+            f"the tip face (nodes within {SPINNING_ROD_TIP_BAND_MM:g} mm of s = L = {length:.6g} mm) holds "
+            f"{tip_rows.size} node(s); at least {SPINNING_ROD_TIP_MIN_NODES} are needed for the tip "
+            f"displacement.")
+    else:
+        tip = finite_or_none(float(np.mean(disp[tip_rows] @ rod)), "tip axial displacement")
+
+    mid_rows = np.nonzero(np.abs(s - length / 2.0) <= SPINNING_ROD_MID_BAND_MM)[0]
+    mid = None
+    if mid_rows.size < SPINNING_ROD_MID_MIN_NODES:
+        reasons.append(
+            f"the mid-length band (nodes within {SPINNING_ROD_MID_BAND_MM:g} mm of s = L/2 = "
+            f"{length / 2.0:.6g} mm) holds {mid_rows.size} node(s); at least {SPINNING_ROD_MID_MIN_NODES} "
+            f"are needed for the mid-length stress.")
+    else:
+        rx, ry, rz = (float(c) for c in rod)
+        rows = sigma[mid_rows]
+        axial = (rx * rx * rows[:, 0] + ry * ry * rows[:, 1] + rz * rz * rows[:, 2]
+                 + 2.0 * (rx * ry * rows[:, 3] + ry * rz * rows[:, 4] + rz * rx * rows[:, 5]))
+        mid = finite_or_none(float(np.mean(axial)), "mid-length axial stress")
+
+    # A component that is not finite would spread through the product with the axes (0 x nan is
+    # nan), so a force or a moment that holds one is not established as a whole, and said so once.
+    root, lateral = None, (None, None)
+    if np.all(np.isfinite(force)):
+        force_frame = axes @ force
+        root = finite_or_none(float(force_frame[0]), "root axial reaction")
+        lateral = (finite_or_none(float(force_frame[1]), "lateral reaction, frame y"),
+                   finite_or_none(float(force_frame[2]), "lateral reaction, frame z"))
+    else:
+        reasons.append(f"the reaction force {force.tolist()!r} N holds a value that is not a finite number, so "
+                       f"neither the root axial reaction nor the lateral reaction is established.")
+    turning: tuple[float | None, ...] = (None, None, None)
+    if np.all(np.isfinite(moment)):
+        moment_frame = axes @ moment
+        turning = tuple(finite_or_none(float(moment_frame[i]), f"moment about p, frame {'xyz'[i]}")
+                        for i in range(3))
+    else:
+        reasons.append(f"the reaction moment about p {moment.tolist()!r} N mm holds a value that is not a "
+                       f"finite number, so no moment component is established.")
+    return SpinningRodMeasured(root_axial_reaction=root, lateral_reaction=lateral, moment_about_p=turning,
+                               tip_axial_displacement=tip, mid_axial_stress=mid,
+                               tip_nodes=int(tip_rows.size), mid_nodes=int(mid_rows.size),
+                               length=length, not_established=tuple(reasons))
+
+
+@dataclass(frozen=True)
+class SpinningRodCheck:
+    """
+    One gating quantity of a spinning-rod check. `difference` is SIGNED, (measured - expected) /
+    scale: the scale is the expected value itself for a quantity expected nonzero, and the expected
+    |root axial reaction| (times L for a moment) for one expected 0. PASS when |difference| is at most
+    `tolerance`; NOT ESTABLISHED when there is no finite measured value.
+    """
+
+    quantity: str
+    measured: float | None
+    expected: float
+    unit: str
+    scale: float
+    scale_label: str
+    tolerance: float
+    basis: str = ""
+
+    @property
+    def established(self) -> bool:
+        return self.measured is not None and math.isfinite(self.measured)
+
+    @property
+    def difference(self) -> float | None:
+        if not self.established:
+            return None
+        return (self.measured - self.expected) / self.scale
+
+    @property
+    def bound(self) -> float:
+        """The largest |measured - expected| that passes, in `unit`."""
+        return abs(self.scale) * self.tolerance
+
+    @property
+    def state(self) -> str:
+        if not self.established:
+            return "NOT ESTABLISHED"
+        difference = self.difference
+        return "PASS" if math.isfinite(difference) and abs(difference) <= self.tolerance else "FAIL"
+
+    @property
+    def passed(self) -> bool:
+        return self.state == "PASS"
+
+    def as_data(self) -> dict[str, Any]:
+        difference = self.difference
+        return {
+            "quantity": self.quantity,
+            "measured": float(self.measured) if self.established else None,
+            "expected": float(self.expected), "unit": self.unit,
+            "relative_difference": float(difference) if difference is not None and math.isfinite(difference)
+            else None,
+            "scale": float(self.scale), "scale_label": self.scale_label,
+            "tolerance": float(self.tolerance), "bound": float(self.bound),
+            "gates": True, "state": self.state, "within_tolerance": bool(self.passed), "basis": self.basis,
+        }
+
+
+@dataclass
+class SpinningRodValidationResult:
+    """
+    Outcome of a spinning-rod check (judge_spinning_rod). `status` is "PASS", "FAIL" or
+    "NOT ESTABLISHED", explicit and separate from the narrative: NOT ESTABLISHED when any quantity
+    could not be measured (a failure among the others is then named in failed_checks and in the
+    report, never hidden), else PASS only when every check passes (every check gates). Refusals are
+    not results: they raise PipelineError.
+    """
+
+    checks: list[SpinningRodCheck]
+    expected: SpinningRodExpected
+    measured: SpinningRodMeasured
+    notes: list[str]
+    case: str = SPINNING_ROD_CASE
+
+    @property
+    def gating(self) -> list[SpinningRodCheck]:
+        return list(self.checks)
+
+    @property
+    def status(self) -> str:
+        if self.measured.not_established or any(not c.established for c in self.checks):
+            return "NOT ESTABLISHED"
+        return "PASS" if all(c.passed for c in self.checks) else "FAIL"
+
+    @property
+    def passed(self) -> bool:
+        return self.status == "PASS"
+
+    @property
+    def state(self) -> str:
+        return {"PASS": "pass", "FAIL": "fail", "NOT ESTABLISHED": "not_established"}[self.status]
+
+    @property
+    def failed_checks(self) -> list[str]:
+        return [c.quantity for c in self.checks if c.state == "FAIL"]
+
+    @property
+    def not_established(self) -> list[str]:
+        reasons = list(self.measured.not_established)
+        reasons += [f"no measured value for the {c.quantity}." for c in self.checks
+                    if not c.established and not self.measured.not_established]
+        return reasons
+
+    def report(self) -> str:
+        # The overall verdict is the FIRST "Result" line, and the only one: each check's own verdict
+        # stands on a "Check" line, so a reader of the first "Result" line (viewing/report_writer
+        # ._parse_validation) never reads a PASS while a check failed or was not established. The
+        # failing blocks come first, then those not established, then the passing ones.
+        total = len(self.checks)
+        if self.status == "NOT ESTABLISHED":
+            missing = sum(not c.established for c in self.checks)
+            summary = (f"{missing} of {total} could not be measured; {len(self.failed_checks)} of the "
+                       f"others FAIL; every check gates")
+        else:
+            summary = f"{sum(c.passed for c in self.checks)} of {total} pass; every check gates"
+        lines = ["ANALYTICAL VALIDATION (spinning rod)", "=" * 60,
+                 f"Case               : {self.case}",
+                 f"Result             : {self.status}",
+                 f"Checks             : {summary}"]
+        for check in sorted(self.checks, key=lambda c: _SPINNING_ROD_STATES.index(c.state)):
+            lines += ["", f"Quantity           : {check.quantity}"]
+            if check.established:
+                lines += [f"Simulated          : {check.measured:.6g} {check.unit}",
+                          f"Expected           : {check.expected:.6g} {check.unit}   (difference "
+                          f"{check.difference:+.3%} of {check.scale_label})"]
+            else:
+                lines += ["Simulated          : not established",
+                          f"Expected           : {check.expected:.6g} {check.unit}"]
+            lines.append(f"Tolerance          : {check.tolerance * 100:.3g}% of {check.scale_label} "
+                         f"(|measured - expected| at most {check.bound:.6g} {check.unit})")
+            if check.basis:
+                lines.append(f"Basis              : {check.basis}")
+            lines.append(f"Check              : {check.state}")
+        if self.not_established:
+            lines.append("")
+            lines += [f"Not established    : {reason}" for reason in self.not_established]
+        e = self.expected
+        lines += ["", f"Rod: L {e.length:.6g} mm, A {e.area:.6g} mm^2, rho {e.rho:.6g} tonne/mm^3, "
+                      f"E {e.youngs_modulus:.6g} MPa, omega^2 {e.omega_squared:.6g} (rad/s)^2; tip face "
+                      f"{self.measured.tip_nodes} nodes, mid-length band {self.measured.mid_nodes} nodes.",
+                  ""]
+        return "\n".join(lines + self.notes) + "\n"
+
+    def as_data(self) -> dict[str, Any]:
+        """Plain numbers, strings, booleans and None for results/validation_report.json. 'status' is
+        the explicit verdict ("PASS", "FAIL" or "NOT ESTABLISHED"); a value not established is null."""
+        return {
+            "case": self.case,
+            "status": self.status,
+            "state": self.state,
+            "passed": bool(self.passed),
+            "checks": [c.as_data() for c in self.checks],
+            "failed_checks": self.failed_checks,
+            "not_established": self.not_established,
+            "expected": self.expected.as_data(),
+            "bands": {"tip_nodes": int(self.measured.tip_nodes), "tip_band_mm": SPINNING_ROD_TIP_BAND_MM,
+                      "tip_min_nodes": SPINNING_ROD_TIP_MIN_NODES, "mid_nodes": int(self.measured.mid_nodes),
+                      "mid_band_mm": SPINNING_ROD_MID_BAND_MM, "mid_min_nodes": SPINNING_ROD_MID_MIN_NODES},
+            "notes": list(self.notes),
+        }
+
+
+def judge_spinning_rod(measured: SpinningRodMeasured, expected: SpinningRodExpected) -> SpinningRodValidationResult:
+    """
+    Judge a measured spinning rod against its known answer: one check per quantity, EVERY one gating:
+    the root axial reaction, the tip axial displacement and the mid-length axial stress (each signed,
+    (measured - expected) / expected, within SPINNING_ROD_REACTION_REL_TOL, SPINNING_ROD_TIP_REL_TOL,
+    SPINNING_ROD_STRESS_REL_TOL), each lateral reaction component (frame y, z: |measured| at most
+    SPINNING_ROD_LATERAL_REL_TOL x |expected root reaction|) and each moment component about p
+    (frame x, y, z: at most SPINNING_ROD_MOMENT_REL_TOL x |expected root reaction| x L). The bounds
+    scale with the EXPECTED root reaction, never the measured one.
+
+    Raises:
+        PipelineError: For arguments that are not a SpinningRodMeasured and a SpinningRodExpected,
+            expected values that are not finite numbers other than zero, and a measure taken for
+            another length than the expected values (one L for both, compared exactly).
+    """
+    if not isinstance(measured, SpinningRodMeasured) or not isinstance(expected, SpinningRodExpected):
+        raise _spinning_rod_refuse(
+            "judge_spinning_rod needs the SpinningRodMeasured of measure_spinning_rod and the "
+            f"SpinningRodExpected of spinning_rod_expected, got {type(measured).__name__} and "
+            f"{type(expected).__name__}.")
+    def finite_nonzero(value: Any) -> bool:
+        return (isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_))
+                and math.isfinite(value) and value != 0)
+
+    values = (expected.root_axial_reaction, expected.tip_axial_displacement, expected.mid_axial_stress)
+    if not all(finite_nonzero(v) for v in values) or not (finite_nonzero(expected.length) and expected.length > 0):
+        raise _spinning_rod_refuse(
+            f"the expected values are not finite numbers other than zero ({list(values)!r}, L "
+            f"{expected.length!r} mm); make them with spinning_rod_expected.")
+    if measured.length != expected.length:
+        raise _spinning_rod_refuse(
+            f"the result was measured for L = {measured.length!r} mm and the expected values are for L = "
+            f"{expected.length!r} mm: one length is used for both.")
+
+    root = expected.root_axial_reaction
+    length = expected.length
+    reaction_scale = abs(root)
+    moment_scale = abs(root) * length
+    reaction_source = ("the caller's reaction force on the body (the held-node corrected reaction of the "
+                       "run), resolved into the rod frame")
+    checks = [
+        SpinningRodCheck(
+            quantity="root axial reaction on the body, along the rod (signed, outward positive)",
+            measured=measured.root_axial_reaction, expected=root, unit="N",
+            scale=root, scale_label="the expected value", tolerance=SPINNING_ROD_REACTION_REL_TOL,
+            basis=f"-rho*omega^2*A*L^2/2 by equilibrium of the whole rod (toward the axis); measured: "
+                  f"{reaction_source}"),
+        SpinningRodCheck(
+            quantity="tip axial displacement (signed, outward positive; node mean over the tip face)",
+            measured=measured.tip_axial_displacement, expected=expected.tip_axial_displacement, unit="mm",
+            scale=expected.tip_axial_displacement, scale_label="the expected value",
+            tolerance=SPINNING_ROD_TIP_REL_TOL,
+            basis=f"rho*omega^2*L^3/(3*E), slender-rod theory; node mean over the {measured.tip_nodes} "
+                  f"nodes within {SPINNING_ROD_TIP_BAND_MM:g} mm of s = L"),
+        SpinningRodCheck(
+            quantity="mid-length axial stress (signed, tension positive; node mean over the mid-length band)",
+            measured=measured.mid_axial_stress, expected=expected.mid_axial_stress, unit="MPa",
+            scale=expected.mid_axial_stress, scale_label="the expected value",
+            tolerance=SPINNING_ROD_STRESS_REL_TOL,
+            basis=f"3*rho*omega^2*L^2/8, slender-rod theory away from the root; node mean over the "
+                  f"{measured.mid_nodes} nodes within {SPINNING_ROD_MID_BAND_MM:g} mm of s = L/2"),
+    ]
+    for index, name in enumerate("yz"):
+        checks.append(SpinningRodCheck(
+            quantity=f"lateral reaction, frame {name}",
+            measured=measured.lateral_reaction[index], expected=expected.lateral_reaction, unit="N",
+            scale=reaction_scale, scale_label="|expected root reaction|",
+            tolerance=SPINNING_ROD_LATERAL_REL_TOL,
+            basis=f"0 for a section centred on the rod axis; measured: {reaction_source}"))
+    for index, name in enumerate("xyz"):
+        checks.append(SpinningRodCheck(
+            quantity=f"moment of the reaction about p, frame {name}",
+            measured=measured.moment_about_p[index], expected=expected.moment_about_p, unit="N mm",
+            scale=moment_scale, scale_label="|expected root reaction| x L",
+            tolerance=SPINNING_ROD_MOMENT_REL_TOL,
+            basis="0 about p, the centre of the clamped face (from the geometry, never the run's axis "
+                  "point); measured: the caller's moment of the reaction about p, resolved into the rod "
+                  "frame"))
+    result = SpinningRodValidationResult(
+        checks=checks, expected=expected, measured=measured,
+        notes=["Every check gates, each signed: the root axial reaction, the tip displacement and the "
+               "mid-length stress against (measured - expected) / expected; each lateral reaction "
+               "component and each moment component about p against a bound scaled by the expected root "
+               "reaction. The tolerances are PROVISIONAL: set before any solve, not yet from a measured "
+               "error.",
+               "A passing check is evidence only about what it checked: a straight prismatic rod clamped "
+               "on its end face and spinning about an axis through the centre p of that face, "
+               "perpendicular to the rod. The reaction and its moment about p are the caller's; this check "
+               "does not compute them. Node means are not area weighted."],
+    )
+    log.info("Validation: spinning rod, root reaction %s vs %.6g N, tip %s vs %.6g mm, mid stress %s vs %.6g "
+             "MPa -> %s", measured.root_axial_reaction, root, measured.tip_axial_displacement,
+             expected.tip_axial_displacement, measured.mid_axial_stress, expected.mid_axial_stress,
+             result.status)
+    return result
