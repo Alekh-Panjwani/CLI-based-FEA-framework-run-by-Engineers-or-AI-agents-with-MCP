@@ -3446,7 +3446,8 @@ def watch_plan(base_run_dir: Path, where: str, items: list[dict[str, str]]) -> W
     A watched reaction (G6.5.2.b), after every tag is found in the list: the base run's
     run_config.py is read by tools.reaction_probe.config_refusal, the probe's own rules (which
     every size run, a copy of that file, would meet): refused (WATCH_REACTION_REFUSED, the probe's
-    reason word and text in the line) when it gives gravity_run, nonlinear_run, loaded_tag or
+    reason word and text in the line) when it gives gravity_run, centrifugal_run (G7.1.2.f; a base
+    run with CENTRIFUGAL is refused before, by _refuse_unless_static), nonlinear_run, loaded_tag or
     no_held_dof; WATCH_NO_CONFIG when the file cannot be read. The quantities are checked in the
     order typed; the first refusal is given.
 

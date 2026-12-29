@@ -1577,7 +1577,9 @@ def open_report_command(project: str, run: str | None, extra: list[str]) -> int:
 COPY_RUN_USAGE = (
     "Usage:  fea copy-run <project> <source_run> <new_name> [--keep-mesh | --new-mesh]\n"
     "            [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]\n"
-    "            [--nlgeom on|off] [--validation-force VALUE] [--json]"
+    "            [--nlgeom on|off] [--validation-force VALUE]\n"
+    "            [--centrifugal-speed S] [--centrifugal-unit rpm|rad/s|Hz]\n"
+    "            [--centrifugal-point X,Y,Z] [--centrifugal-direction A,B,C] [--json]"
 )
 
 # The status words of `fea copy-run --json` and their exit codes (GM.20.2.a). Every word but
@@ -1597,17 +1599,24 @@ class _CopyRunRefused(Exception):
 
 def _parse_copy_run_args(args: list[str], command: str = "copy-run") -> dict:
     """The words after the project name -> {"source", "new_name", "mesh", "force", "axis",
-    "material", "nlgeom", "validation_force"}; _CopyRunUsage on an unknown option, a missing
+    "material", "nlgeom", "validation_force", "centrifugal_speed", "centrifugal_unit",
+    "centrifugal_point", "centrifugal_direction"}; _CopyRunUsage on an unknown option, a missing
     value, a missing or extra positional, or any option given twice (same TAG twice in --force
     or --axis included). The value after an option is taken verbatim, so "--validation-force
-    -250" works; "--opt=value" works too. command="edit-run" (slice 3): exactly one positional (the
-    run, stored as "source"), no mesh options, and the one extra flag --allow-stale-results."""
+    -250" and "--centrifugal-point -5,2.5,1000" work; "--opt=value" works too. command="edit-run"
+    (slice 3): exactly one positional (the run, stored as "source"), no mesh options, and the one
+    extra flag --allow-stale-results. G7.1.2.f (PLAN Amendment A2): the four centrifugal words, once
+    each, for copy-run and edit-run alike; their values are judged in _copy_run_edits."""
     editing = command == "edit-run"
     single = {"--material": "material", "--nlgeom": "nlgeom",
-              "--validation-force": "validation_force"}
+              "--validation-force": "validation_force",
+              "--centrifugal-speed": "centrifugal_speed", "--centrifugal-unit": "centrifugal_unit",
+              "--centrifugal-point": "centrifugal_point",
+              "--centrifugal-direction": "centrifugal_direction"}
     tagged = {"--force": "force", "--axis": "axis"}
     options: dict = {"mesh": None, "force": {}, "axis": {}, "material": None, "nlgeom": None,
-                     "validation_force": None}
+                     "validation_force": None, "centrifugal_speed": None, "centrifugal_unit": None,
+                     "centrifugal_point": None, "centrifugal_direction": None}
     if editing:
         options["allow_stale"] = False
     positionals: list[str] = []
@@ -1709,26 +1718,42 @@ def _sync_validation_without_asking(current_text: str, new_axis: int, new_value:
 
 
 def _copy_run_edits(options: dict, text: str, run_dir: Path,
-                    sync_validation: bool = True) -> tuple[str, list[str]]:
+                    sync_validation: bool = True,
+                    written: dict | None = None) -> tuple[str, list[str]]:
     """Apply the edits of `fea copy-run` to the source config text, in this fixed order: force
-    values, axes, material, large deflection, validation force. The same sequencing and per-edit
+    values, axes, material, large deflection, validation force, the centrifugal load (G7.1.2.f).
+    The same sequencing and per-edit
     rules as the nested edit_step of _copy_run_menu (which is not touched), with a refusal
     (_CopyRunRefused) where the menu prints a message and goes back to its list. Returns
     (new_text, "old -> new" change lines); nothing is written here. sync_validation=False (used
     by `fea edit-run`, slice 3 D3) leaves the VALIDATION block alone after a force or axis edit;
     the default keeps `fea copy-run` exactly as it was. run_dir: the source run's folder, whose
     analysis type the force, axis, material and validation-force edits take from
-    analysis_options.run_analysis_type (G5.1.2.d2 round 2)."""
+    analysis_options.run_analysis_type (G5.1.2.d2 round 2).
+
+    G7.1.2.f (PLAN Amendment A2): the words --centrifugal-speed, --centrifugal-unit,
+    --centrifugal-point and --centrifugal-direction change the run's CENTRIFUGAL block: refused in
+    one line on a run without the block, on a modal or a buckling run, and on a block its parser
+    refuses (copy_run.centrifugal_edit_refusal); the values are judged by the block's one parser
+    with its own messages (copy_run.centrifugal_change) and written by config_patch.patch_centrifugal.
+    `written`: a dict the caller hands in to learn what was written: its key "centrifugal" gets the
+    changed keys and values (for copy_run.centrifugal_kept; {} when nothing changed). The material
+    and --nlgeom edits pass the run's CENTRIFUGAL to validate_new_material (R3: a material without
+    density) and validate_new_analysis (R4: G7.1.2.b's combinations)."""
     from core.materials import material_loader
     from solving import analysis_options, history_options
     from tagging import config_patch, copy_run
 
     snapshot = copy_run.read_snapshot_from_text(text)
+    written = {} if written is None else written
+    written["centrifugal"] = {}
     # G8.2.2.b (PLAN A5): an edit of a run with a load history (CURVES or HISTORY) is refused before
     # anything is asked or written, in one line: the patches would keep no curve of an entry they
     # rewrite. A copy without edits keeps run_config.py byte for byte.
+    # G7.1.2.f: the centrifugal words too (a load history with the load is refused by G7.1.2.b)
     if ((options["force"] or options["axis"] or options["material"] is not None
-         or options["nlgeom"] is not None)
+         or options["nlgeom"] is not None
+         or any(options.get(key) is not None for key in copy_run.CENTRIFUGAL_EDIT_KEYS))
             and history_options.has_history(snapshot.curves, snapshot.history)):
         raise _CopyRunRefused(history_options.EDIT_REFUSAL)
     changes: list[str] = []
@@ -1767,10 +1792,14 @@ def _copy_run_edits(options: dict, text: str, run_dir: Path,
             raise _CopyRunRefused(load_refusal)
         targets = copy_run.editable_force_targets(snapshot)
         if not targets:
+            # G7.1.2.f: on a run with a centrifugal load the line names the words that change it
+            spin = ("" if snapshot.centrifugal is None else
+                    " The centrifugal load is changed with the words --centrifugal-speed, "
+                    "--centrifugal-unit, --centrifugal-point and --centrifugal-direction.")
             raise _CopyRunRefused(
                 "No editable force loads in this run. Pressure loads, offsets, gravity, "
                 "constraints, tags and the symmetry plane are not editable here - use "
-                "'Set up a new run' for those.")
+                "'Set up a new run' for those." + spin)
         if tag not in targets:
             raise _CopyRunRefused(
                 f"'{tag}' is not an editable force load of this run (editable: "
@@ -1813,7 +1842,7 @@ def _copy_run_edits(options: dict, text: str, run_dir: Path,
             modal_problem = copy_run.modal_material_refusal(snapshot, choice, analysis_type())
             if modal_problem:
                 raise _CopyRunRefused(modal_problem)
-            problem = copy_run.validate_new_material(choice, snapshot.gravity)
+            problem = copy_run.validate_new_material(choice, snapshot.gravity, snapshot.centrifugal)
             if problem:
                 raise _CopyRunRefused(problem)
             pair_problem = copy_run.validate_material_analysis(choice, snapshot.analysis)
@@ -1848,7 +1877,7 @@ def _copy_run_edits(options: dict, text: str, run_dir: Path,
                 new_analysis["strain"] = True
         problem = copy_run.validate_new_analysis(
             snapshot.loads, snapshot.symmetry_plane, new_analysis,
-            snapshot.gravity, snapshot.constraints)
+            snapshot.gravity, snapshot.constraints, centrifugal=snapshot.centrifugal)
         if not problem:
             problem = copy_run.validate_material_analysis(snapshot.material, new_analysis)
         if problem:
@@ -1880,6 +1909,25 @@ def _copy_run_edits(options: dict, text: str, run_dir: Path,
         if new_force != old_force:
             text = patched(config_patch.patch_validation_literal(text, "force", new_force))
             changes.append(f"Validation force: {old_force} -> {new_force}")
+            snapshot = copy_run.read_snapshot_from_text(text)
+
+    # G7.1.2.f (PLAN Amendment A2): the centrifugal load, last; every asked word is judged at once
+    asked = {block_key: options[option_key]
+             for option_key, block_key in copy_run.CENTRIFUGAL_EDIT_KEYS.items()
+             if options.get(option_key) is not None}
+    if asked:
+        spin_refusal = copy_run.centrifugal_edit_refusal(snapshot, analysis_type())
+        if spin_refusal:
+            raise _CopyRunRefused(spin_refusal)
+        values = {key: copy_run.centrifugal_typed_value(key, word) for key, word in asked.items()}
+        try:
+            spin_changes, spin_lines = copy_run.centrifugal_change(snapshot.centrifugal, values)
+        except PipelineError as refusal:
+            raise _CopyRunRefused(str(refusal)) from None
+        if spin_changes:
+            text = patched(config_patch.patch_centrifugal(text, spin_changes))
+            changes.extend(spin_lines)
+            written["centrifugal"] = spin_changes
             snapshot = copy_run.read_snapshot_from_text(text)
 
     # G5.2.2.e (CRITIC_PLAN C-1): an edited buckling run passes the buckling rules of `fea setup
@@ -2023,11 +2071,13 @@ def copy_run_command(project: str, args: list[str], facts: dict | None = None, n
         keep_mesh = has_mesh and options["mesh"] != "new"
 
         source_text = source_config_path.read_text(encoding="utf-8")
-        new_text, changes = _copy_run_edits(options, source_text, source_root)
+        written: dict = {}
+        new_text, changes = _copy_run_edits(options, source_text, source_root, written=written)
 
         snapshot = copy_run.read_snapshot_from_text(new_text)
         kept_problem = (copy_run.gravity_kept(source_text, new_text)
-                        or copy_run.constraints_kept(source_text, new_text))
+                        or copy_run.constraints_kept(source_text, new_text)
+                        or copy_run.centrifugal_kept(source_text, new_text, written.get("centrifugal")))
         if kept_problem:
             raise _CopyRunRefused(kept_problem)
     except _CopyRunUsage as error:
@@ -2096,6 +2146,8 @@ def copy_run_command(project: str, args: list[str], facts: dict | None = None, n
 EDIT_RUN_USAGE = (
     "Usage:  fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z]\n"
     "            [--material NAME] [--nlgeom on|off] [--validation-force VALUE]\n"
+    "            [--centrifugal-speed S] [--centrifugal-unit rpm|rad/s|Hz]\n"
+    "            [--centrifugal-point X,Y,Z] [--centrifugal-direction A,B,C]\n"
     "            [--allow-stale-results] [--json]"
 )
 
@@ -2254,9 +2306,12 @@ def edit_run_command(project: str, args: list[str], facts: dict | None = None) -
 
         original = config_path.read_bytes()
         source_text = original.decode("utf-8")
-        new_text, changes = _copy_run_edits(options, source_text, run_root, sync_validation=False)
+        written: dict = {}
+        new_text, changes = _copy_run_edits(options, source_text, run_root, sync_validation=False,
+                                            written=written)
         kept_problem = (copy_run.gravity_kept(source_text, new_text)
-                        or copy_run.constraints_kept(source_text, new_text))
+                        or copy_run.constraints_kept(source_text, new_text)
+                        or copy_run.centrifugal_kept(source_text, new_text, written.get("centrifugal")))
         if kept_problem:
             raise _CopyRunRefused(kept_problem)
         snapshot = copy_run.read_snapshot_from_text(new_text)
@@ -4719,9 +4774,12 @@ def _copy_run_menu(project: str) -> None:
                 if action == "force":
                     targets = copy_run.editable_force_targets(snapshot)
                     if not targets:
-                        print("\n  No editable force loads in this run. Pressure loads, offsets, gravity, "
-                              "constraints, tags and the symmetry plane are not editable here - "
-                              "use 'Set up a new run' for those.\n")
+                        # G7.1.2.f (PLAN R5): on a run with a centrifugal load the line names it among
+                        # what this menu does not edit (the terminal words do: fea copy-run, edit-run)
+                        spin = "" if snapshot.centrifugal is None else "the centrifugal load, "
+                        print(f"\n  No editable force loads in this run. Pressure loads, offsets, gravity, "
+                              f"{spin}constraints, tags and the symmetry plane are not editable here - "
+                              f"use 'Set up a new run' for those.\n")
                         continue
                     target = _ask_force_target(targets)
                     axis, old_value = copy_run.force_axis_and_value(snapshot, target)
@@ -4788,7 +4846,8 @@ def _copy_run_menu(project: str) -> None:
                     if modal_problem:
                         print(f"\n  {modal_problem}\n")
                         continue
-                    problem = copy_run.validate_new_material(choice, snapshot.gravity)
+                    problem = copy_run.validate_new_material(choice, snapshot.gravity,
+                                                             snapshot.centrifugal)
                     if problem:
                         print(f"\n  {problem}\n")
                         continue
@@ -4853,7 +4912,7 @@ def _copy_run_menu(project: str) -> None:
 
                     problem = copy_run.validate_new_analysis(
                         snapshot.loads, snapshot.symmetry_plane, new_analysis,
-                        snapshot.gravity, snapshot.constraints,
+                        snapshot.gravity, snapshot.constraints, centrifugal=snapshot.centrifugal,
                     )
                     if not problem:
                         problem = copy_run.validate_material_analysis(
@@ -4958,6 +5017,13 @@ def _copy_run_menu(project: str) -> None:
         source_config_path.read_text(encoding="utf-8"), current_text)
     if constraints_problem:
         print(f"\n  {constraints_problem}\n")
+        return
+
+    # G7.1.2.f (PLAN R2): the menu changes no centrifugal value, so the copy carries the block exactly
+    centrifugal_problem = copy_run.centrifugal_kept(
+        source_config_path.read_text(encoding="utf-8"), current_text)
+    if centrifugal_problem:
+        print(f"\n  {centrifugal_problem}\n")
         return
 
     result = copy_run.copy_run_files(project_dir, source, new_name, keep_mesh=keep_mesh)
@@ -7001,15 +7067,22 @@ fea - FEA pipeline
                                browser did not open (path printed), 2 = usage
   fea copy-run <project> <source_run> <new_name> [--keep-mesh | --new-mesh]
                [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]
-               [--nlgeom on|off] [--validation-force VALUE] [--json]
+               [--nlgeom on|off] [--validation-force VALUE]
+               [--centrifugal-speed S] [--centrifugal-unit rpm|rad/s|Hz]
+               [--centrifugal-point X,Y,Z] [--centrifugal-direction A,B,C] [--json]
                                copy a run under a new name with the menu's edits as options;
                                the mesh is kept when the source has one (--new-mesh: none, build
                                it via Mesh); a refused edit writes nothing. exit 0 = created,
                                1 = refused / not found, 2 = usage. --json: one JSON object
                                (status created, refused, error, unknown_project, usage_error;
-                               the project by its exact name)
+                               the project by its exact name). The --centrifugal-... words change
+                               the speed, unit, axis point and axis direction of the run's
+                               centrifugal load (refused on a run without one)
   fea edit-run <project> <run> [--force TAG=VALUE] [--axis TAG=x|y|z] [--material NAME]
-               [--nlgeom on|off] [--validation-force VALUE] [--allow-stale-results] [--json]
+               [--nlgeom on|off] [--validation-force VALUE]
+               [--centrifugal-speed S] [--centrifugal-unit rpm|rad/s|Hz]
+               [--centrifugal-point X,Y,Z] [--centrifugal-direction A,B,C]
+               [--allow-stale-results] [--json]
                                edit a run's values IN PLACE (the menu's Edit run values, same
                                option grammar as copy-run); VALIDATION is not synced; a run with
                                results/ needs --allow-stale-results (results then belong to the

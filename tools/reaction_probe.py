@@ -34,6 +34,9 @@ REASON CODES of a refusal (the "reason" field):
   no_input          the solver input (.inp) of the run is missing or not exactly one
   gravity_run       the run has GRAVITY: build_metadata (the per-node gravity loads) is not
                     persisted, so the gravity correction cannot be applied after the fact
+  centrifugal_run   the run has CENTRIFUGAL (a centrifugal load, G7.1.2.f): the share of the spinning
+                    body load that acts on the held nodes, and so the correction of their printed
+                    reaction, is not established in this version (asked after gravity_run)
   nonlinear_run     nlgeom or plasticity: undeformed coordinates are not the lever arm
   unknown_tag       the tag is not a node set of this run
   loaded_tag        the tag carries a load: its RF is the load passing through the coupling,
@@ -49,11 +52,11 @@ with this module's own small reader from the run's .inp, the arrays from parsed_
 nothing is imported from run.py or tools/convergence.py. The arithmetic is
 postprocessing.equilibrium.tag_resultant, which reuses constrained_reaction's mask.
 
-The four refusals that need ONLY run_config.py (gravity_run, nonlinear_run, loaded_tag,
+The refusals that need ONLY run_config.py (gravity_run, centrifugal_run, nonlinear_run, loaded_tag,
 no_held_dof) are made by run_refusal and tag_refusal, from the one reading read_config_terms;
 probe() calls them where those checks have always stood (run_refusal after no_results and the
 reading, tag_refusal after no_input and unknown_tag), so its answers and their order are as
-before. config_refusal gives the same four from run_config.py alone, in the same order, for a
+before. config_refusal gives the same ones from run_config.py alone, in the same order, for a
 caller that must refuse before anything is solved: the convergence study's `--watch reaction:TAG`
 (G6.5.2.b), which then calls probe() on each size run.
 """
@@ -159,25 +162,38 @@ def _refused(reason: str, message: str, **fields: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------- the config rules
 def read_config_terms(config_path: Path) -> dict[str, Any]:
     """THE reading of a run's run_config.py for the probe: {"constraints", "loads", "gravity",
-    "analysis"} (CONSTRAINTS and LOADS as lists, GRAVITY or None, ANALYSIS through
-    solving.analysis_options.parse_analysis). Raises whatever the reading raises; each caller
-    answers that as no_config (a config that cannot be read is never read as "no condition")."""
+    "centrifugal", "analysis"} (CONSTRAINTS and LOADS as lists, GRAVITY or None, CENTRIFUGAL or None
+    (G7.1.2.f), ANALYSIS through solving.analysis_options.parse_analysis). Raises whatever the
+    reading raises; each caller answers that as no_config (a config that cannot be read is never
+    read as "no condition")."""
     config = load_config_module(config_path, "run_config")
     return {"constraints": list(getattr(config, "CONSTRAINTS", []) or []),
             "loads": list(getattr(config, "LOADS", []) or []),
             "gravity": getattr(config, "GRAVITY", None),
+            "centrifugal": getattr(config, "CENTRIFUGAL", None),
             "analysis": parse_analysis(getattr(config, "ANALYSIS", None))}
+
+
+CENTRIFUGAL_RUN_TEXT = (
+    "This run has a centrifugal load (CENTRIFUGAL). Part of the spinning body load acts on the held "
+    "nodes themselves, and how CalculiX counts that part in the reaction it prints is not established "
+    "in this version, so the probe would print a number that looks right and may be wrong. Refused.")
+"""G7.1.2.f (PLAN R7): the text of the reason centrifugal_run (terminal, menu, MCP tool reaction and the
+study's --watch reaction:TAG, one rule site: run_refusal)."""
 
 
 def run_refusal(terms: dict[str, Any]) -> tuple[str, str] | None:
     """(reason, message) of the refusals of the whole run, in this order: gravity_run (GRAVITY is
-    not None), nonlinear_run (nlgeom or plasticity); None when neither holds. `terms`:
-    read_config_terms."""
+    not None), centrifugal_run (CENTRIFUGAL is not None, G7.1.2.f; a run with both gets gravity_run),
+    nonlinear_run (nlgeom or plasticity); None when none holds. `terms`: read_config_terms (a dict
+    without the key "centrifugal" is read as a run without the load)."""
     if terms["gravity"] is not None:
         return ("gravity_run",
                 "This run has GRAVITY. The per-node gravity loads (build_metadata) are not saved with a "
                 "run, so the gravity correction of the reaction cannot be applied after the solve; the "
                 "probe would print a number that looks right and is wrong. Refused.")
+    if terms.get("centrifugal") is not None:
+        return ("centrifugal_run", CENTRIFUGAL_RUN_TEXT)
     if terms["analysis"].nlgeom or terms["analysis"].plasticity:
         return ("nonlinear_run", "The probe is for linear static runs: with large deflection or "
                 "plasticity the undeformed coordinates are not the lever arm. Refused.")
@@ -202,7 +218,8 @@ def tag_refusal(tag_name: str, terms: dict[str, Any]) -> tuple[str, str] | None:
 
 def config_refusal(config_path: Path, tag: str) -> tuple[str, str] | None:
     """(reason, message) of the first refusal of the probe that needs ONLY run_config.py, in the
-    probe's own order: gravity_run, nonlinear_run, loaded_tag, no_held_dof; None when none holds.
+    probe's own order: gravity_run, centrifugal_run, nonlinear_run, loaded_tag, no_held_dof; None
+    when none holds.
     ("no_config", the reader's text) when the file cannot be read. Nothing else is read: no result
     file, no solver input, so a tag that is no node set of the run is not told apart here from a
     tag that carries no condition (both give no_held_dof): the caller checks the tag first

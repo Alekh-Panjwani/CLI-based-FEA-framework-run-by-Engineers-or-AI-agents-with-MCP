@@ -962,6 +962,67 @@ def _patch_gravity(text: str, gravity: dict | None) -> PatchResult:
     return PatchResult(True, new_text=_splice(text, start, end, []))
 
 
+def _literal_text(value: Any) -> str:
+    """G7.1.2.f: a value of a CENTRIFUGAL key as the source text render_config() style writes it: a
+    number by _number_repr (exact), a text in double quotes (json.dumps), a list as [a, b, c]."""
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_literal_text(item) for item in value) + "]"
+    if isinstance(value, str):
+        return json.dumps(value)
+    return _number_repr(value)
+
+
+def _char_offset(lines: list[str], lineno: int, col: int) -> int:
+    """The index in the text of (lineno, col) as ast gives them: `col` counts UTF-8 bytes of its
+    line, so a line with a non-ASCII character before the place is counted right."""
+    before = sum(len(line) for line in lines[:lineno - 1])
+    return before + len(lines[lineno - 1].encode("utf-8")[:col].decode("utf-8"))
+
+
+def patch_centrifugal(source: str, changes: dict[str, Any]) -> PatchResult:
+    """
+    G7.1.2.f (PLAN Amendment A2): change the values of named keys of the CENTRIFUGAL block in place,
+    beside _patch_gravity. `changes`: CENTRIFUGAL key -> the value to write (from
+    tagging.copy_run.centrifugal_change, already judged by the block's one parser). ONLY the source
+    span of each named key's VALUE is replaced (by _literal_text); the keys, their order, the other
+    values, the spacing and any comment on the line stay byte for byte. Verified by _verify_and_wrap:
+    the new CENTRIFUGAL equals the old with exactly `changes` put in, and every other top-level name
+    is unchanged by repr.
+
+    Refused (ok False, nothing to write): no CENTRIFUGAL assignment; a value that is not a plain
+    dictionary literal with text keys; a key to change that the literal does not hold, or holds more
+    than once.
+    """
+    tree = ast.parse(source)
+    node = _find_assignment(tree, "CENTRIFUGAL")
+    if node is None:
+        return PatchResult(False, reason="CENTRIFUGAL is not defined in this file.")
+    plain = "CENTRIFUGAL is not a plain dictionary literal - edit it by hand."
+    if not isinstance(node.value, ast.Dict):
+        return PatchResult(False, reason=plain)
+    try:
+        old_value = ast.literal_eval(node.value)
+    except (ValueError, TypeError, SyntaxError):
+        return PatchResult(False, reason=plain)
+    spans: list[tuple[int, int, str]] = []
+    lines = source.splitlines(keepends=True)
+    for key, value in changes.items():
+        found = [v for k, v in zip(node.value.keys, node.value.values)
+                 if isinstance(k, ast.Constant) and k.value == key]
+        if len(found) != 1:
+            return PatchResult(False, reason=(
+                f"CENTRIFUGAL {'has no' if not found else 'names more than once the'} key '{key}' - "
+                f"edit it by hand."))
+        target = found[0]
+        start = _char_offset(lines, target.lineno, target.col_offset)
+        end = _char_offset(lines, target.end_lineno, target.end_col_offset)
+        spans.append((start, end, _literal_text(value)))
+    new_source = source
+    for start, end, text in sorted(spans, reverse=True):
+        new_source = new_source[:start] + text + new_source[end:]
+    return _verify_and_wrap(source, new_source, {"CENTRIFUGAL": {**old_value, **changes}})
+
+
 def patch_setup_values(source: str, material: str, constraints: list[dict], loads: list[dict],
                        symmetry_plane: str | None, analysis: dict | None,
                        gravity: Any = _GRAVITY_UNCHANGED, *, curves: Any = _HISTORY_UNCHANGED,

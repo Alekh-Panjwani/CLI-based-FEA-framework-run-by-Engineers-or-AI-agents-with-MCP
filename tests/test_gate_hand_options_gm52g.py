@@ -105,6 +105,10 @@ TABLE_W = {
     (CLI, "_parse_copy_run_args", "--keep-mesh"): (P, ("copy-run",)),
     (CLI, "_parse_copy_run_args", "--new-mesh"): (P, ("copy-run",)),
     (CLI, "_parse_copy_run_args", "--allow-stale-results"): (P, ("edit-run",)),
+    (CLI, "_parse_copy_run_args", "--centrifugal-speed"): (P, ("copy-run", "edit-run")),        # G7.1.2.f
+    (CLI, "_parse_copy_run_args", "--centrifugal-unit"): (P, ("copy-run", "edit-run")),         # G7.1.2.f
+    (CLI, "_parse_copy_run_args", "--centrifugal-point"): (P, ("copy-run", "edit-run")),        # G7.1.2.f
+    (CLI, "_parse_copy_run_args", "--centrifugal-direction"): (P, ("copy-run", "edit-run")),    # G7.1.2.f
     (CLI, "_copy_run_edits", "--validation-force"): (T, None),
     (CLI, "_parse_delete_run_args", "--yes"): (P, ("delete-run", "delete-study")),
     (CLI, "_parse_delete_project_args", "--yes"): (P, ("delete-project",)),
@@ -165,9 +169,9 @@ TABLE_W = {
     (PLASTIC, "mesh_runs", "--size"): (H, None),
 }
 PAIRS_W = set(TABLE_W)
-PAIRS_OF_FILE = {CLI: 71, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1, CONVERGENCE: 1,     # CLI 70 before G6.5.3.b
+PAIRS_OF_FILE = {CLI: 75, RUN: 5, HELPER: 1, PICK: 2, CHECK: 2, PLASTIC: 1, SETUP_CONFIG: 1, CONVERGENCE: 1,     # CLI 71 before G7.1.2.f (four --centrifugal-* words); 70 before G6.5.3.b
                  PICTURE: 1}
-CLASSES_OF_FILE = {(CLI, P): 43, (CLI, H): 27, (CONVERGENCE, P): 1, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,     # (CLI, H) 26 before G6.5.3.b
+CLASSES_OF_FILE = {(CLI, P): 47, (CLI, H): 27, (CONVERGENCE, P): 1, (CLI, T): 1, (SETUP_CONFIG, T): 1, (RUN, P): 2, (RUN, H): 3, (HELPER, P): 1,     # (CLI, P) 43 before G7.1.2.f; (CLI, H) 26 before G6.5.3.b
                    (PICK, T): 2, (CHECK, P): 2, (PLASTIC, H): 1, (PICTURE, P): 1}
 
 # Table H: the pairs (command or door, word) parsed by hand: 36 under 18 command words and 1 door.
@@ -206,6 +210,10 @@ TABLE_H = {
     ("view-picture", "--picture"), ("view-picture", "--json"),                         # GM.20.2.c1
     ("start-check", "--json"), ("start-check", "--threads"), ("start-check", "--trials"),  # GM.20.2.c4
     ("start-check", "--sweep"), ("start-check", "--unpinned"),
+    ("copy-run", "--centrifugal-speed"), ("copy-run", "--centrifugal-unit"),            # G7.1.2.f
+    ("copy-run", "--centrifugal-point"), ("copy-run", "--centrifugal-direction"),
+    ("edit-run", "--centrifugal-speed"), ("edit-run", "--centrifugal-unit"),
+    ("edit-run", "--centrifugal-point"), ("edit-run", "--centrifugal-direction"),
 }
 
 # The ten ids of runner.commands and their 15 pairs of Table H: 12 in an argv template, 3 with a reason.
@@ -238,7 +246,11 @@ NEED_REASON = {("start-check", "--sweep"), ("start-check", "--unpinned"),       
                ("start-run", "--accept-resource-risk"),
                ("copy-run", "--force"), ("copy-run", "--axis"), ("copy-run", "--material"),
                ("copy-run", "--nlgeom"), ("copy-run", "--validation-force"),
-               ("edit-run", "--allow-stale-results")}       # GM.20.2.b1: never a word of the tool edit_run
+               ("edit-run", "--allow-stale-results"),       # GM.20.2.b1: never a word of the tool edit_run
+               ("copy-run", "--centrifugal-speed"), ("copy-run", "--centrifugal-unit"),    # G7.1.2.f: no tool
+               ("copy-run", "--centrifugal-point"), ("copy-run", "--centrifugal-direction"),   # parameter
+               ("edit-run", "--centrifugal-speed"), ("edit-run", "--centrifugal-unit"),    # yet (G7.1.6.a)
+               ("edit-run", "--centrifugal-point"), ("edit-run", "--centrifugal-direction")}
 
 # Table J: the 7 files that take `--json` out of argv by hand, each with its ways; the four files
 # the done_test names; and the form of the seven entries (the names of `for`, or None: a reason).
@@ -471,24 +483,24 @@ class _Rows(unittest.TestCase):
 class OnTheTree(_Rows):
     def test_literals(self):
         """The hand-written tables agree with their own counts (no reader, no manifest)."""
-        self.assertEqual(len(TABLE_W), 85)     # 84 before G6.5.3.b (`--auto` of cli.start_background_auto); 79 before G6.5.2.g (five words of start-study); 74 before GM.20.2.c1 (`--picture` of core/picture_json.py); 66 before GM.4.2.b (cli.job_command); 69 before GM.6.2.b (cli.mcp_command); 70 before GM.20.2.b (`--json` of converge); 72 before GM.20.2.b2 (`--sizes`, `--force` of start-study)
+        self.assertEqual(len(TABLE_W), 89)     # 85 before G7.1.2.f (four --centrifugal-* words of copy-run/edit-run); 84 before G6.5.3.b (`--auto` of cli.start_background_auto); 79 before G6.5.2.g (five words of start-study); 74 before GM.20.2.c1 (`--picture` of core/picture_json.py); 66 before GM.4.2.b (cli.job_command); 69 before GM.6.2.b (cli.mcp_command); 70 before GM.20.2.b (`--json` of converge); 72 before GM.20.2.b2 (`--sizes`, `--force` of start-study)
         self.assertEqual({file: sum(1 for pair in TABLE_W if pair[0] == file) for file in PAIRS_OF_FILE}, PAIRS_OF_FILE)
         self.assertEqual(len({(file, function) for file, function, _ in TABLE_W}), 36)     # 35 before G6.5.3.b; 34 before GM.20.2.c1
-        self.assertEqual(len({word for _, _, word in TABLE_W}), 49)     # 44 before G6.5.2.g; 40 before GM.20.2.c1 (`--picture`); 39 before GM.20.2.b2 (`--sizes`)
+        self.assertEqual(len({word for _, _, word in TABLE_W}), 53)     # 49 before G7.1.2.f; 44 before G6.5.2.g; 40 before GM.20.2.c1 (`--picture`); 39 before GM.20.2.b2 (`--sizes`)
         self.assertEqual(sum(1 for _, _, word in TABLE_W if word == "--json"), 17)
         counts = {}
         for (file, _, _), (key, names) in TABLE_W.items():
             counts[(file, key)] = counts.get((file, key), 0) + 1
             self.assertEqual(names is None, key != P)
         self.assertEqual(counts, CLASSES_OF_FILE)
-        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [50, 31, 4])     # [50, 30, 4] before G6.5.3.b; [45, 30, 4] before G6.5.2.g
+        self.assertEqual([sum(1 for key, _ in TABLE_W.values() if key == word) for word in (P, H, T)], [54, 31, 4])     # [50, 31, 4] before G7.1.2.f; [50, 30, 4] before G6.5.3.b; [45, 30, 4] before G6.5.2.g
         given = {(name, word) for (_, _, word), (key, names) in TABLE_W.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual((len(TABLE_H), len(H1)), (67, 23))     # (62, 23) before G6.5.2.g
+        self.assertEqual((len(TABLE_H), len(H1)), (75, 23))     # (67, 23) before G7.1.2.f; (62, 23) before G6.5.2.g
         self.assertLess(H1, TABLE_H)
         self.assertEqual(len({name for name, _ in TABLE_H}), 31)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
-        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (47, 12))     # (42, 17) before G6.5.6.a (the five words of start-study became tool parameters); (42, 12) before G6.5.2.g (five words of start-study, no tool parameter yet); (39, 10) before GM.20.2.c (the five pairs of start-check);37 before GM.20.2.c1 (the two pairs of view-picture); 34 before GM.20.2.b3 (the three pairs of start-study)
+        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (47, 20))     # (47, 12) before G7.1.2.f (eight --centrifugal-* pairs, no tool parameter yet); (42, 17) before G6.5.6.a (the five words of start-study became tool parameters); (42, 12) before G6.5.2.g (five words of start-study, no tool parameter yet); (39, 10) before GM.20.2.c (the five pairs of start-check);37 before GM.20.2.c1 (the two pairs of view-picture); 34 before GM.20.2.b3 (the three pairs of start-study)
         self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (11, 4))     # 10 before G6.3.2.a (tools/hex_check.py)
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))
@@ -498,7 +510,7 @@ class OnTheTree(_Rows):
         pairs = self.pairs(ROOT)
         self.assertEqual(sorted(pairs - PAIRS_W), [], "pairs the reader lists and Table W does not hold")
         self.assertEqual(sorted(PAIRS_W - pairs), [], "pairs of Table W the reader does not list")
-        self.assertEqual(len(pairs), 85)     # 84 before G6.5.3.b; 79 before G6.5.2.g
+        self.assertEqual(len(pairs), 89)     # 85 before G7.1.2.f; 84 before G6.5.3.b; 79 before G6.5.2.g
         self.assertEqual({file: sum(1 for pair in pairs if pair[0] == file) for file in {pair[0] for pair in pairs}},
                          PAIRS_OF_FILE)
         self.assertEqual(len(self.files()), 122)     # 121 before G7.1.2.e (solving/centrifugal_load.py); 120 before G7.1.2.a (solving/centrifugal_options.py); 118 before G6.3.2.a (tools/hex_check.py, core/hex_check_json.py); 117 before G8.2.2.b (solving/history_options.py); 116 before G8.2.2.a (core/load_curves.py); 115 before G5.2.2.j (postprocessing/buckling_validation.py); 114 before G5.1.2.g (postprocessing/modal_validation.py); 113 before G5.1.2.c (postprocessing/modal_results.py); 112 before GM.20.2.c3 (core/check_json.py); 111 before GM.20.2.c1 (core/picture_json.py); 110 before GM.20.2.b (core/study_json.py);     # 107 before GM.4.2.b (core/job_json.py, core/run_job.py); 109 before GM.6.2.a (mcp_server/manual.py)
@@ -531,10 +543,10 @@ class OnTheTree(_Rows):
                     held[(file, function, word)] = (key, tuple(sorted(value)) if key == P else None)
         expected = {pair: (key, None if names is None else tuple(sorted(names))) for pair, (key, names) in TABLE_W.items()}
         self.assertEqual(held, expected)
-        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [50, 31, 4])     # [50, 30, 4] before G6.5.3.b; [45, 30, 4] before G6.5.2.g
+        self.assertEqual([sum(1 for key, _ in held.values() if key == word) for word in (P, H, T)], [54, 31, 4])     # [50, 31, 4] before G7.1.2.f; [50, 30, 4] before G6.5.3.b; [45, 30, 4] before G6.5.2.g
         given = {(name, word) for (_, _, word), (key, names) in held.items() if key == P for name in names}
         self.assertEqual(given, TABLE_H)
-        self.assertEqual(len(given), 67)     # 62 before G6.5.2.g
+        self.assertEqual(len(given), 75)     # 67 before G7.1.2.f; 62 before G6.5.2.g
         self.assertLess(H1, given)
         commands = document["runner"]["commands"]
         self.assertEqual(sorted(commands), sorted(TEN_IDS))
@@ -574,7 +586,7 @@ class OnTheTree(_Rows):
                               cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
         answer = json.loads(out.read_text(encoding="utf-8"))
-        self.assertEqual((answer["pairs"], answer["distinct"]), (85, 85))     # (84, 84) before G6.5.3.b; (79, 79) before G6.5.2.g
+        self.assertEqual((answer["pairs"], answer["distinct"]), (89, 89))     # (85, 85) before G7.1.2.f; (84, 84) before G6.5.3.b; (79, 79) before G6.5.2.g
         self.assertEqual(answer["takers"], sorted(TABLE_J))
         self.assertEqual(answer["problems"], [])
         self.assertIn("mcp_server", answer["loaded"])

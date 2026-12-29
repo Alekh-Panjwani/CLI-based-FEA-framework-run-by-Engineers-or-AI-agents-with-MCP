@@ -133,6 +133,22 @@ def _describe_gravity(raw: Any) -> str | None:
     return f"direction ({direction}), g = {gravity.g:g} mm/s^2 (self-weight on the whole body)"
 
 
+def _describe_centrifugal(raw: Any) -> dict[str, Any] | None:
+    """G7.1.2.f (PLAN R10, Amendment A1): the run's CENTRIFUGAL block for the run summary, or None
+    when the run has none: the keys of solving.centrifugal_options.summary_record (speed and unit as
+    entered, omega in rad/s, axis_point in mm, unit_direction) and `description`, one line by
+    centrifugal_options.describe_line with READBACK_DIGITS significant digits and the scope. Omega and
+    the unit direction are the block's own parser's (parse_centrifugal); nothing is converted here. A
+    block the parser refuses raises its PipelineError, as a GRAVITY block does in _describe_gravity."""
+    if raw is None:
+        return None
+    from solving import centrifugal_options
+    options = centrifugal_options.parse_centrifugal(raw)
+    line = centrifugal_options.describe_line(options, centrifugal_options.READBACK_DIGITS)
+    return {**centrifugal_options.summary_record(options),
+            "description": f"{line} ({centrifugal_options.SCOPE})"}
+
+
 # --------------------------------------------------------------------------- #
 # RUN SUMMARY
 # --------------------------------------------------------------------------- #
@@ -165,8 +181,15 @@ def _data_run_summary(project: str, run_name: str, run_dir: Path,
             })
 
     gravity_text = _describe_gravity(getattr(run_config, "GRAVITY", None)) if run_config else None
+    centrifugal = _describe_centrifugal(getattr(run_config, "CENTRIFUGAL", None)) if run_config else None
     driven_count = sum(1 for e in constraints if "value" in e)
-    if gravity_text is None and not loads and driven_count:
+    if centrifugal is not None:
+        # G7.1.2.f: the spin counts as a load and is named as what it is (never "gravity", never
+        # "0 load(s)"); a run without the block keeps every branch below unchanged
+        load_count_text = " + ".join([*([f"{len(loads)} load(s)"] if loads else []),
+                                      *(["gravity"] if gravity_text is not None else []),
+                                      "centrifugal load"])
+    elif gravity_text is None and not loads and driven_count:
         # L2.2: a run driven by a prescribed displacement alone has no loads, and says so
         load_count_text = "no applied load (prescribed displacement)"
     elif gravity_text is None:
@@ -191,6 +214,7 @@ def _data_run_summary(project: str, run_name: str, run_dir: Path,
             "loads": load_entries,
             "eccentric_loads": eccentric_entries,
             **({"gravity": gravity_text} if gravity_text is not None else {}),
+            **({"centrifugal": centrifugal} if centrifugal is not None else {}),
         },
         "narrative": {
             "headline": f"{run_name} - {len(constraints)} constraint(s), {load_count_text}"
@@ -214,6 +238,9 @@ def _html_run_summary(section: dict[str, Any]) -> str:
         rows.append(f"<tr><th>Element size</th><td>{data['element_size_mm']:g} mm</td></tr>")
     if data.get("gravity"):
         rows.append(f"<tr><th>Gravity</th><td>{html.escape(data['gravity'])}</td></tr>")
+    if data.get("centrifugal"):
+        rows.append(f"<tr><th>Centrifugal</th>"
+                    f"<td>{html.escape(data['centrifugal']['description'])}</td></tr>")
 
     parts = [f'<p class="narrative">{html.escape(section["narrative"]["detail"])}</p>']
     parts += ['<table class="kv">', *rows, "</table>"]

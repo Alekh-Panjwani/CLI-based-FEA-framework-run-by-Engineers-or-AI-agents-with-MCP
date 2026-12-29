@@ -791,7 +791,10 @@ class HumanGoldenTests(unittest.TestCase):
     and stdout_sha256); the live compare of this case meshes and was not run then. Set a tenth time
     in G6.5.2.d, as text: the entry `fea converge` of USAGE shows `[--sizes 5,4,3,2.5]` as optional
     and gained two lines under it (stdout and stdout_sha256); the text was compared live with ONE
-    call of the door for this case alone (`fea mesh` with no project word), which meshes nothing."""
+    call of the door for this case alone (`fea mesh` with no project word), which meshes nothing.
+    Set again in G7.1.2.f, as text: the entries `fea copy-run` and `fea edit-run` of USAGE gained the
+    four --centrifugal-... words and three lines (stdout and stdout_sha256; the text is
+    "Which project? Try:  fea list" and cli.USAGE, checked equal before the digest was set)."""
 
     maxDiff = None
 

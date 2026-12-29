@@ -368,6 +368,19 @@ def summary_record(options: CentrifugalOptions) -> dict[str, Any]:
             "axis_point": list(options.axis_point), "unit_direction": list(options.unit_direction)}
 
 
+def describe_line(options: CentrifugalOptions, digits: int = 6) -> str:
+    """G7.1.2.f: one display line of a parsed block, for the menu's copy summary
+    (tagging.copy_run.summarize) and the report's run summary (viewing.report_writer): "3000 rpm
+    (omega 314.159 rad/s) about the axis through (0, 10, 10) mm along (0, 0, 1)". The speed and the
+    axis point as entered (exact_text); omega (omega_rad_s) and the unit direction (unit_direction)
+    with `digits` significant digits. No conversion of its own: omega and the direction are the
+    module's own."""
+    point = ", ".join(exact_text(c) for c in options.axis_point)
+    direction = ", ".join(f"{c:.{digits}g}" for c in options.unit_direction)
+    return (f"{exact_text(options.speed)} {options.unit} (omega {options.omega:.{digits}g} rad/s) about "
+            f"the axis through ({point}) mm along ({direction})")
+
+
 def run_has_centrifugal(run_dir) -> bool:
     """True when the run's run_config.py holds CENTRIFUGAL (any value but None), read as `fea run`
     reads it: the file imported by core.config_loader.load_config_module (the one importer) and
