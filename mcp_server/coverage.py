@@ -2,7 +2,9 @@
 
 Only the section "runner" is read and checked here (argv template, typed parameters, body keys,
 status words with their exit code and envelope word, path keys, timeout, writes, and the optional
-slot "stdin" that names the ONE parameter whose JSON text goes to the child's standard input). Sections this
+slot "stdin" that names the ONE parameter whose JSON text goes to the child's standard input, and
+the optional slot "precheck" that names ONE check of the runner which judges the typed values of
+the command TOGETHER before the launch, by the pipeline's own rules). Sections this
 loader does not know are ignored (GM.5.2.a extends the file). A file that is not JSON, or whose
 "runner" section is malformed, raises CoverageError: there is never a default table.
 
@@ -21,11 +23,22 @@ PARAMETER_TYPES = ("project", "run", "flag", "positive_int", "positive_number", 
                    "field_list", "report_scale", "job_id",
                    "number", "tag_number", "tag_axis", "material_name",     # the four of edit_run (GM.20.2.b1)
                    "number_list",     # the sizes of start_convergence_study (GM.20.2.b3)
-                   "field_key")       # the ONE field of render_picture (GM.20.2.c1)
+                   "field_key",       # the ONE field of render_picture (GM.20.2.c1)
+                   "watch_list",      # the watched quantities of start_convergence_study (G6.5.6.a)
+                   "allow_object")    # its allowable changes in percent (G6.5.6.a)
 # The type whose value never stands in the argv: it reaches the child as JSON text on standard
 # input, named by the command's optional slot "stdin".
 STDIN_TYPE = "stdin_json"
 STDIN_FIELD = "stdin"
+# The optional slot "precheck" (G6.5.6.a): the name of ONE check of the runner (runner._precheck)
+# that judges the command's typed values together, after each value passed its type and the
+# project and run passed the guard, and BEFORE the launch. Each name maps to the parameters the
+# check reads: an entry that names a check must declare every one of them.
+PRECHECK_FIELD = "precheck"
+PRECHECKS = {
+    # start-study: the study's own parsers of --auto, --watch and --allow (tools.convergence)
+    "convergence_words": ("sizes", "force", "watch", "allow", "auto", "ratio", "max_steps"),
+}
 ENVELOPE_WORDS = ("ok", "error", "untrusted", "resource_stop")   # "refused" never comes from a body
 REQUIRED_FIELDS = ("tool", "entry", "module", "argv", "parameters", "exclusive", "body", "statuses",
                    "path_keys", "timeout_s", "writes")
@@ -99,6 +112,14 @@ def _check_command(name: str, entry) -> None:
     for item in entry["argv"]:
         if type(item) is dict and parameters[item.get("value", item.get("flag", item.get("project_dir")))]["type"] == STDIN_TYPE:
             _fail(name, f"argv item {item!r} names a parameter of the type {STDIN_TYPE}: it never stands in the argv")
+    if PRECHECK_FIELD in entry:
+        check = entry[PRECHECK_FIELD]
+        if type(check) is not str or check not in PRECHECKS:
+            _fail(name, f"'{PRECHECK_FIELD}' must name one of the runner's checks {sorted(PRECHECKS)}")
+        missing = [key for key in PRECHECKS[check] if key not in parameters]
+        if missing:
+            _fail(name, f"'{PRECHECK_FIELD}' {check!r} reads the parameters {missing}, which the entry "
+                        f"does not declare")
     exclusive = entry["exclusive"]
     if type(exclusive) is not list or any(
             type(group) is not list or any(key not in parameters for key in group) for group in exclusive):

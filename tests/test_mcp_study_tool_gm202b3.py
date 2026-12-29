@@ -63,8 +63,14 @@ SHIM = ("import os, sys\n"
 SCHEMA = {"type": "object",
           "properties": {"project": {"type": "string"}, "run": {"type": "string"},
                          "sizes": {"type": "array", "items": {"type": "number"}, "minItems": 1},
-                         "force": {"type": "boolean"}},
-          "required": ["project", "run", "sizes"], "additionalProperties": False}
+                         "force": {"type": "boolean"},
+                         # G6.5.6.a: the five words of G6.5.2.g; sizes no longer required
+                         "watch": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                         "allow": {"type": "object", "additionalProperties": {"type": "number"},
+                                   "minProperties": 1},
+                         "auto": {"type": "boolean"}, "ratio": {"type": "number"},
+                         "max_steps": {"type": "integer"}},
+          "required": ["project", "run"], "additionalProperties": False}
 
 
 def _scratch() -> str | None:
@@ -533,7 +539,8 @@ class RefusedBeforeLaunch(_Base):
                       {"a": 5}, 5, 5.5, None, True):
             with self.subTest(sizes=repr(sizes)[:40]):
                 self.refused(dict(base, sizes=sizes), "parameter 'sizes' must be a list of one or more finite numbers")
-        self.refused(base, "required parameter 'sizes' is missing")
+        # G6.5.6.a: sizes is optional; {project, run} alone reaches the command, which answers
+        # usage_error (tests/test_mcp_study_words_g656a.py, E4).
         for force in ("true", 1, 0, None, "--force"):
             with self.subTest(force=force):
                 self.refused(dict(base, sizes=[5, 4], force=force), "parameter 'force' must be true or false")
@@ -571,11 +578,22 @@ class TextSchemaAndDescription(unittest.TestCase):
         entry = coverage.load()["start-study"]
         self.assertEqual(entry["argv"], ["start-study", {"value": "project"}, {"value": "run"},
                                          {"joined": "--sizes=", "value": "sizes"},
-                                         {"flag": "force", "word": "--force"}, "--json"])
+                                         {"flag": "force", "word": "--force"},
+                                         {"joined": "--watch=", "value": "watch"},          # G6.5.6.a
+                                         {"joined": "--allow=", "value": "allow"},
+                                         {"flag": "auto", "word": "--auto"},
+                                         {"joined": "--ratio=", "value": "ratio"},
+                                         {"joined": "--max-steps=", "value": "max_steps"}, "--json"])
         self.assertEqual(entry["parameters"], {"project": {"type": "project", "required": True},
                                                "run": {"type": "run", "required": True},
-                                               "sizes": {"type": "number_list", "required": True},
-                                               "force": {"type": "flag", "required": False}})
+                                               "sizes": {"type": "number_list", "required": False},
+                                               "force": {"type": "flag", "required": False},
+                                               "watch": {"type": "watch_list", "required": False},
+                                               "allow": {"type": "allow_object", "required": False},
+                                               "auto": {"type": "flag", "required": False},
+                                               "ratio": {"type": "number", "required": False},
+                                               "max_steps": {"type": "positive_int", "required": False}})
+        self.assertEqual(entry["precheck"], "convergence_words")
         text = repr(entry["argv"]) + repr(sorted(entry["parameters"]))    # no override word is a tool word
         self.assertNotIn("accept", text)
         self.assertNotIn("risk", text)
@@ -599,7 +617,7 @@ class TextSchemaAndDescription(unittest.TestCase):
         self.assertTrue(text.startswith("WRITES. "))
         self.assertNotIn("Read-only", text)
         self.assertNotIn("<study child>", text)
-        for words in ("BACKGROUND JOB", "`fea start-study <project> <run> --sizes=", "it must have a BUILT MESH, else "
+        for words in ("BACKGROUND JOB", "`fea start-study <project> <run> [--sizes=", "it must have a BUILT MESH, else "
                       "the study is 'refused'; the study does NOT check that the run was solved", "run_status", "stop_run", "does NOT wait", "data.job",
                       "data.result of that run_status answer is the whole answer of `fea converge --json`",
                       "manifest", "is the lasting record", "ONE background job per run and ONE per workspace",

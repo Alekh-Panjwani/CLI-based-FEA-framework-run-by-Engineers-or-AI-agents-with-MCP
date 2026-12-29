@@ -3254,6 +3254,11 @@ def study_ended_lines(job: dict, sizes: str, described: str | None = None) -> li
     if not isinstance(result, dict):
         return [f"{name}: {job['message']}"]
     word = result.get("status")
+    if word == job_json.OK and result.get("added_from_stored") is True:
+        # G6.5.6.a (G6.23.2.a item 1): a job of the add form (--watch without --sizes) built and
+        # solved nothing; on a study made by --auto its result carries the STORED auto, whose stop
+        # is that of the earlier --auto job, never of this one: the add line, never a stop line.
+        return [_added_ended_line(name, result)]
     if word == job_json.OK and isinstance(result.get("auto"), dict):
         line = _auto_ended_line(result, described if described is not None else f"sizes {sizes}")
         if line is not None:
@@ -3297,6 +3302,24 @@ def _auto_ended_line(result: dict, described: str) -> str | None:
             held = ""
     return (f"Background study, {described}, finished: {head}{held} Its verdict: \"Check mesh "
             f"convergence\".")
+
+
+def _added_ended_line(name: str, result: dict) -> str:
+    """G6.5.6.a (G6.23.2.a item 1): the ended line of a background job of the add form (`fea
+    start-study <project> <run> --watch ...`, the result's added_from_stored true), on a study made
+    by --auto or not: after the job's name, the line the add call itself prints,
+    tools.convergence.added_line of the recorded sizes of the result ("Added from the stored
+    results of 3 sizes (6, 5, 4 mm); nothing was meshed or solved."). Such a job built and solved
+    nothing, so the line names no stop and no step (a stored auto record belongs to the earlier
+    --auto job). Sizes that are no list of numbers give the same line without the sizes."""
+    from tools import convergence
+    sizes = result.get("sizes")
+    if (isinstance(sizes, list) and sizes
+            and all(isinstance(size, (int, float)) and not isinstance(size, bool) for size in sizes)):
+        added = convergence.added_line([float(size) for size in sizes])
+    else:
+        added = "Added from the stored results; nothing was meshed or solved."
+    return f"{name} finished. {added} Its verdict: \"Check mesh convergence\"."
 
 
 def job_ended_lines(job: dict, study: str | None = None, check: bool = False,

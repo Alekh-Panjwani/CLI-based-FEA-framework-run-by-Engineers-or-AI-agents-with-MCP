@@ -219,6 +219,8 @@ IN_TEMPLATE = {
     ("start-check", "--json"), ("start-check", "--threads"), ("start-check", "--trials"),  # GM.20.2.c
     ("view-picture", "--picture"), ("view-picture", "--json"),                         # GM.20.2.c1
     ("start-study", "--json"), ("start-study", "--sizes"), ("start-study", "--force"),   # GM.20.2.b3
+    ("start-study", "--watch"), ("start-study", "--allow"), ("start-study", "--auto"),  # G6.5.6.a: the
+    ("start-study", "--ratio"), ("start-study", "--max-steps"),                          # tool's parameters
     ("edit-run", "--json"), ("untag", "--json"), ("untag", "--run"),                   # GM.20.2.b1
     ("edit-run", "--force"), ("edit-run", "--axis"), ("edit-run", "--material"), ("edit-run", "--nlgeom"),
     ("edit-run", "--validation-force"),
@@ -232,8 +234,6 @@ IN_TEMPLATE = {
     ("run", "--json"), ("tag", "--json"), ("tag", "--list"), ("tag", "--list-edges"),
 }
 NEED_REASON = {("start-check", "--sweep"), ("start-check", "--unpinned"),                # GM.20.2.c
-               ("start-study", "--watch"), ("start-study", "--allow"), ("start-study", "--auto"),  # G6.5.2.g: no
-               ("start-study", "--ratio"), ("start-study", "--max-steps"),          # parameter of the tool yet (G6.5.6.a)
                ("run", "--verbose"),("tag", "--tag"), ("tag", "--tag-edge"),
                ("start-run", "--accept-resource-risk"),
                ("copy-run", "--force"), ("copy-run", "--axis"), ("copy-run", "--material"),
@@ -488,7 +488,7 @@ class OnTheTree(_Rows):
         self.assertLess(H1, TABLE_H)
         self.assertEqual(len({name for name, _ in TABLE_H}), 31)
         self.assertEqual({pair for pair in TABLE_H if pair[0] in TEN_IDS}, IN_TEMPLATE | NEED_REASON)
-        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (42, 17))     # (42, 12) before G6.5.2.g (five words of start-study, no tool parameter yet); (39, 10) before GM.20.2.c (the five pairs of start-check);37 before GM.20.2.c1 (the two pairs of view-picture); 34 before GM.20.2.b3 (the three pairs of start-study)
+        self.assertEqual((len(IN_TEMPLATE), len(NEED_REASON)), (47, 12))     # (42, 17) before G6.5.6.a (the five words of start-study became tool parameters); (42, 12) before G6.5.2.g (five words of start-study, no tool parameter yet); (39, 10) before GM.20.2.c (the five pairs of start-check);37 before GM.20.2.c1 (the two pairs of view-picture); 34 before GM.20.2.b3 (the three pairs of start-study)
         self.assertEqual((len(TABLE_J), len(FOUR_FILES)), (11, 4))     # 10 before G6.3.2.a (tools/hex_check.py)
         self.assertLess(set(FOUR_FILES), set(TABLE_J))
         self.assertEqual(set(TAKERS), set(TABLE_J))

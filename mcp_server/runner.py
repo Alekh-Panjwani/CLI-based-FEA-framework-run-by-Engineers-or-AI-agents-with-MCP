@@ -8,12 +8,17 @@ A command whose entry has the slot "stdin" gets the JSON text of that ONE parame
 standard input instead of the null device (a configuration: never an argv word, never a file).
 The types of a NEW name and of a STEP path (new_project_name, new_run_name, step_path) are
 checked here before the launch, like every other type; this runner writes and removes nothing.
+A command whose entry has the slot "precheck" (G6.5.6.a: start-study) has its typed values judged
+TOGETHER by that check after the guard and before the launch, by the pipeline's OWN parsers
+(imported at call time, never restated here); a value they refuse is the envelope "refused" with
+the pipeline's own line, and no process is started.
 
 What is returned, and what can still be raised:
   - EVERY fault that comes before the launch is the envelope "refused", exit_code null, and NO
     process is started; nothing is raised there (one net around all the checks). A fault of the
     request (a command that is not in the table, a name the guard does not list, a value that
-    cannot be passed to the command, a bad timeout_s) keeps the plain `next` text. A value that
+    cannot be passed to the command, a value the pipeline's own parsers refuse in a precheck, a
+    bad timeout_s) keeps the plain `next` text. A value that
     cannot be passed is a whole number too long to be written as text, or a criteria nested
     deeper than the limit of core.tagging_json (the one rule tagging.resolve reads too; refused
     here, so no process is started for it). A fault of the SERVER's set-up (the coverage file,
@@ -154,6 +159,48 @@ def _plain_text(name: str, spec: dict, value):
                     f"(not a text, not an empty list; no member may be true / false, null, a text "
                     f"or a list)")
         return number_list_text(value)
+    if kind == "watch_list":
+        # The watched quantities of a convergence study (G6.5.6.a): a list of ONE or more texts,
+        # each ONE item as `fea converge --watch` takes it (KIND:TAG or KIND:TAG@PCT). They reach
+        # the command as ONE word joined by commas (the form `joined`), which the study splits
+        # again at each comma: a member that holds a comma would become two items, so it is
+        # refused here, as is a member with white space or another character that cannot be
+        # printed. Only the FORM is judged here; what a member says is judged by the study's own
+        # parser in the entry's precheck (_precheck), and whether its tag is a tag of the run by
+        # the study itself.
+        if type(value) is not list or not value or any(type(member) is not str for member in value):
+            _refuse(f"parameter '{name}' must be a list of one or more texts, each ONE watched "
+                    f"quantity KIND:TAG or KIND:TAG@PCT, such as [\"disp:LOAD\", \"mises:HOLE@3\"] "
+                    f"(not a text, not an empty list; no member may be a number, true / false, null "
+                    f"or a list)")
+        for member in value:
+            if "," in member or not member.isprintable() or any(char.isspace() for char in member):
+                _refuse(f"parameter '{name}': the member {member!r:.80} holds a comma, white space or "
+                        f"a character that cannot be printed; give each quantity as a member of its "
+                        f"own, such as [\"disp:A\", \"disp:B\"]")
+        return ",".join(value)
+    if kind == "allow_object":
+        # The allowable changes of a convergence study's two verdicts in percent (G6.5.6.a): an
+        # object of ONE or more keys, each value a finite number (not true / false). It reaches the
+        # command as ONE word KEY=PCT joined by commas (the form `joined`), each number as
+        # _number_text writes it. A key that holds a comma, '=' or white space would change the
+        # items the study reads, so it is refused here. Only the FORM is judged here: which keys
+        # exist and which percents are allowed is the study's own parser, in the precheck.
+        if type(value) is not dict or not value:
+            _refuse(f"parameter '{name}' must be an object of one or more allowable changes in "
+                    f"percent, such as {{\"disp\": 1.5, \"stress\": 5}} (not a text, not an empty "
+                    f"object)")
+        items = []
+        for key, number in value.items():
+            if (type(key) is not str or "," in key or "=" in key or not key.isprintable()
+                    or any(char.isspace() for char in key)):
+                _refuse(f"parameter '{name}': the key {key!r:.80} holds a comma, '=', white space or a "
+                        f"character that cannot be printed")
+            if not _finite(number):
+                _refuse(f"parameter '{name}': the value of {key!r:.80} must be a finite number in "
+                        f"percent (not a text, not true / false, not null)")
+            items.append(f"{key}={_number_text(number)}")
+        return ",".join(items)
     if kind == "tag_number":
         tag, number = _tag_pair(name, value, "value")
         if not _finite(number):
@@ -234,6 +281,35 @@ def _plain_text(name: str, spec: dict, value):
         except (TypeError, ValueError) as error:
             _refuse(f"parameter '{name}' cannot be written as strict JSON: {error}")
     _refuse(f"parameter '{name}' has a type this runner does not know: {kind}")
+
+
+def _precheck(check: str, texts: dict) -> None:
+    """The check named by an entry's slot "precheck" (coverage.PRECHECKS), on the texts of the
+    typed values (a flag as true / false; a parameter that was not given is not in `texts`).
+    A Refusal when the pipeline's own rules refuse the values; nothing otherwise.
+
+    convergence_words (start-study, G6.5.6.a): the study's OWN parsers, in the order the study
+    itself runs them (tools.convergence._study_body): parse_auto on --auto with --sizes, --force,
+    --ratio and --max-steps; then parse_watch on the --watch word and parse_allow on the --allow
+    word, each exactly as the command line will hold it. The module is imported here, at call time
+    (never at import time: no pipeline module then). A refusal keeps the study's own line, which
+    names the command's option words (--watch for watch, --max-steps for max_steps). What the study
+    can only judge with the run itself (a tag the run does not hold, a run that holds a study
+    already, a node ceiling) is not judged here: it arrives in run_status. An exception of another
+    class leaves this function as it is (the one net of run_command answers it)."""
+    if check != "convergence_words":
+        _refuse(f"the precheck {check!r} is not a check this runner knows")
+    from tools import convergence
+    try:
+        convergence.parse_auto(texts.get("auto") is True, "sizes" in texts, texts.get("force") is True,
+                               texts.get("ratio"), texts.get("max_steps"))
+        if "watch" in texts:
+            convergence.parse_watch([texts["watch"]])
+        if "allow" in texts:
+            convergence.parse_allow([texts["allow"]])
+    except convergence.StudyRefused as refusal:
+        _refuse(f"refused by the study's own check of its words (tools.convergence), before any "
+                f"process: {refusal}")
 
 
 def _new_name(name: str, value, what: str) -> None:
@@ -328,6 +404,8 @@ def _words(command: str, entry: dict, params, environ) -> list:
                 _refuse(f"new run '{name}' needs exactly one project")
             _new_run_name(name, value, next(iter(folders.values())))
             texts[name] = value
+    if coverage.PRECHECK_FIELD in entry:
+        _precheck(entry[coverage.PRECHECK_FIELD], texts)
     words = []
     for item in entry["argv"]:
         if type(item) is str:
@@ -455,8 +533,9 @@ def run_command(command, params=None, *, environ=None, root=None, python=None, t
                    "start-check"); any
                    other word is refused
     params         {name: value} of that command's typed parameters; an unknown or extra name, a
-                   missing required one, a wrong type or a criteria nested deeper than the limit of
-                   core.tagging_json is refused before any process
+                   missing required one, a wrong type, a criteria nested deeper than the limit of
+                   core.tagging_json, or values the entry's precheck refuses (start-study: the
+                   study's own parsers, _precheck) is refused before any process
     environ        the environment mapping of the child AND of the guard (default os.environ); the
                    child gets a copy with FEA_NO_GUI=1, PYTHONIOENCODING=utf-8 and FEA_WORKSPACE set
                    to the workspace folder the guard checked
