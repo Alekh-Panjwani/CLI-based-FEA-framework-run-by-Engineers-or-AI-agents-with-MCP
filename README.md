@@ -1,4 +1,4 @@
-# Finite Element Analysis Harness for AI Agents
+# CLI based FEA Framework for Engineers and AI Agents with MCP
 
 Give it a STEP file and it meshes the part, solves it, checks the answer and
 writes a report. It runs offline on your own computer, using two open-source
