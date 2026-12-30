@@ -66,9 +66,14 @@ moments about the origin are summed from these per-node held forces, back in
 global axes; ConstrainedReaction.mask is then None (no global mask describes a
 local hold) and its held_force / held_part give the held part per node. Each
 entry's own row is the sum of Q^T diag(m_e) Q f over its own nodes and dofs, and
-the reaction scale of a driven run takes, for an entry in local axes, the SUM OF
-THE MAGNITUDES of those per-node held forces (around a ring their vector sum
-cancels; a global entry keeps the norm of its sum). The frames come from the
+the reaction scale of a driven run takes, for an entry in local axes, the NORM
+OF ITS SUMMED HELD LOCAL COMPONENTS, S = sum over its nodes of diag(m_e) Q f
+(for a cylindrical entry the sums of radial, tangential and axial force over
+the dofs it holds): for a frame equal to the global axes this is the norm of
+the entry's global sum, the rule of a global entry; around a ring held radially
+it is the sum of the radial forces, where the vector sum in global axes cancels
+(G7.2.2.e round 2: a sum of per-node magnitudes would inflate the scale of an
+entry whose node forces cancel, a clamp under bending). The frames come from the
 build metadata, metadata["local_axes"] of solving/pygccx_builder.py, handed in
 as `local_axes`; an entry whose system or tag that record does not hold, a
 cylindrical system without node coordinates, and every node the node rules of
@@ -616,9 +621,13 @@ class ConstrainedReaction:
     held_part(vectors) applies the same per-node selection to any per-node vectors (the gravity
     load on the held node-DOFs, the moment arm sums). On every run held_force is the held part
     (forces * mask on a run in global axes). per_constraint_scale: parallel to per_constraint,
-    the reaction scale of each entry (the norm of its sum; for an entry in local axes the sum
-    of the magnitudes of its per-node held forces, PLAN.md Amendment A2). local_system_types:
-    {system name: "R" or "C"} of the systems the entries name (empty on a global run).
+    the reaction scale of each entry (the norm of its sum; for an entry in local axes the norm
+    of its summed held LOCAL components, ROUND2.md of G7.2.2.e). per_constraint_local:
+    parallel to per_constraint on a run with local axes (empty on a run in global axes): for an
+    entry in local axes (its held dofs, 0-based, and the 3-vector of its summed held local
+    components, 0 in a dof it does not hold), None for an entry in global axes.
+    local_system_types: {system name: "R" or "C"} of the systems the entries name (empty on a
+    global run).
     """
 
     mask: np.ndarray | None
@@ -640,6 +649,7 @@ class ConstrainedReaction:
     projector_rows: np.ndarray | None = None
     projectors: np.ndarray | None = None
     per_constraint_scale: list[float] = field(default_factory=list)
+    per_constraint_local: list[tuple[tuple[int, ...], np.ndarray] | None] = field(default_factory=list)
     local_system_types: dict[str, str] = field(default_factory=dict)
 
     def held_part(self, vectors: Any) -> np.ndarray:
@@ -824,8 +834,11 @@ def _local_reaction(parsed: dict[str, Any], node_sets: dict[str, list[int]],
     solving.local_axes (node_conflicts: two systems on a node, a node on a cylinder axis, a local
     node with a global entry of fewer than three dofs or a value) refuse the run in one line, so a
     node never gets two frames. Each entry's row: the sum over its own nodes of Q^T diag(m_e) Q f
-    (its own dofs), its scale the sum of the magnitudes of those per-node held forces (a global
-    entry: its global sum and the norm of it, as on a run in global axes)."""
+    (its own dofs), its scale the norm of its summed held local components S = sum of
+    diag(m_e) Q f over its nodes (ROUND2.md of G7.2.2.e: equal to the global rule for a frame
+    equal to the global axes; 80 N for the ring of 8 nodes each held at 10 N radially), kept in
+    per_constraint_local for its row of text (a global entry: its global sum and the norm of it,
+    as on a run in global axes)."""
     from solving import local_axes as frames
 
     node_ids = parsed["node_ids"]
@@ -891,6 +904,7 @@ def _local_reaction(parsed: dict[str, Any], node_sets: dict[str, list[int]],
     per_constraint: list[tuple[str, np.ndarray, int]] = []
     per_constraint_entry: list[dict[str, Any]] = []
     per_constraint_scale: list[float] = []
+    per_constraint_local: list[tuple[tuple[int, ...], np.ndarray] | None] = []
     missing_driven: list[str] = []
     for entry, rows in zip(constraints, rows_of):
         tag = str(entry["target"]).upper()
@@ -905,16 +919,20 @@ def _local_reaction(parsed: dict[str, Any], node_sets: dict[str, list[int]],
             for dof in dofs:
                 contribution[dof] = forces[rows, dof].sum()
             scale = float(np.linalg.norm(contribution))
+            local_sums = None
         else:
             frame = _frames_at(name, systems[name], coordinates, rows)
             kept = np.zeros(3)
             kept[dofs] = 1.0
             local = np.einsum("kij,kj->ki", frame, forces[rows]) * kept
             contribution = np.einsum("kji,kj->ki", frame, local).sum(axis=0)
-            scale = float(np.sum(np.linalg.norm(local, axis=1)))
+            summed = local.sum(axis=0)
+            scale = float(np.linalg.norm(summed))
+            local_sums = (tuple(sorted(set(dofs))), summed)
         per_constraint.append((tag, contribution, len(rows)))
         per_constraint_entry.append(entry)
         per_constraint_scale.append(scale)
+        per_constraint_local.append(local_sums)
 
     reaction = held_force.sum(axis=0)
     held = ConstrainedReaction(
@@ -922,6 +940,7 @@ def _local_reaction(parsed: dict[str, Any], node_sets: dict[str, list[int]],
         per_constraint=per_constraint, per_constraint_entry=per_constraint_entry,
         missing_driven=missing_driven, local_axes=True, held_force=held_force,
         projector_rows=held_rows, projectors=held_projectors, per_constraint_scale=per_constraint_scale,
+        per_constraint_local=per_constraint_local,
         local_system_types={name: system[0] for name, system in systems.items()},
     )
     if grav is None:
@@ -1044,10 +1063,11 @@ def _reaction_scale(held: ConstrainedReaction) -> float:
     (the norm of each entry's own sum), in N. The ONE rule, read by _displacement_report and by
     check_history_equilibrium for the peak over the output times.
 
-    G7.2.2.e (PLAN.md Amendment A2): the reaction of an entry in local axes is the SUM OF THE
-    MAGNITUDES of its per-node held forces (held.per_constraint_scale), never the norm of a vector
-    sum that cancels around a ring; a global entry keeps the norm of its sum (the same number as
-    before)."""
+    G7.2.2.e (ROUND2.md, replacing PLAN.md Amendment A2): the reaction of an entry in local axes is
+    the NORM OF ITS SUMMED HELD LOCAL COMPONENTS (held.per_constraint_scale): equal to the norm of
+    its global sum for a frame equal to the global axes, and the sum of the radial forces of a ring
+    held radially, never the norm of a global vector sum that cancels around it; a global entry
+    keeps the norm of its sum (the same number as before)."""
     if held.per_constraint_scale:
         return max(held.per_constraint_scale)
     return max(float(np.linalg.norm(total)) for (_, total, _), _ in
@@ -1088,6 +1108,21 @@ def _local_suffix(entry: dict[str, Any]) -> str:
     for an entry in global axes (the row as it always was)."""
     name = entry_system(entry)
     return "" if name is None else f"   in local axes {name}"
+
+
+def _local_sums_words(held: ConstrainedReaction, index: int, entry: dict[str, Any]) -> str:
+    """'   local sums: r = -80 N' after the row of a DRIVEN entry in local axes (G7.2.2.e round 2,
+    CRITIC_WORK N-1): the sums over its nodes of the held local components, in its system's
+    letters, beside its sum in global axes (which cancels around a ring); '' for an entry in
+    global axes or a run without them."""
+    local = held.per_constraint_local[index] if index < len(held.per_constraint_local) else None
+    name = entry_system(entry)
+    if local is None or name is None:
+        return ""
+    dofs, sums = local
+    letters = _local_letters(held, name) or ("1", "2", "3")
+    parts = ", ".join(f"{letters[dof]} = {float(sums[dof]):.4g}" for dof in dofs)
+    return f"   local sums: {parts} N"
 
 
 LOCAL_HELD_LINES = (
@@ -1131,9 +1166,10 @@ def _displacement_report(held: ConstrainedReaction, zero_time: bool = False,
     figures of the verdict, or None.
 
     G7.2.2.e, a run with local axes (held.local_axes): a driven entry in local axes is named in its
-    system's letters (_entry_words), each entry in local axes is shown by its sum in global axes
-    with "in local axes NAME" after it, and the reaction scale of such an entry is the sum of the
-    magnitudes of its per-node held forces (_reaction_scale), said in one line under the scale.
+    system's letters (_entry_words) and its row gives its local sums in those letters beside its
+    sum in global axes (_local_sums_words), each support in local axes is shown by its sum in
+    global axes with "in local axes NAME" after it, and the reaction scale of such an entry is the
+    norm of its summed held local components (_reaction_scale), said in one line under the scale.
     The text of a run in global axes is as it was.
     """
     entries = list(zip(held.per_constraint, held.per_constraint_entry))
@@ -1166,11 +1202,11 @@ def _displacement_report(held: ConstrainedReaction, zero_time: bool = False,
         "",
         "Driven entries (the reaction is REPORTED: it is what the displacement causes):",
     ]
-    for (name, total, count), entry in entries:
+    for index, ((name, total, count), entry) in enumerate(entries):
         if _is_driven(entry):
             lines.append(
                 f"  {name:<14} {_entry_words(entry, held)}: ({total[0]:>12.4g}, {total[1]:>12.4g}, "
-                f"{total[2]:>12.4g}) N   over {count} nodes"
+                f"{total[2]:>12.4g}) N   over {count} nodes{_local_sums_words(held, index, entry)}"
             )
     plain = [(n, t, c, e) for (n, t, c), e in entries if not _is_driven(e)]
     if plain:
@@ -1186,8 +1222,8 @@ def _displacement_report(held: ConstrainedReaction, zero_time: bool = False,
         f"{'Reaction scale':<30} {scale:.6g} N   (the largest reaction of one entry)",
     ]
     if held.local_axes:
-        lines.append(f"{'':<30} (an entry in local axes: the sum of the magnitudes of its nodes' "
-                     f"held forces)")
+        lines.append(f"{'':<30} (an entry in local axes: the norm of the sums of its held local "
+                     f"components)")
     if zero_time:
         lines.append(
             f"{'Tolerance':<30} {tolerance:.4g} N   (a floor in place of {RELATIVE_TOLERANCE:.1%} "

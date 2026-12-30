@@ -22,8 +22,16 @@ Hand values are written here from the geometry, never read from the code under t
     (10 H (1 + sin 45), -10 H (1 + cos 45), 0) = (85.3553390593274, -85.3553390593274, 0) N*mm;
   * the gravity share (g = (0, -1, 0) N on each ARC node): (g . e_r) e_r summed =
     0 + (-0.5, -0.5, 0) + (0, -1, 0) = (-0.5, -1.5, 0) N.
-  Amendment A2: the ring held radially as ONE driven entry has the reaction scale 8 x 10 = 80 N (its
-  vector sum is 0).
+  Reaction scale of an entry in local axes (ROUND2.md, R2-1 and R2-2, replacing Amendment A2's sum
+  of magnitudes): the norm of its summed held LOCAL components. The ring held radially as ONE
+  driven entry: local r sums to 8 x (-10) = -80 N, scale 80 N (its vector sum in global axes is 0);
+  its row prints "local sums: r = -80 N".
+  R2-1 (CRITIC_WORK C-1, the Critic's numbers): system F of type R with a = (1, 0, 0), b = (0, 1, 0),
+  so its frame IS the global axes; CLAMP (2 nodes) held in dofs 1-3 of F with RF (100, -0.5, 0) and
+  (-100, -0.5, 0) N; TIP driven in global y with RF (0, 1.02, 0) N. Local sums of CLAMP
+  (0, -1, 0), scale 1 N; TIP 1.02 N; reaction scale max = 1.02 N, tolerance 0.5 % = 0.0051 N; net
+  force (0, 0.02, 0) N, residual 0.02 N > 0.0051 N: "*** DOES NOT BALANCE ***", as the global twin
+  (no "system"). The sum of magnitudes (200.0025 N, tolerance 1.0 N) called it BALANCED.
   Amendment A1: the node at 90 degrees, (0, 10, 5), with RF (3, -10, 7): local r = -10, t = -3,
   z = 7; held in r by BORE_FACE and in z by END_FACE (one system): P = e_r e_r^T + e_z e_z^T =
   diag(0, 1, 1) in global axes, held force (0, -10, 7), counted once.
@@ -230,7 +238,9 @@ DRIVEN_TUBE = [{"target": "BORE_FACE", "dof": [1], "value": 0.05, "system": "BOR
 
 
 class ReactionScaleTests(unittest.TestCase):
-    """Amendment A2: the scale of a local entry is the sum of the magnitudes of its held forces."""
+    """ROUND2.md (R2-1, R2-2; replaces Amendment A2): the scale of a local entry is the norm of its
+    summed held LOCAL components: 80 N for the ring, the global rule for a frame equal to the
+    global axes."""
 
     def test_the_driven_ring_has_scale_80_and_balances(self):
         constraints = [{"target": "RING", "dof": [1], "value": 0.05, "system": "BORE"}]
@@ -246,7 +256,9 @@ class ReactionScaleTests(unittest.TestCase):
     def test_a_tube_with_both_ends_in_one_tag_balances_on_exact_reactions(self):
         parsed, sets = tube()
         held = eq.constrained_reaction(parsed, sets, DRIVEN_TUBE, local_axes=bore("BORE_FACE", "ENDS"))
-        np.testing.assert_allclose(held.per_constraint_scale, [80.0, 40.0], atol=1e-12)
+        # BORE_FACE: local r sums to -80 N; ENDS (held in z): +5 N at 4 nodes and -5 N at 4 nodes
+        # sum to 0 in z, as a global entry in z would (round 2; the sum of magnitudes gave 40 N)
+        np.testing.assert_allclose(held.per_constraint_scale, [80.0, 0.0], atol=1e-12)
         self.assertLess(np.linalg.norm(held.per_constraint[1][1]), 1e-12)
         text = eq.check_equilibrium(parsed, sets, DRIVEN_TUBE, [], {}, local_axes=bore("BORE_FACE", "ENDS"))
         self.assertNotIn("DOES NOT BALANCE", text)
@@ -258,6 +270,101 @@ class ReactionScaleTests(unittest.TestCase):
         text = eq.check_equilibrium(parsed, sets, DRIVEN_TUBE, [], {}, local_axes=bore("BORE_FACE", "ENDS"))
         self.assertIn("*** DOES NOT BALANCE ***", text)
         self.assertIn("of the reaction scale, above", text)
+
+
+# ------------------------------------------------------------------------------------------ R2-1
+def clamp_case():
+    """ROUND2.md R2-1 (CRITIC_WORK C-1): two CLAMP nodes and one TIP node; RF in global axes."""
+    parsed = {"node_ids": np.array([1, 2, 3]),
+              "coordinates": np.array([[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [100.0, 0.0, 0.0]]),
+              "nodal_force": np.array([[100.0, -0.5, 0.0], [-100.0, -0.5, 0.0], [0.0, 1.02, 0.0]])}
+    sets = {"CLAMP": [1, 2], "TIP": [3]}
+    return parsed, sets
+
+
+IDENTITY_FRAME = {"F": {"type": "R", "a": [1.0, 0.0, 0.0], "b": [0.0, 1.0, 0.0], "tags": ["CLAMP"]}}
+CLAMP_LOCAL = [{"target": "CLAMP", "dof": [1, 2, 3], "system": "F"},
+               {"target": "TIP", "dof": [2], "value": 0.1}]
+CLAMP_GLOBAL = [{"target": "CLAMP", "dof": [1, 2, 3]}, {"target": "TIP", "dof": [2], "value": 0.1}]
+
+
+class IdentityFrameTests(unittest.TestCase):
+    """R2-1: a frame equal to the global axes gives the verdict of the global twin (hand values in
+    the module docstring: scale 1.02 N, tolerance 0.0051 N, residual 0.02 N)."""
+
+    def test_the_clamp_in_an_identity_frame_does_not_balance_like_its_global_twin(self):
+        parsed, sets = clamp_case()
+        texts = {}
+        for label, constraints, meta in (("local", CLAMP_LOCAL, IDENTITY_FRAME), ("global", CLAMP_GLOBAL, None)):
+            facts: dict = {}
+            texts[label] = eq.check_equilibrium(parsed, sets, constraints, [], {}, local_axes=meta)
+            with self.subTest(run=label):
+                self.assertIn("*** DOES NOT BALANCE ***", texts[label])
+                self.assertNotIn("BALANCED - residual is", texts[label])
+                self.assertRegex(texts[label], r"Reaction scale\s+1\.02 N")
+                self.assertRegex(texts[label], r"Tolerance\s+0\.0051 N")
+                eq._displacement_report(eq.constrained_reaction(parsed, sets, constraints, local_axes=meta),
+                                        facts=facts)
+                self.assertAlmostEqual(facts["reaction_scale"], 1.02, delta=1e-12)
+                self.assertAlmostEqual(facts["force_residual"], 0.02, delta=1e-12)
+                self.assertFalse(facts["force_balanced"])
+        self.assertTrue(eq.equilibrium_failed(texts["local"]))
+        self.assertEqual(eq.equilibrium_failed(texts["local"]), eq.equilibrium_failed(texts["global"]))
+        held = eq.constrained_reaction(parsed, sets, CLAMP_LOCAL, local_axes=IDENTITY_FRAME)
+        self.assertTrue(held.local_axes)
+        np.testing.assert_allclose(held.per_constraint_scale, [1.0, 1.02], atol=1e-12)
+        self.assertAlmostEqual(eq._reaction_scale(held), 1.02, delta=1e-12)
+        np.testing.assert_allclose(held.reaction, [0.0, 0.02, 0.0], atol=1e-12)
+
+    def test_a_frame_equal_to_the_global_axes_gives_the_global_scales(self):
+        parsed, sets = clamp_case()
+        local = eq.constrained_reaction(parsed, sets, CLAMP_LOCAL, local_axes=IDENTITY_FRAME)
+        plain = eq.constrained_reaction(parsed, sets, CLAMP_GLOBAL)
+        np.testing.assert_allclose(local.per_constraint_scale, plain.per_constraint_scale, atol=1e-12)
+        np.testing.assert_allclose(local.reaction, plain.reaction, atol=1e-12)
+
+
+class DrivenRowTests(unittest.TestCase):
+    """ROUND2.md (CRITIC_WORK N-1): the row of a driven entry in local axes gives its local sums in
+    its system's letters beside its sum in global axes; other rows are unchanged."""
+
+    @staticmethod
+    def row(text, words):
+        lines = [line for line in text.splitlines() if words in line]
+        return lines[0] if len(lines) == 1 else lines
+
+    def test_the_driven_ring_row_gives_r_beside_its_global_sum(self):
+        constraints = [{"target": "RING", "dof": [1], "value": 0.05, "system": "BORE"}]
+        held = eq.constrained_reaction(ring(), SETS, constraints, local_axes=bore("RING"))
+        dofs, sums = held.per_constraint_local[0]
+        self.assertEqual(dofs, (0,))
+        np.testing.assert_allclose(sums, [-80.0, 0.0, 0.0], atol=1e-12)
+        text = eq.check_equilibrium(ring(), SETS, constraints, [], {}, local_axes=bore("RING"))
+        line = self.row(text, "prescribed 0.05 mm in r in local axes BORE")
+        self.assertIsInstance(line, str)
+        self.assertTrue(line.endswith("N   over 8 nodes   local sums: r = -80 N"), line)
+        self.assertIn("(an entry in local axes: the norm of the sums of its held local components)", text)
+
+    def test_a_rectangular_driven_entry_in_two_dofs_uses_its_letters(self):
+        # x' = (0.6, 0.8, 0), y' = (-0.8, 0.6, 0): RF (1, 7, 0) -> x' 0.6 + 5.6 = 6.2, y' -0.8 + 4.2 = 3.4
+        parsed = {"node_ids": np.array([1]), "coordinates": np.zeros((1, 3)),
+                  "nodal_force": np.array([[1.0, 7.0, 0.0]])}
+        meta = {"FRAME": {"type": "R", "a": [0.6, 0.8, 0.0], "b": [-0.8, 0.6, 0.0], "tags": ["F"]}}
+        constraints = [{"target": "F", "dof": [1, 2], "value": 0.1, "system": "FRAME"}]
+        text = eq.check_equilibrium(parsed, {"F": [1]}, constraints, [], {}, local_axes=meta)
+        line = self.row(text, "in local axes FRAME")
+        self.assertTrue(line.endswith("local sums: x' = 6.2, y' = 3.4 N"), line)
+
+    def test_supports_and_global_driven_rows_carry_no_local_sums(self):
+        parsed, sets = tube()
+        text = eq.check_equilibrium(parsed, sets, DRIVEN_TUBE, [], {}, local_axes=bore("BORE_FACE", "ENDS"))
+        self.assertEqual(text.count("local sums:"), 1)
+        self.assertTrue(self.row(text, "  ENDS ").endswith("over 8 nodes   in local axes BORE"))
+        parsed, sets = clamp_case()
+        for constraints, meta in ((CLAMP_LOCAL, IDENTITY_FRAME), (CLAMP_GLOBAL, None)):
+            with self.subTest(local=meta is not None):
+                self.assertNotIn("local sums", eq.check_equilibrium(parsed, sets, constraints, [], {},
+                                                                    local_axes=meta))
 
 
 # ------------------------------------------------------------------------------------------ C3 (3)
