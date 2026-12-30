@@ -25,7 +25,7 @@ ROOT="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 VENV_PYTHON="$ROOT/.venv/bin/python"
 if [ ! -x "$VENV_PYTHON" ]; then
     echo "No virtual environment at $ROOT/.venv" >&2
-    echo "Create it with:  python3.12 -m venv .venv && .venv/bin/pip install -r docs/requirements.txt" >&2
+    echo "Create it with:  python3.12 -m venv .venv && .venv/bin/pip install -r Docs_README/How_to_setup/requirements.txt" >&2
     exit 1
 fi
 

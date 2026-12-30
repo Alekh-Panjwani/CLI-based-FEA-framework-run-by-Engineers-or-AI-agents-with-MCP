@@ -1,7 +1,7 @@
 """The shipped operator manual as the MCP door hands it out: the parts of the eleven resources
 that are manual text, and the text of the prompt run_analysis (GM.6.2.a).
 
-ONE copy, read at the time of the request. The manual is the file OPERATOR_MANUAL.md of the
+ONE copy, read at the time of the request. The manual is the file OPERATOR_MANUAL_FOR_AI.md of the
 pipeline folder (the parent of mcp_server/, runner.default_root). Nothing of it is read when the
 server starts, nothing is kept between two requests, and no other file stands in for it: a server
 whose folder holds no manual starts and lists its tools and resources as ever, and a read is then
@@ -30,7 +30,7 @@ import re
 
 from mcp_server import runner
 
-MANUAL_NAME = "OPERATOR_MANUAL.md"
+MANUAL_NAME = "OPERATOR_MANUAL_FOR_AI.md"
 # The nine sections, by number: (number, title as the manual's heading line carries it). The CUT
 # uses the number alone; the title is what a client is shown in the listing, where the file is
 # not read. tests/test_mcp_resources_gm62a.py holds the titles against the shipped manual.

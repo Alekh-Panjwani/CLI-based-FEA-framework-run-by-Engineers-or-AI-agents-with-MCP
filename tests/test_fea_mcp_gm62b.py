@@ -304,7 +304,7 @@ class ManualAndCoverage(unittest.TestCase):
         self.assertEqual(len(rows), 1, "exactly one row `mcp` in section 2")
         self.assertEqual(manual_guard._norm(rows[0]["synopsis"]), SYNOPSIS)
         self.assertIn("mcp", manual_guard.dispatched_words())
-        manual = (ROOT / "OPERATOR_MANUAL.md").read_text(encoding="utf-8")
+        manual = (ROOT / "OPERATOR_MANUAL_FOR_AI.md").read_text(encoding="utf-8")
         self.assertNotIn("[[BUILDER", manual)
 
     def test_t5_coverage_lists_the_word_without_a_tool(self):

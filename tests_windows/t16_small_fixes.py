@@ -8,7 +8,7 @@
   W-018  tools.convergence.manifest_plot_entries stores plot paths relative to the run folder with forward slashes;
          viewing.report_writer resolves such an entry after the folder was COPIED elsewhere, still accepts an old
          absolute entry that lies inside the run folder and omits one that lies outside it.
-  Launchers: fea.bat and fea name docs\\requirements.txt (the real location) in their missing-environment message; line ends stay uniform.
+  Launchers: fea.bat and fea name Docs_README\\How_to_setup\\requirements.txt (the real location) in their missing-environment message; line ends stay uniform.
 Every check has a CONTROL that shows the helper can fail.
 """
 
@@ -204,9 +204,9 @@ rec.control("W-018: the OLD behaviour (absolute path stored) fails after the cop
 # ------------------------------------------------------------------ launchers
 bat = (ROOT / "fea.bat").read_bytes()
 sh = (ROOT / "fea").read_bytes()
-rec.check("Launchers: fea.bat names docs\\requirements.txt in its missing-environment message", b"pip install -r docs\\requirements.txt" in bat, "")
-rec.check("Launchers: fea names docs/requirements.txt in its missing-environment message", b"pip install -r docs/requirements.txt" in sh, "")
-rec.check("Launchers: the file those messages name exists", (ROOT / "docs" / "requirements.txt").is_file(), "")
+rec.check("Launchers: fea.bat names Docs_README\\How_to_setup\\requirements.txt in its missing-environment message", b"pip install -r Docs_README\\How_to_setup\\requirements.txt" in bat, "")
+rec.check("Launchers: fea names Docs_README/How_to_setup/requirements.txt in its missing-environment message", b"pip install -r Docs_README/How_to_setup/requirements.txt" in sh, "")
+rec.check("Launchers: the file those messages name exists", (ROOT / "Docs_README" / "How_to_setup" / "requirements.txt").is_file(), "")
 crlf_count, lf_count = bat.count(b"\r\n"), bat.count(b"\n")
 rec.check("Launchers: fea.bat has uniform line ends (all CRLF, or all LF as in a Mac working tree) and fea has no CR - the byte edit did not mix them", crlf_count in (0, lf_count) and sh.count(b"\r") == 0, "crlf=%d lf=%d" % (crlf_count, lf_count))
 if IS_WINDOWS:

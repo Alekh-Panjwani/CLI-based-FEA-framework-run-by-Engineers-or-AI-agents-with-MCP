@@ -52,11 +52,11 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install --upgrade pip
           if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
 
-      - name: Install the dependencies from docs/requirements.txt into .venv
+      - name: Install the dependencies from Docs_README/How_to_setup/requirements.txt into .venv
         shell: pwsh
         run: |
-          .\.venv\Scripts\python.exe -m pip install -r docs/requirements.txt
-          if ($LASTEXITCODE -ne 0) { throw "pip install -r docs/requirements.txt failed" }
+          .\.venv\Scripts\python.exe -m pip install -r Docs_README/How_to_setup/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install -r Docs_README/How_to_setup/requirements.txt failed" }
 
       - name: Fetch the pygccx 0.3.0 wheel and verify it is the file installed on the Mac
         shell: pwsh

@@ -328,7 +328,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise PipelineError(
             f"No tag manifest at {path}. Run the tagging step for this project first "
-            f"(see docs/SETUP_HUMAN.md, 'Setting up a new part')."
+            f"(see Docs_README/HOW_TO_USE.md, 'Set up a run')."
         )
 
     try:

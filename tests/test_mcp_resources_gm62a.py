@@ -34,7 +34,7 @@ from tests import _gm22b_fixture as fixture
 from tests import test_mcp_server_gm12c as gm12c     # its raw driver, used not copied
 
 ROOT = Path(__file__).resolve().parent.parent
-MANUAL_NAME = "OPERATOR_MANUAL.md"
+MANUAL_NAME = "OPERATOR_MANUAL_FOR_AI.md"
 COPY_IGNORE = (".venv", ".git", "__pycache__", "tests")
 ADDRESSES = ["fea://manual/preamble"] + [f"fea://manual/{k}" for k in range(1, 10)] + ["fea://materials"]
 MANUAL_ADDRESSES = ADDRESSES[:10]

@@ -77,7 +77,7 @@ THE ONE SOURCE of the command words: every text literal that the name `command` 
 inside the top-level function `main` of cli.py, by `==`, `in` or `not in`. With `==` the name
 stands on either side and the other side is ONE text literal. With `in` / `not in` the name stands
 on the left and the other side is a tuple, list or set display that holds text literals only.
-cli.USAGE, cli.__doc__ and OPERATOR_MANUAL.md are not read.
+cli.USAGE, cli.__doc__ and OPERATOR_MANUAL_FOR_AI.md are not read.
 
 THE ONE SOURCE of the option words (parser_options): every call, in a file of pipeline_files,
 whose function is an attribute named `add_argument`, whatever the receiver is (a parser, a group,
@@ -682,7 +682,7 @@ each a deliberate non-action.
   - A value the SDK makes is held as the installed SDK made it: the `inputSchema` and the
     `description` of `server_info` (the decorated function of `build_server` in
     mcp_server/server.py) are made by mcp and pydantic (1.30.0 and 2.14.4 when this was written),
-    docs/requirements.txt pins mcp and not pydantic, and with another pydantic, or with a start
+    Docs_README/How_to_setup/requirements.txt pins mcp and not pydantic, and with another pydantic, or with a start
     that drops docstrings (`python -OO`: not run), the same tree may list another object and the
     check is then red with no change of the tree.
   - Nothing of the answer to `initialize` (among it the server name, `SERVER_NAME` of

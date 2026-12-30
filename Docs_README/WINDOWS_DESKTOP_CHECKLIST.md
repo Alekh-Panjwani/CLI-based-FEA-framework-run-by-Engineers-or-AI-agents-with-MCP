@@ -6,7 +6,7 @@ they cannot see windows. This list is what would close that gap. Each item says
 what to do, what should happen, and what to report. Nothing here changes any
 file in the pipeline; a few items create and delete a test project.
 
-Do the installation first, from `SETUP_HUMAN_WINDOWS.md` (including section 6,
+Do the installation first, from `SETUP_HUMAN_WINDOWS.md` (including step 3,
 the Gmsh program). Work in a normal PowerShell window in the pipeline folder,
 with `CCX_PATH` set. If something does not behave as written, that is the
 useful result: write down exactly what you saw.
@@ -35,7 +35,7 @@ there. Expected: the same. Report PASS or FAIL.
 Run `.\fea.bat new desk_test`, put the file
 `projects\beam_cantilever\geometry\beam_400x20x20.step` into
 `projects\desk_test\geometry`, then `.\fea.bat tag desk_test`. In the Gmsh window
-follow `USING.md` section 2: tag one face `FIXED_END` and the opposite face
+follow `HOW_TO_USE.md`, "Set up a run": tag one face `FIXED_END` and the opposite face
 `LOAD_FACE`, close the window. Expected: the terminal prints a TAGGED table
 with both names and coordinates. Then `.\fea.bat view desk_test --tags`.
 Report: did the table appear; did the picture show the two faces coloured.
@@ -59,7 +59,7 @@ both outcomes.
 ## B. Results and viewers
 
 **D6. The results viewer [W-022, W-021].** (On a cloud Windows Server without a graphics card this step crashed with `osmesa.dll not found`; a desktop with a graphics driver should not.)
-Run the commissioning case (`SETUP_HUMAN_WINDOWS.md` section 8), then
+Run the commissioning case (`SETUP_HUMAN_WINDOWS.md`, step 7), then
 `.\fea.bat view beam_cantilever my_first_run --results`. Expected: a window with
 the deformed beam and stress colours opens, can be rotated, saves a PNG and
 closes. Report: did it open; was it in front; any graphics error text.

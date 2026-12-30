@@ -2,7 +2,7 @@
 the snapshot and against the server's own tool listing.
 
 The MANUAL NAMES are the first cell of each row of the ONE table of that entry whose header row
-begins `| tool | what it does |` (fea_pipeline/OPERATOR_MANUAL.md). The SNAPSHOT NAMES are the
+begins `| tool | what it does |` (fea_pipeline/OPERATOR_MANUAL_FOR_AI.md). The SNAPSHOT NAMES are the
 names of the array `tools` of mcp_server/tools_snapshot.json, read with read_snapshot of
 tests/_gate_listing.py. The LISTING NAMES are the names of the server's own listing, taken with
 listing(root) of tests/_gate_listing.py: ONE child process that builds the server object and takes
@@ -37,7 +37,7 @@ from pathlib import Path
 from tests import _gate_listing as gate
 
 ROOT = Path(__file__).resolve().parent.parent
-MANUAL = ROOT / "OPERATOR_MANUAL.md"
+MANUAL = ROOT / "OPERATOR_MANUAL_FOR_AI.md"
 
 TITLE = "The MCP server: tools for an AI client"     # the heading of the entry, without its `#` marks
 HEADER_START = "| tool | what it does |"            # how the header row of the table begins
@@ -51,7 +51,7 @@ MISSING_TABLE = f"missing table: the entry `{TITLE}` holds no line that begins `
 ZERO_ROWS = f"zero rows: the table of the entry `{TITLE}` whose header row begins `{HEADER_START}` has no row"
 
 HOW_TO_MEND = (
-    f"The tool names of the table of the manual entry \"{TITLE}\" (OPERATOR_MANUAL.md, the first cell of "
+    f"The tool names of the table of the manual entry \"{TITLE}\" (OPERATOR_MANUAL_FOR_AI.md, the first cell of "
     "each row), the names of mcp_server/tools_snapshot.json and the names of the server's own tool listing "
     "differ. Bring the table of the manual, the snapshot and the server to the same tools (the entry's "
     "paragraph \"Keeping the door in step\").")
@@ -206,7 +206,7 @@ class MustFail(Table):
             self.before = handle.read()
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
-        self.copy = os.path.join(holder.name, "OPERATOR_MANUAL.md")
+        self.copy = os.path.join(holder.name, "OPERATOR_MANUAL_FOR_AI.md")
         self.lines = self.before.decode("utf-8").split("\n")
 
     def tearDown(self):

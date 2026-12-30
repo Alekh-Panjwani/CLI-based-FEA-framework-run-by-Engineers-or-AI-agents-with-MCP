@@ -23,7 +23,7 @@ RESOURCES AND ONE PROMPT (GM.6.2.a) go through FastMCP's own resource and prompt
 FeaServer does not override: eleven resources with FIXED addresses (no template: a client sees
 every one in the listing) and the prompt run_analysis, registered in FeaServer.__init__ with their
 addresses and fixed words alone. No file is read at the start: the manual's text is read from the
-shipped OPERATOR_MANUAL.md by each read (mcp_server.manual), and the material library is the
+shipped OPERATOR_MANUAL_FOR_AI.md by each read (mcp_server.manual), and the material library is the
 `data` of the tool list_materials, got by the tool door's own call under the tool door's own
 limiter. A read that cannot be answered RAISES: the client gets a protocol error whose text says
 why, never an empty or partial text. tests/test_mcp_resources_gm62a.py is the canary on any upgrade.
@@ -49,7 +49,7 @@ MANUAL_ADDRESS = "fea://manual/"
 MATERIALS_ADDRESS = "fea://materials"
 MATERIALS_TOOL = "list_materials"
 PROMPT_NAME = "run_analysis"
-_READ_NOW = (" Read from the shipped file OPERATOR_MANUAL.md at the time of the read: an edit of the "
+_READ_NOW = (" Read from the shipped file OPERATOR_MANUAL_FOR_AI.md at the time of the read: an edit of the "
              "file shows in the next read. A read is answered with an error, never with another text, "
              "when the file is absent or this part's heading line is not found in it.")
 # Pipeline calls in flight at a time PER SERVER PROCESS (the limiter is one object of one server;
@@ -161,7 +161,7 @@ class FeaServer(FastMCP):
             description="How to run one whole analysis with the tools of this server, step by step ("
                         + ", ".join(manual.ANALYSIS_TOOLS) + "), what each answer must show before "
                         "the next step, and the checklist of what to ask the user and never guess. "
-                        "No arguments. The checklist is read from the shipped OPERATOR_MANUAL.md at "
+                        "No arguments. The checklist is read from the shipped OPERATOR_MANUAL_FOR_AI.md at "
                         "the time of the request; where it is not found the prompt is an error."))
 
     async def fea_materials_text(self) -> str:

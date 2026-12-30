@@ -1,6 +1,6 @@
 """The set-up documents' part on connecting an AI program (MCP) stays true against the code.
 
-Reads the four documents of docs/ and compares their words with cli.py and mcp_server: the command
+Reads the four set-up documents of Docs_README/How_to_setup/ and compares their words with cli.py and mcp_server: the command
 and its option, the menu words, the shape of the example block, the mark on each client-program
 line. In process only: no child process, no server, no mesher, no solver, nothing written.
 
@@ -19,8 +19,8 @@ import cli
 from mcp_server import server as mcp_server_module
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCS = ROOT / "docs"
-HUMAN_HEAD = "### Letting an AI program work the pipeline (MCP)"
+DOCS = ROOT / "Docs_README" / "How_to_setup"
+HUMAN_HEAD = "## Optional: connect an AI program"
 AGENT_HEAD = "## Connecting an AI program (MCP)"
 MARK = "from the program's documentation, read 2026-12-25; not run here"
 STATUS = "tested here with the pipeline's own test client only"
@@ -47,7 +47,9 @@ def part(name: str, head: str) -> str:
     return "\n".join(out)
 
 
-PARTS = {"SETUP_HUMAN.md": HUMAN_HEAD, "SETUP_AGENT.md": AGENT_HEAD}
+# The person's guide only names the command and the menu entry (the command prints the block); the
+# details stand in the agent's guide and are held there.
+PARTS = {"SETUP_AGENT.md": AGENT_HEAD}
 
 
 class SetupDocsMcp(unittest.TestCase):
@@ -56,15 +58,10 @@ class SetupDocsMcp(unittest.TestCase):
             with self.subTest(document=name):
                 yield name, part(name, head)
 
-    def test_human_part_stands_under_everyday_use_and_no_heading_moved(self):
-        heads = [line for line in (DOCS / "SETUP_HUMAN.md").read_text(encoding="utf-8").split("\n")
-                 if line.startswith("## ") or line.startswith("### ")]
-        self.assertEqual(heads[heads.index("## 5. Everyday use"):heads.index("## 6. When something goes wrong")],
-                         ["## 5. Everyday use", "### Setting up a new part",
-                          "### Changing the load, constraints, or material on an existing part",
-                          "### Changing the mesh density", HUMAN_HEAD])
-        steps = re.findall(r"^\*\*(\d)\. ", part("SETUP_HUMAN.md", HUMAN_HEAD), flags=re.M)
-        self.assertEqual(steps, ["1", "2", "3", "4", "5"])
+    def test_human_part_is_honest_about_what_was_tried(self):
+        flat = " ".join(part("SETUP_HUMAN.md", HUMAN_HEAD).split())
+        self.assertIn("only connect one you trust", flat)
+        self.assertIn("not yet with a real AI program", flat)
 
     def test_the_documented_command_exists_with_its_option(self):
         self.assertIn("--print-config", cli.MCP_USAGE)
@@ -76,11 +73,12 @@ class SetupDocsMcp(unittest.TestCase):
         self.assertEqual(len(err.getvalue().strip().split("\n")), 1)
         for name, text in self.parts():
             self.assertIn(COMMAND, text)
+        self.assertIn(COMMAND, part("SETUP_HUMAN.md", HUMAN_HEAD))
         for name in ("SETUP_HUMAN_WINDOWS.md", "SETUP_AGENT_WINDOWS.md"):
             lines = [line for line in (DOCS / name).read_text(encoding="utf-8").split("\n") if "mcp" in line]
             self.assertEqual(len(lines), 1, name)
             self.assertIn("fea.bat mcp --print-config", lines[0])
-            self.assertIn("ntested on Windows", lines[0])
+            self.assertIn("ntested on Windows", " ".join((DOCS / name).read_text(encoding="utf-8").split()))
 
     def test_the_menu_words_are_those_of_cli(self):
         source = (ROOT / "cli.py").read_text(encoding="utf-8")
@@ -139,7 +137,7 @@ class SetupDocsMcp(unittest.TestCase):
             self.assertIn(f"`{mcp_server_module.MATERIALS_ADDRESS}`", text)
 
     def test_the_exit_codes_of_the_agent_document_are_rows_of_the_manual(self):
-        manual = (ROOT / "OPERATOR_MANUAL.md").read_text(encoding="utf-8")
+        manual = (ROOT / "OPERATOR_MANUAL_FOR_AI.md").read_text(encoding="utf-8")
         text = part("SETUP_AGENT.md", AGENT_HEAD)
         for code in ("0", "1", "2"):
             self.assertIn(f"| mcp | {code} | - |", manual)

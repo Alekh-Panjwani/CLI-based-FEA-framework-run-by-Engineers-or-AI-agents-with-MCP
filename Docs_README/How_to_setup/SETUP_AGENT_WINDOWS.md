@@ -78,12 +78,10 @@ spaces or non-English letters is fine.
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -r docs\requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r Docs_README\How_to_setup\requirements.txt
 ```
 
-**Gate:** each command exits 0. (`docs\requirements.txt` is the file's real
-location. The `fea.bat` missing-environment message names `requirements.txt`
-without `docs\`; that wording is a known mistake.)
+**Gate:** each command exits 0.
 
 ---
 

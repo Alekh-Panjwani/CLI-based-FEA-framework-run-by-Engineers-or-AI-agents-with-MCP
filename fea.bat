@@ -20,7 +20,7 @@ set "VENV_PYTHON=%ROOT%.venv\Scripts\python.exe"
 
 if not exist "%VENV_PYTHON%" (
     echo No virtual environment at %ROOT%.venv 1>&2
-    echo Create it with:  python -m venv .venv ^&^& .venv\Scripts\pip install -r docs\requirements.txt 1>&2
+    echo Create it with:  python -m venv .venv ^&^& .venv\Scripts\pip install -r Docs_README\How_to_setup\requirements.txt 1>&2
     exit /b 1
 )
 

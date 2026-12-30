@@ -123,7 +123,7 @@ From the pipeline root directory:
 /opt/homebrew/bin/python3.12 -m venv .venv    # /usr/local/... on Intel
 source .venv/bin/activate
 pip install --upgrade pip
-pip install -r docs/requirements.txt
+pip install -r Docs_README/How_to_setup/requirements.txt
 ```
 
 **Verification gate:**
@@ -394,14 +394,14 @@ not start a client program yourself to try it.
 **M4. Check.** A process started from the block's `command`, `args` and `env`
 answers the MCP requests `initialize` and `tools/list`; that listing, which the server itself answers, is the authority
 for the tool names (among them `new_project`, `setup_run`, `mesh_run`,
-`start_run`, `run_status`, `render_report`). `OPERATOR_MANUAL.md`, section 2b,
+`start_run`, `run_status`, `render_report`). `OPERATOR_MANUAL_FOR_AI.md`, section 2b,
 row `python -m mcp_server`, says what the server offers and names some of the
 tools, not all. In the client program the user asks which tools of the
 pipeline it sees.
 
 **M5. What the connected AI reads first.** The server offers the prompt
 `run_analysis` and the resources `fea://manual/preamble`, `fea://manual/1` to
-`fea://manual/9` (the operator manual, read from `OPERATOR_MANUAL.md` at the
+`fea://manual/9` (the operator manual, read from `OPERATOR_MANUAL_FOR_AI.md` at the
 time of the read) and `fea://materials`. Nothing else has to be handed to it.
 
 When reporting back, say which of M1 to M4 were done and by whom. Do not report

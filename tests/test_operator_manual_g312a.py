@@ -1,4 +1,4 @@
-"""Guard of OPERATOR_MANUAL.md: sections 2 and 4 are copies of facts of the code, kept true here,
+"""Guard of OPERATOR_MANUAL_FOR_AI.md: sections 2 and 4 are copies of facts of the code, kept true here,
 and every code object a table of the manual names as its `source` exists.
 
 Standard library only, NO child process and NO import of pipeline code: every code fact is read
@@ -37,7 +37,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MANUAL = ROOT / "OPERATOR_MANUAL.md"
+MANUAL = ROOT / "OPERATOR_MANUAL_FOR_AI.md"
 
 HEADINGS = [
     "## 1. Task index", "## 2. Command reference", "## 3. Config schemas", "## 4. Exit codes",
